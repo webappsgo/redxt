@@ -28,10 +28,11 @@ the stack and remove only that generated temporary directory when finished.
 
 ## Binary
 
-Release binaries are not yet published. Release builds are intended to
-cover all 8 target platforms (linux/darwin/windows/freebsd × amd64/arm64).
-Build local and cross-platform binaries with `make build`; use the local
-binary from `binaries/` for a systemd installation.
+Stable release binaries are not published yet; the GitHub project currently
+has only devel and daily pre-releases. Release builds cover all 8 target
+platforms (linux/darwin/windows/freebsd × amd64/arm64). Build local and
+cross-platform binaries with `make build`; use the local binary from
+`binaries/` for a systemd installation.
 
 ```bash
 make build

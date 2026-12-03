@@ -46,9 +46,11 @@ in `server.pages.help.mcp` under `yaml.d/pages.yml`. The Bearer API provides
 page GET/PATCH operations, reset, and sanitizer preview; CAPTCHA secrets are
 omitted from every response. See [the API reference](api.md) for methods and
 access scopes.
-The SSL/TLS form includes the complete
-lego DNS provider list and a free-form `VARIABLE=value` credential editor;
-credential values are never returned to the page. Operators can set certificate
+The SSL/TLS form includes the complete lego DNS provider list. DNS-01
+credentials use separate password fields at `/server/{admin_path}/ssl/dns-credentials`;
+blank fields keep saved values, clearing removes all values, and each save
+requires the current admin password. Credential values are never returned to
+the page or SSL settings API. Operators can set certificate
 and private-key paths or upload a matching PEM pair; uploaded files are stored
 under the configured SSL directory with private-key access restricted to the
 server owner. Listener, certificate, private-key, and TLS version changes require
@@ -158,12 +160,14 @@ controls, so operators must resolve the database or storage issue at the
 service or configuration level.
 
 The bearer-authenticated SSL API is available at
-`/api/{api_version}/server/{admin_path}/ssl` (`GET` and `PATCH`) and
-`/api/{api_version}/server/{admin_path}/ssl/renew` (`POST`). It accepts the
-operator token or a usable stored Server Admin API token in the
-`Authorization: Bearer` header. DNS credential values can be updated through
-the API but are never included in its responses; responses include configured
-credential variable names only.
+`/api/{api_version}/server/{admin_path}/ssl` (`GET` and `PATCH`),
+`/api/{api_version}/server/{admin_path}/ssl/renew` (`POST`), and
+`/api/{api_version}/server/{admin_path}/ssl/dns-credentials` (`GET` and
+`PATCH`). SSL settings can use the operator token or a usable stored Server
+Admin API token in the `Authorization: Bearer` header. DNS credential reads
+return variable names and set status only. Credential updates require a
+global-scope Server Admin token and `current_password`; the operator token
+cannot perform them.
 
 An admin can inspect the masked default API token and replace it at
 `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token`.

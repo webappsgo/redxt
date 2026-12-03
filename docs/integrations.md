@@ -36,9 +36,13 @@ filters tools by token scope. The public guide at `/server/help/mcp` lists the
 active endpoint, connection examples, and available tools.
 
 Managed agents register with a one-use token created by a Server Admin and
-report heartbeats and metrics. This is separate from clustering between redxt
-server instances; cluster membership and synchronization are not available.
-See the [Admin Panel guide](admin.md#available-pages) for agent management.
+report heartbeats and host metrics. Agent tokens are read from private files,
+standard input, or the installer environment; `redxt-agent` has no `--token`
+argument. Agents discover cluster peers from the versioned health response,
+persist the peer list, and fail over after retrying configured node attempts.
+This is separate from clustering between redxt server instances; cluster
+membership and synchronization are not available. See the [CLI guide](cli.md#redxt-agent)
+and [Admin Panel guide](admin.md#available-pages) for details.
 
 ## Other integrations
 

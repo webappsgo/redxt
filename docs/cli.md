@@ -26,7 +26,7 @@ Available at every command level, both as `--flag value` and
 | Variable | Effect |
 |---|---|
 | `REDXT_TOKEN` | API token for `redxt-cli`, used when `--token`/`--token-file` are unset |
-| `REDXT_AGENT_TOKEN` | Enrollment token for `redxt-agent` |
+| `REDXT_AGENT_TOKEN` | Enrollment token supplied by the agent installer; the agent clears it after reading |
 | `NO_COLOR` | Disables color output on both binaries, regardless of `--color` |
 | `TERM=dumb` | Disables color output on both binaries |
 
@@ -64,8 +64,11 @@ redxt-cli --shell init fish
 `redxt-agent` runs on remote/managed nodes and shares the same global
 flag conventions (`--help`, `--version`, `--debug`, `--color`,
 `--lang`, `--shell`, `NO_COLOR`/`TERM=dumb` support). It additionally
-accepts `--config`, `--data`, `--log`, `--server`, `--token`, `--mode`,
-and `--status`.
+accepts `--config`, `--data`, `--log`, `--server`, `--token-file`,
+`--mode`, and `--status`. It has no `--token` flag so credentials never
+appear in process arguments. `--token-file PATH` reads the first line of a
+private file owned by the agent user; `--token-file -` reads one line from
+standard input.
 
 ```bash
 redxt-agent --server http://localhost:64580 --status
@@ -74,6 +77,16 @@ redxt-agent --server http://localhost:64580 --status
 `--status` requests `/server/healthz` from the configured server, prints the
 server's status, version, and mode, and exits `0` for a healthy or
 restart-required server state. It exits `1` when the server cannot be reached
-or reports another state. This check currently reports server health, not the
-local agent's registration or collection status; the foreground enrollment
-and reporting runtime is not available yet.
+or reports another state. This check reports server health, not the local
+agent's registration status.
+
+To enroll an agent without putting its token in the process list, pipe the
+one-time token into standard input:
+
+```bash
+printf '%s\n' "$REDXT_AGENT_TOKEN" | redxt-agent \
+  --server https://monitor.example.com --token-file -
+```
+
+Successful enrollment saves the token in the private `agent.yml` file for
+subsequent service starts.

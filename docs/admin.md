@@ -167,7 +167,9 @@ The bearer-authenticated SSL API is available at
 Admin API token in the `Authorization: Bearer` header. DNS credential reads
 return variable names and set status only. Credential updates require a
 global-scope Server Admin token and `current_password`; the operator token
-cannot perform them.
+cannot perform them. A successful `PATCH` returns lego-reported missing or
+invalid credential variable names in `warnings`; values and provider error
+details are never returned.
 
 An admin can inspect the masked default API token and replace it at
 `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token`.

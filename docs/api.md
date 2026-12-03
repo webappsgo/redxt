@@ -129,7 +129,7 @@ password or contact an administrator for a permanent lock.
 |---|---|---|---|
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl` | Bearer operator token or stored Server Admin token | Read or update SSL/TLS and ACME settings. DNS credential values are write-only. |
 | POST | `/api/{api_version}/server/{admin_path}/ssl/renew` | Global-scope Bearer operator or Server Admin token | Force renewal of managed ACME certificates. |
-| GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | Bearer Server Admin token; PATCH requires global scope and `current_password` | Read credential names and set status, or update encrypted values. Values are never returned. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | Bearer Server Admin token; PATCH requires global scope and `current_password` | Read credential names and set status, or update encrypted values. PATCH returns lego-reported missing or invalid variable names in `warnings`; values are never returned. |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Bearer token owned by that Server Admin | Read the caller's username, account email, and OpenPGP public key; other admins are not visible. |
 | PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Non-read-only Bearer token owned by that Server Admin | Update the caller's username or set/clear its validated OpenPGP public key. Username changes use the admin reserved-name and route-collision checks. |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | Non-read-only Bearer token owned by that Server Admin | Change the caller's password after verifying `current_password`; `new_password` follows `server.security.password`. Existing browser sessions are revoked, the CSRF secret rotates, and the action is audited. |
@@ -314,6 +314,15 @@ are not implemented yet.
 
 ### Schema
 
-The GraphQL schema mirrors the REST surface one-for-one; any endpoint
-reachable over REST is reachable through the same operation in
-GraphQL, and vice versa.
+GraphQL exposes one query field for each unauthenticated, non-binary GET
+operation. Binary responses, protected reads, internal operations, and all
+state-changing operations remain REST-only. Field names come from the
+OpenAPI `operationId` in lowerCamelCase; a leading `get`, `list`, `read`,
+or `fetch` is removed unless that would collide with another field, in
+which case the verb remains. Path and query parameters become arguments;
+header parameters do not. Response fields use lowerCamelCase GraphQL names
+and map back to their JSON property names when results are narrowed.
+
+GraphQL errors include `extensions.code` and `extensions.status`. REST
+application errors preserve their stable API code and HTTP status; internal
+failures return a sanitized server error.

@@ -39,10 +39,11 @@ This list is regenerated as dependencies are added — see `go-licenses csv ./..
 
 ## GeoIP Data Attribution
 
-The GeoIP databases downloaded by `src/geoip` (ASN, Country, City) are
-licensed CC BY 4.0 via [sapics/ip-location-db](https://github.com/sapics/ip-location-db).
-Attribution is a license condition, not an optional courtesy:
+The GeoIP databases downloaded by `src/geoip` have different licenses:
+
+- ASN and Country data are distributed under PDDL by
+  [sapics/ip-location-db](https://github.com/sapics/ip-location-db).
+- City data is provided by DB-IP under CC BY 4.0. Attribution is a license
+  condition, not an optional courtesy:
 
 <a href="https://db-ip.com/">IP Geolocation by DB-IP</a>
-
-Country and ASN data licensed CC BY 4.0 by the Number Resource Organization (NRO).

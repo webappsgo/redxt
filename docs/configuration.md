@@ -236,7 +236,49 @@ Init-only variables apply only on first run and are then persisted into
 `server.yml`:
 
 `CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`, `BACKUP_DIR`,
-`PORT`, `LISTEN`, `APPLICATION_NAME`, `APPLICATION_TAGLINE`
+`PORT`, `LISTEN`, `APPLICATION_NAME`, `APPLICATION_TAGLINE`, `DATABASE_URL`,
+`DATABASE_DRIVER`, `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`,
+`DB_PASSWORD`, `CACHE_URL`, `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`,
+`CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD`
+
+Database and cache connection variables seed `server.yml` on first run only.
+`DATABASE_URL` takes precedence over the separate `DB_*` variables;
+`CACHE_URL` takes precedence over the separate `CACHE_*` variables. When a
+URL and separate variables are both set, one warning names the ignored
+variables without printing their values. Database passwords and credentialed
+URLs are saved to `secrets.yml`. `DB_TYPE` takes precedence over the deprecated
+`DATABASE_DRIVER` alias. A `DB_HOST` file URL or absolute path selects SQLite;
+a network host or Unix socket requires `DB_TYPE`.
+
+`DATABASE_URL` also accepts PostgreSQL libpq key-value strings and SQL Server
+ADO.NET connection strings. Their fields seed the same in-memory driver
+settings, but the original string is retained. A native `password` value is
+stored with the connection string in `secrets.yml`; configuration output masks
+that value. Other key-value formats, including `jdbc:` URLs, are rejected and
+never select SQLite as a fallback.
+
+For SQLite, a configured absolute path or `file:` URL selects the
+`server.db` file directly. The separate `users.db` file is opened beside it.
+Invalid SQLite URLs fail startup database initialization instead of silently
+using the default database path.
+
+| Variable | First-run setting |
+|---|---|
+| `DATABASE_URL` | Full database connection string; driver inferred from its scheme |
+| `DB_TYPE` | Database driver (`sqlite`, `postgres`, `mysql`, `mssql`, or `libsql`) |
+| `DB_HOST` | Database host, Unix socket, or SQLite file path |
+| `DB_PORT` | Database port; driver default when unset |
+| `DB_NAME` | Database name |
+| `DB_USER` | Database username |
+| `DB_PASSWORD` | Database password, stored in `secrets.yml` |
+| `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE` |
+| `CACHE_URL` | Full cache connection string; type inferred from its scheme |
+| `CACHE_TYPE` | `valkey` or `redis` (case-insensitive) |
+| `CACHE_HOST` | Cache host or Unix socket URL |
+| `CACHE_PORT` | Cache port; `6379` when unset |
+| `CACHE_DB` | Numeric cache database index; `0` when unset |
+| `CACHE_USER` | Cache ACL username |
+| `CACHE_PASSWORD` | Cache password, stored in `secrets.yml` |
 
 Two further path variables are read on every start and override the
 resolved path directly rather than being persisted:
@@ -254,8 +296,6 @@ to `server.yml`:
 | `DNS_PORT` | DNS UDP/TCP listener port; overrides `dns.port` at runtime |
 | `DOT_PORT` | DNS-over-TLS listener port; overrides `dns.dot.port` at runtime |
 | `DOQ_PORT` | DNS-over-QUIC listener port; overrides `dns.doq.port` at runtime |
-| `DATABASE_DRIVER` | Driver identifier: `sqlite`, `libsql`, `postgres`, `mysql`, `mssql`, or `mongodb`. SQLite is the only implemented driver; selecting another value fails at startup. |
-| `DATABASE_URL` | Full database connection string, overriding the config file |
 | `HOSTNAME` | Fallback hostname used by URL variable resolution when the OS hostname is unavailable |
 
 SMTP delivery can be configured entirely from the environment, which
@@ -342,11 +382,15 @@ configured value falls back to `administration`. See [Admin Panel](admin.md).
 Channels are cumulative: beta includes stable releases, and devel includes
 stable, beta, and the rolling `devel` release. The legacy values `daily`,
 `rolling`, `dev`, and `development` are accepted and normalized to `devel`.
-`server.update.auto_install` defaults to `false`; scheduled checks notify about
-eligible releases without replacing the running binary. `server.update.defer_days`
-delays scheduled eligibility by 0–365 days, while a manual update check ignores
-the delay. The CLI can change the canonical setting with
-`redxt --update branch {stable|beta|devel}`.
+`server.update.auto_install` defaults to `false`; scheduled checks record
+eligible releases without replacing the running binary. When enabled, a Unix
+server that started elevated stages the release for the next startup. A
+supervisor that restarts on failure receives exit code 75 after graceful
+shutdown; OpenRC, SysV, and manual launches leave the release staged for the
+next start. Non-elevated and Windows server processes do not install
+automatically. `server.update.defer_days` delays scheduled eligibility by
+0–365 days, while a manual update check ignores the delay. The CLI can change
+the canonical setting with `redxt --update branch {stable|beta|devel}`.
 
 ## Analytics tracking
 

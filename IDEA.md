@@ -408,3 +408,28 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/rdap/domain/{domain}` on the `rdap` host | Public; look up domain registration data; returns an RFC 9082 domain object. |
 | GET | `/rdap/nameserver/{nameserver}` on the `rdap` host | Public; look up nameserver data; returns an RFC 9082 nameserver object. |
 | GET | `/data/{dataset}/{key}` on the `data` host | Public; read a published data-zone item; returns the dataset's public representation. |
+
+### Homepage
+
+title: redxt
+description: A self-hosted, fully RFC-compliant DNS platform.
+actions:
+  - id: login
+    label: Log in
+    url: /server/auth/login
+  - id: documentation
+    label: Documentation
+    url: https://webappsgo-redxt.readthedocs.io
+sections:
+  - id: getting-started
+    title: Getting started
+    description: Check the server health endpoint to confirm that the HTTP service is reachable.
+    items:
+      - id: about
+        label: About
+        description: Read the product scope and current capabilities.
+        url: /server/about
+      - id: help
+        label: Help
+        description: Find service guidance and operational examples.
+        url: /server/help

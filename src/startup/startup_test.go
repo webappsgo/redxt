@@ -248,11 +248,11 @@ func TestStartCreatesTheWholeTree(t *testing.T) {
 		t.Fatal("secret-generation audit entry must contain only the key name, never the token")
 	}
 	server.announce(IO{Out: out, Err: io.Discard})
-	if !strings.Contains(out.String(), "Operator token: "+server.Config.Server.Token) {
+	if !strings.Contains(out.String(), "Admin token (shown once): "+server.Config.Server.Token) {
 		t.Fatal("startup banner did not disclose the newly generated operator token")
 	}
 	server.announce(IO{Out: out, Err: io.Discard})
-	if strings.Count(out.String(), "Operator token:") != 1 {
+	if strings.Count(out.String(), "Admin token (shown once):") != 1 {
 		t.Fatal("operator token was disclosed more than once")
 	}
 	if _, err := os.Stat(filepath.Join(server.Paths.Logs, "server.log")); err != nil {

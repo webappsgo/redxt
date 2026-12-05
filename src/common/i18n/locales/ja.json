@@ -33,6 +33,7 @@
     "banner_smtp_label": "SMTP",
     "banner_listening_label": "待受中",
     "banner_started_label": "サーバー起動時刻",
+    "banner_admin_token_label": "管理者トークン（一度だけ表示）",
     "banner_setup_url_label": "セットアップ URL"
   },
   "nav": {

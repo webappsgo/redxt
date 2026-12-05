@@ -19,6 +19,7 @@ type ServerBannerInfo struct {
 	OnionURL        string
 	I2PURL          string
 	SMTPAddress     string
+	AdminToken      string
 	SetupURL        string
 	Lang            string
 	ForceColor      *bool
@@ -68,6 +69,9 @@ func Build(info ServerBannerInfo) banner.Banner {
 		micro += " " + info.URLs[0]
 	}
 	var after []string
+	if info.AdminToken != "" {
+		after = append(after, t("cli.banner_admin_token_label")+": "+info.AdminToken)
+	}
 	if info.SetupURL != "" {
 		after = append(after, t("cli.banner_setup_url_label")+": "+info.SetupURL)
 	}

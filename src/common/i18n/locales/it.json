@@ -33,6 +33,7 @@
     "banner_smtp_label": "SMTP",
     "banner_listening_label": "In ascolto su",
     "banner_started_label": "Server avviato il",
+    "banner_admin_token_label": "Token amministratore (mostrato una sola volta)",
     "banner_setup_url_label": "URL di configurazione"
   },
   "nav": {

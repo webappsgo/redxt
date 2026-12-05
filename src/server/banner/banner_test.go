@@ -15,6 +15,7 @@ func TestBuildUsesResponsiveServerLineOrder(t *testing.T) {
 		OnionURL:        "http://exampleexampleexample.onion",
 		I2PURL:          "http://example.b32.i2p",
 		SMTPAddress:     "smtp.example.test:587",
+		AdminToken:      "adm_once",
 		SetupURL:        "https://dns.example.test:8443/server/administration/setup",
 		Lang:            "en",
 	}
@@ -40,8 +41,8 @@ func TestBuildUsesResponsiveServerLineOrder(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("server banner lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if len(banner.After) != 1 || banner.After[0] != "Setup URL: "+info.SetupURL {
-		t.Fatalf("banner after-lines = %q, want one setup URL", banner.After)
+	if len(banner.After) != 2 || banner.After[0] != "Admin token (shown once): "+info.AdminToken || banner.After[1] != "Setup URL: "+info.SetupURL {
+		t.Fatalf("banner after-lines = %q, want the admin token followed by the setup URL", banner.After)
 	}
 	if banner.Micro != "redxt "+info.URLs[0] {
 		t.Fatalf("micro layout = %q, want app name and first listener URL", banner.Micro)

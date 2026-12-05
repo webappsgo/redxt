@@ -33,6 +33,7 @@
     "banner_smtp_label": "SMTP",
     "banner_listening_label": "监听地址",
     "banner_started_label": "服务器启动时间",
+    "banner_admin_token_label": "管理员令牌（仅显示一次）",
     "banner_setup_url_label": "设置网址"
   },
   "nav": {

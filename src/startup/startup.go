@@ -894,19 +894,16 @@ func (s *Server) announce(streams IO) {
 	if s.SetupToken != "" && interactiveOperatorTTY(streams) {
 		setupToken = s.SetupToken
 	}
-	banner.Print(serverbanner.Build(s.serverBannerInfo(streams.Out)))
+	info := s.serverBannerInfo(streams.Out)
+	info.AdminToken = s.firstRunOperatorToken
+	banner.Print(serverbanner.Build(info))
+	s.firstRunOperatorToken = ""
 	if setupToken != "" {
 		logging.ConsoleMu.Lock()
 		_, _ = fmt.Fprintf(streams.Out, "Setup token: %s\n", setupToken)
 		logging.ConsoleMu.Unlock()
 	}
 	s.SetupToken = ""
-	if s.firstRunOperatorToken != "" {
-		logging.ConsoleMu.Lock()
-		_, _ = fmt.Fprintf(streams.Out, "Operator token: %s\n", s.firstRunOperatorToken)
-		logging.ConsoleMu.Unlock()
-		s.firstRunOperatorToken = ""
-	}
 
 	for _, url := range urls {
 		s.Log.Infof("Listening on %s", url)

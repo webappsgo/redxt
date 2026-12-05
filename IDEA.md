@@ -315,6 +315,13 @@ Inbound DNS queries, DNS UPDATE messages, provider-API calls, encrypted-transpor
 13. **DNSSEC is required, not optional** — every domain a user/org adds is signed by default (RFC 4033–4035); this is a stronger stance than "supported," reflecting that an RFC-noncompliant DNS response or an unauthenticated dynamic update is treated as a security bug, not a missing feature.
 14. **BIND configuration and zone files are interoperability formats** — operators may import, export, and synchronize them with managed DNS settings and zone data; conflicting changes are surfaced for review.
 
+### Agent
+
+- **Purpose**: `redxt-agent` is a service-providing DNS node. It serves its assigned zones and policies over Do53, DoT, and DoQ; DoH is optional and disabled by default. Host metrics are supplementary and do not require permanent root privileges.
+- **Privileges**: `agent_privileges: service-user`. The agent may start elevated to prepare protected paths and bind privileged DNS sockets, then drops to `{internal_name}:{internal_name}` before opening its database or serving requests. It never remains root for host metrics alone.
+- **Placement**: service agent. It may run directly on a host or in a container, following the server's container and listener requirements. It is not a host-monitoring agent whose purpose is to inspect or control the host itself.
+- **Management surface**: no management UI or management API. It enrolls with a scoped agent token and receives zone, policy, blocklist, forwarder, and listener assignments from the server.
+
 ---
 
 ### API routes

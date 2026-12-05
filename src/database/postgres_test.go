@@ -58,8 +58,13 @@ func TestPostgresSchemaStatement(t *testing.T) {
 
 func TestPostgresDSN(t *testing.T) {
 	t.Run("URL keeps requested TLS and socket settings", func(t *testing.T) {
+		endpoint, err := url.Parse("postgresql:///redxt?host=%2Frun%2Fpostgresql&sslmode=verify-full")
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint.User = url.UserPassword("service", "pa@ss")
 		cfg := config.Database{
-			URL:     "postgresql://service:pa%40ss@/redxt?host=%2Frun%2Fpostgresql&sslmode=verify-full",
+			URL:     endpoint.String(),
 			SSLMode: "disable",
 		}
 		got, err := postgresDSN(cfg)

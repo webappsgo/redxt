@@ -1,0 +1,41 @@
+# nginx proxy address - http://172.17.0.1:64580
+# redxt - All-in-One (app + PostgreSQL + Valkey + Tor)
+# Usage: docker compose -f docker/all-in-one.yml up -d
+
+name: redxt
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "1"
+
+services:
+  redxt:
+    image: ghcr.io/webappsgo/redxt:latest-aio
+    container_name: redxt-app
+    hostname: redxt
+    restart: always
+    pull_policy: always
+    logging: *default-logging
+    environment:
+      PORT: 80
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - ./volumes/config:/config:z
+      - ./volumes/data:/data:z
+    ports:
+      - "172.17.0.1:64580:80"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/redxt", "--status"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    networks:
+      - redxt
+
+networks:
+  redxt:
+    name: redxt
+    external: false

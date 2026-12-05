@@ -8,13 +8,15 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/redxt/src/database"
 )
 
 // CompletePrivacyDeletion removes the account's declared user-owned rows and
 // completes its request in one transaction. The server audit database is not
 // involved and its append-only chain is never rewritten.
 func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, at time.Time) error {
-	if id == "" || worker == "" || s.db == nil || !s.db.IsSQLite() {
+	if id == "" || worker == "" || !supportsPrivacyDatabase(s.db) {
 		return errors.New("store: invalid privacy deletion")
 	}
 	at = at.UTC().Truncate(time.Second)
@@ -44,7 +46,7 @@ func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, 
 			return err
 		}
 	}
-	if err := deletePrivacyOwnedRows(ctx, tx, request.UserID); err != nil {
+	if err := deletePrivacyOwnedRows(ctx, tx, s.db.Driver(), request.UserID); err != nil {
 		return err
 	}
 	for _, statement := range []string{
@@ -82,8 +84,12 @@ type deletionFK struct {
 	to    string
 }
 
-func deletePrivacyOwnedRows(ctx context.Context, tx *sql.Tx, userID int64) error {
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+func deletePrivacyOwnedRows(ctx context.Context, tx *sql.Tx, driver string, userID int64) error {
+	tableQuery := `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
+	if driver == database.DriverPostgres {
+		tableQuery = `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name`
+	}
+	rows, err := tx.QueryContext(ctx, tableQuery)
 	if err != nil {
 		return err
 	}
@@ -110,12 +116,12 @@ func deletePrivacyOwnedRows(ctx context.Context, tx *sql.Tx, userID int64) error
 	foreignKeys := make(map[string][]deletionFK, len(tables))
 	primaryKeys := make(map[string][]string, len(tables))
 	for _, table := range tables {
-		keys, err := sqlitePrimaryKeys(ctx, tx, table)
+		keys, err := privacyDeletePrimaryKeys(ctx, tx, driver, table)
 		if err != nil {
 			return err
 		}
 		primaryKeys[table] = keys
-		fks, err := sqliteForeignKeys(ctx, tx, table)
+		fks, err := privacyDeleteForeignKeys(ctx, tx, driver, table)
 		if err != nil {
 			return err
 		}
@@ -211,8 +217,32 @@ func deletionTableOrder(ownedTables []string, foreignKeys map[string][]deletionF
 	return ordered
 }
 
-func sqlitePrimaryKeys(ctx context.Context, tx *sql.Tx, table string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `PRAGMA table_info("`+strings.ReplaceAll(table, `"`, `""`)+`")`)
+func privacyDeletePrimaryKeys(ctx context.Context, tx *sql.Tx, driver, table string) ([]string, error) {
+	query := `PRAGMA table_info("` + strings.ReplaceAll(table, `"`, `""`) + `")`
+	if driver == database.DriverPostgres {
+		query = `SELECT kcu.column_name, kcu.ordinal_position
+			FROM information_schema.table_constraints tc
+			JOIN information_schema.key_column_usage kcu
+			ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
+			WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = current_schema() AND tc.table_name = ?
+			ORDER BY kcu.ordinal_position`
+		rows, err := tx.QueryContext(ctx, query, table)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		var keys []string
+		for rows.Next() {
+			var key string
+			var position int
+			if err := rows.Scan(&key, &position); err != nil {
+				return nil, err
+			}
+			keys = append(keys, key)
+		}
+		return keys, rows.Err()
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -248,8 +278,33 @@ func sqlitePrimaryKeys(ctx context.Context, tx *sql.Tx, table string) ([]string,
 	return keys, nil
 }
 
-func sqliteForeignKeys(ctx context.Context, tx *sql.Tx, table string) ([]deletionFK, error) {
-	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_list("`+strings.ReplaceAll(table, `"`, `""`)+`")`)
+func privacyDeleteForeignKeys(ctx context.Context, tx *sql.Tx, driver, table string) ([]deletionFK, error) {
+	query := `PRAGMA foreign_key_list("` + strings.ReplaceAll(table, `"`, `""`) + `")`
+	if driver == database.DriverPostgres {
+		query = `SELECT ccu.table_name, kcu.column_name, ccu.column_name
+			FROM information_schema.table_constraints tc
+			JOIN information_schema.key_column_usage kcu
+			ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
+			JOIN information_schema.constraint_column_usage ccu
+			ON ccu.constraint_name = tc.constraint_name AND ccu.constraint_schema = tc.constraint_schema
+			WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema() AND tc.table_name = ?
+			ORDER BY tc.constraint_name, kcu.ordinal_position`
+		rows, err := tx.QueryContext(ctx, query, table)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		var result []deletionFK
+		for rows.Next() {
+			var fk deletionFK
+			if err := rows.Scan(&fk.table, &fk.from, &fk.to); err != nil {
+				return nil, err
+			}
+			result = append(result, fk)
+		}
+		return result, rows.Err()
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +318,7 @@ func sqliteForeignKeys(ctx context.Context, tx *sql.Tx, table string) ([]deletio
 			return nil, err
 		}
 		if fk.to == "" {
-			keys, err := sqlitePrimaryKeys(ctx, tx, fk.table)
+			keys, err := privacyDeletePrimaryKeys(ctx, tx, driver, fk.table)
 			if err != nil {
 				_ = rows.Close()
 				return nil, err

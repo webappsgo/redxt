@@ -1,0 +1,77 @@
+# All-in-One image: redxt with PostgreSQL, Valkey, and Tor.
+# Runtime is Debian because these bundled services require glibc.
+FROM casjaysdev/go:latest AS builder
+
+RUN apk add --no-cache git
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY src/ ./src/
+
+ARG VERSION=devel
+ARG COMMIT_ID=unknown
+ARG BUILD_DATE=unknown
+ARG BUILD_EPOCH=0
+ARG OFFICIAL_SITE=
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
+    -o /app/redxt ./src
+
+FROM debian:latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    openssl \
+    passwd \
+    postgresql \
+    postgresql-contrib \
+    valkey \
+    supervisor \
+    tini \
+    tor \
+    i2pd \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN ln -s "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" /usr/local/lib/postgresql-bin \
+    && groupadd --system redxt \
+    && useradd --system --gid redxt --home-dir /var/empty/redxt --shell /usr/sbin/nologin redxt \
+    && usermod --gid redxt valkey
+
+RUN mkdir -p /data/db/postgres /data/db/valkey /data/log/postgres \
+    /run/postgresql /run/valkey \
+    && chown -R postgres:postgres /data/db/postgres /data/log/postgres /run/postgresql \
+    && chown -R valkey:redxt /data/db/valkey /run/valkey \
+    && chown redxt:redxt /data/log \
+    && chmod 700 /data/db/postgres \
+    && chmod 750 /data/db/valkey \
+    && chmod 770 /run/valkey
+
+COPY docker/rootfs/ /
+COPY docker/rootfs-aio/ /
+
+COPY --from=builder /app/redxt /usr/local/bin/redxt
+RUN chmod 755 /usr/local/bin/redxt /usr/local/bin/entrypoint.sh
+
+ENV PORT=80 \
+    DEBUG=false \
+    TZ=America/New_York \
+    PGDATA=/data/db/postgres \
+    DB_NAME=redxt \
+    DB_USER=redxt \
+    DATA_DIR=/data/redxt \
+    CONFIG_DIR=/config/redxt \
+    CACHE_URL=unix:///run/valkey/valkey.sock
+
+EXPOSE 80
+
+HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
+    CMD /usr/local/bin/redxt --status || exit 1
+
+ENTRYPOINT ["tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh"]

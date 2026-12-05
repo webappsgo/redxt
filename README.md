@@ -21,6 +21,8 @@ administration.
 
 - Authoritative DNS over UDP and TCP, plus RFC 8484 DNS-over-HTTPS
 - DNS-over-TLS and DNS-over-QUIC listeners with configured certificates
+- SQLite, libSQL/Turso, and PostgreSQL storage; the AIO image bundles
+  PostgreSQL
 - Server-rendered public, account, organization, setup, and administration
   pages, with forms that work without JavaScript
 - Organization zone and record management, domain verification, and API

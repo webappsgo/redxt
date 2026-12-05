@@ -10,14 +10,14 @@
 //     tracking table.
 //   - Every query carries a timeout. The class-specific budgets live in
 //     query.go.
-//   - State is split across two SQLite files: server.db holds server and
-//     instance state, users.db holds accounts, organizations, and the
-//     org-owned DNS data. The split follows the PART 5 "Full Database Schema
-//     Summary" rule.
+//   - State is split into two logical stores: server.db holds server and
+//     instance state, while users.db holds accounts, organizations, and
+//     org-owned DNS data. SQLite uses two files; remote SQL uses the same
+//     distinct table sets in the configured database.
 //
-// SQLite and remote libSQL are compiled into this build. Both are pure Go,
-// preserving CGO_ENABLED=0. Other configured drivers fail clearly rather than
-// pretending they are supported.
+// SQLite, remote libSQL, and PostgreSQL are compiled into this build using
+// pure-Go drivers, preserving CGO_ENABLED=0. Other configured drivers fail
+// clearly rather than pretending they are supported.
 //
 // SECURITY: every statement in this package binds user-controlled values as
 // parameters. The only strings interpolated into SQL are compile-time constant
@@ -30,7 +30,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Driver names accepted by Open. Only DriverSQLite is available in this build.
+// Driver names accepted by Open.
 const (
 	// DriverSQLite is the pure-Go SQLite driver registered by
 	// modernc.org/sqlite. The registered database/sql driver name is

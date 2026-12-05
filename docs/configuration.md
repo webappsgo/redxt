@@ -250,6 +250,12 @@ URLs are saved to `secrets.yml`. `DB_TYPE` takes precedence over the deprecated
 `DATABASE_DRIVER` alias. A `DB_HOST` file URL or absolute path selects SQLite;
 a network host or Unix socket requires `DB_TYPE`.
 
+SQLite, libSQL, and PostgreSQL connections are supported. PostgreSQL uses one
+configured database for both logical stores while preserving separate server
+and user table sets. MySQL/MariaDB, SQL Server, and MongoDB settings are
+recognized for first-run configuration, but their drivers are not available in
+the current build; startup reports that the selected driver is unavailable.
+
 `DATABASE_URL` also accepts PostgreSQL libpq key-value strings and SQL Server
 ADO.NET connection strings. Their fields seed the same in-memory driver
 settings, but the original string is retained. A native `password` value is
@@ -265,7 +271,7 @@ using the default database path.
 | Variable | First-run setting |
 |---|---|
 | `DATABASE_URL` | Full database connection string; driver inferred from its scheme |
-| `DB_TYPE` | Database driver (`sqlite`, `postgres`, `mysql`, `mssql`, or `libsql`) |
+| `DB_TYPE` | Database driver (`sqlite`, `libsql`, `postgres`, `mysql`, `mssql`, or `mongodb`) |
 | `DB_HOST` | Database host, Unix socket, or SQLite file path |
 | `DB_PORT` | Database port; driver default when unset |
 | `DB_NAME` | Database name |

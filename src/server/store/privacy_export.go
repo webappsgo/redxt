@@ -16,8 +16,8 @@ import (
 // saved preferences, consent history, and rows reachable through owner/user
 // foreign keys. Authentication material and audit/security records are omitted.
 func (s *Store) PrivacyExport(ctx context.Context, userID int64) ([]byte, error) {
-	if userID < 1 || s.db == nil || !s.db.IsSQLite() {
-		return nil, errors.New("store: privacy export requires a SQLite users database and account")
+	if userID < 1 || !supportsPrivacyDatabase(s.db) {
+		return nil, errors.New("store: privacy export requires a supported users database and account")
 	}
 	profile, err := s.privacyProfile(ctx, userID)
 	if err != nil {
@@ -145,8 +145,12 @@ type privacyForeignKey struct {
 }
 
 func (s *Store) privacyTableNames(ctx context.Context) ([]string, error) {
+	query := `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
+	if s.db.Driver() == database.DriverPostgres {
+		query = `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name`
+	}
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutBulk,
-		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+		query)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +168,31 @@ func (s *Store) privacyTableNames(ctx context.Context) ([]string, error) {
 }
 
 func (s *Store) privacyForeignKeys(ctx context.Context, table string) ([]privacyForeignKey, error) {
+	if s.db.Driver() == database.DriverPostgres {
+		query := `SELECT ccu.table_name, kcu.column_name, ccu.column_name
+			FROM information_schema.table_constraints tc
+			JOIN information_schema.key_column_usage kcu
+			ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
+			JOIN information_schema.constraint_column_usage ccu
+			ON ccu.constraint_name = tc.constraint_name AND ccu.constraint_schema = tc.constraint_schema
+			WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema() AND tc.table_name = ?
+			ORDER BY tc.constraint_name, kcu.ordinal_position`
+		rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutBulk, query, table)
+		if err != nil {
+			return nil, err
+		}
+		defer cancel()
+		defer func() { _ = rows.Close() }()
+		var result []privacyForeignKey
+		for rows.Next() {
+			var fk privacyForeignKey
+			if err := rows.Scan(&fk.table, &fk.from, &fk.to); err != nil {
+				return nil, err
+			}
+			result = append(result, fk)
+		}
+		return result, rows.Err()
+	}
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutBulk, `PRAGMA foreign_key_list("`+strings.ReplaceAll(table, `"`, `""`)+`")`)
 	if err != nil {
 		return nil, err
@@ -193,6 +222,30 @@ func (s *Store) privacyForeignKeys(ctx context.Context, table string) ([]privacy
 }
 
 func (s *Store) privacyPrimaryKeys(ctx context.Context, table string) ([]string, error) {
+	if s.db.Driver() == database.DriverPostgres {
+		query := `SELECT kcu.column_name, kcu.ordinal_position
+			FROM information_schema.table_constraints tc
+			JOIN information_schema.key_column_usage kcu
+			ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema
+			WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = current_schema() AND tc.table_name = ?
+			ORDER BY kcu.ordinal_position`
+		rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutBulk, query, table)
+		if err != nil {
+			return nil, err
+		}
+		defer cancel()
+		defer func() { _ = rows.Close() }()
+		var keys []string
+		for rows.Next() {
+			var key string
+			var position int
+			if err := rows.Scan(&key, &position); err != nil {
+				return nil, err
+			}
+			keys = append(keys, key)
+		}
+		return keys, rows.Err()
+	}
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutBulk, `PRAGMA table_info("`+strings.ReplaceAll(table, `"`, `""`)+`")`)
 	if err != nil {
 		return nil, err
@@ -289,6 +342,24 @@ func (s *Store) privacyRows(ctx context.Context, table, ownerColumn string, owne
 }
 
 func (s *Store) privacyColumns(ctx context.Context, table string) ([]string, error) {
+	if s.db.Driver() == database.DriverPostgres {
+		query := `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position`
+		rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutBulk, query, table)
+		if err != nil {
+			return nil, err
+		}
+		defer cancel()
+		defer func() { _ = rows.Close() }()
+		var columns []string
+		for rows.Next() {
+			var column string
+			if err := rows.Scan(&column); err != nil {
+				return nil, err
+			}
+			columns = append(columns, column)
+		}
+		return columns, rows.Err()
+	}
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutBulk, `PRAGMA table_info("`+strings.ReplaceAll(table, `"`, `""`)+`")`)
 	if err != nil {
 		return nil, err

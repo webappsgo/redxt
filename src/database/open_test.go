@@ -121,7 +121,6 @@ func TestOpenUnavailableDriver(t *testing.T) {
 		name   string
 		driver string
 	}{
-		{name: "postgres", driver: DriverPostgres},
 		{name: "mysql", driver: DriverMySQL},
 		{name: "mssql", driver: DriverMSSQL},
 		{name: "mongodb", driver: DriverMongoDB},

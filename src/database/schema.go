@@ -51,6 +51,9 @@ func ensureSchema(ctx context.Context, db *DB, name string, tables, updates []st
 		return fmt.Errorf("database: %s schema: begin: %w", name, err)
 	}
 	for _, stmt := range tables {
+		if db.Driver() == DriverPostgres {
+			stmt = postgresSchemaStatement(stmt)
+		}
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("database: %s schema: create table: %w", name, err)
@@ -61,6 +64,9 @@ func ensureSchema(ctx context.Context, db *DB, name string, tables, updates []st
 	}
 
 	for _, stmt := range updates {
+		if db.Driver() == DriverPostgres {
+			stmt = postgresSchemaStatement(stmt)
+		}
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			if isColumnExistsError(err) {
 				continue

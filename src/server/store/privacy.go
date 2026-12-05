@@ -33,6 +33,18 @@ type PrivacyRequest struct {
 	StatusCapabilityUsedAt    time.Time
 }
 
+func supportsPrivacyDatabase(db *database.DB) bool {
+	if db == nil {
+		return false
+	}
+	switch db.Driver() {
+	case database.DriverSQLite, database.DriverLibSQL, database.DriverPostgres:
+		return true
+	default:
+		return false
+	}
+}
+
 // HasFreshReauthProof checks for a valid proof without consuming it. The
 // mutation methods still recheck and consume it transactionally.
 func (s *Store) HasFreshReauthProof(ctx context.Context, userID int64, binding string, at time.Time) (bool, error) {

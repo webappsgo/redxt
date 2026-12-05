@@ -50,8 +50,7 @@ const (
 const SQLiteBusyTimeout = 5000
 
 // ErrDriverUnavailable reports a configured database type that this build
-// cannot open. Only SQLite is compiled in; the remote drivers land in a later
-// part and this package refuses to pretend otherwise.
+// cannot open.
 var ErrDriverUnavailable = errors.New("database: driver not available in this build")
 
 // OpenServer opens server.db inside dir: the server and instance state store.
@@ -94,6 +93,9 @@ func Open(cfg config.Database, dir, file, name string) (*DB, error) {
 	}
 	if driver == DriverLibSQL {
 		return openLibSQL(cfg, name)
+	}
+	if driver == DriverPostgres {
+		return openPostgres(cfg, name)
 	}
 	if driver != DriverSQLite {
 		return nil, fmt.Errorf("database: type %q: %w", driver, ErrDriverUnavailable)

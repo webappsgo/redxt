@@ -3,9 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/database"
 )
 
 func TestCompletePrivacyDeletionIsAtomicAndRemovesForeignKeyOwnedRows(t *testing.T) {
@@ -71,5 +76,45 @@ func TestCompletePrivacyDeletionIsAtomicAndRemovesForeignKeyOwnedRows(t *testing
 	completed, err := s.queryPrivacyRequest(ctx, request.ID)
 	if err != nil || completed.Status != "completed" || completed.UserID != 0 || completed.StatusCapabilityExpiresAt.IsZero() {
 		t.Fatalf("completed request = %+v, %v", completed, err)
+	}
+}
+
+func TestPostgresPrivacyDeletionWithLiveServer(t *testing.T) {
+	dsn := os.Getenv("REDXT_TEST_POSTGRES_URL")
+	if dsn == "" {
+		t.Skip("REDXT_TEST_POSTGRES_URL is not set")
+	}
+	db, err := database.Open(config.Database{Type: database.DriverPostgres, URL: dsn}, t.TempDir(), database.UsersDBFile, "users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if err := database.EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db)
+	account := makeUser(t, s, "postgres-privacy", "postgres-privacy@example.invalid")
+	if _, err := s.PrivacyExport(ctx, account.ID); err != nil {
+		t.Fatalf("PrivacyExport: %v", err)
+	}
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	if _, err := s.CreateReauthProof(ctx, account.ID, "postgres-privacy-session", now); err != nil {
+		t.Fatal(err)
+	}
+	request, created, err := s.CreatePrivacyRequest(ctx, account.ID, "postgres-privacy-session", "delete", strings.Repeat("a", 64), now)
+	if err != nil || !created {
+		t.Fatalf("CreatePrivacyRequest = %+v, %t, %v", request, created, err)
+	}
+	worker := "postgres-privacy-worker"
+	claimed, err := s.ClaimPrivacyDeletion(ctx, worker, now.Add(24*time.Hour))
+	if err != nil || claimed.ID != request.ID {
+		t.Fatalf("ClaimPrivacyDeletion = %+v, %v", claimed, err)
+	}
+	if err := s.CompletePrivacyDeletion(ctx, request.ID, worker, now.Add(24*time.Hour)); err != nil {
+		t.Fatalf("CompletePrivacyDeletion: %v", err)
+	}
+	if _, err := s.UserByID(ctx, account.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted account lookup = %v", err)
 	}
 }

@@ -16,14 +16,17 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/ssl"
+	"github.com/webappsgo/redxt/src/urlvars"
 )
 
 // Logger is the subset of the project logger this package needs. The
@@ -54,6 +57,9 @@ type TLSProvider interface {
 type Options struct {
 	// Config is the loaded server.yml document.
 	Config *config.Config
+	// URLVars is the shared request-origin resolver used by URLs emitted in
+	// robots.txt, the sitemap and syndication feeds.
+	URLVars *urlvars.Resolver
 	// Paths carries the resolved filesystem locations.
 	Paths paths.Paths
 	// Log receives listener lifecycle messages.
@@ -75,19 +81,31 @@ type Options struct {
 	// startup sequence supplies it because it owns the databases, the
 	// scheduler, and the listeners the checks inspect.
 	HealthProbe HealthProbe
-	// Cluster lists the advertised cluster node URLs for
-	// /api/autodiscover. A nil value advertises a single-node server.
-	Cluster func() []string
-	// Features reports the enabled optional subsystems published in the
-	// autodiscover document's config.features object. A nil value
-	// publishes an empty object rather than guessing.
-	Features func() map[string]any
+	// LearnedHosts returns public hostnames observed through trusted
+	// reverse proxies. They are appended after the request origin and
+	// configured DOMAIN origins in /api/autodiscover.
+	LearnedHosts func() []string
+	// OverlayAddresses returns addresses for overlays that are currently
+	// running. Autodiscover publishes them only when the matching expose
+	// setting is enabled.
+	OverlayAddresses func() (onion, i2p string)
 	// TrustedProxy reports whether a remote address is a trusted
 	// reverse proxy, which gates every X-Forwarded-* header. A nil
 	// value trusts nothing.
 	TrustedProxy func(remoteAddr string) bool
+	// VerifyBinaryToken verifies a Bearer token, optionally requiring an
+	// exact token scope such as "agent" for binary downloads.
+	VerifyBinaryToken func(context.Context, string, string) bool
+	// BinaryDownloadAudit records successful CLI release downloads.
+	BinaryDownloadAudit func(string, map[string]any)
+	// ClientIP resolves the request address using trusted-proxy rules.
+	ClientIP func(*http.Request) string
 	// Started is the process start time, used to report uptime.
 	Started time.Time
+	// PreboundHTTP and PreboundHTTPS carry privileged sockets bound before
+	// startup drops root privileges. Nil listeners are bound by Start.
+	PreboundHTTP  net.Listener
+	PreboundHTTPS net.Listener
 }
 
 // trustsProxy reports whether the request arrived from a trusted
@@ -102,11 +120,13 @@ func (o Options) trustsProxy(r *http.Request) bool {
 
 // Server owns the plaintext and TLS listeners and the shared router.
 type Server struct {
-	cfg   *config.Config
-	log   Logger
-	tls   TLSProvider
-	http  *http.Server
-	https *http.Server
+	cfg           *config.Config
+	log           Logger
+	tls           TLSProvider
+	http          *http.Server
+	https         *http.Server
+	preboundHTTP  net.Listener
+	preboundHTTPS net.Listener
 
 	// listeners are bound in Start and closed by the http.Server
 	// instances during Shutdown.
@@ -129,8 +149,9 @@ type Server struct {
 
 	// mu guards urls, which Start fills in once the listeners are bound,
 	// and extra, which ServeExtra appends to after startup.
-	mu   sync.Mutex
-	urls []string
+	mu                sync.Mutex
+	urls              []string
+	activeConnections atomic.Int64
 }
 
 // New builds the server and its router without binding any port.
@@ -153,23 +174,25 @@ func New(o Options) (*Server, error) {
 	}
 
 	limits := o.Config.Server.Limits
+	s := &Server{
+		cfg:           o.Config,
+		log:           o.Log,
+		tls:           o.TLS,
+		handler:       handler,
+		serveErr:      make(chan error, 2),
+		preboundHTTP:  o.PreboundHTTP,
+		preboundHTTPS: o.PreboundHTTPS,
+	}
 	build := func() *http.Server {
 		return &http.Server{
 			Handler:           handler,
+			ConnState:         s.trackConnection,
 			ReadTimeout:       time.Duration(limits.ReadTimeout),
 			ReadHeaderTimeout: time.Duration(limits.ReadTimeout),
 			WriteTimeout:      time.Duration(limits.WriteTimeout),
 			IdleTimeout:       time.Duration(limits.IdleTimeout),
 			MaxHeaderBytes:    http.DefaultMaxHeaderBytes,
 		}
-	}
-
-	s := &Server{
-		cfg:      o.Config,
-		log:      o.Log,
-		tls:      o.TLS,
-		handler:  handler,
-		serveErr: make(chan error, 2),
 	}
 
 	if port := o.Config.HTTPPort(); port > 0 {
@@ -189,6 +212,23 @@ func New(o Options) (*Server, error) {
 	return s, nil
 }
 
+// ActiveConnections reports open TCP connections across the server listeners.
+func (s *Server) ActiveConnections() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.activeConnections.Load()
+}
+
+func (s *Server) trackConnection(_ net.Conn, state http.ConnState) {
+	switch state {
+	case http.StateNew:
+		s.activeConnections.Add(1)
+	case http.StateClosed, http.StateHijacked:
+		s.activeConnections.Add(-1)
+	}
+}
+
 // Start binds every configured listener and serves in the background.
 // Binding happens synchronously so a port conflict fails startup rather
 // than surfacing later as a silent absence of a listener.
@@ -196,23 +236,31 @@ func (s *Server) Start(ctx context.Context) error {
 	lc := &net.ListenConfig{}
 
 	if s.http != nil {
-		ln, err := lc.Listen(ctx, "tcp", s.http.Addr)
-		if err != nil {
-			return fmt.Errorf("server: binding %s: %w", s.http.Addr, err)
+		if s.preboundHTTP != nil {
+			s.httpLn = s.preboundHTTP
+		} else {
+			ln, err := lc.Listen(ctx, "tcp", s.http.Addr)
+			if err != nil {
+				return fmt.Errorf("server: binding %s: %w", s.http.Addr, err)
+			}
+			s.httpLn = ln
 		}
-		s.httpLn = ln
 	}
 
 	if s.https != nil {
-		ln, err := lc.Listen(ctx, "tcp", s.https.Addr)
-		if err != nil {
-			if s.httpLn != nil {
-				_ = s.httpLn.Close()
-				s.httpLn = nil
+		if s.preboundHTTPS != nil {
+			s.httpsLn = s.preboundHTTPS
+		} else {
+			ln, err := lc.Listen(ctx, "tcp", s.https.Addr)
+			if err != nil {
+				if s.httpLn != nil {
+					_ = s.httpLn.Close()
+					s.httpLn = nil
+				}
+				return fmt.Errorf("server: binding %s: %w", s.https.Addr, err)
 			}
-			return fmt.Errorf("server: binding %s: %w", s.https.Addr, err)
+			s.httpsLn = ln
 		}
-		s.httpsLn = ln
 	}
 
 	s.mu.Lock()
@@ -264,6 +312,7 @@ func (s *Server) Start(ctx context.Context) error {
 func (s *Server) ServeExtra(ln net.Listener, label string) {
 	srv := &http.Server{
 		Handler:           s.handler,
+		ConnState:         s.trackConnection,
 		ReadTimeout:       time.Duration(s.cfg.Server.Limits.ReadTimeout),
 		ReadHeaderTimeout: time.Duration(s.cfg.Server.Limits.ReadTimeout),
 		WriteTimeout:      time.Duration(s.cfg.Server.Limits.WriteTimeout),
@@ -332,6 +381,24 @@ func (s *Server) URLs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.urls...)
+}
+
+// CheckReadiness verifies that at least one listener is bound and that the
+// local health route responds successfully through the composed handler.
+func (s *Server) CheckReadiness(ctx context.Context) error {
+	if s == nil || s.handler == nil || (s.httpLn == nil && s.httpsLn == nil) {
+		return errors.New("server: listeners are not ready")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/server/healthz", nil)
+	if err != nil {
+		return errors.New("server: build local readiness request")
+	}
+	response := httptest.NewRecorder()
+	s.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		return fmt.Errorf("server: local readiness check returned HTTP %d", response.Code)
+	}
+	return nil
 }
 
 // buildURLs renders one URL per bound listener.

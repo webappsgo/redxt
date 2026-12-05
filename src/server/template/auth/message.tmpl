@@ -1,0 +1,5 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Title}}</h1></header>
+{{if .Data.Body}}<p>{{.Data.Body}}</p>{{end}}
+{{if .Data.LinkURL}}<p><a href="{{.Data.LinkURL}}">{{.Data.LinkText}}</a></p>{{end}}
+{{end}}

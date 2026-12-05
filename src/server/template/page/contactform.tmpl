@@ -1,0 +1,29 @@
+{{define "content"}}
+
+  <h1 id="contact-form-title">{{if eq .Data.Form.Type "abuse"}}{{t "public.security.report_abuse"}}{{else if eq .Data.Form.Type "dmca"}}{{t "public.security.send_dmca"}}{{else}}{{t "public.security.privacy_request"}}{{end}}</h1>
+  <p>{{t "public.security.contact_reports_intro"}}</p>
+  <form method="post" action="{{.Base}}/server/contact">
+    <input type="hidden" name="type" value="{{.Data.Form.Type}}"><input type="hidden" name="form_token" value="{{.Data.Form.FormToken}}"><input type="hidden" name="step" value="submit">
+    <label>{{t "public.security.name"}} <span>{{t "public.security.required"}}</span><input name="name" maxlength="100" required value="{{.Data.Form.Name}}"></label>
+    <label>{{t "public.security.email"}} <span>{{t "public.security.required"}}</span><input name="email" type="email" maxlength="254" required value="{{.Data.Form.Email}}"></label>
+    {{if ne .Data.Form.Type "privacy"}}
+      <label>{{t "public.security.reported_url"}} <span>{{t "public.security.required"}}</span><input name="reported_url" type="url" maxlength="2048" required value="{{.Data.Form.ReportedURL}}"><small>{{t "public.security.reported_url_help"}} {{.Data.RequestHost}}/path</small></label>
+    {{end}}
+    {{if eq .Data.Form.Type "abuse"}}
+      <label>{{t "public.security.reason"}} <span>{{t "public.security.required"}}</span><select name="reason" required><option value="">{{t "public.security.select"}}</option><option value="illegal_content">{{t "public.security.reason_illegal_content"}}</option><option value="terms_violation">{{t "public.security.reason_terms_violation"}}</option><option value="harassment">{{t "public.security.reason_harassment"}}</option><option value="malware_phishing">{{t "public.security.reason_malware_phishing"}}</option><option value="other">{{t "public.security.other"}}</option></select></label>
+    {{else if eq .Data.Form.Type "dmca"}}
+      <label>{{t "public.security.copyrighted_work"}} <span>{{t "public.security.required"}}</span><textarea name="copyrighted_work" maxlength="2000" required>{{.Data.Form.CopyrightedWork}}</textarea></label>
+      <label><input name="good_faith" type="checkbox" required> {{t "public.security.good_faith"}}</label>
+      <label><input name="accuracy" type="checkbox" required> {{t "public.security.accuracy_perjury"}}</label>
+      <label>{{t "public.security.signature"}} <span>{{t "public.security.required"}}</span><input name="signature" maxlength="100" required value="{{.Data.Form.Signature}}"></label>
+    {{else}}
+      <label>{{t "public.security.request_kind"}} <span>{{t "public.security.required"}}</span><select name="request_kind" required><option value="">{{t "public.security.select"}}</option><option value="access">{{t "public.security.request_access"}}</option><option value="export">{{t "public.security.request_export"}}</option><option value="deletion">{{t "public.security.request_deletion"}}</option><option value="correction">{{t "public.security.request_correction"}}</option><option value="opt_out">{{t "public.security.request_opt_out"}}</option><option value="other">{{t "public.security.other"}}</option></select></label>
+    {{end}}
+    <label>{{t "public.security.subject"}} <span>{{t "public.security.required"}}</span><input name="subject" maxlength="200" required value="{{.Data.Form.Subject}}"></label>
+    <label>{{t "public.security.message"}} <span>{{t "public.security.required"}}</span><textarea name="message" maxlength="5000" required>{{.Data.Form.Message}}</textarea></label>
+    <label class="honeypot" aria-hidden="true">{{t "public.security.honeypot"}}<input name="website" tabindex="-1" autocomplete="off" value="{{.Data.Form.Website}}"></label>
+    <fieldset><legend>{{t "public.security.captcha"}}</legend><p>{{.Data.CaptchaQuestion}}</p><input type="hidden" name="captcha_id" value="{{.Data.CaptchaID}}"><label>{{t "public.security.answer"}} <input name="captcha_answer" inputmode="numeric" required></label></fieldset>
+    <button type="submit">{{t "public.security.review_report"}}</button>
+  </form>
+  <p>{{t "public.security.security_report_prompt"}} <a href="{{.Base}}/server/security">{{t "public.security.title"}}</a>.</p>
+{{end}}

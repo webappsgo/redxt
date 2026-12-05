@@ -40,14 +40,6 @@ const (
 	PrefixUser = "usr_"
 	// PrefixOrg is the token prefix for organization API tokens.
 	PrefixOrg = "org_"
-	// PrefixAdminAgent is the compound prefix for admin (server
-	// infrastructure) agent tokens.
-	PrefixAdminAgent = "adm_agt_"
-	// PrefixUserAgent is the compound prefix for a user's personal agent
-	// tokens.
-	PrefixUserAgent = "usr_agt_"
-	// PrefixOrgAgent is the compound prefix for organization agent tokens.
-	PrefixOrgAgent = "org_agt_"
 )
 
 // Scope is the permission scope attached to a token.
@@ -61,15 +53,18 @@ const (
 	ScopeReadWrite Scope = "read-write"
 	// ScopeRead grants read-only operations.
 	ScopeRead Scope = "read"
+	// ScopeAgent is issued only by agent creation and is never accepted by
+	// the ordinary token form or owner API authentication.
+	ScopeAgent Scope = "agent"
 )
 
 // ErrInvalidScope is returned by ParseScope for a value that is not one of the
-// three documented scopes.
+// three scopes accepted by ordinary token issuance.
 var ErrInvalidScope = errors.New("security: invalid token scope")
 
-// ParseScope converts a stored or user-supplied scope string into a Scope. An
-// empty string defaults to ScopeGlobal, matching the schema default in
-// AI.md PART 11.
+// ParseScope converts a regular token form scope into a Scope. Agent tokens
+// are created only by the dedicated agent flow. An empty string defaults to
+// ScopeGlobal, matching the schema default in AI.md PART 11.
 func ParseScope(s string) (Scope, error) {
 	switch Scope(s) {
 	case "":
@@ -96,7 +91,7 @@ var (
 	// ErrInvalidTokenFormat means the token did not match
 	// {prefix}_{random_32_alphanumeric}.
 	ErrInvalidTokenFormat = errors.New("security: invalid token format")
-	// ErrUnknownTokenType means the token prefix is not one of the six
+	// ErrUnknownTokenType means the token prefix is not one of the three
 	// documented prefixes.
 	ErrUnknownTokenType = errors.New("security: unknown token type")
 	// ErrInvalidLength is returned when a caller asks for a non-positive
@@ -135,13 +130,12 @@ func RandomString(n int) (string, error) {
 }
 
 // GenerateToken returns a new token of the form {prefix}{32 random
-// alphanumerics}. The prefix must be one of the six documented token prefixes.
+// alphanumerics}. The prefix must be one of the three documented token prefixes.
 // The returned value is the only time the plaintext token exists; callers must
 // hash it with HashToken for storage and show the plaintext exactly once.
 func GenerateToken(prefix string) (string, error) {
 	switch prefix {
-	case PrefixAdmin, PrefixUser, PrefixOrg,
-		PrefixAdminAgent, PrefixUserAgent, PrefixOrgAgent:
+	case PrefixAdmin, PrefixUser, PrefixOrg:
 	default:
 		return "", fmt.Errorf("%w: %q", ErrUnknownTokenType, prefix)
 	}
@@ -168,15 +162,21 @@ func HashToken(token string) string {
 // TokenPrefixDisplay returns the first 8 characters of a token (for example
 // "adm_a1b2"), which is what the tokens.token_prefix column stores.
 //
-// This truncated form is the ONLY part of a token that may ever be displayed
-// in the UI, written to a log, or recorded in the audit trail after creation.
-// The full token is shown once at creation and never again. Inputs shorter
-// than 8 characters are returned unchanged.
+// This truncated form is for identifying the token in logs and audit events.
+// Saved-token displays use the type prefix and TokenLast4 instead.
 func TokenPrefixDisplay(token string) string {
 	if len(token) <= 8 {
 		return token
 	}
 	return token[:8]
+}
+
+// TokenLast4 returns the final four characters for masked display metadata.
+func TokenLast4(token string) string {
+	if len(token) <= 4 {
+		return token
+	}
+	return token[len(token)-4:]
 }
 
 // VerifyTokenHash reports whether token hashes to storedHash. The comparison is
@@ -186,33 +186,18 @@ func VerifyTokenHash(token, storedHash string) bool {
 	return subtle.ConstantTimeCompare([]byte(computed), []byte(storedHash)) == 1
 }
 
-// Info describes a syntactically valid token: its prefix, the owner type that
-// prefix maps to, whether it is an agent token, and the random portion.
+// Info describes a syntactically valid token: its prefix, owner type, and
+// random portion. Scope is resolved from the token row, never its spelling.
 type Info struct {
 	Prefix    string
 	OwnerType OwnerType
-	IsAgent   bool
 	Random    string
 }
 
 // ParseToken validates a token's syntax and reports what kind of token it is.
 // It performs no database lookup; callers must still resolve the hash against
 // the tokens table.
-//
-// The dispatch order follows AI.md PART 11 exactly: the three compound agent
-// prefixes are tested first so that "adm_agt_..." is recognised as an admin
-// agent token and never mis-parsed as a plain "adm_" token whose random part
-// happens to begin with "agt_".
 func ParseToken(token string) (Info, error) {
-	switch {
-	case strings.HasPrefix(token, PrefixAdminAgent):
-		return parseAgentToken(token, PrefixAdminAgent, OwnerAdmin)
-	case strings.HasPrefix(token, PrefixUserAgent):
-		return parseAgentToken(token, PrefixUserAgent, OwnerUser)
-	case strings.HasPrefix(token, PrefixOrgAgent):
-		return parseAgentToken(token, PrefixOrgAgent, OwnerOrg)
-	}
-
 	parts := strings.SplitN(token, "_", 2)
 	if len(parts) != 2 || len(parts[1]) != RandomLength {
 		return Info{}, ErrInvalidTokenFormat
@@ -232,17 +217,7 @@ func ParseToken(token string) (Info, error) {
 	if !isAlphanumeric(parts[1]) {
 		return Info{}, ErrInvalidTokenFormat
 	}
-	return Info{Prefix: prefix, OwnerType: owner, IsAgent: false, Random: parts[1]}, nil
-}
-
-// parseAgentToken validates the random portion that follows a compound agent
-// prefix.
-func parseAgentToken(token, prefix string, owner OwnerType) (Info, error) {
-	random := strings.TrimPrefix(token, prefix)
-	if len(random) != RandomLength || !isAlphanumeric(random) {
-		return Info{}, ErrInvalidTokenFormat
-	}
-	return Info{Prefix: prefix, OwnerType: owner, IsAgent: true, Random: random}, nil
+	return Info{Prefix: prefix, OwnerType: owner, Random: parts[1]}, nil
 }
 
 // isAlphanumeric reports whether every character of s belongs to alphabet.

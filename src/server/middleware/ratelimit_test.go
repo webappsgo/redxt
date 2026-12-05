@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/config"
+	_ "modernc.org/sqlite"
 )
 
 // rateClock is a fixed instant every rate-limit test measures from. A
@@ -38,11 +40,11 @@ func (s *recordingStore) Allow(identifier, bucket string, limit int, window time
 	return Decision{Allowed: true, Bucket: bucket, Limit: limit, Remaining: limit - 1}, nil
 }
 
-// rateOptions returns an enabled configuration wired to the store, with
+// rateOptions returns a configured rate limiter wired to the store, with
 // the clock frozen and the auth prefixes the server registers.
 func rateOptions(store RateLimitStore) RateLimitOptions {
 	return RateLimitOptions{
-		Config: config.RateLimit{Enabled: true},
+		Config: config.RateLimit{},
 		Store:  store,
 		Now:    func() time.Time { return rateClock },
 		AuthRules: []AuthRateRule{
@@ -176,6 +178,74 @@ func TestMemoryStorePurge(t *testing.T) {
 	decision, _ := store.Allow("203.0.113.9", BucketWrite, 1, time.Minute, rateClock.Add(time.Hour))
 	if !decision.Allowed {
 		t.Error("the purged history still counted: a key for a client that stopped calling must not accumulate")
+	}
+}
+
+func TestMemoryStoreSnapshotRestoresEnforcement(t *testing.T) {
+	store := NewMemoryStore()
+	for _, at := range []time.Time{rateClock, rateClock.Add(10 * time.Second)} {
+		if decision, err := store.Allow("203.0.113.9", BucketWrite, 2, time.Minute, at); err != nil || !decision.Allowed {
+			t.Fatalf("Allow(%s) = %+v, %v", at, decision, err)
+		}
+	}
+
+	counters := store.Snapshot()
+	total := 0
+	for _, counter := range counters {
+		total += counter.Count
+	}
+	if total != 2 {
+		t.Fatalf("snapshot = %+v, want total count 2", counters)
+	}
+
+	restored := NewMemoryStore()
+	restored.Restore(counters, map[string]time.Duration{BucketWrite: time.Minute}, rateClock.Add(15*time.Second))
+	decision, err := restored.Allow("203.0.113.9", BucketWrite, 2, time.Minute, rateClock.Add(15*time.Second))
+	if err != nil {
+		t.Fatalf("restored Allow error = %v", err)
+	}
+	if decision.Allowed {
+		t.Fatal("restored counter allowed a request over its limit")
+	}
+}
+
+func TestSQLStoreLoadsAndFlushesSnapshotsAtomically(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE rate_limits (
+		identifier TEXT NOT NULL, bucket TEXT NOT NULL, window_start TIMESTAMP NOT NULL,
+		count INTEGER NOT NULL, updated_at TIMESTAMP NOT NULL,
+		PRIMARY KEY(identifier, bucket, window_start))`); err != nil {
+		t.Fatalf("create rate_limits: %v", err)
+	}
+
+	store := NewSQLStore(db, time.Second)
+	counter := RateLimitCounter{
+		Identifier: "203.0.113.9", Bucket: BucketWrite,
+		WindowStart: rateClock.Truncate(time.Minute), Count: 2, UpdatedAt: rateClock,
+	}
+	if err := store.FlushCounters([]RateLimitCounter{counter}, rateClock.Add(-time.Hour)); err != nil {
+		t.Fatalf("FlushCounters: %v", err)
+	}
+	loaded, err := store.LoadCounters(rateClock.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("LoadCounters: %v", err)
+	}
+	if len(loaded) != 1 || loaded[0].Count != 2 || loaded[0].Identifier != counter.Identifier || loaded[0].Bucket != counter.Bucket {
+		t.Fatalf("loaded counters = %+v, want persisted counter %+v", loaded, counter)
+	}
+
+	counter.Count = 3
+	if err := store.FlushCounters([]RateLimitCounter{counter}, rateClock.Add(-time.Hour)); err != nil {
+		t.Fatalf("second FlushCounters: %v", err)
+	}
+	loaded, err = store.LoadCounters(rateClock.Add(-time.Hour))
+	if err != nil || len(loaded) != 1 || loaded[0].Count != 3 {
+		t.Fatalf("updated counters = %+v, %v; want one row with count 3", loaded, err)
 	}
 }
 
@@ -315,7 +385,7 @@ func TestRateLimitGlobalBurst(t *testing.T) {
 	}
 }
 
-func TestRateLimitDisabledAndBypassed(t *testing.T) {
+func TestRateLimitAllowlistBypass(t *testing.T) {
 	cases := []struct {
 		name      string
 		opts      func(*recordingStore) RateLimitOptions
@@ -323,24 +393,6 @@ func TestRateLimitDisabledAndBypassed(t *testing.T) {
 		wantCalls int
 		reason    string
 	}{
-		{
-			name: "disabled config charges nothing",
-			opts: func(s *recordingStore) RateLimitOptions {
-				opts := rateOptions(s)
-				opts.Config.Enabled = false
-				return opts
-			},
-			reason: "an operator who turned limiting off must not pay for a counter lookup",
-		},
-		{
-			name: "a nil store charges nothing",
-			opts: func(*recordingStore) RateLimitOptions {
-				opts := rateOptions(nil)
-				opts.Store = nil
-				return opts
-			},
-			reason: "without somewhere to count, enforcement is impossible and must not be faked",
-		},
 		{
 			name: "an allow-listed client is skipped",
 			opts: func(s *recordingStore) RateLimitOptions { return rateOptions(s) },
@@ -373,22 +425,57 @@ func TestRateLimitDisabledAndBypassed(t *testing.T) {
 	}
 }
 
-func TestRateLimitStoreFailureAllowsTheRequest(t *testing.T) {
+func TestRateLimitNilStoreStillEnforces(t *testing.T) {
+	opts := rateOptions(nil)
+	opts.Config.Write.Requests = 1
+	handler := RateLimit(opts)(okHandler)
+	for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, rateRequest(http.MethodPost, "/api/v1/records"))
+		if rec.Code != want {
+			t.Errorf("request %d status = %d, want %d", i+1, rec.Code, want)
+		}
+	}
+}
+
+func TestRateLimitStoreFailureUsesLocalLimitsAndReportsRecovery(t *testing.T) {
 	failure := errors.New("counter unavailable")
 	store := &recordingStore{err: failure}
 
 	var reported error
+	var fallbackStates []bool
 	opts := rateOptions(store)
+	opts.Config.Write.Requests = 1
 	opts.OnError = func(_ *http.Request, err error) { reported = err }
+	opts.OnFallback = func(active bool) { fallbackStates = append(fallbackStates, active) }
+	handler := RateLimit(opts)(okHandler)
 
-	rec := httptest.NewRecorder()
-	RateLimit(opts)(okHandler).ServeHTTP(rec, rateRequest(http.MethodPost, "/api/v1/records"))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d: an unavailable counter must degrade to unlimited, not to unavailable", rec.Code, http.StatusOK)
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, rateRequest(http.MethodPost, "/api/v1/records"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first fallback request status = %d, want %d", first.Code, http.StatusOK)
 	}
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, rateRequest(http.MethodPost, "/api/v1/records"))
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("over-limit fallback request status = %d, want %d", second.Code, http.StatusTooManyRequests)
+	}
+
 	if !errors.Is(reported, failure) {
-		t.Errorf("OnError got %v, want %v: a silent counter failure would hide the outage", reported, failure)
+		t.Errorf("OnError got %v, want %v: the outage must be logged", reported, failure)
+	}
+	if len(fallbackStates) != 2 || !fallbackStates[0] || !fallbackStates[1] {
+		t.Errorf("fallback states = %v, want [true true]", fallbackStates)
+	}
+
+	store.err = nil
+	recovered := httptest.NewRecorder()
+	handler.ServeHTTP(recovered, rateRequest(http.MethodPost, "/api/v1/records"))
+	if recovered.Code != http.StatusOK {
+		t.Errorf("recovered primary store status = %d, want %d", recovered.Code, http.StatusOK)
+	}
+	if got := fallbackStates[len(fallbackStates)-1]; got {
+		t.Errorf("fallback remained active after primary recovery: %v", fallbackStates)
 	}
 }
 

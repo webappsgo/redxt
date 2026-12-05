@@ -106,3 +106,21 @@ func TestGeoIPBlockedRespectsAllowlist(t *testing.T) {
 		t.Fatalf("allowlisted request was refused: called=%v status=%d", nextCalled, rr.Code)
 	}
 }
+
+func TestGeoIPPolicyBlockedReceivesRequestAndLookup(t *testing.T) {
+	called := false
+	mw := GeoIP(GeoIPOptions{
+		Lookup: func(ip string) (GeoResult, bool) {
+			return GeoResult{Country: "US"}, ip == "203.0.113.9"
+		},
+		PolicyBlocked: func(req *http.Request, ip string, result GeoResult, found bool) bool {
+			called = true
+			return req.URL.Path == "/api/v1/records" && ip == "203.0.113.9" && found && result.Country == "US"
+		},
+	})
+	rr := httptest.NewRecorder()
+	mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(rr, geoRequest("203.0.113.9"))
+	if !called || rr.Code != http.StatusForbidden {
+		t.Fatalf("policy decision called=%v status=%d, want true/403", called, rr.Code)
+	}
+}

@@ -47,6 +47,8 @@ var (
 	ErrEmailDomainNotAllowed = errors.New("user: that email domain is not allowed")
 	// ErrPasswordLength reports a password shorter than the policy.
 	ErrPasswordLength = errors.New("user: password is too short")
+	// ErrPasswordWhitespace reports a password with leading or trailing whitespace.
+	ErrPasswordWhitespace = errors.New("user: password cannot start or end with whitespace")
 	// ErrPasswordComposition reports a password missing a required
 	// character class.
 	ErrPasswordComposition = errors.New("user: password must include the required character types")
@@ -83,13 +85,25 @@ func NormalizeEmail(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
 
-// ValidateName checks a username or organization slug against the PART
-// 34 rules and the shared reserved namespace, returning the normalized
-// value. Both account kinds use this one function because they occupy
-// the same namespace and a divergence between them would let an
-// organization claim a name a user could not.
+// ValidateName keeps the user-account API compatible while applying the
+// username-specific PART 34 blocklist. Organization slugs use ValidateSlug.
 func ValidateName(raw string) (string, error) {
+	return ValidateUsername(raw)
+}
+
+// ValidateUsername checks the shared reserved namespace and the additional
+// PART 34 username-only blocklist, returning the normalized value.
+func ValidateUsername(raw string) (string, error) {
+	return ValidateUsernameWithExtra(raw, nil)
+}
+
+// ValidateUsernameWithExtra adds configured exact blocklist entries while
+// preserving the built-in list and critical substring rules.
+func ValidateUsernameWithExtra(raw string, extra []string) (string, error) {
 	name := NormalizeName(raw)
+	if IsReservedName(raw) || IsUsernameBlockedWithExtra(raw, extra) {
+		return "", ErrNameReserved
+	}
 	if len(name) < MinNameLength || len(name) > MaxNameLength {
 		return "", ErrNameLength
 	}
@@ -99,8 +113,37 @@ func ValidateName(raw string) (string, error) {
 	if strings.Contains(name, "--") {
 		return "", ErrNameFormat
 	}
-	if IsBlocked(name) {
+	return name, nil
+}
+
+// ValidateAdminName applies the shared reserved namespace, admin-route
+// collision checks, and name shape without the regular-user blocklist.
+func ValidateAdminName(raw string) (string, error) {
+	name := NormalizeName(raw)
+	if IsReservedName(raw) || IsAdminSectionName(raw) {
 		return "", ErrNameReserved
+	}
+	if len(name) < MinNameLength || len(name) > MaxNameLength {
+		return "", ErrNameLength
+	}
+	if !namePattern.MatchString(name) || strings.Contains(name, "--") {
+		return "", ErrNameFormat
+	}
+	return name, nil
+}
+
+// ValidateSlug applies the shared username/org slug shape and the PART 16
+// reserved namespace. It intentionally does not apply UsernameBlocklist.
+func ValidateSlug(raw string) (string, error) {
+	name := NormalizeName(raw)
+	if IsReservedName(raw) {
+		return "", ErrNameReserved
+	}
+	if len(name) < MinNameLength || len(name) > MaxNameLength {
+		return "", ErrNameLength
+	}
+	if !namePattern.MatchString(name) || strings.Contains(name, "--") {
+		return "", ErrNameFormat
 	}
 	return name, nil
 }
@@ -181,6 +224,9 @@ type PasswordPolicy struct {
 // server it is attacking any more precisely than the policy already
 // published to legitimate users.
 func (p PasswordPolicy) ValidatePassword(password string) error {
+	if password != strings.TrimSpace(password) {
+		return ErrPasswordWhitespace
+	}
 	minLength := p.MinLength
 	if minLength <= 0 {
 		minLength = 8

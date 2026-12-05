@@ -1,0 +1,8 @@
+{{define "public/actions_guest"}}<div class="site-header-actions">
+  <a class="site-header-link" href="{{.Base}}/server/preferences" aria-label="{{t "public.pages.preferences"}}">⚙</a>
+  {{if ne .RequestPath "/server/preferences"}}<form class="theme-toggle-form" method="post" action="{{.Base}}/server/preferences">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <input type="hidden" name="theme" value="{{.NextTheme}}">
+    <button class="theme-button" type="submit" aria-label="{{t "public.pages.switch_theme"}}">{{if eq .NextTheme "dark"}}☾{{else if eq .NextTheme "light"}}☀{{else}}◐{{end}}<span class="sr-only">{{if eq .NextTheme "dark"}}{{t "theme.dark"}}{{else if eq .NextTheme "light"}}{{t "theme.light"}}{{else}}{{t "theme.auto"}}{{end}}</span></button>
+  </form>{{end}}
+</div>{{end}}

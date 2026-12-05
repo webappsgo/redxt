@@ -18,13 +18,13 @@ var (
 	Version      = "devel"
 	CommitID     = "N/A"
 	BuildEpoch   = "0"
-	OfficialSite = "redxt.us"
+	OfficialSite = ""
 )
 
 func main() {
 	version.Set(Version, CommitID, BuildEpoch, OfficialSite)
 
-	// Signal handling belongs to src/signals, which registers the full
+	// Signal handling belongs to src/signal, which registers the full
 	// platform signal table in startup step 19; the context here exists
 	// only so the sequence has one to carry.
 	os.Exit(startup.Run(context.Background(), os.Args[1:], startup.IO{Out: os.Stdout, Err: os.Stderr}))

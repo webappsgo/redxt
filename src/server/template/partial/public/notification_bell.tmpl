@@ -1,0 +1,47 @@
+{{define "public/notification_bell"}}<details class="notification-bell">
+  <summary class="bell-button" aria-label="{{t "notifications.title"}}" aria-haspopup="true">
+    <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+    </svg>
+    {{if gt .NotificationCenter.UnreadCount 0}}
+    <span class="badge" aria-label="{{tf "notifications.unread_count" "count" (printf "%d" .NotificationCenter.UnreadCount)}}">{{if gt .NotificationCenter.UnreadCount 9}}9+{{else}}{{.NotificationCenter.UnreadCount}}{{end}}</span>
+    {{end}}
+  </summary>
+  <section class="notification-dropdown" aria-label="{{t "notifications.title"}}">
+    <header class="dropdown-header">
+      <h2>{{t "notifications.title"}}</h2>
+      {{if gt .NotificationCenter.UnreadCount 0}}
+      <form method="post" action="{{.NotificationCenter.ReadAllURL}}">
+        <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+        <button class="mark-all-read" type="submit">{{t "notifications.mark_all_read"}}</button>
+      </form>
+      {{end}}
+    </header>
+    {{if .NotificationCenter.Items}}
+    <ul class="notification-list">
+      {{range .NotificationCenter.Items}}
+      <li>
+        <div class="notification-item{{if not .Read}} unread{{end}}">
+          {{if not .Read}}<span class="notification-dot" aria-label="{{t "notifications.unread"}}"></span>{{else}}<span class="notification-dot notification-dot-read" aria-hidden="true"></span>{{end}}
+          <span class="notification-icon notification-icon-{{.Type}}" aria-hidden="true">{{if eq .Type "success"}}✓{{else if eq .Type "warning"}}!{{else if eq .Type "error"}}×{{else if eq .Type "security"}}⌑{{else}}i{{end}}</span>
+          <div class="notification-content">
+            {{if .Link}}<a class="notification-title" href="{{.Link}}">{{.Title}}</a>{{else}}<span class="notification-title">{{.Title}}</span>{{end}}
+            <span class="notification-message">{{.Message}}</span>
+            <time class="notification-time" datetime="{{.CreatedAtISO}}">{{.CreatedAtText}}</time>
+          </div>
+          {{if and (not .Read) .MarkReadURL}}
+          <form method="post" action="{{.MarkReadURL}}" class="notification-read-form">
+            <input type="hidden" name="csrf_token" value="{{$.NotificationCenter.CSRF}}">
+            <button type="submit" class="notification-mark-read" aria-label="{{t "notifications.mark_read"}}">{{t "notifications.mark_read"}}</button>
+          </form>
+          {{end}}
+        </div>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <p class="notification-empty">{{t "notifications.empty"}}</p>
+    {{end}}
+    <a class="dropdown-footer" href="{{.NotificationCenter.ListURL}}">{{t "notifications.view_all"}}</a>
+  </section>
+</details>{{end}}

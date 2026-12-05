@@ -1,0 +1,51 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Privacy settings</h1><p>Configure privacy notices, consent, cookie categories, retention, and third-party disclosure.</p></header>
+<form method="post" action="{{.Base}}/privacy" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <section class="admin-panel"><h2>Data policies</h2>
+    <label><input type="checkbox" name="data_sold" {{if .Data.Privacy.Data.Sold}}checked{{end}}> Data may be sold or shared</label>
+    {{if .Data.Privacy.Data.Sold}}<p class="admin-error" role="alert">Enabling data sale or sharing creates CCPA opt-out obligations. Configure an accurate opt-out process before enabling this setting.</p>{{end}}
+    <p>Stored on this server: yes (read-only)</p>
+    <label>Sharing conditions (one per line: condition|when|data)<textarea name="sharing" rows="5">{{.Data.Sharing}}</textarea></label>
+  </section>
+  <section class="admin-panel"><h2>Consent banner</h2>
+    <label><input type="checkbox" name="consent_show" {{if .Data.Privacy.Consent.ShowUntilAcknowledged}}checked{{end}}> Show until acknowledged</label>
+    <label><input type="checkbox" name="consent_show_preferences" {{if .Data.Privacy.Consent.ShowPreferences}}checked{{end}}> Show preference choices in the notice</label>
+    <label>Preference description<textarea name="consent_preferences_text" rows="2">{{.Data.Privacy.Consent.PreferencesText}}</textarea></label>
+    <label>Message when data is not sold<textarea name="consent_message" rows="4" required>{{.Data.Privacy.Consent.Message}}</textarea></label>
+    <label>Message when data may be sold/shared<textarea name="consent_message_sold" rows="4" {{if not .Data.Privacy.Data.Sold}}disabled{{end}}>{{.Data.Privacy.Consent.MessageIfSold}}</textarea></label>
+    <label>Policy link text<input name="policy_text" maxlength="300" value="{{.Data.Privacy.Consent.Policy.Text}}"></label>
+    <label>Policy URL<input name="policy_url" maxlength="2048" value="{{.Data.Privacy.Consent.Policy.URL}}"></label>
+    <label>Policy version<input name="policy_version" maxlength="100" value="{{.Data.Privacy.Consent.Policy.Version}}"></label>
+    <label>Accept button text<input name="button_accept" maxlength="100" value="{{.Data.Privacy.Consent.Buttons.Accept}}"></label>
+    <label>Decline button text<input name="button_decline" maxlength="100" value="{{.Data.Privacy.Consent.Buttons.Decline}}"></label>
+  </section>
+  <section class="admin-panel"><h2>Cookie descriptions</h2>
+    <label>Essential cookies<textarea name="cookie_essential" rows="3">{{.Data.Privacy.Cookies.Essential.Description}}</textarea></label>
+    <label><input type="checkbox" name="cookie_preferences_enabled" {{if .Data.Privacy.Cookies.Preferences.Enabled}}checked{{end}}> Offer preference cookies</label>
+    <label>Preference cookies<textarea name="cookie_preferences" rows="3">{{.Data.Privacy.Cookies.Preferences.Description}}</textarea></label>
+    <label><input type="checkbox" name="cookie_analytics_enabled" {{if .Data.Privacy.Cookies.Analytics.Enabled}}checked{{end}}> Offer analytics cookies</label>
+    <label>Analytics cookies<textarea name="cookie_analytics" rows="3">{{.Data.Privacy.Cookies.Analytics.Description}}</textarea></label>
+    <label>Analytics suffix when data is not sold<textarea name="cookie_analytics_not_sold" rows="2">{{.Data.Privacy.Cookies.Analytics.DescriptionSuffixNotSold}}</textarea></label>
+    <label>Analytics suffix when data may be sold<textarea name="cookie_analytics_sold" rows="2">{{.Data.Privacy.Cookies.Analytics.DescriptionSuffixSold}}</textarea></label>
+  </section>
+  <section class="admin-panel"><h2>Data retention</h2>
+    <label>Retention period<textarea name="retention_period" rows="3" required>{{.Data.Privacy.Retention.Period}}</textarea></label>
+    <label><input type="checkbox" name="retention_export" {{if .Data.Privacy.Retention.ExportAvailable}}checked{{end}}> Data export available</label>
+    <label><input type="checkbox" name="retention_deletion" {{if .Data.Privacy.Retention.DeletionAvailable}}checked{{end}}> Account deletion available</label>
+  </section>
+  <section class="admin-panel"><h2>Third-party services</h2>
+    <label>One service per line: name|purpose|data_sent|policy_url<textarea name="services" rows="8">{{.Data.Services}}</textarea></label>
+  </section>
+  <section class="admin-panel"><h2>Additional text</h2>
+    <p>This Markdown extension is appended after the built-in privacy sections. The built-in collection, usage, and security text is project-owned and read-only.</p>
+    <label>Privacy page extension<textarea name="operator_privacy_content" rows="8" maxlength="262144">{{.Data.Extension}}</textarea></label>
+    <fieldset><legend>Preview data-sale scenario</legend>
+      <label><input type="radio" name="sold_preview" value="not_sold" {{if not .Data.Privacy.Data.Sold}}checked{{end}}> Data not sold</label>
+      <label><input type="radio" name="sold_preview" value="sold" {{if .Data.Privacy.Data.Sold}}checked{{end}}> Data sold</label>
+    </fieldset>
+  </section>
+  <button type="submit" formaction="{{.Base}}/privacy/preview">Preview full Privacy page</button>
+  <button type="submit">{{t "admin_panel.save_settings"}}</button>
+</form>
+{{end}}

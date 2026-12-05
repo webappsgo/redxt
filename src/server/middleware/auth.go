@@ -39,9 +39,16 @@ type AuthInfo struct {
 	Source string
 	// Scopes are the permissions the credential grants.
 	Scopes []string
+	// TokenScope and TokenOwnerType retain non-secret token policy for
+	// transports such as MCP that expose a filtered view of REST routes.
+	TokenScope     string
+	TokenOwnerType string
 	// SessionID identifies the browser session when the credential was a
 	// session cookie, and is "" otherwise.
 	SessionID string
+	// CredentialBinding is a non-secret fingerprint unique to this session
+	// or API token. Sensitive identity proofs bind to this exact credential.
+	CredentialBinding string
 }
 
 // HasScope reports whether the identity holds scope.
@@ -52,6 +59,12 @@ func (a AuthInfo) HasScope(scope string) bool {
 		}
 	}
 	return false
+}
+
+// IsToken reports whether this identity came from an API token rather than
+// a browser session.
+func (a AuthInfo) IsToken() bool {
+	return a.SessionID == "" && a.TokenOwnerType != ""
 }
 
 // TokenVerifier turns a credential into an identity.
@@ -152,4 +165,11 @@ func AuthFromContext(ctx context.Context) (AuthInfo, bool) {
 	}
 	info, ok := ctx.Value(authKey).(AuthInfo)
 	return info, ok
+}
+
+// WithAuthInfo attaches an identity already resolved by a TokenVerifier.
+// It lets an authenticated transport dispatch through the same API
+// handlers without passing or logging the credential itself.
+func WithAuthInfo(req *http.Request, info AuthInfo) *http.Request {
+	return withValue(req, authKey, info)
 }

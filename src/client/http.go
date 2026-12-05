@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,11 @@ func (c *HTTPClient) Get(path string, out any) (*http.Response, error) {
 	return c.do(http.MethodGet, path, nil, out)
 }
 
+// GetContext issues a GET request with a caller-controlled deadline.
+func (c *HTTPClient) GetContext(ctx context.Context, path string, out any) (*http.Response, error) {
+	return c.doContext(ctx, http.MethodGet, path, out)
+}
+
 // PostJSON issues a POST request with a JSON-encoded body and decodes a
 // JSON response into out.
 func (c *HTTPClient) PostJSON(path string, body, out any) (*http.Response, error) {
@@ -78,7 +84,11 @@ func (c *HTTPClient) PostJSON(path string, body, out any) (*http.Response, error
 }
 
 func (c *HTTPClient) do(method, path string, body any, out any) (*http.Response, error) {
-	req, err := http.NewRequest(method, c.BaseURL+path, nil)
+	return c.doContext(context.Background(), method, path, out)
+}
+
+func (c *HTTPClient) doContext(ctx context.Context, method, path string, out any) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +109,7 @@ func (c *HTTPClient) send(req *http.Request, out any) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

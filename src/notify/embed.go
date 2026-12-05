@@ -90,7 +90,10 @@ func Load(configDir, name string) (Template, error) {
 	if configDir != "" {
 		path := overridePath(configDir, name)
 		if b, err := os.ReadFile(path); err == nil {
-			return ParseTemplate(string(b))
+			custom, parseErr := ParseTemplate(string(b))
+			if parseErr == nil && Validate(name, custom).OK() {
+				return custom, nil
+			}
 		} else if !os.IsNotExist(err) {
 			return Template{}, err
 		}

@@ -82,8 +82,18 @@ func Overall(s State, c ChecksInfo) string {
 			return StatusUnhealthy
 		}
 	}
+	for _, check := range c.Registered {
+		if check.Critical && check.Value == CheckError {
+			return StatusUnhealthy
+		}
+	}
 	for _, v := range optionalChecks(c) {
-		if v == CheckError {
+		if v == CheckError || v == CheckDegraded {
+			return StatusDegraded
+		}
+	}
+	for _, check := range c.Registered {
+		if check.Value == CheckError || check.Value == CheckDegraded {
 			return StatusDegraded
 		}
 	}
@@ -104,5 +114,8 @@ func (r *Response) Apply(s State, reasons []string) {
 		r.RestartReason = append([]string(nil), reasons...)
 	} else {
 		r.RestartReason = nil
+	}
+	if r.Status != StatusMaintenance {
+		r.Maintenance = nil
 	}
 }

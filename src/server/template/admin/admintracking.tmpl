@@ -1,0 +1,18 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_tracking.title"}}</h1><p>{{t "admin_tracking.lead"}}</p></header>
+{{if .Notice}}<p class="admin-notice" role="status">{{.Notice}}</p>{{end}}{{if .Error}}<p class="admin-error" role="alert">{{.Error}}</p>{{end}}
+<section class="admin-panel"><form method="post" action="{{.Base}}/tracking" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "admin_tracking.type"}}<select name="type"><option value="" {{if eq .Data.Tracking.Type ""}}selected{{end}}>{{t "admin_tracking.none"}}</option>{{range $type := .Data.Types}}<option value="{{$type}}" {{if eq $.Data.Tracking.Type $type}}selected{{end}}>{{$type}}</option>{{end}}</select></label>
+  <button type="submit" name="action" value="show">{{t "admin_tracking.show_fields"}}</button>
+  <label>{{t "admin_tracking.id"}}<input name="id" maxlength="255" value="{{.Data.Tracking.ID}}"></label>
+  {{if or (eq .Data.Tracking.Type "matomo") (eq .Data.Tracking.Type "piwik") (eq .Data.Tracking.Type "owa") (eq .Data.Tracking.Type "umami") (eq .Data.Tracking.Type "fathom") (eq .Data.Tracking.Type "plausible")}}
+  <label>{{t "admin_tracking.url"}} <span>{{t "admin_tracking.url_help"}}</span><input type="url" name="url" maxlength="2048" value="{{.Data.Tracking.URL}}"></label>
+  {{end}}
+  <button type="submit">{{t "admin_tracking.save"}}</button>
+</form>
+{{if .Data.Tracking.URL}}
+<form method="post" action="{{.Base}}/tracking/test" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="type" value="{{.Data.Tracking.Type}}"><input type="hidden" name="id" value="{{.Data.Tracking.ID}}"><input type="hidden" name="url" value="{{.Data.Tracking.URL}}"><button type="submit">{{t "admin_tracking.test"}}</button></form>
+{{end}}
+<h2>{{t "admin_tracking.preview"}}</h2><pre><code>{{.Data.Preview}}</code></pre>
+</section>{{end}}

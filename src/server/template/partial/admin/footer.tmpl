@@ -1,0 +1,9 @@
+{{define "admin/footer"}}<footer class="admin-footer">
+  <div class="admin-footer-content">
+    <span class="admin-footer-version"><a href="{{.Base}}/info">{{.AppName}} {{.BuildStamp}}</a></span>
+    <span class="admin-footer-separator" aria-hidden="true">•</span>
+    <span class="admin-footer-docs"><a href="https://webappsgo-redxt.readthedocs.io" target="_blank" rel="noopener">Docs</a></span>
+    <span class="admin-footer-separator" aria-hidden="true">•</span>
+    <span class="admin-footer-status"><a href="/server/healthz">Status</a></span>
+  </div>
+</footer>{{end}}

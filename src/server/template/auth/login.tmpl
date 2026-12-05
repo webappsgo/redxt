@@ -1,0 +1,15 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "auth.login"}}</h1></header>
+<form method="post" action="{{.Base}}/server/auth/login">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "auth.username"}}
+    <input type="text" name="identifier" autocomplete="username" required>
+  </label>
+  <label>{{t "auth.password"}}
+    <input type="password" name="password" autocomplete="current-password" required>
+  </label>
+  <button type="submit">{{t "auth.login_button"}}</button>
+</form>
+<p><a href="{{.Base}}/server/auth/password/forgot">{{t "public.pages.forgot_password"}}</a></p>
+{{if .Data.RegistrationOpen}}<p><a href="{{.Base}}/server/auth/register">{{t "public.pages.create_account"}}</a></p>{{end}}
+{{end}}

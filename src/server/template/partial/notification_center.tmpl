@@ -1,0 +1,51 @@
+{{define "notification_center"}}
+<header class="page-header">
+  <h1 class="page-title">{{t "notifications.title"}}</h1>
+  <p class="admin-muted">{{t "notifications.history_description"}}</p>
+</header>
+<section class="notification-center" aria-labelledby="notifications-heading">
+  <h2 id="notifications-heading" class="sr-only">{{t "notifications.history"}}</h2>
+  <div class="notification-center-actions">
+    {{if gt .NotificationCenter.UnreadCount 0}}
+    <form method="post" action="{{.NotificationCenter.ReadAllURL}}">
+      <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+      <button type="submit">{{t "notifications.mark_all_read"}}</button>
+    </form>
+    {{end}}
+    {{if .NotificationCenter.Items}}
+    <button type="button" class="button-secondary" data-dialog-open="clear-notifications-dialog">{{t "notifications.clear_all"}}</button>
+    {{end}}
+  </div>
+  {{if .NotificationCenter.Items}}
+  <ul class="notification-center-list">
+    {{range .NotificationCenter.Items}}
+    <li class="notification-center-row{{if not .Read}} unread{{end}}">
+      <span class="notification-icon notification-icon-{{.Type}}" aria-hidden="true">{{if eq .Type "success"}}✓{{else if eq .Type "warning"}}!{{else if eq .Type "error"}}×{{else if eq .Type "security"}}⌑{{else}}i{{end}}</span>
+      <div class="notification-content">
+        {{if .Link}}<a class="notification-title" href="{{.Link}}">{{.Title}}</a>{{else}}<h3 class="notification-title">{{.Title}}</h3>{{end}}
+        <p class="notification-message">{{.Message}}</p>
+        <time class="notification-time" datetime="{{.CreatedAtISO}}">{{.CreatedAtText}}</time>
+      </div>
+      {{if and (not .Read) .MarkReadURL}}
+      <form method="post" action="{{.MarkReadURL}}" class="notification-read-form">
+        <input type="hidden" name="csrf_token" value="{{$.NotificationCenter.CSRF}}">
+        <button type="submit">{{t "notifications.mark_read"}}</button>
+      </form>
+      {{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="notification-empty">{{t "notifications.empty"}}</p>
+  {{end}}
+</section>
+<dialog class="notification-clear-dialog" id="clear-notifications-dialog" aria-labelledby="clear-notifications-title">
+  <form method="dialog" class="notification-dialog-cancel"><button type="submit">{{t "common.cancel"}}</button></form>
+  <h2 id="clear-notifications-title">{{t "notifications.clear_confirm_title"}}</h2>
+  <p>{{t "notifications.clear_confirm_body"}}</p>
+  <form method="post" action="{{.NotificationCenter.ClearURL}}">
+    <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+    <button type="submit" class="button-danger">{{t "notifications.clear_all"}}</button>
+  </form>
+</dialog>
+{{end}}

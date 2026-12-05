@@ -249,53 +249,11 @@ func TestRemove_NoopInContainer(t *testing.T) {
 	}
 }
 
-// TestDetectContainer_EnvVar exercises the environment-variable branch with
-// the filesystem markers pointed at a temporary directory, because the test
-// suite itself runs inside the build container where the real markers exist.
-func TestDetectContainer_EnvVar(t *testing.T) {
-	origMarkers := containerMarkerFiles
-	containerMarkerFiles = []string{filepath.Join(t.TempDir(), "absent-marker")}
-	t.Cleanup(func() {
-		containerMarkerFiles = origMarkers
-	})
-
-	tests := []struct {
-		name      string
-		container string
-		lowercase string
-		want      bool
-	}{
-		{name: "no markers", want: false},
-		{name: "CONTAINER set", container: "docker", want: true},
-		{name: "container set", lowercase: "podman", want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("CONTAINER", tt.container)
-			t.Setenv("container", tt.lowercase)
-			if got := detectContainer(); got != tt.want {
-				t.Fatalf("detectContainer() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-// TestDetectContainer_MarkerFile covers the filesystem-marker branch with
-// both environment variables cleared.
-func TestDetectContainer_MarkerFile(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "dockerenv")
-	if err := os.WriteFile(marker, nil, 0644); err != nil {
-		t.Fatalf("creating marker file: %v", err)
-	}
-	origMarkers := containerMarkerFiles
-	containerMarkerFiles = []string{marker}
-	t.Cleanup(func() {
-		containerMarkerFiles = origMarkers
-	})
-	t.Setenv("CONTAINER", "")
-	t.Setenv("container", "")
-
-	if !detectContainer() {
-		t.Fatalf("expected detectContainer to report true when a marker file exists")
+func TestIsContainerUsesDetector(t *testing.T) {
+	previous := isContainerFunc
+	isContainerFunc = func() bool { return true }
+	t.Cleanup(func() { isContainerFunc = previous })
+	if !IsContainer() {
+		t.Fatal("IsContainer() = false, want true from the injected detector")
 	}
 }

@@ -83,52 +83,50 @@ func TestBuildAutodiscovery(t *testing.T) {
 
 	doc := BuildAutodiscovery(o, req)
 
-	if doc.Primary != "http://dns.example.com" {
-		t.Errorf("primary = %q, want %q", doc.Primary, "http://dns.example.com")
+	if doc.API.CurrentVersion != "v1" {
+		t.Errorf("api.current_version = %q, want %q", doc.API.CurrentVersion, "v1")
 	}
-	if doc.APIVersion != "v1" {
-		t.Errorf("api_version = %q, want %q", doc.APIVersion, "v1")
+	if doc.Name == "" || doc.Version == "" {
+		t.Errorf("name/version must be populated: %#v", doc)
 	}
-	if doc.Cluster == nil {
-		t.Error("cluster is nil, want an empty array so the JSON never omits the field")
+	if len(doc.URLs) != 1 || doc.URLs[0] != "http://dns.example.com" {
+		t.Errorf("urls = %v, want the request origin", doc.URLs)
 	}
-	if doc.Timeout != 30 {
-		t.Errorf("timeout = %d, want 30", doc.Timeout)
-	}
-	if doc.Retry < 1 {
-		t.Errorf("retry = %d, want at least 1", doc.Retry)
-	}
-	if doc.RetryDelay < 1 {
-		t.Errorf("retry_delay = %d, want at least 1", doc.RetryDelay)
-	}
-	if doc.Config.Database.Aliases["mariadb"] != "mysql" {
-		t.Errorf("database alias mariadb = %q, want %q", doc.Config.Database.Aliases["mariadb"], "mysql")
-	}
-	if doc.Config.Features["tor"] != false {
-		t.Errorf("config.features[tor] = %v, want false with no onion address set", doc.Config.Features["tor"])
+	if doc.CLIVersions == nil || doc.AgentVersions == nil {
+		t.Errorf("version maps must be present and empty without release assets: %#v", doc)
 	}
 }
 
-func TestBuildAutodiscoveryUsesTheSuppliedProviders(t *testing.T) {
+func TestBuildAutodiscoveryIncludesConfiguredAndLearnedOriginsAndOptInOverlays(t *testing.T) {
 	o := testOptions(t)
-	o.Cluster = func() []string {
-		return []string{"https://a.example.com", "https://b.example.com"}
-	}
-	o.Features = func() map[string]any {
-		return map[string]any{"clustering": true}
-	}
+	t.Setenv("DOMAIN", "configured.example.com,second.example.com")
+	o.Config.Server.Tor.Expose = true
+	o.Config.Server.I2P.Expose = true
+	o.LearnedHosts = func() []string { return []string{"learned.example.com", "second.example.com"} }
+	o.OverlayAddresses = func() (string, string) { return "abc.onion", "xyz.b32.i2p" }
 
 	req := httptest.NewRequest(http.MethodGet, "/api/autodiscover", nil)
+	req.Host = "request.example.com"
 	doc := BuildAutodiscovery(o, req)
 
-	if len(doc.Cluster) != 2 {
-		t.Errorf("cluster = %v, want two entries", doc.Cluster)
+	want := []string{"http://request.example.com", "http://configured.example.com", "http://second.example.com", "http://learned.example.com"}
+	if len(doc.URLs) != len(want) {
+		t.Fatalf("urls = %v, want %v", doc.URLs, want)
 	}
-	if doc.Config.Features["clustering"] != true {
-		t.Errorf("config.features[clustering] = %v, want true", doc.Config.Features["clustering"])
+	for i := range want {
+		if doc.URLs[i] != want[i] {
+			t.Errorf("urls[%d] = %q, want %q", i, doc.URLs[i], want[i])
+		}
 	}
-	if _, ok := doc.Config.Features["tor"]; !ok {
-		t.Error("provider features replaced the built-in tor flag, want them merged")
+	if doc.Onion != "abc.onion" || doc.I2P != "xyz.b32.i2p" {
+		t.Errorf("overlay addresses = (%q, %q), want exposed active addresses", doc.Onion, doc.I2P)
+	}
+
+	o.Config.Server.Tor.Expose = false
+	o.Config.Server.I2P.Expose = false
+	doc = BuildAutodiscovery(o, req)
+	if doc.Onion != "" || doc.I2P != "" {
+		t.Errorf("disabled overlay exposure returned addresses: %#v", doc)
 	}
 }
 
@@ -164,12 +162,20 @@ func TestAutodiscoverResponseFormats(t *testing.T) {
 			t.Errorf("Cache-Control = %q, want %q", got, "public, max-age=3600")
 		}
 
-		var doc Autodiscovery
-		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		var envelope struct {
+			OK   bool          `json:"ok"`
+			Data Autodiscovery `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
 			t.Fatalf("json.Unmarshal() error = %v", err)
 		}
-		if doc.APIVersion != "v1" {
-			t.Errorf("api_version = %q, want %q", doc.APIVersion, "v1")
+		if !envelope.OK || envelope.Data.API.CurrentVersion != "v1" {
+			t.Errorf("unexpected autodiscover envelope: %#v", envelope)
+		}
+		for _, forbidden := range []string{"config", "cluster", "primary", "api_version", "timeout", "retry"} {
+			if strings.Contains(rec.Body.String(), `"`+forbidden+`"`) {
+				t.Errorf("response includes forbidden legacy field %q: %s", forbidden, rec.Body.String())
+			}
 		}
 	})
 
@@ -177,8 +183,8 @@ func TestAutodiscoverResponseFormats(t *testing.T) {
 		rec := do(t, o, http.MethodGet, "/api/autodiscover", map[string]string{"Accept": "text/plain"})
 		body := rec.Body.String()
 
-		if !strings.Contains(body, "api_version: v1") {
-			t.Errorf("text body missing api_version line:\n%s", body)
+		if !strings.Contains(body, "api.current_version: v1") {
+			t.Errorf("text body missing api.current_version line:\n%s", body)
 		}
 		if !strings.HasSuffix(body, "\n") {
 			t.Error("text body does not end in a newline")

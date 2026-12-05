@@ -17,6 +17,9 @@ type Admin struct {
 	ID       int64
 	Username string
 	Email    string
+	// PGPPublicKey is the administrator's validated key for encrypted
+	// coordinated-disclosure notifications.
+	PGPPublicKey string
 	// PasswordHash is the Argon2id PHC string. It never leaves the
 	// server and is never rendered into a response.
 	PasswordHash string
@@ -25,6 +28,9 @@ type Admin struct {
 	// password directly.
 	MustChangePassword bool
 	Disabled           bool
+	FailedLogins       int
+	LockedUntil        time.Time
+	PermanentlyLocked  bool
 	LastLoginAt        time.Time
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
@@ -46,6 +52,17 @@ type Session struct {
 	CreatedAt   time.Time
 	LastActive  time.Time
 	ExpiresAt   time.Time
+}
+
+// Preferences are one Server Admin's appearance settings from users.db.
+type Preferences struct {
+	AdminID      int64
+	Theme        string
+	FontSize     string
+	ReduceMotion bool
+	DateFormat   string
+	TimeFormat   string
+	UpdatedAt    time.Time
 }
 
 // Expired reports whether the session is past its absolute lifetime.

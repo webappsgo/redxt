@@ -45,6 +45,9 @@ var (
 	// ErrConflict reports a uniqueness violation: a username, email,
 	// slug, or domain that is already taken.
 	ErrConflict = errors.New("store: already exists")
+	// ErrProofRequired reports an absent, expired, replayed, or credential-
+	// mismatched identity proof without exposing which condition applied.
+	ErrProofRequired = errors.New("store: fresh identity proof required")
 )
 
 // notFound maps a driver's no-rows error onto ErrNotFound and leaves

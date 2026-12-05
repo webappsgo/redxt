@@ -6,13 +6,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 )
 
 // newTestServer serves fixed bodies for each of the four category
-// filenames, standing in for the jsDelivr CDN so tests never touch the
+// filenames, standing in for the release server so tests never touch the
 // network.
 func newTestServer(t *testing.T, bodies map[string]string, fail map[string]bool) (*httptest.Server, downloadURLs) {
 	t.Helper()
@@ -42,33 +44,39 @@ func newTestServer(t *testing.T, bodies map[string]string, fail map[string]bool)
 	return srv, urls
 }
 
-// TestRefreshDownloadsAndInstallsAtomically checks the happy path: each
-// enabled category's file lands at its final destination with the
-// served content, and no stray .download-* temp file is left behind.
-func TestRefreshDownloadsAndInstallsAtomically(t *testing.T) {
+// TestRefreshRejectsInvalidDatabases checks invalid assets never replace
+// a live file or receive a fresh marker.
+func TestRefreshRejectsInvalidDatabases(t *testing.T) {
 	dir := t.TempDir()
 	_, urls := newTestServer(t, map[string]string{
-		asnFile:     "asn-body",
-		countryFile: "country-body",
+		asnFile:      "asn-body",
+		countryFile:  "country-body",
+		cityIPv4File: "city4-body",
+		cityIPv6File: "city6-body",
 	}, nil)
 
 	s := &Service{
-		cfg: config.GeoIP{
-			Enabled:   true,
-			Databases: config.GeoIPDatabases{ASN: true, Country: true},
-		},
+		cfg:    config.GeoIP{},
 		dir:    dir,
 		log:    noopLogger{},
 		client: http.DefaultClient,
 		urls:   urls,
 	}
 
-	if err := s.Refresh(context.Background()); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
+	if err := s.Refresh(context.Background()); err == nil {
+		t.Fatal("Refresh() accepted invalid MMDB payloads")
 	}
 
-	assertFileContents(t, filepath.Join(dir, asnFile), "asn-body")
-	assertFileContents(t, filepath.Join(dir, countryFile), "country-body")
+	for _, file := range []string{asnFile, countryFile, cityIPv4File, cityIPv6File} {
+		if _, err := os.Stat(filepath.Join(dir, file)); !os.IsNotExist(err) {
+			t.Errorf("invalid database %s was installed, stat error = %v", file, err)
+		}
+	}
+	for _, id := range []string{"asn", "country", "city_ipv4", "city_ipv6"} {
+		if _, err := os.Stat(filepath.Join(dir, id+".last_updated")); !os.IsNotExist(err) {
+			t.Errorf("invalid database received freshness marker %s, stat error = %v", id, err)
+		}
+	}
 	assertNoLeftoverTempFiles(t, dir)
 }
 
@@ -92,10 +100,7 @@ func TestRefreshFailurePreservesExistingDatabase(t *testing.T) {
 	})
 
 	s := &Service{
-		cfg: config.GeoIP{
-			Enabled:   true,
-			Databases: config.GeoIPDatabases{ASN: true, Country: true},
-		},
+		cfg:    config.GeoIP{},
 		dir:    dir,
 		log:    noopLogger{},
 		client: http.DefaultClient,
@@ -106,6 +111,7 @@ func TestRefreshFailurePreservesExistingDatabase(t *testing.T) {
 	if err == nil {
 		t.Fatal("Refresh() error = nil, want error from the failing country download")
 	}
+	assertFileContents(t, existing, "previous-good-asn")
 
 	// The ASN target that ran before the failing one still installs —
 	// each file's rename is independently atomic — but the country
@@ -116,19 +122,23 @@ func TestRefreshFailurePreservesExistingDatabase(t *testing.T) {
 	assertNoLeftoverTempFiles(t, dir)
 }
 
-// TestRefreshDisabledIsNoop checks that a disabled GeoIP config performs
-// no downloads at all.
-func TestRefreshDisabledIsNoop(t *testing.T) {
+// TestRefreshAlwaysLoadsEveryDatabase verifies legacy enable and
+// selection flags cannot disable the required GeoIP datasets.
+func TestRefreshAlwaysLoadsEveryDatabase(t *testing.T) {
 	dir := t.TempDir()
+	_, urls := newTestServer(t, map[string]string{
+		asnFile: "asn", countryFile: "country", cityIPv4File: "city4", cityIPv6File: "city6",
+	}, nil)
 	s := &Service{
-		cfg:    config.GeoIP{Enabled: false, Databases: config.GeoIPDatabases{ASN: true}},
+		cfg:    config.GeoIP{},
 		dir:    dir,
 		log:    noopLogger{},
 		client: http.DefaultClient,
+		urls:   urls,
 	}
 
-	if err := s.Refresh(context.Background()); err != nil {
-		t.Fatalf("Refresh() error = %v, want nil for a disabled service", err)
+	if err := s.Refresh(context.Background()); err == nil {
+		t.Fatal("Refresh() ignored invalid payloads despite legacy selection flags")
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -136,7 +146,32 @@ func TestRefreshDisabledIsNoop(t *testing.T) {
 		t.Fatalf("ReadDir(%s): %v", dir, err)
 	}
 	if len(entries) != 0 {
-		t.Fatalf("disabled Refresh() wrote files: %v", entries)
+		t.Fatalf("Refresh() installed invalid files: %v", entries)
+	}
+}
+
+func TestFreshnessMarkerUsesPrivateRFC3339Value(t *testing.T) {
+	dir := t.TempDir()
+	s := &Service{dir: dir}
+	want := time.Date(2026, 12, 3, 14, 15, 16, 0, time.UTC)
+	if err := s.writeFreshnessMarker("city_ipv4", want); err != nil {
+		t.Fatalf("writeFreshnessMarker: %v", err)
+	}
+	path := filepath.Join(dir, "city_ipv4.last_updated")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("marker mode = %04o, want 0600", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+	if err != nil || !got.Equal(want) {
+		t.Fatalf("marker timestamp = %q (%v), want %s", data, err, want.Format(time.RFC3339))
 	}
 }
 
@@ -166,7 +201,8 @@ func assertNoLeftoverTempFiles(t *testing.T, dir string) {
 
 func isKnownDatabaseFile(name string) bool {
 	switch name {
-	case asnFile, countryFile, cityIPv4File, cityIPv6File:
+	case asnFile, countryFile, cityIPv4File, cityIPv6File,
+		"asn.last_updated", "country.last_updated", "city_ipv4.last_updated", "city_ipv6.last_updated":
 		return true
 	default:
 		return false

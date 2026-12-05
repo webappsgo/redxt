@@ -13,6 +13,7 @@ type Org struct {
 	Website     string
 	Location    string
 	AvatarURL   string
+	AvatarType  string
 	Visibility  string
 	// Personal marks the organization created automatically with a user
 	// account. It cannot be deleted, renamed away from its owner, or

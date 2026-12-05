@@ -1,0 +1,43 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_scheduler.title"}}</h1><p class="admin-muted">{{t "admin_scheduler.lead"}}</p></header>
+<section class="admin-panel" aria-labelledby="scheduler-tasks-title">
+  <h2 id="scheduler-tasks-title">{{t "admin_scheduler.tasks"}}</h2>
+  {{if .Data.Tasks}}
+  <div class="admin-table-wrap"><table class="admin-table">
+    <thead><tr><th scope="col">{{t "admin_scheduler.task"}}</th><th scope="col">{{t "admin_scheduler.schedule"}}</th><th scope="col">{{t "admin_scheduler.state"}}</th><th scope="col">{{t "admin_scheduler.last_run"}}</th><th scope="col">{{t "admin_scheduler.last_result"}}</th><th scope="col">{{t "admin_scheduler.next_run"}}</th><th scope="col">{{t "admin_scheduler.actions"}}</th></tr></thead>
+    <tbody>{{range .Data.Tasks}}
+      <tr>
+        <th scope="row"><a href="{{$.Base}}/scheduler?task={{urlquery .Name}}">{{.Name}}</a></th>
+        <td><form method="post" action="{{$.Base}}/scheduler/update" class="admin-form admin-scheduler-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="task" value="{{.Name}}">
+          <label>{{t "admin_scheduler.schedule_preset"}}<select name="schedule_preset">
+            <option value="@hourly" {{if eq .Schedule "@hourly"}}selected{{end}}>{{t "admin_scheduler.hourly"}}</option>
+            <option value="@daily" {{if eq .Schedule "@daily"}}selected{{end}}>{{t "admin_scheduler.daily"}}</option>
+            <option value="@weekly" {{if eq .Schedule "@weekly"}}selected{{end}}>{{t "admin_scheduler.weekly"}}</option>
+            <option value="@monthly" {{if eq .Schedule "@monthly"}}selected{{end}}>{{t "admin_scheduler.monthly"}}</option>
+            <option value="custom" {{if and (ne .Schedule "@hourly") (ne .Schedule "@daily") (ne .Schedule "@weekly") (ne .Schedule "@monthly")}}selected{{end}}>{{t "admin_scheduler.custom"}}</option>
+          </select></label>
+          <label>{{t "admin_scheduler.custom_schedule"}}<input name="schedule_custom" value="{{.Schedule}}" maxlength="100"></label>
+          <label><input type="checkbox" name="enabled" value="1" {{if .Enabled}}checked{{end}}> {{t "admin_scheduler.enabled"}}</label>
+          <button type="submit">{{t "admin_scheduler.save"}}</button>
+          </form>
+        </td>
+        <td>{{if .Running}}{{t "admin_scheduler.running"}}{{else if .Enabled}}{{t "admin_scheduler.enabled"}}{{else}}{{t "admin_scheduler.disabled"}}{{end}}</td>
+        <td>{{if .LastRunAt}}{{.LastRunAt.Format "2006-01-02 15:04:05 MST"}}{{else}}{{t "admin_scheduler.never"}}{{end}}</td>
+        <td>{{if .LastStatus}}{{.LastStatus}}{{else}}{{t "admin_scheduler.never"}}{{end}}</td>
+        <td>{{if .NextRunAt}}{{.NextRunAt.Format "2006-01-02 15:04:05 MST"}}{{else}}{{t "admin_scheduler.not_scheduled"}}{{end}}</td>
+        <td><form method="post" action="{{$.Base}}/scheduler/run" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="task" value="{{.Name}}"><button type="submit">{{t "admin_scheduler.run_now"}}</button></form>
+        </td>
+      </tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p>{{t "admin_scheduler.no_tasks"}}</p>{{end}}
+</section>
+{{if .Data.HistoryTask}}<section class="admin-panel" aria-labelledby="scheduler-history-title">
+  <h2 id="scheduler-history-title">{{t "admin_scheduler.history"}}: {{.Data.HistoryTask}}</h2>
+  {{if .Data.History}}<div class="admin-table-wrap"><table class="admin-table">
+    <thead><tr><th scope="col">{{t "admin_scheduler.started_at"}}</th><th scope="col">{{t "admin_scheduler.finished_at"}}</th><th scope="col">{{t "admin_scheduler.status"}}</th><th scope="col">{{t "admin_scheduler.duration"}}</th><th scope="col">{{t "admin_scheduler.details"}}</th></tr></thead>
+    <tbody>{{range .Data.History}}<tr><td>{{.StartedAt.Format "2006-01-02 15:04:05 MST"}}</td><td>{{if .FinishedAt}}{{.FinishedAt.Format "2006-01-02 15:04:05 MST"}}{{else}}{{t "admin_scheduler.running"}}{{end}}</td><td>{{.Status}}</td><td>{{.Duration}}</td><td class="long-string">{{.Message}}</td></tr>{{end}}</tbody>
+  </table></div>{{else}}<p>{{t "admin_scheduler.no_history"}}</p>{{end}}
+</section>{{end}}
+{{end}}

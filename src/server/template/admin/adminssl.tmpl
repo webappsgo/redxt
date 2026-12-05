@@ -1,0 +1,81 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_ssl.title"}}</h1></header>
+<p class="admin-muted">{{t "admin_ssl.lead"}}</p>
+{{if .Notice}}<p class="admin-notice" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="admin-error" role="alert">{{.Error}}</p>{{end}}
+<p class="admin-muted">{{t "admin_ssl.restart_note"}}</p>
+<form method="get" action="{{.Base}}/ssl" class="admin-form">
+  <label>{{t "admin_ssl.dns_provider"}}
+    <select name="provider">
+      <option value="">{{t "admin_ssl.not_configured"}}</option>
+      {{range .Data.DNSProviders}}<option value="{{.}}" {{if eq $.Data.DNSProvider .}}selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <button type="submit">{{t "admin_ssl.show_provider_fields"}}</button>
+</form>
+<form method="post" action="{{.Base}}/ssl" class="admin-form" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="dns_provider" value="{{.Data.DNSProvider}}">
+  <label class="admin-check"><input type="checkbox" name="enabled" value="1" {{if .Data.Enabled}}checked{{end}}> {{t "admin_ssl.enabled"}}</label>
+  <p>{{t "admin_ssl.https_port"}}: {{if .Data.HTTPSPort}}{{.Data.HTTPSPort}}{{else}}{{t "admin_ssl.not_configured"}}{{end}}</p>
+  <label>{{t "admin_ssl.certificate_path"}}
+    <input type="text" name="cert" value="{{.Data.CertPath}}" autocomplete="off">
+  </label>
+  <label>{{t "admin_ssl.private_key_path"}}
+    <input type="text" name="key" value="{{.Data.KeyPath}}" autocomplete="off">
+  </label>
+  <label>{{t "admin_ssl.certificate_file"}}
+    <input type="file" name="cert_file" accept=".pem,.crt,.cer,application/x-pem-file">
+  </label>
+  <label>{{t "admin_ssl.private_key_file"}}
+    <input type="file" name="key_file" accept=".pem,.key,application/x-pem-file">
+  </label>
+  <p class="admin-muted">{{t "admin_ssl.upload_help"}}</p>
+  <label>{{t "admin_ssl.minimum_version"}}
+    <select name="min_version">
+      <option value="TLS1.2" {{if eq .Data.MinVersion "TLS1.2"}}selected{{end}}>TLS 1.2</option>
+      <option value="TLS1.3" {{if eq .Data.MinVersion "TLS1.3"}}selected{{end}}>TLS 1.3</option>
+    </select>
+  </label>
+  <label class="admin-check"><input type="checkbox" name="acme_enabled" value="1" {{if .Data.ACMEEnabled}}checked{{end}}> {{t "admin_ssl.acme_enabled"}}</label>
+  <label>{{t "admin_ssl.acme_email"}}
+    <input type="email" name="acme_email" value="{{.Data.ACMEEmail}}" autocomplete="email">
+  </label>
+  <label class="admin-check"><input type="checkbox" name="acme_staging" value="1" {{if .Data.ACMEStaging}}checked{{end}}> {{t "admin_ssl.acme_staging"}}</label>
+  <label>{{t "admin_ssl.acme_challenge"}}
+    <select name="acme_challenge">
+      <option value="http-01" {{if eq .Data.ACMEChallenge "http-01"}}selected{{end}}>HTTP-01</option>
+      <option value="tls-alpn-01" {{if eq .Data.ACMEChallenge "tls-alpn-01"}}selected{{end}}>TLS-ALPN-01</option>
+      <option value="dns-01" {{if eq .Data.ACMEChallenge "dns-01"}}selected{{end}}>DNS-01</option>
+    </select>
+  </label>
+  <p class="admin-muted">{{t "admin_ssl.credential_help"}}</p>
+  {{if .Data.DNSProvider}}<p><a href="https://go-acme.github.io/lego/dns/{{.Data.DNSProvider}}/" target="_blank" rel="noopener noreferrer">{{t "admin_ssl.provider_docs"}}</a></p>{{end}}
+  {{if .Data.DNSCredentialNames}}<p class="admin-muted">{{t "admin_ssl.configured_variables"}}: {{range $index, $name := .Data.DNSCredentialNames}}{{if $index}}, {{end}}{{$name}}{{end}}</p>{{end}}
+  <button type="submit">{{t "admin_panel.save_settings"}}</button>
+</form>
+<form method="post" action="{{.Base}}/ssl/dns-credentials" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{range .Data.DNSCredentialInputs}}
+  <label>{{.}}
+    <input type="password" name="credential_{{.}}" autocomplete="new-password">
+  </label>
+  {{end}}
+  {{range .Data.DNSCredentialRows}}
+  <fieldset>
+    <legend>{{t "admin_ssl.dns_credentials"}}</legend>
+    <label>{{t "admin_ssl.variable_name"}}
+      <input type="text" name="credential_name_{{.}}" autocomplete="off" spellcheck="false">
+    </label>
+    <label>{{t "admin_ssl.credential_value"}}
+      <input type="password" name="credential_value_{{.}}" autocomplete="new-password">
+    </label>
+  </fieldset>
+  {{end}}
+  <label class="admin-check"><input type="checkbox" name="clear" value="1"> {{t "admin_ssl.clear_credentials"}}</label>
+  <label>{{t "admin_profile.current_password"}}
+    <input type="password" name="current_password" autocomplete="current-password" required>
+  </label>
+  <button type="submit">{{t "admin_ssl.save_credentials"}}</button>
+</form>
+{{end}}

@@ -15,10 +15,9 @@
 //     org-owned DNS data. The split follows the PART 5 "Full Database Schema
 //     Summary" rule.
 //
-// SQLite is the only driver compiled into this build. It is pure Go
-// (modernc.org/sqlite), so the binary stays CGO_ENABLED=0. PostgreSQL, MySQL,
-// and the other types config accepts are a later part; Open rejects them with
-// a clear error rather than pretending to support them.
+// SQLite and remote libSQL are compiled into this build. Both are pure Go,
+// preserving CGO_ENABLED=0. Other configured drivers fail clearly rather than
+// pretending they are supported.
 //
 // SECURITY: every statement in this package binds user-controlled values as
 // parameters. The only strings interpolated into SQL are compile-time constant
@@ -52,11 +51,11 @@ const (
 // Database file names for the two SQLite stores mandated by PART 10.
 const (
 	// ServerDBFile holds server and instance state: secrets, configuration,
-	// tokens, admin sessions, cluster membership, rate limiting, auditing,
-	// scheduling, and the instance-wide DNS policy objects.
+	// admin sessions, cluster membership, rate limiting, auditing, scheduling,
+	// instance-wide DNS policy objects, agents, and agent metrics.
 	ServerDBFile = "server.db"
 	// UsersDBFile holds accounts, organizations, and every org-owned record:
-	// zones, records, keys, DDNS hosts, redirects, and query logs.
+	// unified API tokens, zones, records, keys, DDNS hosts, redirects, and query logs.
 	UsersDBFile = "users.db"
 )
 

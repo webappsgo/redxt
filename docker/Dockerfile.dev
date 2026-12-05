@@ -47,6 +47,9 @@ RUN apk add --no-cache \
     bash \
     tini \
     tor \
+    i2pd \
+    tzdata \
+    ca-certificates \
     strace \
     less
 
@@ -73,8 +76,10 @@ ENV TZ=America/New_York \
     MODE=development \
     DEBUG=true
 
-# Expose internal port (always 80)
+# Expose internal HTTP and default Do53 listener ports.
 EXPOSE 80
+EXPOSE 53/tcp
+EXPOSE 53/udp
 
 # Stop signal for graceful shutdown
 STOPSIGNAL SIGRTMIN+3

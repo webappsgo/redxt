@@ -36,7 +36,7 @@ func TestHelpUsesTheInvokedName(t *testing.T) {
 // every subcommand and resolves the real backup directory.
 func TestMaintenanceHelp(t *testing.T) {
 	out := MaintenanceHelp("redxt", "/var/backups/redxt/")
-	for _, subcommand := range []string{"backup [file]", "restore <file>", "update [cmd]", "mode <mode>", "setup"} {
+	for _, subcommand := range []string{"backup [file]", "backup test [file]", "restore <file>", "update [cmd]", "mode <mode>", "setup"} {
 		if !strings.Contains(out, subcommand) {
 			t.Fatalf("--maintenance help does not document %q: %q", subcommand, out)
 		}
@@ -68,6 +68,9 @@ func TestUpdateHelp(t *testing.T) {
 			out := UpdateHelp("redxt", tt.current, "stable", tt.latest)
 			if !strings.Contains(out, "branch <name>") {
 				t.Fatalf("--update help does not document branch: %q", out)
+			}
+			if !strings.Contains(out, "devel") || !strings.Contains(out, "development") {
+				t.Fatalf("--update help does not document the canonical rolling channel and aliases: %q", out)
 			}
 			if got := strings.Contains(out, "Latest:"); got != tt.wantLatest {
 				t.Fatalf("Latest line present = %v, want %v: %q", got, tt.wantLatest, out)

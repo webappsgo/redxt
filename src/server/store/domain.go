@@ -170,7 +170,7 @@ func (s *Store) domainList(ctx context.Context, query string, args ...any) ([]mo
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.Domain
 	for rows.Next() {

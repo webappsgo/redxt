@@ -23,9 +23,15 @@ func (s *Server) startMetrics() {
 	}, s.Started)
 
 	s.Metrics.RegisterDBStatsSource("server", func() sql.DBStats {
+		if s.ServerDB == nil {
+			return sql.DBStats{}
+		}
 		return s.ServerDB.Stats()
 	})
 	s.Metrics.RegisterDBStatsSource("users", func() sql.DBStats {
+		if s.UsersDB == nil {
+			return sql.DBStats{}
+		}
 		return s.UsersDB.Stats()
 	})
 

@@ -1,14 +1,20 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/avatar"
+	"github.com/webappsgo/redxt/src/common/httputil"
+	"github.com/webappsgo/redxt/src/server/admin"
+	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/model"
-	"github.com/webappsgo/redxt/src/server/service"
+	"github.com/webappsgo/redxt/src/service"
+	"github.com/webappsgo/redxt/src/swagger"
 )
 
 // API returns the versioned REST surface for PART 34, 35 and 36.
@@ -24,11 +30,24 @@ import (
 // the path keeps one routing table for the whole server instead of a
 // private one per feature.
 func (h *Handler) API() http.Handler {
+	return h.withPrivacySignal(h.negotiateAPI(h.apiMux()))
+}
+
+func (h *Handler) apiMux() *http.ServeMux {
 	base := h.apiBase()
 	mux := http.NewServeMux()
 
-	for _, rt := range apiRoutes {
-		mux.HandleFunc(rt.op.Method+" "+rt.op.FullPath(base), rt.handler(h))
+	for _, rt := range apiRoutes() {
+		endpoint := rt.handler(h)
+		operation := rt.op
+		mux.HandleFunc(operation.Method+" "+operation.FullPath(base), func(w http.ResponseWriter, r *http.Request) {
+			if info, ok := middleware.AuthFromContext(r.Context()); ok && info.SessionID == "" && info.TokenOwnerType != "" && !tokenScopeAllows(operation, info) {
+				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+				_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+				return
+			}
+			endpoint.ServeHTTP(w, r)
+		})
 	}
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -38,18 +57,51 @@ func (h *Handler) API() http.Handler {
 	return mux
 }
 
+func tokenScopeAllows(operation swagger.Operation, info middleware.AuthInfo) bool {
+	if operation.Path == "/server/auth/check" {
+		return true
+	}
+	switch info.TokenScope {
+	case "read":
+		return operation.Method == http.MethodGet
+	case "read-write":
+		return operation.Method != http.MethodDelete && operation.Tag != "admin"
+	case "global":
+		return operation.Tag != "admin" || info.TokenOwnerType == "admin"
+	default:
+		return false
+	}
+}
+
 // APIPrefixes returns the patterns the main router mounts this handler
 // on. A bare prefix and its slashed form are both listed because Go's
 // mux treats them as different patterns.
 func (h *Handler) APIPrefixes() []string {
 	base := h.apiBase()
-	return []string{
+	prefixes := []string{
+		base + "/",
+		base + "/server/about",
+		base + "/server/help",
+		base + "/server/help/mcp",
+		base + "/server/privacy",
+		base + "/server/terms",
+		base + "/server/dpo",
+		base + "/server/security",
+		base + "/server/security/",
+		base + "/server/preferences",
+		base + "/server/preferences/",
 		base + "/server/auth/",
 		base + "/users",
 		base + "/users/",
 		base + "/orgs",
 		base + "/orgs/",
 	}
+	for _, prefix := range append([]string(nil), prefixes...) {
+		if !strings.HasSuffix(prefix, "/") {
+			prefixes = append(prefixes, prefix+".txt")
+		}
+	}
+	return prefixes
 }
 
 // userSubResources are the fixed segments under the user scope. They are
@@ -76,15 +128,33 @@ var userSubResources = map[string]bool{
 func (h *Handler) IsPublicPath(path string) bool {
 	base := h.apiBase()
 	clean := strings.TrimSuffix(path, "/")
+	if strings.HasPrefix(clean, base+"/") {
+		clean = strings.TrimSuffix(clean, httputil.TextExtension)
+	}
 
 	if !h.owns(clean) {
 		return true
+	}
+	if strings.HasPrefix(clean, base+"/") {
+		found := false
+		for _, route := range apiRoutes() {
+			if apiPathMatches(route.op.FullPath(base), clean) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
 	}
 	// The REST tree is refused up front, because an API client that is
 	// missing a credential wants to be told so, not redirected to a
 	// sign-in page it cannot fill in. Only the authentication flows and
 	// the public vanity profiles are open.
 	if strings.HasPrefix(clean, base+"/") {
+		if clean == base+"/server/about" || clean == base+"/server/help" || clean == base+"/server/help/mcp" || clean == base+"/server/privacy" || clean == base+"/server/terms" || clean == base+"/server/dpo" || clean == base+"/server/security" || clean == base+"/server/security/policy" || clean == base+"/server/security/thanks" || clean == base+"/server/preferences" || clean == base+"/server/preferences/sync" || strings.HasPrefix(clean, base+"/server/preferences/sync/") {
+			return true
+		}
 		if strings.HasPrefix(clean, base+"/server/auth/") {
 			return true
 		}
@@ -134,21 +204,64 @@ func (h *Handler) requireUser(w http.ResponseWriter, r *http.Request) (caller, b
 		_ = apierror.SendErrorCode(w, apierror.CodeTwoFactorRequired)
 		return caller{}, false
 	}
+	if !h.passwordChangeAccess(w, r, c.UserID, false) {
+		return caller{}, false
+	}
 	return c, true
+}
+
+func (h *Handler) passwordChangeAccess(w http.ResponseWriter, r *http.Request, userID int64, web bool) bool {
+	required, err := h.svc.PasswordChangeRequired(r.Context(), userID)
+	if err != nil {
+		if web {
+			h.renderErr(w, r, "message", "Security", messageData{}, err)
+		} else {
+			sendErr(w, err)
+		}
+		return false
+	}
+	if !required {
+		return true
+	}
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	if r.Method == http.MethodPost && strings.HasSuffix(path, "/users/security/password") {
+		return true
+	}
+	if web && r.Method == http.MethodGet && path == "/users/security" {
+		return true
+	}
+	if web {
+		redirect(w, r, "/users/security?force_password_change=1")
+	} else {
+		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+	}
+	return false
 }
 
 // requireSession resolves a caller that authenticated with a browser
 // session rather than an API token.
 //
-// Credential management, password changes and second-factor enrollment
-// are refused to a token: a token able to mint or disable the
-// credentials above it would defeat the scoping that limits it.
+// Credential management and second-factor enrollment are refused to a
+// token. Password changes are also refused unless the account is in a
+// forced-change state, in which case only the password-change endpoint is
+// available until the account sets a new password.
 func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	c, ok := h.requireUser(w, r)
 	if !ok {
 		return caller{}, false
 	}
 	if c.Token {
+		path := strings.TrimSuffix(r.URL.Path, "/")
+		if r.Method == http.MethodPost && strings.HasSuffix(path, "/users/security/password") {
+			required, err := h.svc.PasswordChangeRequired(r.Context(), c.UserID)
+			if err != nil {
+				sendErr(w, err)
+				return caller{}, false
+			}
+			if required {
+				return c, true
+			}
+		}
 		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
 		return caller{}, false
 	}
@@ -191,8 +304,8 @@ type userView struct {
 	Location      string    `json:"location,omitempty"`
 	Website       string    `json:"website,omitempty"`
 	AvatarURL     string    `json:"avatar_url,omitempty"`
+	AvatarType    string    `json:"avatar_type"`
 	Timezone      string    `json:"timezone,omitempty"`
-	Language      string    `json:"language,omitempty"`
 	Visibility    string    `json:"visibility"`
 	OrgVisibility bool      `json:"org_visibility"`
 	Status        string    `json:"status"`
@@ -202,7 +315,7 @@ type userView struct {
 // newUserView renders an account for its owner. The password hash and
 // the lockout counters are absent by construction, not by omission.
 func newUserView(u model.User) userView {
-	return userView{
+	view := userView{
 		ID:            u.ID,
 		Username:      u.Username,
 		Email:         u.Email,
@@ -212,13 +325,25 @@ func newUserView(u model.User) userView {
 		Location:      u.Location,
 		Website:       u.Website,
 		AvatarURL:     u.AvatarURL,
+		AvatarType:    u.AvatarType,
 		Timezone:      u.Timezone,
-		Language:      u.Language,
 		Visibility:    u.Visibility,
 		OrgVisibility: u.OrgVisibility,
 		Status:        u.Status,
 		CreatedAt:     u.CreatedAt,
 	}
+	if u.AvatarType == "gravatar" {
+		view.AvatarURL = avatar.GravatarURL(u.ContactEmail(), 128)
+	}
+	return view
+}
+
+func (h *Handler) requestUserView(r *http.Request, u model.User) userView {
+	view := newUserView(u)
+	if h.trackingOverlayRequest(r) && u.AvatarType == "gravatar" {
+		view.AvatarURL = "/static/icons/icon-128.png"
+	}
+	return view
 }
 
 // orgView is the JSON shape of an organization.
@@ -230,6 +355,7 @@ type orgView struct {
 	Website     string    `json:"website,omitempty"`
 	Location    string    `json:"location,omitempty"`
 	AvatarURL   string    `json:"avatar_url,omitempty"`
+	AvatarType  string    `json:"avatar_type"`
 	Visibility  string    `json:"visibility"`
 	Personal    bool      `json:"personal"`
 	OwnerID     int64     `json:"owner_id"`
@@ -239,7 +365,7 @@ type orgView struct {
 
 // newOrgView renders an organization.
 func newOrgView(o model.Org) orgView {
-	return orgView{
+	view := orgView{
 		ID:          o.ID,
 		Slug:        o.Slug,
 		Name:        o.Name,
@@ -247,12 +373,17 @@ func newOrgView(o model.Org) orgView {
 		Website:     o.Website,
 		Location:    o.Location,
 		AvatarURL:   o.AvatarURL,
+		AvatarType:  o.AvatarType,
 		Visibility:  o.Visibility,
 		Personal:    o.Personal,
 		OwnerID:     o.OwnerID,
 		Status:      o.Status,
 		CreatedAt:   o.CreatedAt,
 	}
+	if o.AvatarType == "gravatar" {
+		view.AvatarURL = avatar.IdenticonURL(o.Slug, 128)
+	}
+	return view
 }
 
 // orgViews renders a list of organizations.
@@ -313,6 +444,8 @@ type tokenView struct {
 	ID         int64     `json:"id"`
 	Name       string    `json:"name"`
 	Prefix     string    `json:"prefix"`
+	Last4      string    `json:"last4"`
+	Masked     string    `json:"-"`
 	Scope      string    `json:"scope"`
 	Role       string    `json:"role,omitempty"`
 	OrgID      int64     `json:"org_id,omitempty"`
@@ -330,6 +463,8 @@ func newTokenView(t model.Token) tokenView {
 		ID:         t.ID,
 		Name:       t.Name,
 		Prefix:     t.Prefix,
+		Last4:      t.Last4,
+		Masked:     t.Masked(),
 		Scope:      t.Scope,
 		Role:       t.Role,
 		OrgID:      t.OrgID,
@@ -452,7 +587,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request, body register
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, newUserView(account))
+	sendOK(w, h.requestUserView(r, account))
 }
 
 // apiLogin verifies a password and opens a session.
@@ -476,23 +611,42 @@ func (h *Handler) apiLogin(w http.ResponseWriter, r *http.Request) {
 		Password:   body.Password,
 		IP:         h.clientIP(r),
 		UserAgent:  r.UserAgent(),
+		APILogin:   true,
 	})
+	if err != nil {
+		if h.admin != nil {
+			if token, account, requires2FA, adminErr := h.admin.LoginAPI(r.Context(), body.Identifier, body.Password, h.clientIP(r), r.UserAgent()); adminErr == nil {
+				if requires2FA {
+					sendOK(w, map[string]any{"requires_2fa": true, "partial_token": token})
+					return
+				}
+				sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false})
+				return
+			} else if !errors.Is(adminErr, admin.ErrInvalidCredentials) {
+				sendErr(w, adminErr)
+				return
+			}
+		}
+		sendErr(w, err)
+		return
+	}
+	if result.TwoFactorPending {
+		sendOK(w, map[string]any{"requires_2fa": true, "partial_token": result.PartialToken})
+		return
+	}
+	issued, err := h.svc.IssueLoginToken(r.Context(), result.User.ID)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-
-	h.setSession(w, r, result.SessionToken)
-	sendOK(w, map[string]any{
-		"user":               newUserView(result.User),
-		"two_factor_pending": result.TwoFactorPending,
-	})
+	sendOK(w, map[string]any{"token": issued.Secret, "user": h.requestUserView(r, result.User), "requires_2fa": false, "password_change_required": result.User.MustChangePassword})
 }
 
 // apiTwoFactorChallenge completes a sign-in that is waiting on a code.
 func (h *Handler) apiTwoFactorChallenge(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Code string `json:"code"`
+		PartialToken string `json:"partial_token"`
+		Code         string `json:"code"`
 	}
 	form, err := bind(r, &body)
 	if err != nil {
@@ -500,25 +654,91 @@ func (h *Handler) apiTwoFactorChallenge(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if form {
+		body.PartialToken = formValue(r, "partial_token")
 		body.Code = formValue(r, "code")
 	}
-
-	token := h.sessionToken(r)
-	if token == "" {
+	partial, err := h.svc.PendingLoginChallenge(r.Context(), body.PartialToken)
+	if err != nil {
 		_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
 		return
 	}
+	switch partial.AccountType {
+	case "admin":
+		if h.admin == nil {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		token, account, completeErr := h.admin.CompleteLoginAPITwoFactor(r.Context(), body.PartialToken, body.Code)
+		if completeErr != nil {
+			sendErr(w, completeErr)
+			return
+		}
+		sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false})
+	case "user":
+		_, account, completeErr := h.svc.CompletePartialTwoFactor(r.Context(), body.PartialToken, body.Code)
+		if completeErr != nil {
+			sendErr(w, completeErr)
+			return
+		}
+		issued, issueErr := h.svc.IssueLoginToken(r.Context(), account.ID)
+		if issueErr != nil {
+			sendErr(w, issueErr)
+			return
+		}
+		sendOK(w, map[string]any{"token": issued.Secret, "user": h.requestUserView(r, account), "requires_2fa": false})
+	default:
+		_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+	}
+}
 
-	account, _, err := h.svc.ResolveSession(r.Context(), token)
+// apiUseLoginRecovery consumes a partial login challenge and one recovery key.
+func (h *Handler) apiUseLoginRecovery(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PartialToken string `json:"partial_token"`
+		RecoveryKey  string `json:"recovery_key"`
+	}
+	form, err := bind(r, &body)
 	if err != nil {
-		sendErr(w, err)
+		badRequest(w)
 		return
 	}
-	if err = h.svc.VerifyTwoFactor(r.Context(), account.ID, token, body.Code); err != nil {
-		sendErr(w, err)
+	if form {
+		body.PartialToken = formValue(r, "partial_token")
+		body.RecoveryKey = formValue(r, "recovery_key")
+	}
+	partial, err := h.svc.PendingLoginChallenge(r.Context(), body.PartialToken)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
 		return
 	}
-	sendOK(w, newUserView(account))
+	switch partial.AccountType {
+	case "admin":
+		if h.admin == nil {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		token, account, remaining, completeErr := h.admin.CompleteLoginAPIRecovery(r.Context(), body.PartialToken, body.RecoveryKey)
+		if completeErr != nil {
+			sendErr(w, completeErr)
+			return
+		}
+		securityURL := h.config.APIBasePath() + "/server/" + strings.TrimPrefix(h.config.AdminBasePath(), "/server/") + "/" + account.Username + "/profile/security"
+		sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false, "remaining_keys": remaining, "security_url": securityURL})
+	case "user":
+		_, account, remaining, completeErr := h.svc.CompletePartialRecovery(r.Context(), body.PartialToken, body.RecoveryKey)
+		if completeErr != nil {
+			sendErr(w, completeErr)
+			return
+		}
+		issued, issueErr := h.svc.IssueLoginToken(r.Context(), account.ID)
+		if issueErr != nil {
+			sendErr(w, issueErr)
+			return
+		}
+		sendOK(w, map[string]any{"token": issued.Secret, "user": h.requestUserView(r, account), "requires_2fa": false, "remaining_keys": remaining, "security_url": "/users/security"})
+	default:
+		_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+	}
 }
 
 // apiLogout ends the current session.
@@ -582,12 +802,18 @@ func (h *Handler) apiPasswordReset(w http.ResponseWriter, r *http.Request) {
 
 // apiEmailVerify confirms an address from a verification token.
 func (h *Handler) apiEmailVerify(w http.ResponseWriter, r *http.Request) {
-	account, err := h.svc.CompleteEmailVerification(r.Context(), r.PathValue("code"))
-	if err != nil {
-		sendErr(w, err)
+	var body struct {
+		Token string `json:"token"`
+	}
+	if _, err := bind(r, &body); err != nil || strings.TrimSpace(body.Token) == "" {
+		_ = apierror.SendErrorCode(w, apierror.CodeInvalidVerificationToken)
 		return
 	}
-	sendOK(w, newUserView(account))
+	if _, err := h.svc.CompleteEmailVerification(r.Context(), body.Token); err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeInvalidVerificationToken)
+		return
+	}
+	sendOK(w, map[string]bool{"verified": true})
 }
 
 // apiMe returns the signed-in account.
@@ -601,7 +827,7 @@ func (h *Handler) apiMe(w http.ResponseWriter, r *http.Request) {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, newUserView(account))
+	sendOK(w, h.requestUserView(r, account))
 }
 
 // apiUpdateProfile writes the caller's own profile.
@@ -618,7 +844,6 @@ func (h *Handler) apiUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		Website           string `json:"website"`
 		AvatarURL         string `json:"avatar_url"`
 		Timezone          string `json:"timezone"`
-		Language          string `json:"language"`
 		NotificationEmail string `json:"notification_email"`
 		Visibility        string `json:"visibility"`
 		OrgVisibility     bool   `json:"org_visibility"`
@@ -635,7 +860,6 @@ func (h *Handler) apiUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		body.Website = formValue(r, "website")
 		body.AvatarURL = formValue(r, "avatar_url")
 		body.Timezone = formValue(r, "timezone")
-		body.Language = formValue(r, "language")
 		body.NotificationEmail = formValue(r, "notification_email")
 		body.Visibility = formValue(r, "visibility")
 		body.OrgVisibility = formBool(r, "org_visibility")
@@ -648,7 +872,6 @@ func (h *Handler) apiUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		Website:           body.Website,
 		AvatarURL:         body.AvatarURL,
 		Timezone:          body.Timezone,
-		Language:          body.Language,
 		NotificationEmail: body.NotificationEmail,
 		Visibility:        body.Visibility,
 		OrgVisibility:     body.OrgVisibility,
@@ -657,7 +880,7 @@ func (h *Handler) apiUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, newUserView(account))
+	sendOK(w, h.requestUserView(r, account))
 }
 
 // prefsView is the JSON shape of a user's preferences.
@@ -924,18 +1147,32 @@ func (h *Handler) apiTwoFactorStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	enrollment, err := h.svc.StartTwoFactor(r.Context(), c.UserID)
+	var body struct {
+		Password string `json:"password"`
+	}
+	form, err := bind(r, &body)
+	if err != nil {
+		badRequest(w)
+		return
+	}
+	if form {
+		body.Password = r.PostFormValue("password")
+	}
+	if strings.TrimSpace(body.Password) == "" {
+		badRequest(w)
+		return
+	}
+	enrollment, err := h.svc.StartTwoFactor(r.Context(), c.UserID, body.Password)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
 
-	// The seed and the recovery codes are shown here once. Only their
-	// encrypted and hashed forms survive the request.
+	// The seed is shown once; recovery keys are issued only after the
+	// authenticator proves possession on the confirmation call.
 	sendOK(w, map[string]any{
-		"secret":         enrollment.Secret,
-		"uri":            enrollment.URI,
-		"recovery_codes": enrollment.RecoveryCodes,
+		"secret": enrollment.Secret,
+		"uri":    enrollment.URI,
 	})
 }
 
@@ -958,11 +1195,48 @@ func (h *Handler) apiTwoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 		body.Code = formValue(r, "code")
 	}
 
-	if err = h.svc.ConfirmTwoFactor(r.Context(), c.UserID, body.Code); err != nil {
+	confirmation, err := h.svc.ConfirmTwoFactor(r.Context(), c.UserID, body.Code)
+	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, map[string]any{"two_factor_enabled": true})
+	sendOK(w, map[string]any{
+		"two_factor_enabled": false,
+		"pending":            true,
+		"recovery_keys":      confirmation.RecoveryKeys,
+		"acknowledgement_id": confirmation.AcknowledgementID,
+	})
+}
+
+// apiTwoFactorAcknowledge activates pending 2FA only after recovery keys have
+// been displayed and the caller explicitly acknowledges saving them.
+func (h *Handler) apiTwoFactorAcknowledge(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		AcknowledgementID string `json:"acknowledgement_id"`
+		Acknowledged      bool   `json:"acknowledged"`
+	}
+	form, err := bind(r, &body)
+	if err != nil {
+		badRequest(w)
+		return
+	}
+	if form {
+		body.AcknowledgementID = r.PostFormValue("acknowledgement_id")
+		body.Acknowledged = formBool(r, "acknowledged")
+	}
+	if strings.TrimSpace(body.AcknowledgementID) == "" || !body.Acknowledged {
+		badRequest(w)
+		return
+	}
+	if err := h.svc.AcknowledgeTwoFactor(r.Context(), c.UserID, body.AcknowledgementID); err != nil {
+		sendErr(w, err)
+		return
+	}
+	sendOK(w, map[string]bool{"two_factor_enabled": true})
 }
 
 // apiTwoFactorDisable removes an enrollment.
@@ -991,6 +1265,39 @@ func (h *Handler) apiTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	sendOK(w, map[string]any{"two_factor_enabled": false})
 }
 
+// apiRegenerateRecoveryKeys replaces a user's recovery keys after checking
+// both the account password and active TOTP factor.
+func (h *Handler) apiRegenerateRecoveryKeys(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		CurrentPassword string `json:"current_password"`
+		TOTPCode        string `json:"totp_code"`
+	}
+	form, err := bind(r, &body)
+	if err != nil {
+		badRequest(w)
+		return
+	}
+	if form {
+		body.CurrentPassword = r.PostFormValue("current_password")
+		body.TOTPCode = r.PostFormValue("totp_code")
+	}
+	if strings.TrimSpace(body.CurrentPassword) == "" || strings.TrimSpace(body.TOTPCode) == "" {
+		badRequest(w)
+		return
+	}
+	codes, err := h.svc.RegenerateRecoveryKeys(r.Context(), c.UserID, body.CurrentPassword, body.TOTPCode)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	sendOK(w, map[string]any{"recovery_keys": codes})
+}
+
 // apiListTokens lists the caller's API tokens.
 func (h *Handler) apiListTokens(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.requireUser(w, r)
@@ -1003,6 +1310,43 @@ func (h *Handler) apiListTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sendOK(w, tokenViews(tokens))
+}
+
+func (h *Handler) apiGetToken(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, "token_id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	token, err := h.svc.Token(r.Context(), c.UserID, id)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	sendOK(w, newTokenView(token))
+}
+
+func (h *Handler) apiRotateToken(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, "token_id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	issued, err := h.svc.RotateToken(r.Context(), c.UserID, id)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	sendOK(w, map[string]any{"token": newTokenView(issued.Token), "secret": issued.Secret})
 }
 
 // apiIssueToken creates an API token.
@@ -1090,6 +1434,9 @@ func (h *Handler) apiUserProfile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		sendErr(w, err)
 		return
+	}
+	if h.trackingOverlayRequest(r) && strings.HasPrefix(profile.AvatarURL, "https://www.gravatar.com/") {
+		profile.AvatarURL = "/static/icons/icon-128.png"
 	}
 	sendOK(w, map[string]any{
 		"username":     profile.Username,

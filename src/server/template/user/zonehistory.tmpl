@@ -1,0 +1,21 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.zone.history"}}</h1></header>
+<p>{{.Data.Zone.Name}}</p>
+{{if .Data.Restored}}<p role="status">{{t "public.pages.zone.restored"}}</p>{{end}}
+{{if .Data.Versions}}
+<table>
+  <tr><th>{{t "public.pages.zone.version"}}</th><th>{{t "public.pages.zone.serial"}}</th><th>{{t "public.pages.zone.created"}}</th><th>{{t "public.pages.zone.summary"}}</th></tr>
+  {{range .Data.Versions}}
+  <tr>
+    <td><a href="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/history/{{.ID}}">{{.ID}}</a></td>
+    <td>{{.Serial}}</td>
+    <td>{{.CreatedAt}}</td>
+    <td class="long-string">{{.Summary}}</td>
+  </tr>
+  {{end}}
+</table>
+{{else}}
+<p>{{t "public.pages.zone.history_empty"}}</p>
+{{end}}
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}">{{t "public.pages.zone.back_to_zone"}}</a></p>
+{{end}}

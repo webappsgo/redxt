@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strconv"
 
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/security"
@@ -11,7 +12,7 @@ import (
 
 // tokenColumns is the column list shared by every token read. The token
 // secret is not among them, because it is not stored.
-const tokenColumns = `id, owner_type, owner_id, name, token_hash, token_prefix,
+const tokenColumns = `id, owner_type, owner_id, name, token_hash, token_prefix, token_last4,
 	scope, role, org_id, zone_id, capability, last_used_at, revoked_at,
 	expires_at, created_at`
 
@@ -21,7 +22,7 @@ func scanToken(scan func(...any) error) (model.Token, error) {
 		t                              model.Token
 		lastUsed, revoked, exp, create any
 	)
-	err := scan(&t.ID, &t.OwnerType, &t.OwnerID, &t.Name, &t.Hash, &t.Prefix,
+	err := scan(&t.ID, &t.OwnerType, &t.OwnerID, &t.Name, &t.Hash, &t.Prefix, &t.Last4,
 		&t.Scope, &t.Role, &t.OrgID, &t.ZoneID, &t.Capability,
 		&lastUsed, &revoked, &exp, &create)
 	if err != nil {
@@ -37,11 +38,11 @@ func scanToken(scan func(...any) error) (model.Token, error) {
 // CreateToken stores an API token by hash and returns the stored row.
 func (s *Store) CreateToken(ctx context.Context, t model.Token) (model.Token, error) {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`INSERT INTO api_tokens (owner_type, owner_id, name, token_hash,
-			token_prefix, scope, role, org_id, zone_id, capability,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash,
+			token_prefix, token_last4, scope, role, org_id, zone_id, capability,
 			expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.OwnerType, t.OwnerID, t.Name, t.Hash, t.Prefix, t.Scope, t.Role,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.OwnerType, t.OwnerID, t.Name, t.Hash, t.Prefix, t.Last4, t.Scope, t.Role,
 		t.OrgID, t.ZoneID, t.Capability, nullTime(t.ExpiresAt),
 		database.FormatTime(now()))
 	if err != nil {
@@ -66,7 +67,7 @@ func (s *Store) TokenByHash(ctx context.Context, hash string) (model.Token, erro
 			t, scanErr = scanToken(row.Scan)
 			return scanErr
 		},
-		`SELECT `+tokenColumns+` FROM api_tokens WHERE token_hash = ?`, hash)
+		`SELECT `+tokenColumns+` FROM tokens WHERE token_hash = ?`, hash)
 	return t, notFound(err)
 }
 
@@ -79,21 +80,21 @@ func (s *Store) TokenByID(ctx context.Context, id int64) (model.Token, error) {
 			t, scanErr = scanToken(row.Scan)
 			return scanErr
 		},
-		`SELECT `+tokenColumns+` FROM api_tokens WHERE id = ?`, id)
+		`SELECT `+tokenColumns+` FROM tokens WHERE id = ?`, id)
 	return t, notFound(err)
 }
 
 // ListTokens returns every token belonging to one owner, newest first.
 func (s *Store) ListTokens(ctx context.Context, ownerType string, ownerID int64) ([]model.Token, error) {
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
-		`SELECT `+tokenColumns+` FROM api_tokens
+		`SELECT `+tokenColumns+` FROM tokens
 		 WHERE owner_type = ? AND owner_id = ? ORDER BY id DESC`,
 		ownerType, ownerID)
 	if err != nil {
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.Token
 	for rows.Next() {
@@ -112,7 +113,7 @@ func (s *Store) CountLiveTokens(ctx context.Context, ownerType string, ownerID i
 	var n int
 	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
 		func(row *sql.Row) error { return row.Scan(&n) },
-		`SELECT COUNT(*) FROM api_tokens
+		`SELECT COUNT(*) FROM tokens
 		 WHERE owner_type = ? AND owner_id = ? AND revoked_at IS NULL
 		   AND (expires_at IS NULL OR expires_at > ?)`,
 		ownerType, ownerID, database.FormatTime(now()))
@@ -124,7 +125,7 @@ func (s *Store) CountLiveTokens(ctx context.Context, ownerType string, ownerID i
 // bookkeeping, not authorization.
 func (s *Store) TouchToken(ctx context.Context, id int64) error {
 	_, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE api_tokens SET last_used_at = ? WHERE id = ?`,
+		`UPDATE tokens SET last_used_at = ? WHERE id = ?`,
 		database.FormatTime(now()), id)
 	return err
 }
@@ -133,8 +134,29 @@ func (s *Store) TouchToken(ctx context.Context, id int64) error {
 // audit trail of what the credential did survives its revocation.
 func (s *Store) RevokeToken(ctx context.Context, id int64) error {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+		`UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
 		database.FormatTime(now()), id)
+	return affected(res, err)
+}
+
+// RetireLoginToken revokes an API-login token and frees its reserved name
+// for the next login while retaining the old credential's audit row.
+func (s *Store) RetireLoginToken(ctx context.Context, id int64, ownerType string, ownerID int64) error {
+	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE tokens SET revoked_at = ?, name = ?
+		 WHERE id = ? AND owner_type = ? AND owner_id = ? AND name = 'login' AND revoked_at IS NULL`,
+		database.FormatTime(now()), "login-revoked-"+strconv.FormatInt(id, 10), id, ownerType, ownerID)
+	return affected(res, err)
+}
+
+// RotateUserToken replaces a user's token secret while preserving its
+// settings and identifier. The hash update is one statement, so the old
+// secret stops working at the same instant the new one becomes active.
+func (s *Store) RotateUserToken(ctx context.Context, id int64, hash, prefix, last4 string) error {
+	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, last_used_at = NULL,
+			 created_at = ? WHERE id = ? AND owner_type = 'user' AND revoked_at IS NULL`,
+		hash, prefix, last4, database.FormatTime(now()), id)
 	return affected(res, err)
 }
 
@@ -143,7 +165,7 @@ func (s *Store) RevokeToken(ctx context.Context, id int64) error {
 // them, or the membership check is bypassed by the token they kept.
 func (s *Store) RevokeOrgTokensForUser(ctx context.Context, orgID, userID int64) error {
 	_, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE api_tokens SET revoked_at = ?
+		`UPDATE tokens SET revoked_at = ?
 		 WHERE org_id = ? AND owner_type = ? AND owner_id = ? AND revoked_at IS NULL`,
 		database.FormatTime(now()), orgID, string(security.OwnerUser), userID)
 	return err
@@ -153,6 +175,6 @@ func (s *Store) RevokeOrgTokensForUser(ctx context.Context, orgID, userID int64)
 // record gone rather than kept as revoked.
 func (s *Store) DeleteToken(ctx context.Context, id int64) error {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`DELETE FROM api_tokens WHERE id = ?`, id)
+		`DELETE FROM tokens WHERE id = ?`, id)
 	return affected(res, err)
 }

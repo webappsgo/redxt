@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -41,6 +42,32 @@ func TestLoadFallsBackToDefault(t *testing.T) {
 	wantTmpl, _ := ParseTemplate(want)
 	if got.Subject != wantTmpl.Subject {
 		t.Errorf("Subject = %q, want %q", got.Subject, wantTmpl.Subject)
+	}
+}
+
+func TestLoadFallsBackWhenCustomTemplateIsInvalid(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "template", "email"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "template", "email", "test.txt")
+	if err := os.WriteFile(path, []byte("Subject: {unknown_variable}\n---\nCustom body\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(dir, "test")
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	want, err := DefaultRaw("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultTemplate, err := ParseTemplate(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != defaultTemplate {
+		t.Fatalf("Load() = %#v, want embedded default %#v", got, defaultTemplate)
 	}
 }
 

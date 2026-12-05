@@ -1,0 +1,32 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Account security</h1></header>
+<nav aria-label="Profile"><a href="{{.Base}}/{{.AdminName}}/profile">Profile</a> · <a href="{{.Base}}/{{.AdminName}}/profile/security/pgp">Security notification key</a></nav>
+<section class="admin-card"><h2>Two-factor authentication</h2><p>Add an extra layer of security to your admin account.</p>
+<p>TOTP (authenticator app): <strong>{{if .Data.Status.TOTPEnabled}}Enabled{{else}}Not enabled{{end}}</strong></p>
+<p>Passkeys: {{.Data.Status.PasskeyCount}}</p>
+{{if .Data.Passkeys}}<table><thead><tr><th>Passkey</th><th>Created</th><th>Last used</th><th>Actions</th></tr></thead><tbody>{{range .Data.Passkeys}}<tr><td>{{.Name}}</td><td>{{.CreatedAt}}</td><td>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}Never{{end}}</td><td><form method="post" action="{{$.Base}}/{{$.AdminName}}/profile/security/passkey/{{.PublicID}}/rename" class="admin-form"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><label>Passkey name<input name="name" value="{{.Name}}" minlength="1" maxlength="64" required></label><button type="submit">Rename</button></form><form method="post" action="{{$.Base}}/{{$.AdminName}}/profile/security/passkey/{{.PublicID}}/revoke" class="admin-form"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">Revoke</button></form></td></tr>{{end}}</tbody></table>{{else}}<p>No passkeys registered.</p>{{end}}
+<p>Recovery keys remaining: {{.Data.Status.RecoveryKeysCount}}</p>
+<form id="admin-passkey-registration" method="post" action="{{.Base}}/{{.AdminName}}/profile/security/passkey/setup" data-register="{{.Base}}/{{.AdminName}}/profile/security/passkey/register" data-ack="{{.Base}}/{{.AdminName}}/profile/security/recovery-keys/ack" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+<label for="admin-passkey-password">Current password</label><input id="admin-passkey-password" type="password" name="current_password" autocomplete="current-password" required>
+<label for="admin-passkey-name">Passkey name</label><input id="admin-passkey-name" name="name" maxlength="64" required>
+<button type="submit">Register passkey</button></form>
+<noscript><p>JavaScript is required to register a passkey. TOTP and recovery keys remain available without JavaScript.</p></noscript>
+<div id="admin-passkey-result" role="status" aria-live="polite"></div>
+{{if .Data.Status.TOTPEnabled}}
+<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/totp/disable" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-mfa-disable-code">Authenticator code or recovery key</label><input id="admin-mfa-disable-code" name="code" autocomplete="one-time-code" required><button type="submit">Disable TOTP</button></form>
+<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/totp/recovery-keys" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-mfa-regenerate-code">Current authenticator code or recovery key</label><input id="admin-mfa-regenerate-code" name="code" autocomplete="one-time-code" required><button type="submit">Regenerate recovery keys</button></form>
+{{else if .Data.Secret}}
+<h3>Set up authenticator app</h3><p>Scan this QR code with your authenticator, or enter the manual key.</p>{{if .Data.QRImage}}<img src="{{.Data.QRImage}}" width="240" height="240" alt="Authenticator setup QR code">{{end}}<p>Manual key: <code class="long-string">{{.Data.Secret}}</code></p>
+<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/totp/enable" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-mfa-verify-code">Six-digit authenticator code</label><input id="admin-mfa-verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required><button type="submit">Verify authenticator</button></form>
+{{else}}
+<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/totp/setup" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-mfa-current-password">Current password</label><input id="admin-mfa-current-password" type="password" name="current_password" autocomplete="current-password" required><button type="submit">Set up authenticator app</button></form>
+{{end}}
+{{if .Data.RecoveryKeys}}
+<section class="admin-card"><h3>Save your recovery keys</h3><p>These keys are shown once. Each key works only once. Save them before continuing.</p><ol>{{range .Data.RecoveryKeys}}<li><code class="long-string">{{.}}</code></li>{{end}}</ol>
+{{if .Data.Pending}}<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/recovery-keys/ack" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="acknowledgement_id" value="{{.Data.AcknowledgementID}}"><label><input type="checkbox" name="acknowledged" value="1" required> I have saved my recovery keys</label><button type="submit">Continue</button></form>{{end}}
+</section>
+{{end}}
+</section>
+<script src="{{.Base}}/{{.AdminName}}/profile/security/passkey.js" defer></script>
+{{end}}

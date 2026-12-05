@@ -1,11 +1,16 @@
 package backup
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/common/version"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/security"
 )
@@ -49,9 +54,12 @@ func AuthorizeRestore(ctx RestoreAuthContext) error {
 type RestoreOptions struct {
 	BackupPath string
 	// Password is required when BackupPath ends in ".enc".
-	Password   string
-	Auth       RestoreAuthContext
-	RestoredBy string
+	Password string
+	// ScheduledBackupPassword is required for encrypted archives and is
+	// stored encrypted under the restored server's encryption key.
+	ScheduledBackupPassword string
+	Auth                    RestoreAuthContext
+	RestoredBy              string
 }
 
 // RestoreResult reports what a successful restore did, including whether
@@ -59,9 +67,10 @@ type RestoreOptions struct {
 // Re-Setup on Restore" — true exactly when the restore happened onto an
 // empty (i.e. new) server.
 type RestoreResult struct {
-	Manifest   Manifest
-	NewServer  bool
-	SetupToken string
+	Manifest      Manifest
+	NewServer     bool
+	SetupToken    string
+	OperatorToken string
 }
 
 // Restore implements `{project_name} --maintenance restore <backup-file>`.
@@ -72,8 +81,12 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 	if err := AuthorizeRestore(opts.Auth); err != nil {
 		return nil, err
 	}
+	encryptedBackup := strings.HasSuffix(opts.BackupPath, ".enc")
+	if encryptedBackup && opts.ScheduledBackupPassword == "" {
+		return nil, fmt.Errorf("backup: a scheduled-backup password is required when restoring an encrypted archive")
+	}
 
-	report, err := Verify(opts.BackupPath, opts.Password)
+	report, err := s.verify(opts.BackupPath, opts.Password)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +96,7 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 		s.logger().Warnf("backup: restoring a backup created by app version %s into %s", report.Manifest.AppVersion, appVer)
 	}
 
-	raw, err := os.ReadFile(opts.BackupPath)
+	raw, _, err := readBoundedArchive(opts.BackupPath, s.restoreLimits().MaxArchiveSize)
 	if err != nil {
 		return nil, err
 	}
@@ -95,18 +108,131 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 		}
 	}
 
-	tmpDir, err := os.MkdirTemp("", "redxt-restore-*")
+	tmpDir, err := projectTempDir()
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	_, entries, err := extractArchive(archive, tmpDir)
+	manifestJSON, entries, err := extractArchiveWithLimits(archive, tmpDir, s.restoreLimits())
 	if err != nil {
 		return nil, err
+	}
+	combinedArchiveSize := report.SizeBytes
+	combinedExpandedSize := int64(len(manifestJSON)) + archiveEntriesSize(entries)
+	combinedFileCount := len(entries) + 1
+	if report.Manifest.Type == "incremental" {
+		basePath := filepath.Join(filepath.Dir(opts.BackupPath), report.Manifest.BaseBackup)
+		baseRaw, _, err := readBoundedArchive(basePath, s.restoreLimits().MaxArchiveSize)
+		if err != nil {
+			return nil, fmt.Errorf("backup: read incremental base: %w", err)
+		}
+		baseArchive := baseRaw
+		if strings.HasSuffix(basePath, ".enc") {
+			baseArchive, err = decryptArchive(baseRaw, opts.Password)
+			if err != nil {
+				return nil, err
+			}
+		}
+		baseDir := filepath.Join(tmpDir, "base")
+		if err := os.MkdirAll(baseDir, 0o700); err != nil {
+			return nil, err
+		}
+		baseManifest, baseEntries, err := extractArchiveWithLimits(baseArchive, baseDir, s.restoreLimits())
+		if err != nil {
+			return nil, err
+		}
+		combinedArchiveSize += int64(len(baseRaw))
+		combinedExpandedSize += int64(len(baseManifest)) + archiveEntriesSize(baseEntries)
+		combinedFileCount += len(baseEntries) + 1
+		entries = combineIncrementalEntries(baseEntries, entries, report.Manifest.Deleted)
+	}
+	if err := enforceCombinedRestoreLimits(combinedExpandedSize, combinedFileCount, combinedArchiveSize, s.restoreLimits()); err != nil {
+		return nil, err
+	}
+	operatorToken, err := s.targetOperatorToken()
+	if err != nil {
+		return nil, err
+	}
+	operatorTokenGenerated := operatorToken == ""
+	if operatorTokenGenerated {
+		operatorToken, err = security.GenerateToken(security.PrefixAdmin)
+		if err != nil {
+			return nil, err
+		}
+	}
+	setupToken := ""
+	if opts.Auth.DatabaseEmpty {
+		setupToken, err = security.GenerateSetupToken()
+		if err != nil {
+			return nil, err
+		}
+	}
+	secretEntryFound := false
+	for index := range entries {
+		if entries[index].Name != "secrets.yml" {
+			continue
+		}
+		entries[index].Data, err = setOperatorToken(entries[index].Data, operatorToken)
+		if err != nil {
+			return nil, fmt.Errorf("backup: restore secrets.yml: %w", err)
+		}
+		entries[index].Mode = 0o600
+		secretEntryFound = true
+	}
+	if !secretEntryFound {
+		secretData, err := setOperatorToken(nil, operatorToken)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, fileEntry{Name: "secrets.yml", Data: secretData, Mode: 0o600, ModTime: time.Now().UTC()})
+	}
+	if encryptedBackup {
+		var serverYAML []byte
+		secretIndex := -1
+		for index := range entries {
+			switch entries[index].Name {
+			case "server.yml":
+				serverYAML = entries[index].Data
+			case "secrets.yml":
+				secretIndex = index
+			}
+		}
+		if len(serverYAML) == 0 || secretIndex < 0 {
+			return nil, fmt.Errorf("backup: encrypted archive is missing its configuration or secrets file")
+		}
+		entries[secretIndex].Data, err = config.SetRestoredBackupPassword(serverYAML, entries[secretIndex].Data, opts.ScheduledBackupPassword)
+		if err != nil {
+			return nil, fmt.Errorf("backup: prepare scheduled-backup password: %w", err)
+		}
+	}
+	externalCert, externalKey := false, false
+	for _, entry := range entries {
+		externalCert = externalCert || entry.Name == "ssl-external/cert"
+		externalKey = externalKey || entry.Name == "ssl-external/key"
+	}
+	if s.SecurityLock != nil {
+		s.SecurityLock.Lock()
+		defer s.SecurityLock.Unlock()
 	}
 
 	for _, e := range entries {
+		if e.Name == appSecretsFile {
+			continue
+		}
+		if e.Name == "server.yml" && (externalCert || externalKey) {
+			certPath, keyPath := "", ""
+			if externalCert {
+				certPath = filepath.Join(s.Paths.SSL, "redxt-external-cert.pem")
+			}
+			if externalKey {
+				keyPath = filepath.Join(s.Paths.SSL, "redxt-external-key.pem")
+			}
+			e.Data, err = rewriteExternalSSLPaths(e.Data, certPath, keyPath)
+			if err != nil {
+				return nil, fmt.Errorf("backup: rewrite restored SSL paths: %w", err)
+			}
+		}
 		dest := s.restoreDestination(e.Name)
 		if dest == "" {
 			continue
@@ -114,18 +240,49 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(dest, e.Data, 0o640); err != nil {
+		mode := os.FileMode(0o640)
+		if privateBackupPath(e.Name) {
+			mode = 0o600
+		} else if e.Name == "security/pgp.pub.asc" {
+			mode = 0o644
+		}
+		if err := os.WriteFile(dest, e.Data, mode); err != nil {
 			return nil, err
+		}
+	}
+	for _, entry := range entries {
+		if entry.Name != appSecretsFile {
+			continue
+		}
+		db, err := database.OpenServer(s.DatabaseConfig, s.Paths.DB)
+		if err != nil {
+			return nil, fmt.Errorf("backup: open restored server database: %w", err)
+		}
+		err = restoreAppSecrets(context.Background(), db, entry.Data)
+		closeErr := db.Close()
+		if err != nil {
+			return nil, err
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("backup: close restored server database: %w", closeErr)
+		}
+		break
+	}
+	if s.AfterRestore != nil {
+		if err := s.AfterRestore(context.Background()); err != nil {
+			s.logger().Warnf("backup: restored security-key publication is pending retry: %v", err)
 		}
 	}
 
 	result := &RestoreResult{Manifest: report.Manifest, NewServer: opts.Auth.DatabaseEmpty}
+	if operatorTokenGenerated {
+		result.OperatorToken = operatorToken
+	}
 	if result.NewServer {
-		token, err := security.GenerateSetupToken()
-		if err != nil {
+		if err := s.storeRestoreSetupToken(setupToken); err != nil {
 			return nil, err
 		}
-		result.SetupToken = token
+		result.SetupToken = setupToken
 	}
 
 	s.audit(EventRestored, LevelInfo, actorOr(opts.RestoredBy), map[string]any{
@@ -135,26 +292,148 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 	return result, nil
 }
 
+func (s *Service) storeRestoreSetupToken(token string) error {
+	db, err := database.OpenServer(s.DatabaseConfig, s.Paths.DB)
+	if err != nil {
+		return fmt.Errorf("backup: open restored server database: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if err := database.EnsureServerSchema(ctx, db); err != nil {
+		return fmt.Errorf("backup: prepare restored server database: %w", err)
+	}
+	generate := func() (string, error) { return security.HashToken(token), nil }
+	if _, _, _, err := database.GetSecret(ctx, db, security.SecretSetupToken); err == nil {
+		if err := database.RotateSecret(ctx, db, security.SecretSetupToken, generate, 0); err != nil {
+			return fmt.Errorf("backup: store restored setup token: %w", err)
+		}
+	} else if errors.Is(err, database.ErrSecretNotFound) {
+		if _, _, err := database.EnsureSecret(ctx, db, security.SecretSetupToken, generate); err != nil {
+			return fmt.Errorf("backup: store restored setup token: %w", err)
+		}
+	} else {
+		return fmt.Errorf("backup: read restored setup token: %w", err)
+	}
+	if _, err := database.ExecContext(ctx, db, database.TimeoutWrite,
+		`INSERT INTO config (key, value, type, updated_at, updated_by)
+		 VALUES ('restore.reauth_pending', 'true', 'boolean', ?, 'system')
+		 ON CONFLICT (key) DO UPDATE SET value = 'true', type = 'boolean', updated_at = excluded.updated_at, updated_by = 'system'`,
+		database.FormatTime(time.Now().UTC())); err != nil {
+		return fmt.Errorf("backup: mark restored admin for re-authentication: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) targetOperatorToken() (string, error) {
+	paths := []string{filepath.Join(s.Paths.Config, "secrets.yml")}
+	for _, dropInDir := range []string{filepath.Join(s.Paths.Config, "server.d"), filepath.Join(s.Paths.Config, "yaml.d")} {
+		dropIns, err := os.ReadDir(dropInDir)
+		if err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("backup: scan operator token drop-ins: %w", err)
+		}
+		for _, entry := range dropIns {
+			if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			ext := filepath.Ext(entry.Name())
+			if ext != ".yml" && ext != ".yaml" {
+				continue
+			}
+			candidate := filepath.Join(dropInDir, entry.Name())
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				continue
+			}
+			relative, err := filepath.Rel(dropInDir, resolved)
+			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) || filepath.IsAbs(relative) {
+				continue
+			}
+			paths = append(paths, candidate)
+		}
+	}
+	paths = append(paths, s.Paths.ConfigFile)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("backup: read current operator token source %s: %w", filepath.Base(path), err)
+		}
+		token, err := operatorTokenFromYAML(data)
+		if err != nil {
+			return "", fmt.Errorf("backup: read current operator token source %s: %w", filepath.Base(path), err)
+		}
+		if token != "" {
+			return token, nil
+		}
+	}
+	return "", nil
+}
+
+func combineIncrementalEntries(base, changed []fileEntry, deleted []string) []fileEntry {
+	combined := make(map[string]fileEntry, len(base)+len(changed))
+	for _, entry := range base {
+		combined[entry.Name] = entry
+	}
+	for _, entry := range changed {
+		combined[entry.Name] = entry
+	}
+	for _, name := range deleted {
+		delete(combined, name)
+	}
+	entries := make([]fileEntry, 0, len(combined))
+	for _, entry := range combined {
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
 // restoreDestination maps one archive entry name back to its real
 // filesystem path, mirroring collectEntries' naming exactly. An entry name
 // this package never writes returns "" and is skipped rather than trusted.
 func (s *Service) restoreDestination(name string) string {
 	switch {
+	case name == "security/pgp.pub.asc":
+		return filepath.Join(s.Paths.Config, name)
+	case name == "security/pgp.priv.asc.enc", name == "security/keyservers.state":
+		return filepath.Join(s.Paths.Config, name)
 	case name == "server.yml":
 		return s.Paths.ConfigFile
+	case name == "secrets.yml":
+		return filepath.Join(s.Paths.Config, "secrets.yml")
 	case name == database.ServerDBFile:
 		return dbPath(s.Paths, database.ServerDBFile)
 	case name == database.UsersDBFile:
 		return dbPath(s.Paths, database.UsersDBFile)
+	case name == appSecretsFile:
+		return ""
 	case strings.HasPrefix(name, "template/"):
 		return filepath.Join(s.Paths.Config, name)
 	case strings.HasPrefix(name, "theme/"):
 		return filepath.Join(s.Paths.Config, name)
+	case strings.HasPrefix(name, "server.d/"):
+		return filepath.Join(s.Paths.Config, name)
+	case strings.HasPrefix(name, "yaml.d/"):
+		return filepath.Join(s.Paths.Config, "server.d", strings.TrimPrefix(name, "yaml.d/"))
+	case strings.HasPrefix(name, "assets/"):
+		return filepath.Join(s.Paths.Config, name)
 	case strings.HasPrefix(name, "ssl/"):
 		return filepath.Join(s.Paths.SSL, strings.TrimPrefix(name, "ssl/"))
+	case name == "ssl-external/cert":
+		return filepath.Join(s.Paths.SSL, "redxt-external-cert.pem")
+	case name == "ssl-external/key":
+		return filepath.Join(s.Paths.SSL, "redxt-external-key.pem")
 	case strings.HasPrefix(name, "data/"):
 		return filepath.Join(s.Paths.Data, strings.TrimPrefix(name, "data/"))
 	default:
 		return ""
 	}
+}
+
+func privateBackupPath(name string) bool {
+	return name == "server.yml" || name == "secrets.yml" ||
+		name == "security/pgp.priv.asc.enc" || name == "security/keyservers.state" ||
+		strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "assets/") ||
+		strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "ssl-external/")
 }

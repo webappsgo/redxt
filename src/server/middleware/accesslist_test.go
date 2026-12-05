@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -11,6 +13,54 @@ func listRequest(ip string) *http.Request {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/records", nil)
 	req.RemoteAddr = ip + ":41000"
 	return req
+}
+
+func TestBlocklistDomainTargetsRejectBeforeHandler(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		method string
+		target string
+		body   string
+		want   bool
+	}{
+		{name: "origin", method: http.MethodGet, target: "https://blocked.example/path", want: true},
+		{name: "referer fallback", method: http.MethodGet, target: "https://blocked.example/path", want: true},
+		{name: "submitted email", method: http.MethodPost, body: `{"email":"person@blocked.example"}`, want: true},
+		{name: "stored URL", method: http.MethodPost, body: `{"url":"https://blocked.example/path"}`, want: true},
+		{name: "server host is not checked", method: http.MethodGet, target: "https://allowed.example/path", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(test.method, "https://server.example/submit", strings.NewReader(test.body))
+			switch test.name {
+			case "origin":
+				req.Header.Set("Origin", test.target)
+			case "referer fallback", "server host is not checked":
+				req.Header.Set("Referer", test.target)
+			default:
+				req.Header.Set("Content-Type", "application/json")
+			}
+			reached := false
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached = true
+				if test.body != "" {
+					payload, err := io.ReadAll(r.Body)
+					if err != nil || string(payload) != test.body {
+						t.Errorf("handler body = %q, err = %v", payload, err)
+					}
+				}
+				w.WriteHeader(http.StatusOK)
+			})
+			opts := BlocklistOptions{Enabled: true, MatchDomain: func(value string) bool { return strings.Contains(value, "blocked.example") }}
+			rec := httptest.NewRecorder()
+			Blocklist(opts)(handler).ServeHTTP(rec, req)
+			if test.want && (rec.Code != http.StatusForbidden || reached) {
+				t.Fatalf("response = %d, handler reached = %v; want rejected before handler", rec.Code, reached)
+			}
+			if !test.want && (!reached || rec.Code != http.StatusOK) {
+				t.Fatalf("response = %d, handler reached = %v; want request served", rec.Code, reached)
+			}
+		})
+	}
 }
 
 func TestNewCIDRMatcher(t *testing.T) {
@@ -194,6 +244,64 @@ func TestBlocklist(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlocklistRejectMessageAndLogging(t *testing.T) {
+	loggedIP, loggedPath := "", ""
+	blockedCount := 0
+	opts := BlocklistOptions{
+		Enabled:       true,
+		RejectMessage: "Blocked by policy",
+		LogBlocked:    true,
+		Contains:      func(string) bool { return true },
+		OnBlocked:     func() { blockedCount++ },
+		Logf: func(ip, path string) {
+			loggedIP, loggedPath = ip, path
+		},
+	}
+	req := listRequest("198.51.100.4")
+	req.URL.Path = "/private"
+	rec := httptest.NewRecorder()
+	Blocklist(opts)(okHandler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Blocked by policy") {
+		t.Fatalf("response = %d %s, want custom 403 message", rec.Code, rec.Body.String())
+	}
+	if loggedIP != "198.51.100.4" || loggedPath != "/private" {
+		t.Fatalf("logged blocked request = %q %q", loggedIP, loggedPath)
+	}
+	if blockedCount != 1 {
+		t.Fatalf("blocked request count = %d, want 1", blockedCount)
+	}
+}
+
+func TestBlocklistUsesHotReloadedSettings(t *testing.T) {
+	settings := BlocklistRuntimeSettings{Enabled: false, Action: "reject"}
+	opts := BlocklistOptions{
+		Contains:        func(string) bool { return true },
+		CurrentSettings: func() BlocklistRuntimeSettings { return settings },
+	}
+	handler := Blocklist(opts)(okHandler)
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, listRequest("198.51.100.4"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("disabled blocklist status=%d, want 200", first.Code)
+	}
+	settings = BlocklistRuntimeSettings{Enabled: true, Action: "reject", RejectMessage: "Policy updated"}
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, listRequest("198.51.100.4"))
+	if second.Code != http.StatusForbidden || !strings.Contains(second.Body.String(), "Policy updated") {
+		t.Fatalf("updated blocklist status=%d body=%s", second.Code, second.Body.String())
+	}
+}
+
+func TestBlocklistDropAbortsWithoutResponse(t *testing.T) {
+	defer func() {
+		if recovered := recover(); recovered != http.ErrAbortHandler {
+			t.Fatalf("drop panic = %#v, want http.ErrAbortHandler", recovered)
+		}
+	}()
+	opts := BlocklistOptions{Enabled: true, Action: "drop", Contains: func(string) bool { return true }}
+	Blocklist(opts)(okHandler).ServeHTTP(httptest.NewRecorder(), listRequest("198.51.100.4"))
 }
 
 func TestAllowlistOverridesTheBlocklist(t *testing.T) {

@@ -1,0 +1,20 @@
+{{define "content"}}
+<header class="page-header text-center">
+  <h1 class="page-title">{{.Data.Title}}</h1>
+  <p class="page-lead">{{.Data.Description}}</p>
+  {{if .Data.Actions}}<div class="cluster">
+    {{range $index, $action := .Data.Actions}}
+    <a class="btn {{if eq $index 0}}btn-primary{{else}}btn-secondary{{end}} btn-lg" id="homepage-action-{{$action.ID}}" href="{{$action.URL}}">{{$action.Label}}</a>
+    {{end}}
+  </div>{{end}}
+</header>
+{{range $section := .Data.Sections}}
+<section class="section-card stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
+  <h2 id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
+  {{if $section.Description}}<p class="text-muted">{{$section.Description}}</p>{{end}}
+  {{if $section.Items}}<ul class="hub-list grid">
+    {{range $item := $section.Items}}<li class="hub-item"><a class="hub-link" id="homepage-item-{{$section.ID}}-{{$item.ID}}" href="{{$item.URL}}"><span class="hub-title">{{$item.Label}}</span><span class="hub-desc">{{$item.Description}}</span></a></li>{{end}}
+  </ul>{{end}}
+</section>
+{{end}}
+{{end}}

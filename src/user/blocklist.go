@@ -2,13 +2,10 @@ package user
 
 import "strings"
 
-// Blocklist is the reserved-name list from AI.md PART 34, "Username
-// Blocklist". Users and organizations share one namespace, so the same
-// list guards both a username and an organization slug.
-//
-// Server Admin accounts are exempt: the primary admin is created before
-// any of this runs and is not addressable through a vanity URL.
-var Blocklist = []string{
+// UsernameBlocklist is the additional regular-user list from AI.md PART 34.
+// It never applies to organization slugs or routes; IsReservedName handles
+// the shared route-safe namespace.
+var UsernameBlocklist = []string{
 	// System and administrative.
 	"admin", "administrator", "root", "system", "sysadmin", "superuser",
 	"master", "owner", "operator", "manager", "moderator", "mod",
@@ -105,27 +102,28 @@ var Blocklist = []string{
 	"administration",
 }
 
-// substringBlocked are the terms PART 34 blocks anywhere inside a name,
-// not only as the whole name, because they invite impersonation.
+// Blocklist is retained as the exported name used by existing consumers.
+var Blocklist = UsernameBlocklist
+
+// substringBlocked are the terms PART 34 blocks anywhere inside usernames.
 var substringBlocked = []string{"admin", "root", "system", "mod", "official", "verified"}
 
-// blocklistSet indexes Blocklist for constant-time membership tests. It
+// blocklistSet indexes UsernameBlocklist for constant-time membership tests. It
 // is built once at package initialization.
 var blocklistSet = func() map[string]struct{} {
-	set := make(map[string]struct{}, len(Blocklist))
-	for _, name := range Blocklist {
+	set := make(map[string]struct{}, len(UsernameBlocklist))
+	for _, name := range UsernameBlocklist {
 		set[name] = struct{}{}
 	}
 	return set
 }()
 
-// IsBlocked reports whether name is reserved, case-insensitively. It
-// matches an exact reserved name, and also any name that contains one of
-// the impersonation-prone terms as a substring.
-func IsBlocked(name string) bool {
-	lowered := strings.ToLower(strings.TrimSpace(name))
+// IsUsernameBlocked applies the additional exact and critical-substring
+// rules to a regular username.
+func IsUsernameBlocked(name string) bool {
+	lowered := normalizeReservedName(name)
 	if lowered == "" {
-		return true
+		return false
 	}
 	if _, found := blocklistSet[lowered]; found {
 		return true
@@ -136,4 +134,27 @@ func IsBlocked(name string) bool {
 		}
 	}
 	return false
+}
+
+// IsUsernameBlockedWithExtra checks the built-in rules and configured exact
+// entries. Extra entries cannot relax the built-in or reserved-name rules.
+func IsUsernameBlockedWithExtra(name string, extra []string) bool {
+	if IsUsernameBlocked(name) {
+		return true
+	}
+	normalized := normalizeReservedName(name)
+	if normalized == "" {
+		return false
+	}
+	for _, entry := range extra {
+		if normalized == normalizeReservedName(entry) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsBlocked is the compatibility wrapper for the old username-only check.
+func IsBlocked(name string) bool {
+	return IsUsernameBlocked(name)
 }

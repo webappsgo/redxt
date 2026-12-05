@@ -39,6 +39,17 @@ func TestTokenUsable(t *testing.T) {
 	}
 }
 
+func TestTokenMaskedUsesOnlyTypePrefixAndStoredSuffix(t *testing.T) {
+	token := Token{Prefix: "usr_a1b2", Last4: "x9z0"}
+	if got, want := token.Masked(), "usr_••••••••••••••••••••••••x9z0"; got != want {
+		t.Fatalf("Masked() = %q, want %q", got, want)
+	}
+	legacy := Token{Prefix: "adm_abcd"}
+	if got, want := legacy.Masked(), "adm_••••••••••••••••••••••••"; got != want {
+		t.Fatalf("legacy Masked() = %q, want %q", got, want)
+	}
+}
+
 func TestTokenNarrowed(t *testing.T) {
 	tests := []struct {
 		name       string

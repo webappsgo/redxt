@@ -3,6 +3,7 @@ package geoip
 import (
 	"net"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 )
@@ -27,7 +28,7 @@ func TestLookupPrivateIPsShortCircuit(t *testing.T) {
 		{"unspecified-v6", "::"},
 	}
 
-	s := &Service{cfg: config.GeoIP{Databases: config.GeoIPDatabases{ASN: true, Country: true, City: true}}}
+	s := &Service{cfg: config.GeoIP{}}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,7 +44,7 @@ func TestLookupPrivateIPsShortCircuit(t *testing.T) {
 // loaded yet (first run, before any Refresh) resolves to an empty
 // Result rather than panicking.
 func TestLookupNoReadersLoaded(t *testing.T) {
-	s := &Service{cfg: config.GeoIP{Databases: config.GeoIPDatabases{ASN: true, Country: true, City: true}}}
+	s := &Service{cfg: config.GeoIP{}}
 	got := s.Lookup(net.ParseIP("8.8.8.8"))
 	if got != (Result{}) {
 		t.Fatalf("Lookup with no readers = %+v, want empty Result", got)
@@ -82,28 +83,12 @@ func TestCountryBlockedPrecedence(t *testing.T) {
 }
 
 // TestBlockedFailsOpenWithoutCountryDatabase checks the two fail-open
-// paths AI.md PART 20 requires: country blocking configured but the
-// category is disabled, and configured but not loaded yet. Both must
-// return false (not blocked), never true.
+// path AI.md PART 20 requires when the country database is unavailable.
 func TestBlockedFailsOpenWithoutCountryDatabase(t *testing.T) {
-	t.Run("database-category-disabled", func(t *testing.T) {
-		s := &Service{
-			cfg: config.GeoIP{
-				DenyCountries: []string{"CN"},
-				Databases:     config.GeoIPDatabases{Country: false},
-			},
-			log: noopLogger{},
-		}
-		if s.Blocked(net.ParseIP("8.8.8.8")) {
-			t.Fatal("Blocked() = true with country database disabled, want fail-open false")
-		}
-	})
-
 	t.Run("database-not-loaded-yet", func(t *testing.T) {
 		s := &Service{
 			cfg: config.GeoIP{
 				DenyCountries: []string{"CN"},
-				Databases:     config.GeoIPDatabases{Country: true},
 			},
 			log: noopLogger{},
 		}
@@ -127,7 +112,6 @@ func TestBlockedNeverBlocksPrivateIPs(t *testing.T) {
 	s := &Service{
 		cfg: config.GeoIP{
 			AllowCountries: []string{"US"},
-			Databases:      config.GeoIPDatabases{Country: true},
 		},
 		log: noopLogger{},
 	}
@@ -136,60 +120,36 @@ func TestBlockedNeverBlocksPrivateIPs(t *testing.T) {
 	}
 }
 
-// TestTargetsSelectsPerEnabledDatabase checks that Refresh's download
-// target list matches exactly the categories enabled in
-// server.geoip.databases.*, and that City contributes both its IPv4 and
-// IPv6 files under a single enable flag.
-func TestTargetsSelectsPerEnabledDatabase(t *testing.T) {
-	cases := []struct {
-		name  string
-		dbs   config.GeoIPDatabases
-		files []string
-	}{
-		{"none-enabled", config.GeoIPDatabases{}, nil},
-		{"asn-only", config.GeoIPDatabases{ASN: true}, []string{asnFile}},
-		{"country-only", config.GeoIPDatabases{Country: true}, []string{countryFile}},
-		{"city-only-both-files", config.GeoIPDatabases{City: true}, []string{cityIPv4File, cityIPv6File}},
-		{"all-enabled", config.GeoIPDatabases{ASN: true, Country: true, City: true},
-			[]string{asnFile, countryFile, cityIPv4File, cityIPv6File}},
+// TestTargetsAlwaysIncludeRequiredDatabases checks that every required
+// database is downloaded regardless of legacy selection settings.
+func TestTargetsAlwaysIncludeRequiredDatabases(t *testing.T) {
+	s := &Service{cfg: config.GeoIP{}, urls: defaultDownloadURLs}
+	targets := s.targets()
+	wantFiles := []string{asnFile, countryFile, cityIPv4File, cityIPv6File}
+	wantIDs := []string{"asn", "country", "city_ipv4", "city_ipv6"}
+	if len(targets) != len(wantFiles) {
+		t.Fatalf("targets() has %d databases, want %d", len(targets), len(wantFiles))
 	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := &Service{cfg: config.GeoIP{Databases: tc.dbs}, urls: defaultDownloadURLs}
-			targets := s.targets()
-			if len(targets) != len(tc.files) {
-				t.Fatalf("targets() = %v, want files %v", targets, tc.files)
-			}
-			for i, want := range tc.files {
-				if targets[i].file != want {
-					t.Fatalf("targets()[%d].file = %q, want %q", i, targets[i].file, want)
-				}
-				if targets[i].url == "" {
-					t.Fatalf("targets()[%d].url is empty for file %q", i, want)
-				}
-			}
-		})
+	for i, target := range targets {
+		if target.file != wantFiles[i] || target.id != wantIDs[i] || target.url == "" {
+			t.Errorf("targets()[%d] = %+v", i, target)
+		}
 	}
 }
 
-// TestNewResolvesDefaultDir checks that an empty config.GeoIP.Dir falls
-// back to the caller-supplied default (the {data_dir}/security/geoip
-// path resolved from src/paths), while a configured Dir always wins.
-func TestNewResolvesDefaultDir(t *testing.T) {
-	t.Run("empty-dir-uses-default", func(t *testing.T) {
-		s := New(config.GeoIP{}, "/data/security/geoip", nil)
-		if s.Dir() != "/data/security/geoip" {
-			t.Fatalf("Dir() = %q, want default", s.Dir())
-		}
-	})
+// TestNewUsesFixedDataDir checks the caller-supplied canonical data path.
+func TestNewUsesFixedDataDir(t *testing.T) {
+	s := New(config.GeoIP{}, "/data/security/geoip", nil)
+	if s.Dir() != "/data/security/geoip" {
+		t.Fatalf("Dir() = %q, want fixed data directory", s.Dir())
+	}
+}
 
-	t.Run("configured-dir-wins", func(t *testing.T) {
-		s := New(config.GeoIP{Dir: "/custom/geoip"}, "/data/security/geoip", nil)
-		if s.Dir() != "/custom/geoip" {
-			t.Fatalf("Dir() = %q, want configured value", s.Dir())
-		}
-	})
+func TestNeedsRefreshWhenDatasetsAreUnavailable(t *testing.T) {
+	s := New(config.GeoIP{}, t.TempDir(), nil)
+	if !s.NeedsRefresh(time.Now().UTC()) {
+		t.Fatal("NeedsRefresh() = false without loaded databases and markers")
+	}
 }
 
 // TestAttributionConstantsAreVerbatim guards the AI.md PART 20 license
@@ -198,8 +158,5 @@ func TestNewResolvesDefaultDir(t *testing.T) {
 func TestAttributionConstantsAreVerbatim(t *testing.T) {
 	if AttributionHTML != `<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>` {
 		t.Fatalf("AttributionHTML changed: %q", AttributionHTML)
-	}
-	if AttributionText != `Country and ASN data licensed CC BY 4.0 by the Number Resource Organization (NRO).` {
-		t.Fatalf("AttributionText changed: %q", AttributionText)
 	}
 }

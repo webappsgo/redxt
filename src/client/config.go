@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/webappsgo/redxt/src/common/credfile"
 	"github.com/webappsgo/redxt/src/paths"
@@ -19,14 +20,32 @@ type Config struct {
 
 	Server ServerConfig `yaml:"server"`
 	Auth   AuthConfig   `yaml:"auth"`
+	Update UpdateConfig `yaml:"update"`
+	Output OutputConfig `yaml:"output"`
+	Debug  bool         `yaml:"debug"`
 
 	Defaults DefaultsConfig `yaml:"defaults"`
+}
+
+// UpdateConfig holds client-side update consent and check behavior.
+type UpdateConfig struct {
+	Auto bool `yaml:"auto"`
 }
 
 // ServerConfig holds the redxt-cli server connection settings.
 type ServerConfig struct {
 	// URL is the server this CLI talks to.
-	URL string `yaml:"url"`
+	URL string `yaml:"primary"`
+	// Cluster contains failover nodes learned from the server health API.
+	Cluster []string `yaml:"cluster,omitempty"`
+	Timeout string   `yaml:"timeout"`
+}
+
+// OutputConfig contains the client's terminal output preferences.
+type OutputConfig struct {
+	Format string `yaml:"format"`
+	Color  string `yaml:"color"`
+	Emoji  *bool  `yaml:"emoji,omitempty"`
 }
 
 // AuthConfig holds the redxt-cli authentication settings.
@@ -49,6 +68,7 @@ func DefaultConfig() *Config {
 	return &Config{
 		Lang:     "auto",
 		Defaults: DefaultsConfig{Color: "auto"},
+		Output:   OutputConfig{Format: "table", Color: "auto"},
 	}
 }
 
@@ -66,7 +86,9 @@ func ConfigPath(profile string) string {
 // file does not exist yet.
 func LoadConfig(path string) (*Config, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return DefaultConfig(), nil
+		cfg := DefaultConfig()
+		applyClientEnvironment(cfg)
+		return cfg, nil
 	}
 	if err := credfile.CheckPerms(path); err != nil {
 		return nil, err
@@ -81,7 +103,33 @@ func LoadConfig(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
+	applyClientEnvironment(cfg)
 	return cfg, nil
+}
+
+func applyClientEnvironment(cfg *Config) {
+	if value := os.Getenv("REDXT_SERVER_PRIMARY"); value != "" {
+		cfg.Server.URL = value
+	}
+	if value := os.Getenv("REDXT_SERVER_TIMEOUT"); value != "" {
+		cfg.Server.Timeout = value
+	}
+	if value := os.Getenv("REDXT_OUTPUT_FORMAT"); value != "" {
+		cfg.Output.Format = value
+	}
+	if value := os.Getenv("REDXT_OUTPUT_COLOR"); value != "" {
+		cfg.Output.Color = value
+	}
+	if value, ok := os.LookupEnv("REDXT_OUTPUT_EMOJI"); ok {
+		if parsed, err := strconv.ParseBool(value); err == nil {
+			cfg.Output.Emoji = &parsed
+		}
+	}
+	if value, ok := os.LookupEnv("REDXT_DEBUG"); ok {
+		if parsed, err := strconv.ParseBool(value); err == nil {
+			cfg.Debug = parsed
+		}
+	}
 }
 
 // SaveConfig writes cfg to path as YAML, creating parent directories as

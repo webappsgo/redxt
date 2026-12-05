@@ -8,6 +8,7 @@ import (
 )
 
 func TestHelpMentionsBinaryName(t *testing.T) {
+	version.Set("", "", "", "")
 	out := Help("mypaste")
 	if !strings.Contains(out, "mypaste") {
 		t.Error("Help() does not mention the renamed binary name")
@@ -18,6 +19,14 @@ func TestHelpMentionsBinaryName(t *testing.T) {
 	if !strings.Contains(out, "TUI mode") {
 		t.Error("Help() should document TUI mode")
 	}
+}
+
+func TestHelpShowsEmbeddedServerDefault(t *testing.T) {
+	version.Set("", "", "", "https://redxt.example.test")
+	if got := Help("redxt-cli"); !strings.Contains(got, "--server URL") || !strings.Contains(got, "default: https://redxt.example.test") {
+		t.Fatalf("Help() does not show embedded server default: %s", got)
+	}
+	version.Set("", "", "", "")
 }
 
 func TestShellHelpMentionsShells(t *testing.T) {

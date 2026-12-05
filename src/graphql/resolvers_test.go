@@ -5,9 +5,11 @@ package graphql
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/apierror"
 )
 
 // testWidget is the value the test resolvers return. Its unexported
@@ -15,9 +17,11 @@ import (
 // fields, so the secret field must never reach the response unless it
 // was selected.
 type testWidget struct {
-	ID     string `json:"id"`
-	Size   int    `json:"size"`
-	Secret string `json:"secret"`
+	ID        string            `json:"id"`
+	Size      int               `json:"size"`
+	CreatedAt string            `json:"created_at"`
+	Labels    map[string]string `json:"labels"`
+	Secret    string            `json:"secret"`
 }
 
 // newTestResolvers returns a resolver set answering the widget fields of
@@ -27,16 +31,76 @@ func newTestResolvers(t *testing.T) *Resolvers {
 	res := NewResolvers()
 	if err := res.Register("widgetGet", func(_ context.Context, args map[string]any) (any, error) {
 		id, _ := args["id"].(string)
-		return testWidget{ID: id, Size: 3, Secret: "hidden"}, nil
+		return testWidget{ID: id, Size: 3, CreatedAt: "2026-01-02T03:04:05Z", Labels: map[string]string{"zeta": "last", "alpha": "first"}, Secret: "hidden"}, nil
 	}); err != nil {
 		t.Fatalf("Register widgetGet: %v", err)
 	}
-	if err := res.Register("widgetCreate", func(_ context.Context, _ map[string]any) (any, error) {
-		return nil, fmt.Errorf("widgets cannot be created in a test")
-	}); err != nil {
-		t.Fatalf("Register widgetCreate: %v", err)
-	}
 	return res
+}
+
+func TestExecuteMapsAdditionalPropertiesToSortedEntries(t *testing.T) {
+	s := newTestSchema(t)
+	res := newTestResolvers(t)
+	resp := Execute(context.Background(), s, res, Request{Query: `{ widgetGet(id: "w-1") { labels { key value } } }`})
+	if len(resp.Errors) != 0 {
+		t.Fatalf("errors = %+v, want none", resp.Errors)
+	}
+	widget, ok := resp.Data["widgetGet"].(map[string]any)
+	if !ok {
+		t.Fatalf("data[widgetGet] = %#v, want an object", resp.Data["widgetGet"])
+	}
+	entries, ok := widget["labels"].([]any)
+	if !ok || len(entries) != 2 {
+		t.Fatalf("labels = %#v, want two entries", widget["labels"])
+	}
+	want := []map[string]any{
+		{"key": "alpha", "value": "first"},
+		{"key": "zeta", "value": "last"},
+	}
+	for i := range want {
+		got, ok := entries[i].(map[string]any)
+		if !ok || got["key"] != want[i]["key"] || got["value"] != want[i]["value"] {
+			t.Errorf("labels[%d] = %#v, want %#v", i, entries[i], want[i])
+		}
+	}
+}
+
+func TestExecuteProjectsHealthChecksAndStatsInCanonicalOrder(t *testing.T) {
+	s := newTestSchema(t)
+	res := NewResolvers()
+	if err := res.Register("health", func(context.Context, map[string]any) (any, error) {
+		return map[string]any{
+			"status": "degraded",
+			"checks": map[string]any{"zones": "ok", "cache": "error"},
+			"stats":  map[string]any{"requests_total": int64(12), "cache_hit_ratio": 0.75},
+		}, nil
+	}); err != nil {
+		t.Fatalf("register health resolver: %v", err)
+	}
+	resp := Execute(context.Background(), s, res, Request{Query: `{ health { status checks { name status message } stats { name value } } }`})
+	if len(resp.Errors) != 0 {
+		t.Fatalf("errors = %+v, want none", resp.Errors)
+	}
+	health, ok := resp.Data["health"].(map[string]any)
+	if !ok {
+		t.Fatalf("data[health] = %#v, want an object", resp.Data["health"])
+	}
+	checks, ok := health["checks"].([]any)
+	if !ok || len(checks) != 2 {
+		t.Fatalf("checks = %#v, want two entries", health["checks"])
+	}
+	firstCheck, ok := checks[0].(map[string]any)
+	if !ok || firstCheck["name"] != "cache" || firstCheck["status"] != "error" || firstCheck["message"] != nil {
+		t.Errorf("first check = %#v, want sorted cache entry with no message detail", checks[0])
+	}
+	stats, ok := health["stats"].([]any)
+	if !ok || len(stats) != 2 {
+		t.Fatalf("stats = %#v, want two entries", health["stats"])
+	}
+	firstStat, ok := stats[0].(map[string]any)
+	if !ok || firstStat["name"] != "requests_total" || firstStat["value"] != float64(12) {
+		t.Errorf("first stat = %#v, want requests_total before project counters", stats[0])
+	}
 }
 
 func TestParseQuery(t *testing.T) {
@@ -117,6 +181,52 @@ func TestExecuteNarrowsToSelectedFields(t *testing.T) {
 	}
 }
 
+func TestExecuteMapsLowerCamelFieldsToWireNames(t *testing.T) {
+	s := newTestSchema(t)
+	res := newTestResolvers(t)
+	resp := Execute(context.Background(), s, res, Request{Query: `{ widgetGet(id: "w-1") { createdAt } }`})
+	if len(resp.Errors) != 0 {
+		t.Fatalf("errors = %+v, want none", resp.Errors)
+	}
+	widget, ok := resp.Data["widgetGet"].(map[string]any)
+	if !ok {
+		t.Fatalf("data[widgetGet] = %#v, want an object", resp.Data["widgetGet"])
+	}
+	if widget["createdAt"] != "2026-01-02T03:04:05Z" {
+		t.Errorf("createdAt = %#v, want the created_at wire value", widget["createdAt"])
+	}
+}
+
+func TestExecuteIncludesRESTErrorCodeAndStatus(t *testing.T) {
+	s := newTestSchema(t)
+	res := NewResolvers()
+	if err := res.Register("health", func(context.Context, map[string]any) (any, error) {
+		return nil, apierror.New(apierror.CodeNotFound)
+	}); err != nil {
+		t.Fatalf("register resolver: %v", err)
+	}
+	resp := Execute(context.Background(), s, res, Request{Query: `{ health { status } }`})
+	if len(resp.Errors) != 1 {
+		t.Fatalf("errors = %+v, want one REST error", resp.Errors)
+	}
+	if resp.Data["health"] != nil {
+		t.Errorf("data[health] = %#v, want null", resp.Data["health"])
+	}
+	if got := resp.Errors[0].Extensions["code"]; got != apierror.CodeNotFound {
+		t.Errorf("error code extension = %#v, want %q", got, apierror.CodeNotFound)
+	}
+	if got := resp.Errors[0].Extensions["status"]; got != 404 {
+		t.Errorf("error status extension = %#v, want 404", got)
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal GraphQL response: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"extensions":{"code":"NOT_FOUND","status":404}`) {
+		t.Errorf("GraphQL error JSON lacks REST extensions: %s", encoded)
+	}
+}
+
 func TestExecuteWithVariablesAndAlias(t *testing.T) {
 	s := newTestSchema(t)
 	res := newTestResolvers(t)
@@ -168,11 +278,6 @@ func TestExecuteReportsFieldErrors(t *testing.T) {
 			name:  "field with no resolver",
 			req:   Request{Query: `{ serverHealthz { status } }`},
 			field: "serverHealthz",
-		},
-		{
-			name:  "resolver failure",
-			req:   Request{Query: `mutation { widgetCreate(input: {id: "a"}) { id } }`},
-			field: "widgetCreate",
 		},
 	}
 	for _, tc := range cases {
@@ -241,7 +346,7 @@ func TestResolversRegistration(t *testing.T) {
 		t.Error("the registered resolver cannot be looked up")
 	}
 	if _, ok := res.Lookup("widgetCreate"); ok {
-		t.Error("an unregistered field resolved")
+		t.Error("a write operation was registered as a GraphQL resolver")
 	}
 	if names := res.Names(); len(names) != 1 || names[0] != "widgetGet" {
 		t.Errorf("Names() = %v, want [widgetGet]", names)
@@ -265,7 +370,7 @@ func TestResolversMissingIsSortedAndSkipsSDL(t *testing.T) {
 		if name == SDLFieldName {
 			t.Errorf("Missing() lists the built-in %q field", SDLFieldName)
 		}
-		if name == "widgetGet" || name == "widgetCreate" {
+		if name == "widgetGet" {
 			t.Errorf("Missing() lists %q, which has a resolver", name)
 		}
 	}

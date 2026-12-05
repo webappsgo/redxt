@@ -1,0 +1,7 @@
+{{define "content"}}
+
+  <h1 id="security-thanks-title">{{t "public.security.thanks_title"}}</h1>
+  {{if .Data.Thanks}}
+  <ul>{{range .Data.Thanks}}<li>{{.Credit}} — {{.DateText}} — {{.Severity}}</li>{{end}}</ul>
+  {{else}}<p>{{t "public.security.no_disclosures"}}</p>{{end}}
+{{end}}

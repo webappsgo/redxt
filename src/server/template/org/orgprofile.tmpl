@@ -1,0 +1,7 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Name}}</h1></header>
+<p class="muted">{{.Data.Slug}} - {{.Data.MemberCount}} members</p>
+{{if .Data.Description}}<p>{{.Data.Description}}</p>{{end}}
+{{if .Data.Location}}<p>{{.Data.Location}}</p>{{end}}
+{{if .Data.Website}}<p><a href="{{.Data.Website}}" rel="nofollow noopener">{{.Data.Website}}</a></p>{{end}}
+{{end}}

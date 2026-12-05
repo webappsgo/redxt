@@ -1,0 +1,7 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.verify"}}</h1></header>
+<form method="post" action="{{.Base}}/server/auth/verify/{{.Data.Token}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "public.pages.verify"}}</button>
+</form>
+{{end}}

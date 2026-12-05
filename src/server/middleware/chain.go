@@ -137,13 +137,13 @@ func DefaultOptions(cfg *config.Config, res *urlvars.Resolver) Options {
 		PathSecurity: PathSecurityOptions{},
 		Headers:      DefaultHeadersOptions(cfg),
 		CORS: CORSOptions{
-			Configured:     cfg.Server.Web.CORS,
+			Configured:     cfg.Web.CORS,
 			Domains:        SplitDomains(config.Domain()),
 			IsTrustedProxy: TrustedProxyFunc(res),
 		},
 		CSRF: CSRFOptions{
-			Enabled:     cfg.Server.Web.CSRF.Enabled,
-			ExemptPaths: cfg.Server.Web.CSRF.ExemptPaths,
+			Enabled:     cfg.Server.CSRF.Enabled,
+			ExemptPaths: cfg.Server.CSRF.ExemptPaths,
 			SessionCookieNames: []string{
 				cfg.Server.Session.Admin.CookieName,
 				cfg.Server.Session.User.CookieName,
@@ -151,7 +151,13 @@ func DefaultOptions(cfg *config.Config, res *urlvars.Resolver) Options {
 			SessionSameSiteStrict: isSameSiteStrict(cfg.Server.Session.SameSite),
 		},
 		Allowlist: AllowlistOptions{ClientIP: clientIP},
-		Blocklist: BlocklistOptions{ClientIP: clientIP},
+		Blocklist: BlocklistOptions{
+			Enabled:       cfg.Server.Security.Blocklists.Enabled,
+			Action:        cfg.Server.Security.Blocklists.Action,
+			RejectMessage: cfg.Server.Security.Blocklists.RejectMessage,
+			LogBlocked:    cfg.Server.Security.Blocklists.LogBlocked,
+			ClientIP:      clientIP,
+		},
 		RateLimit: RateLimitOptions{
 			Config:   cfg.Server.RateLimit,
 			ClientIP: clientIP,

@@ -1,9 +1,58 @@
 package i18n
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
 
-func TestSupportedListsAllSevenLanguages(t *testing.T) {
-	want := []string{"en", "es", "zh", "fr", "ar", "de", "ja"}
+func TestLocaleRegistryMatchesEmbeddedCatalogs(t *testing.T) {
+	if err := validateCatalogs(catalogs); err != nil {
+		t.Fatalf("validateCatalogs() error = %v", err)
+	}
+	if len(catalogs) != len(languageRegistry) {
+		t.Fatalf("embedded catalogs = %d, registry = %d", len(catalogs), len(languageRegistry))
+	}
+	for _, language := range Languages() {
+		catalog, ok := catalogs[language.Code]
+		if !ok {
+			t.Errorf("registry locale %q has no embedded catalog", language.Code)
+			continue
+		}
+		if catalog.meta.NativeName != language.NativeName || catalog.meta.Direction != language.Direction {
+			t.Errorf("locale metadata for %q does not match registry", language.Code)
+		}
+	}
+}
+
+func TestHealthCheckLabelsExistInEveryLocale(t *testing.T) {
+	for _, language := range Supported() {
+		key := "health.check.database"
+		if got := Translate(language, key); got == "Check: database" || got == key {
+			t.Errorf("Translate(%q, %q) = %q, want a locale-specific label", language, key, got)
+		}
+	}
+}
+
+func TestHealthStatLabelsExistInEveryLocale(t *testing.T) {
+	keys := []string{
+		"requests_total", "requests_24h", "active_connections", "queries_total",
+		"queries_24h", "blocked_24h", "zones_total", "records_total", "cache_hit_ratio",
+	}
+	for _, language := range Supported() {
+		for _, key := range keys {
+			translationKey := "health.stat." + key
+			if got := Translate(language, translationKey); got == translationKey {
+				t.Errorf("Translate(%q, %q) returned the key", language, translationKey)
+			}
+		}
+	}
+}
+
+func TestSupportedListsEveryRegisteredLanguage(t *testing.T) {
+	want := []string{"en", "es", "zh", "fr", "ar", "de", "it", "ja"}
 	got := Supported()
 	if len(got) != len(want) {
 		t.Fatalf("Supported() = %v, want %v", got, want)
@@ -22,6 +71,7 @@ func TestIsSupported(t *testing.T) {
 	}{
 		{"en", true},
 		{"ar", true},
+		{"it", true},
 		{"ja", true},
 		{"xx", false},
 		{"", false},
@@ -75,8 +125,17 @@ func TestTranslateUnsupportedLanguageFallsBackToEnglish(t *testing.T) {
 	}
 }
 
+func TestFormatNumberUsesLocalePrinter(t *testing.T) {
+	if got, want := FormatNumber(1234.5, "en"), "1,234.50"; got != want {
+		t.Errorf("FormatNumber(en) = %q, want %q", got, want)
+	}
+	if got := FormatNumber(1234.5, "unsupported"); got != FormatNumber(1234.5, "en") {
+		t.Errorf("FormatNumber(unsupported) = %q, want English fallback %q", got, FormatNumber(1234.5, "en"))
+	}
+}
+
 func TestTranslateFormatSubstitutesLiterally(t *testing.T) {
-	got := TranslateFormat("en", "items_count.other", map[string]string{"count": "3"})
+	got := TranslateFormat("en", "plurals.items_count.other", map[string]string{"count": "3"})
 	want := "3 items"
 	if got != want {
 		t.Errorf("TranslateFormat() = %q, want %q", got, want)
@@ -125,6 +184,12 @@ func TestPluralCategoryBoundaries(t *testing.T) {
 		{"ar few resumes at 103", "ar", 103, "few"},
 		{"ar many at 111", "ar", 111, "many"},
 		{"negative n uses magnitude", "en", -1, "one"},
+		{"it one", "it", 1, "one"},
+		{"it many at million", "it", 1_000_000, "many"},
+		{"it many at multiple million", "it", 2_000_000, "many"},
+		{"it many for negative multiple million", "it", -1_000_000, "many"},
+		{"it other between millions", "it", 1_000_001, "other"},
+		{"it other", "it", 2, "other"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,6 +215,8 @@ func TestTranslatePlural(t *testing.T) {
 		{"ar zero has no count placeholder", "ar", 0, "لا توجد عناصر"},
 		{"zh has no plural forms", "zh", 7, "7 项"},
 		{"unsupported language falls back to en", "xx", 2, "2 items"},
+		{"it zero override", "it", 0, "Nessun elemento"},
+		{"it plural", "it", 2, "2 elementi"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,6 +242,7 @@ func TestNativeName(t *testing.T) {
 	}{
 		{"en", "English"},
 		{"ja", "日本語"},
+		{"it", "Italiano"},
 		{"xx", "xx"}, // unknown code falls back to the code itself
 	}
 	for _, tt := range tests {
@@ -185,10 +253,9 @@ func TestNativeName(t *testing.T) {
 }
 
 func TestEveryLocaleHasEveryEnglishKey(t *testing.T) {
-	// PART 31 "Key validation": every language must define the same
-	// keys as en.json. Plural sub-keys are intentionally exempt here
-	// since not every language defines every CLDR category (e.g. "en"
-	// has no ".zero" — that's correct, not missing).
+	// PART 31 "Key validation": every locale must define the same
+	// message keys as en.json. Plural messages count as one key; their
+	// category sets are checked against the language registry.
 	for _, lang := range Supported() {
 		if lang == "en" {
 			continue
@@ -197,6 +264,82 @@ func TestEveryLocaleHasEveryEnglishKey(t *testing.T) {
 		if len(missing) != 0 {
 			t.Errorf("locale %q is missing keys present in en: %v", lang, missing)
 		}
+	}
+}
+
+func TestEverySourceTranslationReferenceExistsInEnglish(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", "..", ".."))
+	referencePatterns := []*regexp.Regexp{
+		regexp.MustCompile(`{{\s*(?:t|tf)\s+"([^"]+)"`),
+		regexp.MustCompile(`{{\s*tp\s+"([^"]+)"`),
+		regexp.MustCompile(`(?:Translate|TranslateFormat|TranslatePlural)\([^,\n]*,\s*"([^"]+)"`),
+		regexp.MustCompile(`translate\(w,\s*r,\s*"([^"]+)"`),
+	}
+	javascriptReferencePatterns := []*regexp.Regexp{
+		regexp.MustCompile(`\b(?:t|tf|tp|translate|translateFormat|translatePlural)\(\s*["']([^"']+)["']`),
+		regexp.MustCompile(`\bi18n\.(?:Translate|TranslateFormat|TranslatePlural)\(\s*["']([^"']+)["']`),
+	}
+	var missing []string
+	err := filepath.WalkDir(filepath.Join(root, "src"), func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		goSource := strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go")
+		javascriptSource := strings.HasSuffix(path, ".js")
+		if !goSource && !javascriptSource {
+			return nil
+		}
+		source, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var sourceCode strings.Builder
+		if goSource {
+			for _, line := range strings.Split(string(source), "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "//") {
+					continue
+				}
+				sourceCode.WriteString(line)
+				sourceCode.WriteByte('\n')
+			}
+		} else {
+			sourceCode.Write(source)
+		}
+		for _, pattern := range referencePatterns {
+			for _, match := range pattern.FindAllSubmatch([]byte(sourceCode.String()), -1) {
+				key := string(match[1])
+				if strings.HasSuffix(key, ".") {
+					continue
+				}
+				if _, exists := catalogs[DefaultLanguage].messages[key]; !exists {
+					if _, exists := catalogs[DefaultLanguage].plurals[strings.TrimPrefix(key, "plurals.")]; !exists {
+						missing = append(missing, filepath.ToSlash(path)+": "+key)
+					}
+				}
+			}
+		}
+		if javascriptSource {
+			for _, pattern := range javascriptReferencePatterns {
+				for _, match := range pattern.FindAllSubmatch([]byte(sourceCode.String()), -1) {
+					key := string(match[1])
+					if _, exists := catalogs[DefaultLanguage].messages[key]; !exists {
+						if _, exists := catalogs[DefaultLanguage].plurals[strings.TrimPrefix(key, "plurals.")]; !exists {
+							missing = append(missing, filepath.ToSlash(path)+": "+key)
+						}
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk source tree: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("source references missing English translation keys:\n%s", strings.Join(missing, "\n"))
 	}
 }
 

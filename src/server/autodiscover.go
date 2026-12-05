@@ -1,135 +1,97 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/common/httputil"
+	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
-	"github.com/webappsgo/redxt/src/retry"
+	"github.com/webappsgo/redxt/src/paths"
 )
 
-// Autodiscovery is the /api/autodiscover document from AI.md PART 14.
-// It is deliberately a struct rather than a map so that the two rules
-// the spec calls out — never publish the admin path, never publish a
-// secret — are enforced by the type itself.
+// AutodiscoveryAPI identifies the versioned API available on this server.
+type AutodiscoveryAPI struct {
+	CurrentVersion string `json:"current_version"`
+}
+
+// BinaryVersion is the release metadata clients use to validate an update.
+type BinaryVersion struct {
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+}
+
+// Autodiscovery is the machine-only /api/autodiscover response body.
+// It deliberately contains only connection, version, and opt-in overlay
+// information; it never publishes server settings or a config schema.
 type Autodiscovery struct {
-	// Primary is the URL of the server answering the request.
-	Primary string `json:"primary"`
-	// Cluster lists every advertised node URL, empty on a single node.
-	Cluster []string `json:"cluster"`
-	// APIVersion is the version segment clients should use.
-	APIVersion string `json:"api_version"`
-	// Timeout is the recommended request timeout in seconds.
-	Timeout int `json:"timeout"`
-	// Retry is the recommended number of retry attempts.
-	Retry int `json:"retry"`
-	// RetryDelay is the recommended delay between retries in seconds.
-	RetryDelay int `json:"retry_delay"`
-	// Config publishes the accepted configuration value sets.
-	Config AutodiscoveryConfig `json:"config"`
+	API             AutodiscoveryAPI         `json:"api"`
+	Name            string                   `json:"name"`
+	Version         string                   `json:"version"`
+	URLs            []string                 `json:"urls"`
+	CLIVersions     map[string]BinaryVersion `json:"cli_versions"`
+	AgentVersions   map[string]BinaryVersion `json:"agent_versions"`
+	CLIMinVersion   string                   `json:"cli_min_version"`
+	AgentMinVersion string                   `json:"agent_min_version"`
+	Onion           string                   `json:"onion,omitempty"`
+	I2P             string                   `json:"i2p,omitempty"`
 }
 
-// AutodiscoveryConfig publishes the configuration schema a client needs
-// to validate a setting locally before sending it.
-type AutodiscoveryConfig struct {
-	Database AutodiscoveryDatabase `json:"database"`
-	Cache    AutodiscoveryCache    `json:"cache"`
-	Formats  AutodiscoveryFormats  `json:"formats"`
-	Logging  AutodiscoveryLogging  `json:"logging"`
-	SMTP     AutodiscoverySMTP     `json:"smtp"`
-	Features map[string]any        `json:"features"`
-}
-
-// AutodiscoveryDatabase publishes the database driver value sets.
-type AutodiscoveryDatabase struct {
-	Drivers  []string          `json:"drivers"`
-	Aliases  map[string]string `json:"aliases"`
-	SSLModes []string          `json:"ssl_modes"`
-}
-
-// AutodiscoveryCache publishes the accepted cache backends.
-type AutodiscoveryCache struct {
-	Types []string `json:"types"`
-}
-
-// AutodiscoveryFormats publishes the accepted unit suffixes.
-type AutodiscoveryFormats struct {
-	Duration []string `json:"duration"`
-	Size     []string `json:"size"`
-}
-
-// AutodiscoveryLogging publishes the accepted log levels.
-type AutodiscoveryLogging struct {
-	Levels []string `json:"levels"`
-}
-
-// AutodiscoverySMTP publishes the accepted SMTP transport modes.
-type AutodiscoverySMTP struct {
-	TLSModes []string `json:"tls_modes"`
-}
-
-// BuildAutodiscovery assembles the document for one request. The
-// primary URL is derived from the request rather than from the config
-// so a server reached through several hostnames tells each client the
-// address that client can actually use.
+// BuildAutodiscovery assembles the public origins and active, explicitly
+// exposed overlay addresses for one request.
 func BuildAutodiscovery(o Options, r *http.Request) Autodiscovery {
-	timeout := int(o.Config.Server.Limits.ReadTimeout.Duration().Seconds())
-	if timeout <= 0 {
-		timeout = 30
+	base := RequestBaseURL(r, o.trustsProxy(r))
+	urls := make([]string, 0, 1)
+	appendOrigin := func(origin string) {
+		origin = normalizeOrigin(origin, originScheme(base))
+		if origin == "" || isOverlayOrigin(origin) {
+			return
+		}
+		for _, existing := range urls {
+			if strings.EqualFold(existing, origin) {
+				return
+			}
+		}
+		urls = append(urls, origin)
 	}
 
-	// The recommended retry advice mirrors the PART 9 default policy so
-	// a client and the server give up after the same amount of work.
-	backoff := retry.DefaultPolicy().Backoff
-	attempts := len(backoff)
-	retryDelay := 1
-	for _, wait := range backoff {
-		if seconds := int(wait.Seconds()); seconds > 0 {
-			retryDelay = seconds
-			break
+	appendOrigin(base)
+	for _, host := range strings.Split(config.Domain(), ",") {
+		appendOrigin(host)
+	}
+	if o.LearnedHosts != nil {
+		for _, host := range o.LearnedHosts() {
+			appendOrigin(host)
 		}
 	}
 
 	doc := Autodiscovery{
-		Primary:    RequestBaseURL(r, o.trustsProxy(r)),
-		Cluster:    []string{},
-		APIVersion: strings.TrimPrefix(o.Config.APIBasePath(), "/api/"),
-		Timeout:    timeout,
-		Retry:      attempts,
-		RetryDelay: retryDelay,
-		Config: AutodiscoveryConfig{
-			Database: AutodiscoveryDatabase{
-				Drivers:  config.DatabaseDrivers,
-				Aliases:  config.DatabaseDriverAliases,
-				SSLModes: config.DatabaseSSLModes,
-			},
-			Cache:   AutodiscoveryCache{Types: config.CacheTypes},
-			Formats: AutodiscoveryFormats{Duration: config.DurationUnits, Size: config.SizeUnits},
-			Logging: AutodiscoveryLogging{Levels: config.LogLevels},
-			SMTP:    AutodiscoverySMTP{TLSModes: config.SMTPTLSModes},
-			// Tor is the one feature this PART can report on its own;
-			// everything else comes from the provider so no flag is
-			// invented before the PART that owns it is built.
-			Features: map[string]any{
-				"tor": o.Config.Tor.OnionAddress != "",
-			},
+		API: AutodiscoveryAPI{
+			CurrentVersion: strings.TrimPrefix(o.Config.APIBasePath(), "/api/"),
 		},
+		Name:            paths.ProjectName(),
+		Version:         version.Version(),
+		URLs:            urls,
+		CLIVersions:     map[string]BinaryVersion{},
+		AgentVersions:   map[string]BinaryVersion{},
+		CLIMinVersion:   o.Config.Server.Update.CLIMinVersion,
+		AgentMinVersion: o.Config.Server.Update.AgentMinVersion,
 	}
 
-	if o.Cluster != nil {
-		if nodes := o.Cluster(); len(nodes) > 0 {
-			doc.Cluster = nodes
+	if o.OverlayAddresses != nil {
+		onion, i2p := o.OverlayAddresses()
+		if o.Config.Server.Tor.Expose && onion != "" {
+			doc.Onion = onion
+		}
+		if o.Config.Server.I2P.Expose && i2p != "" {
+			doc.I2P = i2p
 		}
 	}
-	if o.Features != nil {
-		for name, value := range o.Features() {
-			doc.Config.Features[name] = value
-		}
-	}
+	doc.CLIVersions = releaseAssets(cliBinaryDir(o), "cli")
+	doc.AgentVersions = releaseAssets(agentBinaryDir(o), "agent")
 
 	return doc
 }
@@ -138,73 +100,124 @@ func BuildAutodiscovery(o Options, r *http.Request) Autodiscovery {
 func NewAutodiscoverHandler(o Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		doc := BuildAutodiscovery(o, r)
-		// The document changes only when the operator edits the config,
-		// so clients may cache it for an hour, per AI.md PART 14.
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		WriteNegotiated(w, r, o, httputil.NegotiateAPI, Payload{
-			JSON: doc,
+			JSON: apierror.Response{OK: true, Data: doc},
 			Text: autodiscoveryText(doc),
 		})
 	})
 }
 
-// autodiscoveryText renders the document in the same flattened
-// dot-notation form PART 13 uses for the health endpoint, so a shell
-// client parses both surfaces with one set of rules.
+// autodiscoveryText renders only the fields exposed by the JSON contract.
 func autodiscoveryText(doc Autodiscovery) string {
 	var b strings.Builder
-	b.WriteString("primary: " + doc.Primary + "\n")
-	b.WriteString("cluster: " + strings.Join(doc.Cluster, ", ") + "\n")
-	b.WriteString("api_version: " + doc.APIVersion + "\n")
-	b.WriteString("timeout: " + strconv.Itoa(doc.Timeout) + "\n")
-	b.WriteString("retry: " + strconv.Itoa(doc.Retry) + "\n")
-	b.WriteString("retry_delay: " + strconv.Itoa(doc.RetryDelay) + "\n")
-	b.WriteString("config.database.drivers: " + strings.Join(doc.Config.Database.Drivers, ", ") + "\n")
-	b.WriteString("config.database.ssl_modes: " + strings.Join(doc.Config.Database.SSLModes, ", ") + "\n")
-	b.WriteString("config.cache.types: " + strings.Join(doc.Config.Cache.Types, ", ") + "\n")
-	b.WriteString("config.formats.duration: " + strings.Join(doc.Config.Formats.Duration, ", ") + "\n")
-	b.WriteString("config.formats.size: " + strings.Join(doc.Config.Formats.Size, ", ") + "\n")
-	b.WriteString("config.logging.levels: " + strings.Join(doc.Config.Logging.Levels, ", ") + "\n")
-	b.WriteString("config.smtp.tls_modes: " + strings.Join(doc.Config.SMTP.TLSModes, ", ") + "\n")
-	for _, name := range sortedFeatureNames(doc.Config.Features) {
-		b.WriteString("config.features." + name + ": " +
-			fmt.Sprintf("%v", doc.Config.Features[name]) + "\n")
+	b.WriteString("api.current_version: " + doc.API.CurrentVersion + "\n")
+	b.WriteString("name: " + doc.Name + "\n")
+	b.WriteString("version: " + doc.Version + "\n")
+	for _, origin := range doc.URLs {
+		b.WriteString("url: " + origin + "\n")
+	}
+	writeBinaryVersions(&b, "cli_versions", doc.CLIVersions)
+	b.WriteString("cli_min_version: " + doc.CLIMinVersion + "\n")
+	writeBinaryVersions(&b, "agent_versions", doc.AgentVersions)
+	b.WriteString("agent_min_version: " + doc.AgentMinVersion + "\n")
+	if doc.Onion != "" {
+		b.WriteString("onion: " + doc.Onion + "\n")
+	}
+	if doc.I2P != "" {
+		b.WriteString("i2p: " + doc.I2P + "\n")
 	}
 	return b.String()
 }
 
+func writeBinaryVersions(b *strings.Builder, key string, versions map[string]BinaryVersion) {
+	platforms := make([]string, 0, len(versions))
+	for platform := range versions {
+		platforms = append(platforms, platform)
+	}
+	sort.Strings(platforms)
+	for _, platform := range platforms {
+		item := versions[platform]
+		b.WriteString(key + "." + platform + ".version: " + item.Version + "\n")
+		b.WriteString(key + "." + platform + ".sha256: " + item.SHA256 + "\n")
+	}
+}
+
 // RequestBaseURL returns the scheme-and-host prefix a client used to
-// reach this server. The X-Forwarded-* headers are honored only when
-// trusted is true, because an untrusted client can set them freely and
-// would otherwise choose the URL this server advertises about itself.
-// Default ports are stripped per the PART 15 display rules.
+// reach this server. Forwarded headers are honored only for trusted peers.
 func RequestBaseURL(r *http.Request, trusted bool) string {
+	if r == nil {
+		return ""
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
 	host := r.Host
-
 	if trusted {
-		if proto := headerFirst(r, "X-Forwarded-Proto"); proto != "" {
-			scheme = strings.ToLower(proto)
+		if proto := headerFirst(r, "X-Forwarded-Proto"); proto == "http" || proto == "https" {
+			scheme = proto
 		}
 		if forwarded := headerFirst(r, "X-Forwarded-Host"); forwarded != "" {
 			host = forwarded
 		}
 	}
-
-	if scheme == "https" {
-		host = strings.TrimSuffix(host, ":443")
-	} else {
-		host = strings.TrimSuffix(host, ":80")
-	}
-
-	return scheme + "://" + host
+	return normalizeOrigin(host, scheme)
 }
 
-// headerFirst returns the first comma-separated value of a header,
-// which is the originating client's value in a proxy chain.
+// normalizeOrigin returns a scheme and authority without a path. DOMAIN
+// entries may be bare hosts or explicit origins; malformed values are
+// ignored instead of being advertised to clients.
+func normalizeOrigin(value, defaultScheme string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+
+	var parsed *url.URL
+	var err error
+	if strings.Contains(value, "://") {
+		parsed, err = url.Parse(value)
+	} else {
+		if defaultScheme != "http" && defaultScheme != "https" {
+			return ""
+		}
+		parsed, err = url.Parse(defaultScheme + "://" + value)
+	}
+	if err != nil {
+		return ""
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return ""
+	}
+
+	host := parsed.Host
+	if parsed.Scheme == "http" {
+		host = strings.TrimSuffix(host, ":80")
+	} else {
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return parsed.Scheme + "://" + host
+}
+
+func originScheme(origin string) string {
+	parsed, err := url.Parse(origin)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "http"
+	}
+	return parsed.Scheme
+}
+
+func isOverlayOrigin(origin string) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".b32.i2p")
+}
+
+// headerFirst returns the first comma-separated value in a proxy chain.
 func headerFirst(r *http.Request, name string) string {
 	value := r.Header.Get(name)
 	if value == "" {
@@ -214,15 +227,4 @@ func headerFirst(r *http.Request, name string) string {
 		value = value[:i]
 	}
 	return strings.TrimSpace(value)
-}
-
-// sortedFeatureNames returns the feature keys in a stable order so the
-// text rendering is byte-identical between requests.
-func sortedFeatureNames(features map[string]any) []string {
-	names := make([]string, 0, len(features))
-	for name := range features {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

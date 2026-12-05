@@ -26,7 +26,7 @@ else
   mkdir -p "$GO_CACHE" "$GO_BUILD" binaries
 
   GO_DOCKER="docker run --rm \
-    --name ${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8) \
+    --name ${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]') \
     -v $PWD:/app \
     -v $GO_CACHE:/usr/local/share/go/pkg/mod \
     -v $GO_BUILD:/usr/local/share/go/cache \
@@ -36,16 +36,16 @@ else
     casjaysdev/go:latest"
 
   echo "Building server binary in Docker..."
-  $GO_DOCKER go build -buildvcs=false -trimpath -ldflags "-s -w" -o /app/binaries/${PROJECT_NAME} ./src
+  $GO_DOCKER go build -buildvcs=false -trimpath -ldflags "-s -w" -o /app/binaries/"${PROJECT_NAME}" ./src
 
   if [ -d "src/client" ]; then
     echo "Building client in Docker..."
-    $GO_DOCKER go build -buildvcs=false -trimpath -ldflags "-s -w" -o /app/binaries/${PROJECT_NAME}-cli ./src/client
+    $GO_DOCKER go build -buildvcs=false -trimpath -ldflags "-s -w" -o /app/binaries/"${PROJECT_NAME}"-cli ./src/client
   fi
 
   if [ -d "src/agent" ]; then
     echo "Building agent in Docker..."
-    $GO_DOCKER go build -buildvcs=false -trimpath -ldflags "-s -w" -o /app/binaries/${PROJECT_NAME}-agent ./src/agent
+    $GO_DOCKER go build -buildvcs=false -trimpath -ldflags "-s -w" -o /app/binaries/"${PROJECT_NAME}"-agent ./src/agent
   fi
 fi
 

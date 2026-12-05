@@ -2,9 +2,12 @@ package update
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -26,14 +29,15 @@ func TestMatchesBranch(t *testing.T) {
 		want   bool
 	}{
 		{name: "stable release on stable channel", r: release("v1.0.0", false, base), branch: "stable", want: true},
-		{name: "beta release on stable channel", r: release("202512051430-beta", true, base), branch: "stable", want: false},
-		{name: "daily release on stable channel", r: release("daily", true, base), branch: "stable", want: false},
+		{name: "beta release on stable channel", r: release("20251205143000-beta", true, base), branch: "stable", want: false},
+		{name: "devel release on stable channel", r: release("devel", true, base), branch: "stable", want: false},
 		{name: "stable release on beta channel", r: release("v1.0.0", false, base), branch: "beta", want: true},
-		{name: "beta release on beta channel", r: release("202512051430-beta", true, base), branch: "beta", want: true},
-		{name: "daily release on beta channel", r: release("daily", true, base), branch: "beta", want: false},
-		{name: "stable release on daily channel", r: release("v1.0.0", false, base), branch: "daily", want: true},
-		{name: "beta release on daily channel", r: release("202512051430-beta", true, base), branch: "daily", want: true},
-		{name: "daily release on daily channel", r: release("daily", true, base), branch: "daily", want: true},
+		{name: "beta release on beta channel", r: release("20251205143000-beta", true, base), branch: "beta", want: true},
+		{name: "devel release on beta channel", r: release("devel", true, base), branch: "beta", want: false},
+		{name: "stable release on devel channel", r: release("v1.0.0", false, base), branch: "devel", want: true},
+		{name: "beta release on devel channel", r: release("20251205143000-beta", true, base), branch: "devel", want: true},
+		{name: "devel release on devel channel", r: release("devel", true, base), branch: "devel", want: true},
+		{name: "daily alias selects devel releases", r: release("devel", true, base), branch: "daily", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -73,35 +77,69 @@ func TestSelectLatest(t *testing.T) {
 			currentVersion: "v1.0.0", branch: "stable", wantTag: "",
 		},
 		{
+			name: "stable ordering uses SemVer instead of publication time",
+			releases: []Release{
+				release("v1.0.0", false, t1),
+				release("v1.9.0", false, t3),
+				release("v1.10.0", false, t2),
+			},
+			currentVersion: "v1.0.0", branch: "stable", wantTag: "v1.10.0",
+		},
+		{
 			name: "beta never stuck behind stable",
 			releases: []Release{
 				release("v1.0.0", false, t1),
-				release("v1.1.0-beta", true, t2),
+				release("20260101000000-beta", true, t2),
 			},
-			currentVersion: "v1.0.0", branch: "beta", wantTag: "v1.1.0-beta",
+			currentVersion: "v1.0.0", branch: "beta", wantTag: "20260101000000-beta",
 		},
 		{
-			name: "cumulative daily picks newest of all three",
+			name: "beta candidates are ordered by tag timestamp",
 			releases: []Release{
 				release("v1.0.0", false, t1),
-				release("v1.1.0-beta", true, t2),
-				release("daily", true, t3),
+				release("20260102000000-beta", true, t3),
+				release("20260103000000-beta", true, t2),
 			},
-			currentVersion: "v1.0.0", branch: "daily", buildEpoch: t1.Unix(), wantTag: "daily",
+			currentVersion: "v1.0.0", branch: "beta", wantTag: "20260103000000-beta",
 		},
 		{
-			name: "daily not newer than build epoch returns nil",
+			name: "stable wins an exact stable and beta publication tie",
 			releases: []Release{
-				release("daily", true, t2),
+				release("v1.0.0", false, t1),
+				release("v1.2.0", false, t2),
+				release("20260103000000-beta", true, t2),
 			},
-			currentVersion: "v1.0.0", branch: "daily", buildEpoch: t3.Unix(), wantTag: "",
+			currentVersion: "v1.0.0", branch: "beta", wantTag: "v1.2.0",
+		},
+		{
+			name: "cumulative devel picks newest of all three",
+			releases: []Release{
+				release("v1.0.0", false, t1),
+				release("20260101000000-beta", true, t2),
+				release("devel", true, t3),
+			},
+			currentVersion: "v1.0.0", branch: "devel", buildEpoch: t1.Unix(), wantTag: "devel",
+		},
+		{
+			name: "devel not newer than build epoch returns nil",
+			releases: []Release{
+				release("devel", true, t2),
+			},
+			currentVersion: "v1.0.0", branch: "devel", buildEpoch: t3.Unix(), wantTag: "",
 		},
 		{
 			name: "no matching release on branch returns nil",
 			releases: []Release{
-				release("v1.1.0-beta", true, t2),
+				release("20260101000000-beta", true, t2),
 			},
 			currentVersion: "v1.0.0", branch: "stable", wantTag: "",
+		},
+		{
+			name: "cross-format release without metadata uses build epoch",
+			releases: []Release{
+				release("20260101000000-beta", true, t2),
+			},
+			currentVersion: "v1.0.0", branch: "beta", buildEpoch: t3.Unix(), wantTag: "",
 		},
 	}
 	for _, tt := range tests {
@@ -122,6 +160,7 @@ func TestFilterEligible(t *testing.T) {
 	now := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name        string
+		tag         string
 		publishedAt time.Time
 		deferDays   int
 		wantCount   int
@@ -130,10 +169,15 @@ func TestFilterEligible(t *testing.T) {
 		{name: "just before threshold is not eligible", publishedAt: now.Add(-30*24*time.Hour + time.Minute), deferDays: 30, wantCount: 0},
 		{name: "exactly at threshold is eligible", publishedAt: now.Add(-30 * 24 * time.Hour), deferDays: 30, wantCount: 1},
 		{name: "just after threshold is eligible", publishedAt: now.Add(-30*24*time.Hour - time.Minute), deferDays: 30, wantCount: 1},
+		{name: "devel ignores defer window", publishedAt: now, deferDays: 30, wantCount: 1, tag: "devel"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			releases := []Release{release("v1.0.0", false, tt.publishedAt)}
+			tag := tt.tag
+			if tag == "" {
+				tag = "v1.0.0"
+			}
+			releases := []Release{release(tag, tag == "devel", tt.publishedAt)}
 			got := filterEligible(releases, tt.deferDays, now)
 			if len(got) != tt.wantCount {
 				t.Fatalf("filterEligible() len = %d, want %d", len(got), tt.wantCount)
@@ -289,7 +333,7 @@ func TestVerifyChecksum(t *testing.T) {
 
 func TestDoUpdateRefusesWithoutChecksumAsset(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("new binary bytes"))
+		_, _ = w.Write([]byte("new binary bytes"))
 	}))
 	defer srv.Close()
 
@@ -304,7 +348,7 @@ func TestDoUpdateRefusesWithoutChecksumAsset(t *testing.T) {
 		},
 	}
 
-	c := &Client{}
+	c := &Client{APIBase: srv.URL}
 	err := c.DoUpdate(context.Background(), r, currentPath)
 	if err == nil {
 		t.Fatal("DoUpdate() error = nil, want a refusal error when sha256.txt is missing")
@@ -315,10 +359,10 @@ func TestDoUpdateRejectsChecksumMismatch(t *testing.T) {
 	binaryBody := []byte("new binary bytes")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/binary", func(w http.ResponseWriter, r *http.Request) {
-		w.Write(binaryBody)
+		_, _ = w.Write(binaryBody)
 	})
 	mux.HandleFunc("/sha256.txt", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("0000000000000000000000000000000000000000000000000000000000000  " + getBinaryName() + "\n"))
+		_, _ = w.Write([]byte("0000000000000000000000000000000000000000000000000000000000000  " + getBinaryName() + "\n"))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -348,6 +392,116 @@ func TestDoUpdateRejectsChecksumMismatch(t *testing.T) {
 	}
 }
 
+func TestStageUpdateVerifiesAndPublishesReleaseAssets(t *testing.T) {
+	binary := []byte("staged binary bytes")
+	digest := sha256.Sum256(binary)
+	checksum := hex.EncodeToString(digest[:])
+	mux := http.NewServeMux()
+	mux.HandleFunc("/binary", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(binary)
+	})
+	mux.HandleFunc("/sha256.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(checksum + "  " + getBinaryName() + "\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	root := t.TempDir()
+	currentPath := filepath.Join(root, "redxt")
+	writeFile(t, currentPath, []byte("current binary"))
+	release := &Release{TagName: "v1.2.0", Assets: []Asset{
+		{Name: getBinaryName(), BrowserDownloadURL: srv.URL + "/binary"},
+		{Name: "sha256.txt", BrowserDownloadURL: srv.URL + "/sha256.txt"},
+	}}
+	client := &Client{APIBase: srv.URL, HTTPClient: srv.Client()}
+	if err := client.StageUpdate(context.Background(), release, root, currentPath); err != nil {
+		t.Fatalf("StageUpdate() error = %v", err)
+	}
+	stagedPath := filepath.Join(root, "update", "redxt.new")
+	got, err := readFile(t, stagedPath)
+	if err != nil {
+		t.Fatalf("read staged file: %v", err)
+	}
+	if string(got) != string(binary) {
+		t.Fatalf("staged binary = %q, want %q", got, binary)
+	}
+	checksumPath := stagedPath + ".sha256"
+	got, err = readFile(t, checksumPath)
+	if err != nil {
+		t.Fatalf("read informational checksum: %v", err)
+	}
+	if string(got) != checksum+"  "+getBinaryName()+"\n" {
+		t.Fatalf("staged checksum = %q", got)
+	}
+	got, err = readFile(t, stagedPath+".version")
+	if err != nil || string(got) != release.TagName+"\n" {
+		t.Fatalf("staged release version = %q, %v", got, err)
+	}
+	if err := client.StageUpdate(context.Background(), release, root, currentPath); err == nil {
+		t.Fatal("StageUpdate() accepted an existing staged update")
+	}
+}
+
+func TestStageUpdateRefusesPendingUpdate(t *testing.T) {
+	root := t.TempDir()
+	currentPath := filepath.Join(root, "redxt")
+	writeFile(t, currentPath, []byte("current binary"))
+	if err := WritePendingUpdate(currentPath, PendingUpdate{PreviousVersion: "v1.1.0", AttemptedVersion: "v1.2.0", Attempt: "v1.2.0"}); err != nil {
+		t.Fatalf("WritePendingUpdate: %v", err)
+	}
+	err := (&Client{}).StageUpdate(context.Background(), &Release{TagName: "v1.3.0"}, root, currentPath)
+	if err == nil {
+		t.Fatal("StageUpdate() accepted a new release while an update was pending")
+	}
+}
+
+func TestPrepareManualUpdateRetainsPreviousAndCreatesPendingAttempt(t *testing.T) {
+	binary := []byte("candidate binary")
+	digest := sha256.Sum256(binary)
+	checksum := hex.EncodeToString(digest[:])
+	mux := http.NewServeMux()
+	mux.HandleFunc("/binary", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(binary)
+	})
+	mux.HandleFunc("/sha256.txt", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(checksum + "  " + getBinaryName() + "\n"))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	currentPath := filepath.Join(binDir, "redxt")
+	writeFile(t, currentPath, []byte("previous binary"))
+	release := &Release{TagName: "v1.2.4", Assets: []Asset{
+		{Name: getBinaryName(), BrowserDownloadURL: server.URL + "/binary"},
+		{Name: "sha256.txt", BrowserDownloadURL: server.URL + "/sha256.txt"},
+	}}
+	client := &Client{APIBase: server.URL, HTTPClient: server.Client()}
+	if err := client.prepareManualUpdate(context.Background(), release, "v1.2.3", dataDir, currentPath); err != nil {
+		t.Fatalf("prepareManualUpdate() error = %v", err)
+	}
+	current, err := os.ReadFile(currentPath)
+	if err != nil || string(current) != string(binary) {
+		t.Fatalf("installed candidate = %q, %v", current, err)
+	}
+	previous, err := os.ReadFile(PreviousBinaryPath(currentPath))
+	if err != nil || string(previous) != "previous binary" {
+		t.Fatalf("previous binary = %q, %v", previous, err)
+	}
+	record, err := ReadPendingUpdate(currentPath)
+	if err != nil || record == nil || record.PreviousVersion != "v1.2.3" || record.AttemptedVersion != "v1.2.4" {
+		t.Fatalf("pending record = %+v, %v", record, err)
+	}
+	if consumed, err := ConsumeAttemptMarker(dataDir, release.TagName); err != nil || !consumed {
+		t.Fatalf("ConsumeAttemptMarker() = %v, %v; want true, nil", consumed, err)
+	}
+}
+
 func TestSetBranch(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -357,7 +511,9 @@ func TestSetBranch(t *testing.T) {
 	}{
 		{name: "stable", branch: "stable", want: "stable"},
 		{name: "beta", branch: "beta", want: "beta"},
-		{name: "daily", branch: "daily", want: "daily"},
+		{name: "devel", branch: "devel", want: "devel"},
+		{name: "daily alias", branch: "daily", want: "devel"},
+		{name: "rolling alias", branch: "rolling", want: "devel"},
 		{name: "case insensitive", branch: "STABLE", want: "stable"},
 		{name: "invalid branch", branch: "nightly", wantErr: true},
 	}

@@ -115,14 +115,11 @@ func IsTextBrowser(r *http.Request) bool {
 
 // IsHTTPTool reports whether the request came from a non-interactive HTTP
 // tool such as curl, wget, httpie, libcurl, python-requests, the Go HTTP
-// client, axios or node-fetch. A request with no User-Agent at all is also
-// treated as an HTTP tool, since interactive clients always send one.
+// client, axios or node-fetch. A missing User-Agent does not identify the
+// client and is not sufficient evidence that it is an HTTP tool.
 func IsHTTPTool(r *http.Request) bool {
 	ua := userAgent(r)
-	if containsAny(ua, httpToolAgents) {
-		return true
-	}
-	return ua == ""
+	return ua != "" && containsAny(ua, httpToolAgents)
 }
 
 // IsNonInteractiveClient reports whether the client needs pre-formatted

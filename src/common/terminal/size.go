@@ -77,11 +77,6 @@ func (m SizeMode) String() string {
 	return "unknown"
 }
 
-// ShowASCIIArt reports whether ASCII art banners fit this mode.
-func (m SizeMode) ShowASCIIArt() bool {
-	return m >= SizeStandard
-}
-
 // ShowBorders reports whether box-drawing borders fit this mode.
 func (m SizeMode) ShowBorders() bool {
 	return m >= SizeCompact
@@ -102,11 +97,6 @@ type TerminalSize struct {
 	Cols int
 	Rows int
 	Mode SizeMode
-}
-
-// ShowASCIIArt reports whether ASCII art banners fit this terminal.
-func (t TerminalSize) ShowASCIIArt() bool {
-	return t.Mode.ShowASCIIArt()
 }
 
 // ShowBorders reports whether box-drawing borders fit this terminal.

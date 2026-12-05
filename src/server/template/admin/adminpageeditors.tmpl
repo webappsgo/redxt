@@ -1,0 +1,30 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_pages.editor_title"}}</h1><p>{{t "admin_pages.editor_lead"}}</p></header>
+{{range .Data.Editors}}
+<section class="admin-panel" aria-labelledby="page-editor-{{.Name}}">
+  <h2 id="page-editor-{{.Name}}">{{if eq .Name "about"}}{{t "admin_pages.about"}}{{else if eq .Name "privacy"}}{{t "admin_pages.privacy"}}{{else if eq .Name "terms"}}{{t "admin_pages.terms"}}{{else}}{{t "admin_pages.footer"}}{{end}}</h2>
+  <form method="post" action="{{$.Base}}/pages/{{.Name}}" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    {{if eq .Name "privacy"}}<fieldset><legend>Privacy preview scenario</legend><label><input type="radio" name="sold_preview" value="not_sold" checked> Data not sold</label><label><input type="radio" name="sold_preview" value="sold"> Data sold</label></fieldset>{{end}}
+    {{if ne .Name "footer"}}<label for="page-format-{{.Name}}">{{t "admin_pages.format"}}
+      <select id="page-format-{{.Name}}" name="format">
+        <option value="md" {{if eq .Format "md"}}selected{{end}}>Markdown</option>
+        <option value="html" {{if eq .Format "html"}}selected{{end}}>{{t "admin_pages.html_fragment"}}</option>
+        <option value="txt" {{if eq .Format "txt"}}selected{{end}}>{{t "admin_pages.plain_text"}}</option>
+      </select>
+    </label>{{else}}<input type="hidden" name="format" value="html"><p>{{t "admin_pages.html_fragment"}}</p>{{end}}
+    <label for="page-body-{{.Name}}">{{t "admin_pages.content"}}
+      <textarea id="page-body-{{.Name}}" name="body" rows="16" maxlength="262144">{{.Body}}</textarea>
+    </label>
+    <button type="submit">{{t "admin_panel.save_settings"}}</button>
+    <button type="submit" formaction="{{$.Base}}/pages/{{.Name}}/preview">{{t "admin_pages.preview_button"}}</button>
+  </form>
+  <form method="post" action="{{$.Base}}/pages/{{.Name}}/reset" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    <button type="submit">{{t "admin_pages.reset_default"}}</button>
+  </form>
+  {{if .Preview}}<section aria-labelledby="page-preview-{{.Name}}"><h3 id="page-preview-{{.Name}}">{{t "admin_pages.preview_button"}}</h3><div class="page-content">{{.Preview}}</div></section>{{end}}
+</section>
+{{end}}
+<p><a href="{{.Base}}/pages/help">{{t "admin_pages.mcp_label"}}</a></p>
+{{end}}

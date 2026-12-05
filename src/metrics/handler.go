@@ -59,7 +59,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(body)
+		_, _ = w.Write(body)
 	case "loki":
 		body, err := h.loki.JSON(time.Now())
 		if err != nil {
@@ -67,10 +67,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(body)
+		_, _ = w.Write(body)
 	default:
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		w.Write([]byte(h.registry.WriteText()))
+		_, _ = w.Write([]byte(h.registry.WriteText()))
 	}
 }
 

@@ -3,41 +3,54 @@
 package update
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
-// replaceBinary replaces the running binary at currentPath with
-// newBinaryPath (Windows). Windows cannot delete or rename over a running
-// executable directly, so the current binary is first renamed to a
-// sibling ".old" file (which Windows does allow), the new binary is
-// moved into place, and the ".old" file is scheduled for deletion on
-// the next reboot.
+// replaceBinary preserves the current executable as .previous until the
+// candidate reaches readiness and an elevated startup finalizes the update.
 func replaceBinary(currentPath, newBinaryPath string) error {
-	oldPath := currentPath + ".old"
-
-	// Remove any stale .old file left over from a previous update.
-	os.Remove(oldPath)
+	oldPath := PreviousBinaryPath(currentPath)
+	if _, err := os.Lstat(oldPath); err == nil {
+		return fmt.Errorf("update: previous binary still exists; finalize or recover the pending update first")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("update: inspect previous binary: %w", err)
+	}
 
 	if err := os.Rename(currentPath, oldPath); err != nil {
 		return fmt.Errorf("update: rename current binary: %w", err)
 	}
 
 	if err := os.Rename(newBinaryPath, currentPath); err != nil {
-		// Best-effort restore of the original binary on failure.
-		os.Rename(oldPath, currentPath)
+		if restoreErr := os.Rename(oldPath, currentPath); restoreErr != nil {
+			return fmt.Errorf("update: move new binary into place: %v; original binary restore failed: %w", err, restoreErr)
+		}
 		return fmt.Errorf("update: move new binary into place: %w", err)
 	}
 
-	oldPathPtr, err := windows.UTF16PtrFromString(oldPath)
-	if err == nil {
-		windows.MoveFileEx(oldPathPtr, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
-	}
+	return nil
+}
 
+func rollbackBinary(currentPath, previousPath string) error {
+	failedPath := currentPath + ".failed"
+	if _, err := os.Lstat(failedPath); err == nil {
+		return fmt.Errorf("update: failed candidate path already exists; refusing rollback")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("update: inspect failed candidate path: %w", err)
+	}
+	if err := os.Rename(currentPath, failedPath); err != nil {
+		return fmt.Errorf("update: move failed candidate aside: %w", err)
+	}
+	if err := os.Rename(previousPath, currentPath); err != nil {
+		restoreErr := os.Rename(failedPath, currentPath)
+		return fmt.Errorf("update: restore previous binary: %w", errors.Join(err, restoreErr))
+	}
+	if err := os.Remove(failedPath); err != nil {
+		return fmt.Errorf("update: remove failed candidate: %w", err)
+	}
 	return nil
 }
 

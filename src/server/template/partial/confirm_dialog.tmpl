@@ -1,0 +1,6 @@
+{{define "partial/confirm_dialog"}}<dialog class="confirm-dialog" id="confirm-dialog" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+  <form method="dialog" class="confirm-dialog-cancel"><button type="submit">{{t "common.cancel"}}</button></form>
+  <h2 id="confirm-dialog-title"></h2>
+  <p id="confirm-dialog-message"></p>
+  <button type="button" class="button-danger" data-confirm-dialog-accept>{{t "common.yes"}}</button>
+</dialog>{{end}}

@@ -1,0 +1,101 @@
+{{define "content"}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="Breadcrumb">{{if .Data.IsPreferences}}<a href="{{.Base}}/server/preferences">← {{t "public.pages.preferences"}}</a>{{else}}<a href="{{.Base}}/users">← {{t "nav.profile"}}</a>{{end}}</nav>
+  <h1 class="page-title">{{t "tokens.title"}}</h1>
+  <p class="page-lead">{{t "tokens.lead"}}</p>
+</header>
+<section class="section-card" aria-labelledby="token-list-heading">
+  <h2 id="token-list-heading">{{t "tokens.yours"}}</h2>
+  {{if .Data.Tokens}}
+  <div class="table-wrapper">
+    <table class="data-table">
+      <thead><tr><th scope="col">{{t "tokens.name_column"}}</th><th scope="col">{{t "tokens.prefix_column"}}</th><th scope="col">{{t "tokens.scope_column"}}</th><th scope="col">{{t "tokens.role_column"}}</th><th scope="col">{{t "tokens.created_column"}}</th><th scope="col">{{t "tokens.last_used_column"}}</th><th scope="col">{{t "tokens.expires_column"}}</th><th scope="col">{{t "tokens.status_column"}}</th><th scope="col">{{t "tokens.actions_column"}}</th></tr></thead>
+      <tbody>
+      {{range .Data.Tokens}}
+      <tr>
+        <td>{{.Name}}</td>
+        <td><code class="api-token">{{.Masked}}</code></td>
+        <td>{{.Scope}}</td>
+        <td>{{.Role}}</td>
+        <td>{{.CreatedAt}}</td>
+        <td>{{if .LastUsedAt.IsZero}}—{{else}}{{.LastUsedAt}}{{end}}</td>
+        <td>{{if .ExpiresAt.IsZero}}{{t "tokens.never"}}{{else}}{{.ExpiresAt}}{{end}}</td>
+        <td>{{if .RevokedAt.IsZero}}<span class="badge badge-success">{{t "tokens.active"}}</span>{{else}}<span class="badge badge-muted">{{t "tokens.revoked"}}</span>{{end}}</td>
+        <td>
+          {{if .RevokedAt.IsZero}}
+          <form method="post" action="{{$.Base}}/users/tokens/{{.ID}}/rotate">
+            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            <button class="btn" type="submit">{{t "tokens.rotate"}}</button>
+          </form>
+          <form method="post" action="{{$.Base}}/users/tokens/{{.ID}}/revoke">
+            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            <button class="btn btn-danger" type="submit">{{t "tokens.revoke"}}</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <p class="empty-state">{{t "tokens.empty"}}</p>
+  {{end}}
+</section>
+<section class="section-card" aria-labelledby="create-token-heading">
+  <h2 id="create-token-heading">{{t "tokens.create"}}</h2>
+  {{if .Data.Orgs}}
+  <form method="post" action="{{.Base}}/users/tokens">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <div class="form-group">
+      <label for="token-name">{{t "tokens.name"}}</label>
+      <input class="form-input" id="token-name" type="text" name="name" autocomplete="off" required>
+    </div>
+    <div class="form-group">
+      <label for="token-org">{{t "tokens.organization"}}</label>
+      <select class="form-input" id="token-org" name="org" required>
+        {{range .Data.Orgs}}<option value="{{.Slug}}">{{.Name}}</option>{{end}}
+      </select>
+    </div>
+    <div class="form-group">
+      <label for="token-role">{{t "tokens.role"}}</label>
+      <select class="form-input" id="token-role" name="role">
+        <option value="viewer">{{t "tokens.viewer"}}</option>
+        <option value="editor">{{t "tokens.editor"}}</option>
+        <option value="admin">{{t "tokens.admin"}}</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label for="token-scope">{{t "tokens.scope"}}</label>
+      <select class="form-input" id="token-scope" name="scope">
+        <option value="global">{{t "tokens.scope_global"}}</option>
+        <option value="read-write">{{t "tokens.scope_read_write"}}</option>
+        <option value="read">{{t "tokens.scope_read"}}</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label for="token-expiry">{{t "tokens.expiration"}}</label>
+      <select class="form-input" id="token-expiry" name="expires_in_days">
+        <option value="0">{{t "tokens.never"}}</option>
+        <option value="7">{{t "tokens.expiry_7d"}}</option>
+        <option value="30">{{t "tokens.expiry_30d"}}</option>
+        <option value="180">{{t "tokens.expiry_180d"}}</option>
+        <option value="365">{{t "tokens.expiry_365d"}}</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label for="token-custom-expiry">{{t "tokens.custom_expiry_days"}}</label>
+      <input class="form-input" id="token-custom-expiry" type="number" name="custom_expiry_days" min="0" inputmode="numeric">
+    </div>
+    <div class="form-group">
+      <label for="token-capability">{{t "tokens.capability"}}</label>
+      <input class="form-input" id="token-capability" type="text" name="capability" autocomplete="off">
+    </div>
+    <button class="btn btn-primary" type="submit">{{t "tokens.create_button"}}</button>
+  </form>
+  {{else}}
+  <p class="empty-state">{{t "tokens.no_orgs"}}</p>
+  <p><a href="{{.Base}}/orgs">{{t "tokens.view_orgs"}}</a></p>
+  {{end}}
+</section>
+{{end}}

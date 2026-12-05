@@ -22,6 +22,7 @@ func TestParseScope(t *testing.T) {
 		{name: "global", in: "global", want: ScopeGlobal},
 		{name: "read-write", in: "read-write", want: ScopeReadWrite},
 		{name: "read", in: "read", want: ScopeRead},
+		{name: "agent scope is reserved for Create Agent", in: "agent", wantErr: true},
 		{name: "unknown", in: "admin", wantErr: true},
 		{name: "wrong case", in: "Global", wantErr: true},
 	}
@@ -117,9 +118,7 @@ func TestGenerateToken(t *testing.T) {
 		{name: "admin", prefix: PrefixAdmin},
 		{name: "user", prefix: PrefixUser},
 		{name: "org", prefix: PrefixOrg},
-		{name: "admin agent", prefix: PrefixAdminAgent},
-		{name: "user agent", prefix: PrefixUserAgent},
-		{name: "org agent", prefix: PrefixOrgAgent},
+		{name: "agent pseudo-prefix", prefix: "adm_agt_", wantErr: true},
 		{name: "unknown prefix", prefix: "svc_", wantErr: true},
 		{name: "empty prefix", prefix: "", wantErr: true},
 		{name: "missing underscore", prefix: "adm", wantErr: true},
@@ -153,12 +152,23 @@ func TestGenerateToken(t *testing.T) {
 	}
 }
 
+func TestTokenLast4(t *testing.T) {
+	for _, tc := range []struct{ token, want string }{
+		{token: "adm_abcdefghijklmnopqrstuvwxyz012345", want: "2345"},
+		{token: "xyz", want: "xyz"},
+		{token: "", want: ""},
+	} {
+		if got := TokenLast4(tc.token); got != tc.want {
+			t.Errorf("TokenLast4(%q) = %q, want %q", tc.token, got, tc.want)
+		}
+	}
+}
+
 func TestParseToken(t *testing.T) {
 	tests := []struct {
 		name      string
 		token     string
 		wantOwner OwnerType
-		wantAgent bool
 		wantPfx   string
 		wantErr   error
 	}{
@@ -181,27 +191,6 @@ func TestParseToken(t *testing.T) {
 			wantPfx:   PrefixOrg,
 		},
 		{
-			name:      "admin agent token is not a plain admin token",
-			token:     PrefixAdminAgent + fixedRandom,
-			wantOwner: OwnerAdmin,
-			wantAgent: true,
-			wantPfx:   PrefixAdminAgent,
-		},
-		{
-			name:      "user agent token",
-			token:     PrefixUserAgent + fixedRandom,
-			wantOwner: OwnerUser,
-			wantAgent: true,
-			wantPfx:   PrefixUserAgent,
-		},
-		{
-			name:      "org agent token",
-			token:     PrefixOrgAgent + fixedRandom,
-			wantOwner: OwnerOrg,
-			wantAgent: true,
-			wantPfx:   PrefixOrgAgent,
-		},
-		{
 			name:    "random part too short",
 			token:   PrefixAdmin + fixedRandom[:31],
 			wantErr: ErrInvalidTokenFormat,
@@ -212,18 +201,13 @@ func TestParseToken(t *testing.T) {
 			wantErr: ErrInvalidTokenFormat,
 		},
 		{
-			name:    "agent random part too short",
-			token:   PrefixAdminAgent + fixedRandom[:20],
+			name:    "legacy compound agent format",
+			token:   "adm_agt_" + fixedRandom,
 			wantErr: ErrInvalidTokenFormat,
 		},
 		{
 			name:    "invalid characters",
 			token:   PrefixAdmin + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p-",
-			wantErr: ErrInvalidTokenFormat,
-		},
-		{
-			name:    "agent invalid characters",
-			token:   PrefixOrgAgent + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p!",
 			wantErr: ErrInvalidTokenFormat,
 		},
 		{
@@ -261,9 +245,6 @@ func TestParseToken(t *testing.T) {
 			}
 			if got.OwnerType != tt.wantOwner {
 				t.Fatalf("ParseToken(%q) owner = %q, want %q", tt.token, got.OwnerType, tt.wantOwner)
-			}
-			if got.IsAgent != tt.wantAgent {
-				t.Fatalf("ParseToken(%q) isAgent = %v, want %v", tt.token, got.IsAgent, tt.wantAgent)
 			}
 			if got.Prefix != tt.wantPfx {
 				t.Fatalf("ParseToken(%q) prefix = %q, want %q", tt.token, got.Prefix, tt.wantPfx)
@@ -325,7 +306,7 @@ func TestTokenPrefixDisplay(t *testing.T) {
 		want  string
 	}{
 		{name: "admin token", token: PrefixAdmin + fixedRandom, want: "adm_a1b2"},
-		{name: "agent token", token: PrefixAdminAgent + fixedRandom, want: "adm_agt_"},
+		{name: "agent-scoped token", token: PrefixAdmin + fixedRandom, want: "adm_a1b2"},
 		{name: "exactly eight", token: "adm_a1b2", want: "adm_a1b2"},
 		{name: "shorter than eight", token: "adm_", want: "adm_"},
 		{name: "empty", token: "", want: ""},

@@ -1,0 +1,13 @@
+{{define "partial/banner_dock"}}<div class="banner-dock" id="banner-dock" aria-live="polite" data-update-available="{{t "update.available"}}" data-update-now="{{t "update.now"}}" data-update-later="{{t "update.later"}}">
+{{if .ConsentBanner}}<section class="cookie-banner consent-banner" aria-labelledby="consent-banner-title">
+  <h2 id="consent-banner-title">{{t "public.pages.privacy"}}</h2>
+  <div class="cookie-banner-content">
+    <span class="cookie-message">{{if eq .PrivacySignal "sec_gpc"}}Global Privacy Control was detected. Optional cookies remain disabled for this request.{{else if eq .PrivacySignal "dnt"}}Do Not Track was detected. Optional cookies and personalized preferences remain disabled for this request.{{else}}{{.ConsentMessage}}{{end}}{{if .ConsentPolicyURL}} <a class="policy-link" href="{{.ConsentPolicyURL}}">Privacy and cookie details</a>{{end}}</span>
+    <div class="cookie-buttons"><form method="post" action="{{.Base}}/server/consent">
+      {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
+      <button class="btn-decline" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="decline"{{end}}>Decline optional cookies</button>
+      {{if not .GlobalPrivacyControl}}<button class="btn-accept" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="accept"{{end}}>Accept optional cookies</button>{{end}}
+    </form></div>
+  </div>
+</section>{{end}}
+</div>{{end}}

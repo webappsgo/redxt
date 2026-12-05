@@ -1,0 +1,36 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Domain.Domain}}</h1></header>
+<p class="muted">{{t "public.pages.domain.verification"}}: {{t (printf "public.pages.domain.statuses.%s" .Data.Domain.VerificationStatus)}} - {{t "public.pages.domain.certificate"}}: {{t (printf "public.pages.domain.statuses.%s" .Data.Domain.SSLStatus)}}</p>
+{{if .Data.Record.Value}}
+<h3>{{t "public.pages.domain.prove_ownership"}}</h3>
+<p>{{t "public.pages.domain.publish_check"}}</p>
+<table>
+  <tr><th>{{t "public.pages.zone.name"}}</th><td>{{.Data.Record.Name}}</td></tr>
+  <tr><th>{{t "public.pages.zone.type"}}</th><td>{{.Data.Record.Type}}</td></tr>
+  <tr><th>{{t "public.pages.zone.value"}}</th><td>{{.Data.Record.Value}}</td></tr>
+</table>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.ID}}/verify">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "public.pages.domain.check_now"}}</button>
+</form>
+{{end}}
+<h3>{{t "public.pages.domain.purpose"}}</h3>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.ID}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.domain.purpose"}}
+    <select name="purpose">
+      <option value="ui" {{if eq .Data.Domain.Purpose "ui"}}selected{{end}}>{{t "public.pages.domain.purposes.ui"}}</option>
+      <option value="ddns" {{if eq .Data.Domain.Purpose "ddns"}}selected{{end}}>{{t "public.pages.domain.purposes.ddns"}}</option>
+      <option value="redirect" {{if eq .Data.Domain.Purpose "redirect"}}selected{{end}}>{{t "public.pages.domain.purposes.redirect"}}</option>
+      <option value="parking" {{if eq .Data.Domain.Purpose "parking"}}selected{{end}}>{{t "public.pages.domain.purposes.parking"}}</option>
+      <option value="gateway" {{if eq .Data.Domain.Purpose "gateway"}}selected{{end}}>{{t "public.pages.domain.purposes.gateway"}}</option>
+    </select>
+  </label>
+  <button type="submit">{{t "public.pages.save_settings"}}</button>
+</form>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.ID}}/remove">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "public.pages.domain.remove"}}</button>
+</form>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}">{{t "public.pages.organization.back"}}</a></p>
+{{end}}

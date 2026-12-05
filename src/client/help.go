@@ -14,12 +14,13 @@ import (
 var shellSpec = shellcomp.Spec{
 	Flags: []string{
 		"--help", "--version", "--shell", "--server", "--token",
-		"--token-file", "--user", "--config", "--debug", "--color", "--lang",
+		"--token-file", "--user", "--config", "--update", "--debug", "--color", "--lang",
 	},
 	FileFlags: []string{"--token-file"},
 	EnumFlags: map[string][]string{
-		"--shell": {"completions", "init", "help"},
-		"--color": {"auto", "yes", "no"},
+		"--shell":  {"completions", "init", "help"},
+		"--update": {"check", "yes"},
+		"--color":  {"auto", "on", "off"},
 	},
 }
 
@@ -42,13 +43,18 @@ func Help(name string) string {
 	b.WriteString("--shell init [SHELL]                   - Print shell init command (auto-detect if SHELL omitted)\n")
 	b.WriteString("--shell help                           - Show shell integration help\n\n")
 
-	b.WriteString("--server URL                           - Server URL (default: from config)\n")
+	serverDefault := "from config/environment"
+	if site := version.OfficialSite(); site != "" {
+		serverDefault = site
+	}
+	fmt.Fprintf(&b, "--server URL                           - Server URL (default: %s)\n", serverDefault)
 	b.WriteString("--token TOKEN                          - API token for authentication\n")
 	b.WriteString("--token-file FILE                      - Read token from file\n")
 	b.WriteString("--user NAME                            - Target user or org (auto-detect, @user, +org)\n")
 	b.WriteString("--config NAME                          - Config profile name (default: cli.yml)\n")
+	b.WriteString("--update {check|yes}                   - Check for or install a CLI update\n")
 	b.WriteString("--debug                                - Debug output\n")
-	b.WriteString("--color {auto|yes|no}                  - Color output (default: auto)\n")
+	b.WriteString("--color {auto|on|off}                  - Color output (default: auto)\n")
 	b.WriteString("--lang CODE                            - Language for output (default: auto)\n\n")
 
 	b.WriteString("Commands:\n")

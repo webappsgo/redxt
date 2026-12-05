@@ -17,15 +17,34 @@ func replaceBinary(currentPath, newBinaryPath string) error {
 	if err != nil {
 		return fmt.Errorf("update: stat current binary: %w", err)
 	}
-
-	if err := os.Rename(newBinaryPath, currentPath); err != nil {
-		return fmt.Errorf("update: replace binary: %w", err)
+	previousPath := PreviousBinaryPath(currentPath)
+	if _, err := os.Lstat(previousPath); err == nil {
+		return fmt.Errorf("update: previous binary still exists; finalize or recover the pending update first")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("update: inspect previous binary: %w", err)
 	}
 
-	if err := os.Chmod(currentPath, info.Mode()); err != nil {
+	if err := os.Rename(currentPath, previousPath); err != nil {
+		return fmt.Errorf("update: preserve current binary: %w", err)
+	}
+	if err := os.Rename(newBinaryPath, currentPath); err != nil {
+		if restoreErr := os.Rename(previousPath, currentPath); restoreErr != nil {
+			return fmt.Errorf("update: replace binary: %v; restore original binary: %w", err, restoreErr)
+		}
+		return fmt.Errorf("update: replace binary: %w", err)
+	}
+	mode := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	if err := os.Chmod(currentPath, mode); err != nil {
 		return fmt.Errorf("update: restore permissions: %w", err)
 	}
 
+	return nil
+}
+
+func rollbackBinary(currentPath, previousPath string) error {
+	if err := os.Rename(previousPath, currentPath); err != nil {
+		return fmt.Errorf("update: restore previous binary: %w", err)
+	}
 	return nil
 }
 

@@ -2,11 +2,13 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/common/httputil"
 	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/common/version"
 )
 
 // TextWidth is the column width the HTML-to-text converter renders at.
@@ -31,6 +33,10 @@ type Payload struct {
 	Title string
 	// Status is the HTTP status code. Zero means 200.
 	Status int
+	// OfflinePublic marks HTML that is identical for every visitor and contains no private data.
+	OfflinePublic bool
+	// OfflineVariant partitions a public page by the rendering preferences used for it.
+	OfflineVariant string
 }
 
 // Negotiator selects the response format for a request. The two
@@ -73,6 +79,12 @@ func WriteNegotiated(w http.ResponseWriter, r *http.Request, o Options, negotiat
 			lang = i18n.LangFromRequestCookie(r, o.Config.Server.I18n.CookieName)
 		}
 		w.Header().Set("Content-Type", httputil.FormatHTML.ContentType())
+		if p.OfflinePublic && p.OfflineVariant != "" {
+			w.Header().Set("X-Offline-Cache", "public")
+			w.Header().Set("X-Offline-Variant", p.OfflineVariant)
+			w.Header().Add("Vary", "Cookie")
+			w.Header().Add("Vary", "Accept-Language")
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(HTMLDocument(o, p, lang)))
 
@@ -114,67 +126,6 @@ func isAPIPath(path, apiBase string) bool {
 	return path == "/api" || strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, apiBase+"/")
 }
 
-// pageStyle is the minimal theme every server-rendered page carries so
-// that no response is unstyled. It uses custom properties and honors
-// prefers-color-scheme, per the PART 16 theming rules the full frontend
-// builds on.
-const pageStyle = `:root {
-  color-scheme: light dark;
-  --bg: #f8f8f2;
-  --fg: #282a36;
-  --accent: #6272a4;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #282a36;
-    --fg: #f8f8f2;
-    --accent: #8be9fd;
-  }
-}
-body {
-  background: var(--bg);
-  color: var(--fg);
-  font-family: system-ui, sans-serif;
-  line-height: 1.5;
-  margin: 0 auto;
-  max-width: 48rem;
-  overflow-wrap: anywhere;
-  padding: 1.5rem;
-  word-break: break-word;
-}
-h1 {
-  font-size: 1.5rem;
-}
-a {
-  color: var(--accent);
-}
-table {
-  border-collapse: collapse;
-  width: 100%;
-}
-td, th {
-  border-bottom: 1px solid var(--accent);
-  padding: 0.25rem 0.5rem;
-  text-align: left;
-}
-.skip-link {
-  background: var(--bg);
-  color: var(--fg);
-  left: 0.5rem;
-  padding: 0.5rem 1rem;
-  position: absolute;
-  top: -3rem;
-  transition: top 0.15s ease-in-out;
-  z-index: 100;
-}
-.skip-link:focus {
-  top: 0.5rem;
-}
-a:focus-visible, button:focus-visible, input:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
-}`
-
 // HTMLDocument wraps a body fragment in a complete, mobile-first
 // document. Every page the server renders goes through here so the
 // viewport, language, and theme are never forgotten on one route. lang
@@ -196,11 +147,37 @@ func HTMLDocument(o Options, p Payload, lang string) string {
 	b.WriteString(`  <meta charset="utf-8">` + "\n")
 	b.WriteString(`  <meta name="viewport" content="width=device-width, initial-scale=1">` + "\n")
 	b.WriteString("  <title>" + escapeHTML(title) + "</title>\n")
-	b.WriteString("  <style>\n" + pageStyle + "\n  </style>\n")
+	stamp := version.AssetStamp()
+	b.WriteString(`  <meta name="theme-color" content="#282a36">` + "\n")
+	b.WriteString(`  <meta name="apple-mobile-web-app-capable" content="yes">` + "\n")
+	b.WriteString(`  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">` + "\n")
+	b.WriteString(`  <meta name="apple-mobile-web-app-title" content="` + escapeHTML(o.Config.Server.ApplicationName) + `">` + "\n")
+	b.WriteString(`  <meta name="build-stamp" content="` + escapeHTML(stamp) + `">` + "\n")
+	if p.OfflinePublic && p.OfflineVariant != "" {
+		b.WriteString(`  <meta name="offline-variant" content="` + escapeHTML(p.OfflineVariant) + `">` + "\n")
+	}
+	for _, item := range []struct{ key, name string }{
+		{"offline.title", "offline-title"}, {"offline.heading", "offline-heading"},
+		{"offline.message", "offline-message"}, {"offline.indicator", "offline-indicator"},
+		{"offline.reconnecting", "reconnecting"},
+		{"install.button", "install"}, {"install.ios", "install-ios"}, {"update.reload", "reload"},
+	} {
+		value := i18n.Translate(lang, "pwa."+item.key)
+		b.WriteString(`  <meta name="pwa-` + item.name + `" content="` + escapeHTML(value) + `">` + "\n")
+	}
+	b.WriteString(`  <link rel="manifest" href="/manifest.json">` + "\n")
+	b.WriteString(`  <link rel="apple-touch-icon" href="/static/icons/icon-180.png?v=` + stamp + `">` + "\n")
+	b.WriteString(`  <link rel="stylesheet" href="/static/css/common.css?v=` + stamp + `">` + "\n")
+	b.WriteString(`  <link rel="stylesheet" href="/static/css/runtime.css?v=` + stamp + `-` + o.Config.ToastRuntimeStamp() + `">` + "\n")
+	b.WriteString(`  <link rel="stylesheet" href="/static/css/components.css?v=` + stamp + `">` + "\n")
+	b.WriteString(`  <link rel="stylesheet" href="/static/css/app.css?v=` + stamp + `">` + "\n")
+	b.WriteString(`  <script src="/static/js/app.js?v=` + stamp + `" defer></script>` + "\n")
 	b.WriteString("</head>\n")
 	b.WriteString("<body>\n")
 	b.WriteString(`<a class="skip-link" href="#main-content">` + escapeHTML(i18n.Translate(lang, "a11y.skip_to_content")) + "</a>\n")
-	b.WriteString(`<main id="main-content">` + "\n")
+	b.WriteString(`<div class="banner-dock" id="banner-dock" aria-live="polite" data-update-available="` + escapeHTML(i18n.Translate(lang, "update.available")) + `" data-update-now="` + escapeHTML(i18n.Translate(lang, "update.now")) + `" data-update-later="` + escapeHTML(i18n.Translate(lang, "update.later")) + `"></div>` + "\n")
+	b.WriteString(`<main id="main-content" class="site-main">` + "\n")
+	b.WriteString(`<div id="toast-container" class="toast-container" role="status" aria-label="Notifications" data-position="` + escapeHTML(o.Config.Server.Notifications.WebUI.Position) + `" data-toast-duration="` + strconv.FormatFloat(o.Config.Server.Notifications.WebUI.Duration.Duration().Seconds(), 'f', -1, 64) + `" data-toast-warning-duration="` + strconv.FormatFloat(o.Config.Server.Notifications.WebUI.WarningDuration.Duration().Seconds(), 'f', -1, 64) + `"></div>` + "\n")
 	b.WriteString(p.HTML)
 	if !strings.HasSuffix(p.HTML, "\n") {
 		b.WriteString("\n")

@@ -18,6 +18,27 @@ func TestLoadConfigMissingFileReturnsDefault(t *testing.T) {
 	}
 }
 
+func TestClientEnvironmentUsesClosedSettingList(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cli.yml")
+	if err := os.WriteFile(path, []byte("server:\n  primary: https://file.example.test\n  timeout: 9s\noutput:\n  format: table\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REDXT_SERVER_PRIMARY", "https://env.example.test")
+	t.Setenv("REDXT_SERVER_TIMEOUT", "13s")
+	t.Setenv("REDXT_OUTPUT_FORMAT", "json")
+	t.Setenv("REDXT_OUTPUT_COLOR", "no")
+	t.Setenv("REDXT_OUTPUT_EMOJI", "true")
+	t.Setenv("REDXT_DEBUG", "true")
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.URL != "https://env.example.test" || cfg.Server.Timeout != "13s" || cfg.Output.Format != "json" || cfg.Output.Color != "no" || cfg.Output.Emoji == nil || !*cfg.Output.Emoji || !cfg.Debug {
+		t.Fatalf("closed environment settings were not applied: %+v", cfg)
+	}
+}
+
 func TestSaveThenLoadConfigRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cli.yml")

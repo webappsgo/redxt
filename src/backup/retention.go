@@ -59,6 +59,9 @@ func ScanDir(dir, project string) ([]File, error) {
 		if err != nil {
 			return nil, fmt.Errorf("backup: stat %s: %w", e.Name(), err)
 		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
 		f, ok := ClassifyFile(project, e.Name(), info.Size(), info.ModTime())
 		if !ok {
 			continue
@@ -79,11 +82,20 @@ func ScanDir(dir, project string) ([]File, error) {
 //
 // After the count-based pass, if capBytes > 0 and the surviving set's total
 // size still exceeds capBytes, additional files are deleted oldest-first
-// (across all tiers — the size cap overrides every count limit) until the
-// total is at or under the cap.
+// across all backup types. Protected full bases are retained so an
+// incremental remains restorable.
 func SelectForDeletion(files []File, r config.BackupRetention, capBytes uint64, capEnabled bool) []File {
+	return SelectForDeletionProtected(files, r, capBytes, capEnabled, nil)
+}
+
+// SelectForDeletionProtected applies count and size retention while keeping
+// every filename in protected out of both deletion passes.
+func SelectForDeletionProtected(files []File, r config.BackupRetention, capBytes uint64, capEnabled bool, protected map[string]bool) []File {
 	var yearly, monthly, weekly, daily []File
 	for _, f := range files {
+		if protected[f.Name] {
+			continue
+		}
 		switch f.Class {
 		case classYearly:
 			yearly = append(yearly, f)
@@ -94,7 +106,7 @@ func SelectForDeletion(files []File, r config.BackupRetention, capBytes uint64, 
 		case classDaily:
 			daily = append(daily, f)
 		}
-		// classIncremental is intentionally excluded from every tier.
+		// Incremental files skip count-based tiers and remain in the size set.
 	}
 
 	maxBackups := r.MaxBackups
@@ -103,14 +115,23 @@ func SelectForDeletion(files []File, r config.BackupRetention, capBytes uint64, 
 	}
 
 	var toDelete []File
-	kept := make([]File, 0, len(files))
-	kept = append(kept, tierPrune(yearly, r.KeepYearly, &toDelete)...)
-	kept = append(kept, tierPrune(monthly, r.KeepMonthly, &toDelete)...)
-	kept = append(kept, tierPrune(weekly, r.KeepWeekly, &toDelete)...)
-	kept = append(kept, tierPrune(daily, maxBackups, &toDelete)...)
+	tierPrune(yearly, r.KeepYearly, &toDelete)
+	tierPrune(monthly, r.KeepMonthly, &toDelete)
+	tierPrune(weekly, r.KeepWeekly, &toDelete)
+	tierPrune(daily, maxBackups, &toDelete)
 
 	if capEnabled && capBytes > 0 {
-		toDelete = append(toDelete, sizeCapPrune(kept, capBytes)...)
+		deletedNames := make(map[string]bool, len(toDelete))
+		for _, file := range toDelete {
+			deletedNames[file.Name] = true
+		}
+		remaining := make([]File, 0, len(files)-len(toDelete))
+		for _, file := range files {
+			if !deletedNames[file.Name] {
+				remaining = append(remaining, file)
+			}
+		}
+		toDelete = append(toDelete, sizeCapPrune(remaining, capBytes, protected)...)
 	}
 
 	return toDelete
@@ -118,7 +139,7 @@ func SelectForDeletion(files []File, r config.BackupRetention, capBytes uint64, 
 
 // tierPrune sorts a tier's files newest-first, keeps up to keepN of them,
 // and appends the rest to deleted. It returns the kept subset.
-func tierPrune(tier []File, keepN int, deleted *[]File) []File {
+func tierPrune(tier []File, keepN int, deleted *[]File) {
 	if keepN < 0 {
 		keepN = 0
 	}
@@ -127,16 +148,15 @@ func tierPrune(tier []File, keepN int, deleted *[]File) []File {
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Date.After(sorted[j].Date) })
 
 	if keepN >= len(sorted) {
-		return sorted
+		return
 	}
 	*deleted = append(*deleted, sorted[keepN:]...)
-	return sorted[:keepN]
 }
 
 // sizeCapPrune deletes the oldest of the kept files, one at a time, until
 // their total size is at or under capBytes. It returns the additional
 // files it selected for deletion.
-func sizeCapPrune(kept []File, capBytes uint64) []File {
+func sizeCapPrune(kept []File, capBytes uint64, protected map[string]bool) []File {
 	var total uint64
 	for _, f := range kept {
 		total += uint64(f.Size)
@@ -153,6 +173,9 @@ func sizeCapPrune(kept []File, capBytes uint64) []File {
 	for _, f := range sorted {
 		if total <= capBytes {
 			break
+		}
+		if protected[f.Name] {
+			continue
 		}
 		extra = append(extra, f)
 		total -= uint64(f.Size)

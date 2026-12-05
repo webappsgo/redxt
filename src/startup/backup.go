@@ -3,9 +3,12 @@ package startup
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/webappsgo/redxt/src/backup"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
 )
 
@@ -15,12 +18,16 @@ import (
 // backup_daily and backup_hourly tasks drive it.
 func (s *Server) startBackup() {
 	s.Backup = &backup.Service{
-		Paths:     s.Paths,
-		Config:    s.Config.Server.Backup,
-		Retention: s.Config.Server.Scheduler.Tasks["backup_daily"].Retention,
-		Logger:    s.Log,
-		Audit:     &dbAuditRecorder{db: s.ServerDB},
-		Recorder:  &dbBackupRecorder{db: s.ServerDB},
+		Paths:          s.Paths,
+		Config:         s.Config.Server.Backup,
+		DatabaseConfig: s.Config.Server.Database,
+		RestoreConfig:  s.Config.Server.Restore,
+		Retention:      s.Config.Server.Backup.Retention,
+		SecurityLock:   &s.securityMu,
+		AfterRestore:   s.publishSecurityKeyservers,
+		Logger:         s.Log,
+		Audit:          &dbAuditRecorder{db: s.ServerDB, dbDir: s.Paths.DB},
+		Recorder:       &dbBackupRecorder{db: s.ServerDB},
 	}
 }
 
@@ -51,10 +58,8 @@ func (s *Server) runBackupHourly(context.Context) error {
 // run and audits the refusal rather than writing a plaintext archive.
 func (s *Server) backupRunOptions() backup.RunOptions {
 	return backup.RunOptions{
-		Password:    s.Config.Server.Backup.Encryption.Password,
-		IncludeSSL:  true,
-		IncludeData: true,
-		CreatedBy:   "scheduler",
+		Password:  s.Config.Server.Backup.Encryption.Password,
+		CreatedBy: "scheduler",
 	}
 }
 
@@ -79,7 +84,8 @@ func (r *dbBackupRecorder) RecordBackup(rec backup.BackupRecord) error {
 // append-only trail PART 22 requires so a skipped or failed backup can
 // never pass unnoticed.
 type dbAuditRecorder struct {
-	db *database.DB
+	db    *database.DB
+	dbDir string
 }
 
 // RecordAudit implements backup.AuditRecorder. The details column is
@@ -99,7 +105,22 @@ func (r *dbAuditRecorder) RecordAudit(event, level, actor string, data map[strin
 		encoded = details
 	}
 
-	_, err = database.ExecContext(context.Background(), r.db, database.TimeoutWrite,
+	db := r.db
+	if r.db != nil && r.db.IsSQLite() {
+		fresh, openErr := database.OpenServer(config.Database{Type: database.DriverSQLite}, filepath.Clean(r.dbDir))
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { _ = fresh.Close() }()
+		if err := database.EnsureServerSchema(context.Background(), fresh); err != nil {
+			return err
+		}
+		db = fresh
+	}
+	if db == nil {
+		return errors.New("backup: audit database is unavailable")
+	}
+	_, err = database.ExecContext(context.Background(), db, database.TimeoutWrite,
 		`INSERT INTO audit_log (event, actor_type, actor_id, target_type, details, created_at)
 		 VALUES (?, 'system', ?, 'backup', ?, ?)`,
 		event, actor, string(encoded), time.Now())

@@ -20,7 +20,10 @@ func EnsureServerSchema(ctx context.Context, db *DB) error {
 // Same contract as EnsureServerSchema: idempotent, add-only, and safe to run
 // from every node on every start.
 func EnsureUsersSchema(ctx context.Context, db *DB) error {
-	return ensureSchema(ctx, db, "users", usersTables, usersUpdates)
+	if err := ensureSchema(ctx, db, "users", usersTables, usersUpdates); err != nil {
+		return err
+	}
+	return migrateLegacyRecoveryKeys(ctx, db)
 }
 
 // ensureSchema runs the two PART 10 phases against one database.

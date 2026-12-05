@@ -223,6 +223,27 @@ func TestDefaultCSPIncludesLearnedOrigins(t *testing.T) {
 	}
 }
 
+func TestDefaultHeadersCSPAllowsOnlyConfiguredTrackingProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Tracking = config.Tracking{Type: "matomo", ID: "1", URL: "https://analytics.example.test"}
+	policy := DefaultHeadersOptions(cfg).ContentSecurityPolicy
+	if !strings.Contains(policy, "script-src 'self' https://analytics.example.test") {
+		t.Fatalf("tracking script host missing from CSP: %s", policy)
+	}
+	if !strings.Contains(policy, "connect-src 'self' https://analytics.example.test") {
+		t.Fatalf("tracking connect host missing from CSP: %s", policy)
+	}
+	for _, directive := range strings.Split(policy, "; ") {
+		if strings.HasPrefix(directive, "script-src ") {
+			for _, source := range strings.Fields(directive)[1:] {
+				if source == "unsafe-inline" || source == "*" || source == "https:" {
+					t.Fatalf("tracking configuration weakened script-src: %s", directive)
+				}
+			}
+		}
+	}
+}
+
 func TestDefaultPermissionsPolicyIsDeterministic(t *testing.T) {
 	first := DefaultPermissionsPolicy()
 	second := DefaultPermissionsPolicy()

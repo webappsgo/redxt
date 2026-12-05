@@ -142,6 +142,26 @@ func TestOpenUnavailableDriver(t *testing.T) {
 	}
 }
 
+func TestOpenLibSQLRejectsUnsafeOrMalformedURLs(t *testing.T) {
+	tests := []string{
+		"https://db.example/redxt?tls=1",
+		"https://user@db.example/redxt",
+		"ftp://db.example/redxt",
+		"http://example.com/redxt",
+	}
+	for _, raw := range tests {
+		t.Run(raw, func(t *testing.T) {
+			_, err := Open(config.Database{Type: DriverLibSQL, URL: raw}, t.TempDir(), "server.db", "server")
+			if err == nil {
+				t.Fatal("Open succeeded for invalid libSQL URL")
+			}
+			if strings.Contains(err.Error(), raw) {
+				t.Fatalf("error leaked URL: %v", err)
+			}
+		})
+	}
+}
+
 // TestOpenErrorOmitsCredentials guards the rule that a connection error never
 // leaks the configured password into a log line.
 func TestOpenErrorOmitsCredentials(t *testing.T) {
@@ -187,6 +207,48 @@ func TestOpenServerAndUsers(t *testing.T) {
 	}
 	if server.Path() == users.Path() {
 		t.Error("server and users databases share a file")
+	}
+}
+
+func TestOpenSQLiteUsesConfiguredFileAndSiblingUsersFile(t *testing.T) {
+	configured := filepath.Join(t.TempDir(), "custom", "server-store.db")
+	cfg := config.Database{Type: DriverSQLite, URL: (&url.URL{Scheme: "file", Path: configured}).String()}
+	server, err := OpenServer(cfg, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenServer: %v", err)
+	}
+	defer func() { _ = server.Close() }()
+	users, err := OpenUsers(cfg, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenUsers: %v", err)
+	}
+	defer func() { _ = users.Close() }()
+	if server.Path() != configured {
+		t.Fatalf("server path = %q, want configured path %q", server.Path(), configured)
+	}
+	if want := filepath.Join(filepath.Dir(configured), UsersDBFile); users.Path() != want {
+		t.Fatalf("users path = %q, want sibling path %q", users.Path(), want)
+	}
+	if server.Path() == users.Path() {
+		t.Fatal("server and users databases share a file")
+	}
+}
+
+func TestOpenSQLiteRejectsInvalidConfiguredURLWithoutDefaultFallback(t *testing.T) {
+	dir := t.TempDir()
+	for _, raw := range []string{"relative/server.db", "postgres://db.example/redxt", "file://remote.example/db/server.db"} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := Open(config.Database{Type: DriverSQLite, URL: raw}, dir, ServerDBFile, "server")
+			if err == nil {
+				t.Fatal("Open succeeded with invalid SQLite URL")
+			}
+			if strings.Contains(err.Error(), raw) {
+				t.Fatalf("error exposed configured URL: %v", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, ServerDBFile)); !os.IsNotExist(statErr) {
+				t.Fatalf("invalid URL fell back to default database file: %v", statErr)
+			}
+		})
 	}
 }
 

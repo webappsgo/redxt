@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/webappsgo/redxt/src/config"
@@ -11,9 +12,9 @@ import (
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/middleware"
-	"github.com/webappsgo/redxt/src/server/service"
 	"github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/server/template"
+	"github.com/webappsgo/redxt/src/service"
 )
 
 // newTestServerWithAdmin builds the same mounted Regular User surface as
@@ -53,7 +54,7 @@ func newTestServerWithAdmin(t *testing.T) (*testServer, *admin.Service, string) 
 	}
 
 	adminSvc := admin.NewService(usersDB, serverDB)
-	if _, err = adminSvc.CompleteSetup(context.Background(), setupToken, "root", "root@example.test", "correct horse battery staple"); err != nil {
+	if _, err = adminSvc.CompleteSetup(context.Background(), setupToken, "site-manager", "root@example.test", "correct horse battery staple"); err != nil {
 		t.Fatalf("CompleteSetup: %v", err)
 	}
 
@@ -110,9 +111,9 @@ func TestSharedLoginSignsInAnAdmin(t *testing.T) {
 	ts, adminSvc, adminBase := newTestServerWithAdmin(t)
 
 	rec := ts.do(t, http.MethodPost, "/server/auth/login", url.Values{
-		"identifier": {"root"},
+		"identifier": {"site-manager"},
 		"password":   {"correct horse battery staple"},
-	})
+	}, &http.Cookie{Name: middleware.DefaultCSRFCookie, Value: "pre-login-csrf-token"})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("admin login: status = %d, want %d (%s)", rec.Code, http.StatusSeeOther, rec.Body.String())
 	}
@@ -121,13 +122,19 @@ func TestSharedLoginSignsInAnAdmin(t *testing.T) {
 	}
 
 	var sessionCookie *http.Cookie
+	var csrfCookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == admin.SessionCookieName(ts.handler.config) {
 			sessionCookie = c
+		} else if c.Name == middleware.DefaultCSRFCookie {
+			csrfCookie = c
 		}
 	}
 	if sessionCookie == nil || sessionCookie.Value == "" {
 		t.Fatal("admin login: no admin session cookie issued")
+	}
+	if csrfCookie == nil || csrfCookie.Value == "pre-login-csrf-token" || csrfCookie.HttpOnly {
+		t.Fatalf("admin login: CSRF cookie was not rotated into a readable token: %+v", csrfCookie)
 	}
 	if _, err := adminSvc.CurrentAdmin(context.Background(), sessionCookie.Value); err != nil {
 		t.Fatalf("CurrentAdmin: %v", err)
@@ -151,7 +158,7 @@ func TestSharedLoginRejectsWrongAdminPassword(t *testing.T) {
 	ts, _, _ := newTestServerWithAdmin(t)
 
 	rec := ts.do(t, http.MethodPost, "/server/auth/login", url.Values{
-		"identifier": {"root"},
+		"identifier": {"site-manager"},
 		"password":   {"wrong password"},
 	})
 	if rec.Code != http.StatusUnauthorized {
@@ -161,5 +168,21 @@ func TestSharedLoginRejectsWrongAdminPassword(t *testing.T) {
 		if (c.Name == ts.handler.SessionCookieName() || c.Name == admin.SessionCookieName(ts.handler.config)) && c.Value != "" {
 			t.Fatalf("wrong admin password: unexpected session cookie %q", c.Name)
 		}
+	}
+}
+
+func TestSharedLoginReportsLockedAdmin(t *testing.T) {
+	ts, adminSvc, _ := newTestServerWithAdmin(t)
+	for attempt := 1; attempt <= 5; attempt++ {
+		if _, _, err := adminSvc.Login(context.Background(), "site-manager", "wrong password", "127.0.0.1", "test-agent"); err == nil {
+			t.Fatalf("wrong admin password attempt %d unexpectedly succeeded", attempt)
+		}
+	}
+	rec := ts.do(t, http.MethodPost, "/server/auth/login", url.Values{
+		"identifier": {"site-manager"},
+		"password":   {"correct horse battery staple"},
+	})
+	if rec.Code != http.StatusForbidden || !strings.Contains(strings.ToLower(rec.Body.String()), "too many attempts") || !strings.Contains(rec.Body.String(), "15 minutes") {
+		t.Fatalf("locked admin login: status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 }

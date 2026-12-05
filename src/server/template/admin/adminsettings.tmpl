@@ -1,0 +1,14 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "nav.settings"}}</h1></header>
+<p>{{t "admin_panel.settings_lead"}}</p>
+<form method="post" action="{{.Base}}/settings" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "admin_panel.application_name"}}
+    <input type="text" name="application_name" value="{{.Data.ApplicationName}}" maxlength="120" required>
+  </label>
+  <label>{{t "admin_panel.tagline"}}
+    <input type="text" name="application_tagline" value="{{.Data.Tagline}}" maxlength="240">
+  </label>
+  <button type="submit">{{t "admin_panel.save_settings"}}</button>
+</form>
+{{end}}

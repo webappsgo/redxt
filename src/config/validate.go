@@ -4,9 +4,16 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"net/url"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/webappsgo/redxt/src/common/i18n"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Valid enumerations for the settings that accept a fixed set of
@@ -26,7 +33,14 @@ var (
 	validACMEChallenges  = []string{"http-01", "tls-alpn-01", "dns-01"}
 	validAccountModes    = AccountModes
 	validVisibilities    = ProfileVisibilities
+	validBlocklistID     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	validOrgRoles        = OrgRoles
+	reservedAdminPaths   = map[string]struct{}{
+		"about": {}, "api": {}, "assets": {}, "auth": {}, "contact": {},
+		"docs": {}, "health": {}, "healthz": {}, "help": {}, "metrics": {},
+		"preferences": {}, "privacy": {}, "security": {}, "static": {},
+		"terms": {}, "version": {},
+	}
 )
 
 // MinPasswordLength is the shortest password AI.md PART 34 permits a
@@ -45,6 +59,7 @@ func (c *Config) Validate() bool {
 	def := DefaultConfig()
 
 	c.validateServer(def)
+	c.validateDNS(def)
 	c.validateLimits(def)
 	c.validateCompression(def)
 	c.validateSession(def)
@@ -56,6 +71,7 @@ func (c *Config) Validate() bool {
 	c.validateTrustedProxies()
 	c.validateSSL(def)
 	c.validateWeb(def)
+	c.validateCSRF(def)
 	c.validateUsers(def)
 	c.validateOrgs(def)
 	c.validateCustomDomains(def)
@@ -64,16 +80,260 @@ func (c *Config) Validate() bool {
 	c.validateGeoIP(def)
 	c.validateMetrics(def)
 	c.validateBackup(def)
+	c.validateRestore(def)
+	c.validateImport(def)
 	c.validateUpdate(def)
+	c.validateMaintenance(def)
 	c.validateTor(def)
 	c.validateI2P(def)
+	c.validateTracking(def)
+	c.validatePages(def)
+	c.validateBranding()
 
 	return len(c.warnings) != before
 }
 
+func (c *Config) validateImport(def *Config) {
+	v := &c.Server.Import
+	d := def.Server.Import
+	if v.MaxArchiveSize <= 0 {
+		c.warnf("invalid import.max_archive_size %s, using %s", v.MaxArchiveSize, d.MaxArchiveSize)
+		v.MaxArchiveSize = d.MaxArchiveSize
+	}
+	if v.MaxExpandedSize <= 0 {
+		c.warnf("invalid import.max_expanded_size %s, using %s", v.MaxExpandedSize, d.MaxExpandedSize)
+		v.MaxExpandedSize = d.MaxExpandedSize
+	}
+	if v.MaxFiles <= 0 {
+		c.warnf("invalid import.max_files %d, using %d", v.MaxFiles, d.MaxFiles)
+		v.MaxFiles = d.MaxFiles
+	}
+	if v.MaxFileSize <= 0 {
+		c.warnf("invalid import.max_file_size %s, using %s", v.MaxFileSize, d.MaxFileSize)
+		v.MaxFileSize = d.MaxFileSize
+	}
+	if v.MaxRatio <= 0 {
+		c.warnf("invalid import.max_ratio %d, using %d", v.MaxRatio, d.MaxRatio)
+		v.MaxRatio = d.MaxRatio
+	}
+}
+
+func (c *Config) validateTracking(def *Config) {
+	tracking := &c.Server.Tracking
+	tracking.Type = strings.ToLower(strings.TrimSpace(tracking.Type))
+	tracking.ID = strings.TrimSpace(tracking.ID)
+	tracking.URL = strings.TrimSpace(tracking.URL)
+	if tracking.Type == "" || tracking.Type == "none" {
+		tracking.Type = ""
+		return
+	}
+	valid := false
+	switch tracking.Type {
+	case "google":
+		valid = regexp.MustCompile(`^(UA-[0-9]+-[0-9]+|G-[A-Z0-9]+)$`).MatchString(tracking.ID)
+	case "matomo", "piwik":
+		_, err := strconv.Atoi(tracking.ID)
+		valid = err == nil && validTrackingURL(tracking.URL, true)
+	case "owa", "umami":
+		valid = tracking.ID != "" && validTrackingURL(tracking.URL, true)
+		if tracking.Type == "umami" {
+			_, err := uuid.Parse(tracking.ID)
+			valid = err == nil && validTrackingURL(tracking.URL, true)
+		}
+	case "fathom":
+		valid = tracking.ID != "" && validTrackingURL(tracking.URL, false)
+	case "plausible":
+		valid = validTrackingDomain(tracking.ID) && validTrackingURL(tracking.URL, false)
+	case "simple":
+		valid = validTrackingURL(tracking.URL, false)
+	case "cloudflare":
+		valid = tracking.ID != "" && validTrackingURL(tracking.URL, false)
+	}
+	if !valid {
+		c.warnf("invalid server.tracking configuration for type %q, disabling tracking", tracking.Type)
+		*tracking = def.Server.Tracking
+	}
+}
+
+// ValidateTracking normalizes and validates one analytics provider setting
+// without running unrelated server configuration validators.
+func ValidateTracking(value Tracking) (Tracking, error) {
+	probe := DefaultConfig()
+	before := len(probe.warnings)
+	probe.Server.Tracking = value
+	probe.validateTracking(DefaultConfig())
+	if len(probe.warnings) > before {
+		return Tracking{}, fmt.Errorf("%s", probe.warnings[before])
+	}
+	return probe.Server.Tracking, nil
+}
+
+func validTrackingURL(value string, required bool) bool {
+	if value == "" {
+		return !required
+	}
+	parsed, err := url.ParseRequestURI(value)
+	return err == nil && parsed.IsAbs() && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil
+}
+
+func validTrackingDomain(value string) bool {
+	if value == "" || len(value) > 253 || net.ParseIP(value) != nil {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(value, "."), ".") {
+		if len(label) == 0 || len(label) > 63 || !regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`).MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Config) validateBranding() {
+	for name, entry := range c.Server.Branding.Content {
+		validName := name == "header" || name == "about" || name == "privacy" || name == "footer" || name == "terms"
+		format := entry.Format
+		if format == "" {
+			if name == "header" || name == "footer" {
+				format = "html"
+			} else {
+				format = "md"
+			}
+		}
+		validFormat := format == "md" || format == "html" || format == "txt"
+		if name == "header" || name == "footer" {
+			validFormat = format == "html"
+		}
+		tooLarge := len(entry.Body.Text) > 256*1024
+		for _, body := range entry.Body.Translations {
+			tooLarge = tooLarge || len(body) > 256*1024
+		}
+		if !validName || !validFormat || tooLarge || !entry.Body.Present || entry.Body.Invalid {
+			c.warnf("invalid server.branding.content.%s, ignoring entry", name)
+			delete(c.Server.Branding.Content, name)
+			continue
+		}
+		entry.Format = format
+		c.Server.Branding.Content[name] = entry
+	}
+}
+
+func (c *Config) validateMaintenance(def *Config) {
+	m := &c.Server.Maintenance
+	if m.SelfHealing.RetryInterval <= 0 {
+		c.warnf("invalid maintenance.self_healing.retry_interval %v, using %v", m.SelfHealing.RetryInterval, def.Server.Maintenance.SelfHealing.RetryInterval)
+		m.SelfHealing.RetryInterval = def.Server.Maintenance.SelfHealing.RetryInterval
+	}
+	if m.SelfHealing.MaxAttempts < 0 {
+		c.warnf("invalid maintenance.self_healing.max_attempts %d, using %d", m.SelfHealing.MaxAttempts, def.Server.Maintenance.SelfHealing.MaxAttempts)
+		m.SelfHealing.MaxAttempts = def.Server.Maintenance.SelfHealing.MaxAttempts
+	}
+	if m.Cleanup.DiskThreshold < 1 || m.Cleanup.DiskThreshold > 100 {
+		c.warnf("invalid maintenance.cleanup.disk_threshold %d, using %d", m.Cleanup.DiskThreshold, def.Server.Maintenance.Cleanup.DiskThreshold)
+		m.Cleanup.DiskThreshold = def.Server.Maintenance.Cleanup.DiskThreshold
+	}
+	if m.Cleanup.LogRetentionDays < 0 {
+		c.warnf("invalid maintenance.cleanup.log_retention_days %d, using %d", m.Cleanup.LogRetentionDays, def.Server.Maintenance.Cleanup.LogRetentionDays)
+		m.Cleanup.LogRetentionDays = def.Server.Maintenance.Cleanup.LogRetentionDays
+	}
+}
+
+func (c *Config) validatePages(def *Config) {
+	if strings.TrimSpace(c.Server.Pages.Help.MCP) == "" {
+		c.warnf("server.pages.help.mcp is empty, using the built-in redxt MCP guide")
+		c.Server.Pages.Help.MCP = def.Server.Pages.Help.MCP
+	}
+	contact := &c.Server.Pages.Contact
+	if strings.TrimSpace(contact.SuccessMessage) == "" {
+		contact.SuccessMessage = def.Server.Pages.Contact.SuccessMessage
+	}
+	if contact.Antispam.MinFillSeconds < 0 || contact.Antispam.MaxAgeSeconds < 0 || contact.Antispam.PerIP < 0 || contact.Antispam.PerEmail < 0 || contact.Antispam.Global < 0 || contact.Antispam.MaxLinks < 0 || contact.Antispam.Strikes < 0 || contact.Antispam.BanHours < 0 || contact.Antispam.ReviewMinSeconds < 0 || contact.Antispam.ReviewMaxSeconds < 0 || contact.Antispam.DuplicateWindowHours < 0 || contact.Antispam.Window < 0 {
+		c.warnf("invalid server.pages.contact.antispam value, restoring the documented defaults")
+		contact.Antispam = def.Server.Pages.Contact.Antispam
+	}
+	if contact.Antispam.MaxAgeSeconds > 0 && contact.Antispam.MinFillSeconds > contact.Antispam.MaxAgeSeconds {
+		c.warnf("server.pages.contact.antispam.min_fill_seconds exceeds max_age_seconds, using the documented defaults")
+		contact.Antispam.MinFillSeconds = def.Server.Pages.Contact.Antispam.MinFillSeconds
+	}
+	if contact.Antispam.ReviewMaxSeconds > 0 && contact.Antispam.ReviewMinSeconds > contact.Antispam.ReviewMaxSeconds {
+		c.warnf("server.pages.contact.antispam.review_min_seconds exceeds review_max_seconds, using the documented defaults")
+		contact.Antispam.ReviewMinSeconds = def.Server.Pages.Contact.Antispam.ReviewMinSeconds
+	}
+	if contact.Antispam.BlockedWords == nil {
+		contact.Antispam.BlockedWords = []string{}
+	}
+	if contact.Antispam.BlockedEmailDomains == nil {
+		contact.Antispam.BlockedEmailDomains = []string{}
+	}
+	switch contact.Captcha {
+	case "simple":
+	case "recaptcha", "hcaptcha":
+		var missing []string
+		if strings.TrimSpace(contact.CaptchaSiteKey) == "" {
+			missing = append(missing, "captcha_site_key")
+		}
+		if strings.TrimSpace(contact.CaptchaSecretKey) == "" {
+			missing = append(missing, "captcha_secret_key")
+		}
+		if len(missing) > 0 {
+			c.warnf("server.pages.contact.%s missing for %s, using simple captcha", strings.Join(missing, " and server.pages.contact."), contact.Captcha)
+			contact.Captcha = def.Server.Pages.Contact.Captcha
+		}
+	default:
+		c.warnf("invalid server.pages.contact.captcha %q, using %s", contact.Captcha, def.Server.Pages.Contact.Captcha)
+		contact.Captcha = def.Server.Pages.Contact.Captcha
+	}
+}
+
+// validateDNS checks the core DNS listener address and port. The empty address
+// deliberately inherits server.listen at runtime.
+func (c *Config) validateDNS(def *Config) {
+	d := &c.DNS
+	address := unbracketAddress(strings.TrimSpace(d.Address))
+	if address != "" && net.ParseIP(address) == nil && address != "localhost" {
+		c.warnf("invalid dns.address %q, using the server listen address", d.Address)
+		d.Address = def.DNS.Address
+	} else {
+		d.Address = address
+	}
+	if d.Port < 1 || d.Port > 65535 {
+		if d.Port != 0 {
+			c.warnf("invalid dns.port %d, using %d", d.Port, def.DNS.Port)
+		}
+		d.Port = def.DNS.Port
+	}
+	dot := &d.DoT
+	address = unbracketAddress(strings.TrimSpace(dot.Address))
+	if address != "" && net.ParseIP(address) == nil && address != "localhost" {
+		c.warnf("invalid dns.dot.address %q, using the DNS listener address", dot.Address)
+		dot.Address = def.DNS.DoT.Address
+	} else {
+		dot.Address = address
+	}
+	if dot.Port < 1 || dot.Port > 65535 {
+		if dot.Port != 0 {
+			c.warnf("invalid dns.dot.port %d, using %d", dot.Port, def.DNS.DoT.Port)
+		}
+		dot.Port = def.DNS.DoT.Port
+	}
+	doq := &d.DoQ
+	address = unbracketAddress(strings.TrimSpace(doq.Address))
+	if address != "" && net.ParseIP(address) == nil && address != "localhost" {
+		c.warnf("invalid dns.doq.address %q, using the DNS listener address", doq.Address)
+		doq.Address = def.DNS.DoQ.Address
+	} else {
+		doq.Address = address
+	}
+	if doq.Port < 1 || doq.Port > 65535 {
+		if doq.Port != 0 {
+			c.warnf("invalid dns.doq.port %d, using %d", doq.Port, def.DNS.DoQ.Port)
+		}
+		doq.Port = def.DNS.DoQ.Port
+	}
+}
+
 // validateScheduler checks server.scheduler.* per AI.md PART 19. The
 // scheduler itself has no on/off switch, so this only normalizes the
-// timezone, catch-up window, and each task's retention numbers.
+// timezone, catch-up window, and task schedules.
 func (c *Config) validateScheduler(def *Config) {
 	s := &c.Server.Scheduler
 
@@ -103,7 +363,6 @@ func (c *Config) validateScheduler(def *Config) {
 		if task.Schedule == "" {
 			task.Schedule = defTask.Schedule
 		}
-		c.validateBackupRetention(&task.Retention, defTask.Retention, name)
 		s.Tasks[name] = task
 	}
 }
@@ -111,45 +370,53 @@ func (c *Config) validateScheduler(def *Config) {
 // validateBackupRetention checks the numeric retention limits from
 // AI.md PART 22. Every threshold here is a warn-not-error ceiling:
 // an operator may exceed it deliberately, but redxt flags the choice.
-func (c *Config) validateBackupRetention(r *BackupRetention, def BackupRetention, task string) {
+func (c *Config) validateBackupRetention(r *BackupRetention, def BackupRetention) {
 	if r.MaxBackups <= 0 {
+		c.warnf("server.backup.retention.max_backups %d invalid, using default %d", r.MaxBackups, def.MaxBackups)
 		r.MaxBackups = def.MaxBackups
 	} else if r.MaxBackups > 7 {
-		c.warnf("scheduler.tasks.%s.retention.max_backups %d exceeds the recommended ceiling of 7", task, r.MaxBackups)
+		c.warnf("server.backup.retention.max_backups %d exceeds recommended 7", r.MaxBackups)
 	}
 	if r.KeepWeekly < 0 {
+		c.warnf("server.backup.retention.keep_weekly %d invalid, using default %d", r.KeepWeekly, def.KeepWeekly)
 		r.KeepWeekly = def.KeepWeekly
 	} else if r.KeepWeekly > 8 {
-		c.warnf("scheduler.tasks.%s.retention.keep_weekly %d exceeds the recommended ceiling of 8", task, r.KeepWeekly)
+		c.warnf("server.backup.retention.keep_weekly %d exceeds recommended 8", r.KeepWeekly)
 	}
 	if r.KeepMonthly < 0 {
+		c.warnf("server.backup.retention.keep_monthly %d invalid, using default %d", r.KeepMonthly, def.KeepMonthly)
 		r.KeepMonthly = def.KeepMonthly
 	} else if r.KeepMonthly > 12 {
-		c.warnf("scheduler.tasks.%s.retention.keep_monthly %d exceeds the recommended ceiling of 12", task, r.KeepMonthly)
+		c.warnf("server.backup.retention.keep_monthly %d exceeds recommended 12", r.KeepMonthly)
 	}
 	if r.KeepYearly < 0 {
+		c.warnf("server.backup.retention.keep_yearly %d invalid, using default %d", r.KeepYearly, def.KeepYearly)
 		r.KeepYearly = def.KeepYearly
 	} else if r.KeepYearly > 2 {
-		c.warnf("scheduler.tasks.%s.retention.keep_yearly %d exceeds the recommended ceiling of 2", task, r.KeepYearly)
+		c.warnf("server.backup.retention.keep_yearly %d exceeds recommended 2", r.KeepYearly)
 	}
 	if r.MaxTotalSize == "" {
 		r.MaxTotalSize = def.MaxTotalSize
 	}
 }
 
-// validateGeoIP checks server.geoip.* per AI.md PART 20. GeoIP stays
-// disabled unless explicitly turned on, per IDEA.md's override of the
-// generic spec default.
-//
-// The defaults document is unused here: every geoip field either
-// normalizes in place or warns, so there is no field to fall back to a
-// default for. The parameter is kept to match the shape of every other
-// validate* method the dispatcher calls.
-func (c *Config) validateGeoIP(_ *Config) {
+// validateGeoIP checks operator-authored GeoIP policy and preset values.
+func (c *Config) validateGeoIP(def *Config) {
 	g := &c.Server.GeoIP
+	defaults := def.Server.GeoIP
 
 	g.DenyCountries = c.normalizeCountryList(g.DenyCountries, "geoip.deny_countries")
 	g.AllowCountries = c.normalizeCountryList(g.AllowCountries, "geoip.allow_countries")
+	if g.UnknownBehavior != "allow" && g.UnknownBehavior != "block" {
+		c.warnf("invalid geoip.unknown_behavior %q, using %q", g.UnknownBehavior, defaults.UnknownBehavior)
+		g.UnknownBehavior = defaults.UnknownBehavior
+	}
+	if g.TorBehavior != "allow" && g.TorBehavior != "block" {
+		c.warnf("invalid geoip.tor_behavior %q, using %q", g.TorBehavior, defaults.TorBehavior)
+		g.TorBehavior = defaults.TorBehavior
+	}
+	g.ContentRestrictions = c.normalizeGeoIPRestrictions(g.ContentRestrictions)
+	g.Presets = c.normalizeGeoIPPresets(g.Presets)
 
 	// PART 20: allow_countries wins when both are set. The losing list
 	// is kept in the document so the operator can see what they wrote,
@@ -158,12 +425,74 @@ func (c *Config) validateGeoIP(_ *Config) {
 		c.warnf("geoip.allow_countries and geoip.deny_countries are both set; allow_countries takes precedence")
 	}
 
-	// Country blocking cannot work without the country database, and
-	// PART 20 requires the fail-open path be a logged warning rather
-	// than a silent no-op.
-	if !g.Databases.Country && (len(g.AllowCountries) > 0 || len(g.DenyCountries) > 0) {
-		c.warnf("geoip country blocking is configured but geoip.databases.country is disabled; country blocking will be skipped")
+}
+
+func (c *Config) normalizeGeoIPRestrictions(input map[string][]string) map[string][]string {
+	if input == nil {
+		return map[string][]string{}
 	}
+	output := make(map[string][]string, len(input))
+	for rawCountry, rawIDs := range input {
+		country := strings.ToUpper(strings.TrimSpace(rawCountry))
+		if country != "UNKNOWN" && country != "TOR" && (len(country) != 2 || !isAlphaOnly(country)) {
+			c.warnf("invalid geoip.content_restrictions country key %q", rawCountry)
+			continue
+		}
+		ids := make([]string, 0, len(rawIDs))
+		seen := make(map[string]bool, len(rawIDs))
+		for _, rawID := range rawIDs {
+			id := strings.TrimSpace(rawID)
+			if !validGeoIPContentID(id) {
+				c.warnf("invalid geoip.content_restrictions content ID %q", rawID)
+				continue
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		output[country] = ids
+	}
+	return output
+}
+
+func (c *Config) normalizeGeoIPPresets(input map[string][]string) map[string][]string {
+	if input == nil {
+		return map[string][]string{}
+	}
+	output := make(map[string][]string, len(input))
+	for rawName, countries := range input {
+		name := strings.TrimSpace(rawName)
+		if name == "" || strings.ContainsAny(name, "\r\n") {
+			c.warnf("invalid geoip.presets name %q", rawName)
+			continue
+		}
+		output[name] = c.normalizeCountryList(countries, "geoip.presets."+name)
+	}
+	return output
+}
+
+func validGeoIPContentID(value string) bool {
+	resourceType, canonicalID, ok := strings.Cut(value, ":")
+	if !ok || resourceType == "" || canonicalID == "" || strings.Contains(canonicalID, ":") {
+		return false
+	}
+	firstType := resourceType[0]
+	if firstType < 'a' || firstType > 'z' {
+		return false
+	}
+	for _, r := range resourceType[1:] {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return false
+		}
+	}
+	for i, r := range canonicalID {
+		valid := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.'
+		if !valid || i == 0 && (r == '_' || r == '-' || r == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 // normalizeCountryList upper-cases and de-duplicates a country list,
@@ -220,20 +549,44 @@ func (c *Config) validateMetrics(def *Config) {
 	}
 }
 
-// validateBackup checks server.backup.* per AI.md PART 22. Compliance
-// mode forces encryption on: an operator cannot both require
-// compliance and disable encryption.
+// validateBackup checks server.backup.* per AI.md PART 22. Encryption is
+// enabled when a password is stored or compliance mode requires it.
 func (c *Config) validateBackup(def *Config) {
 	b := &c.Server.Backup
-	if b.Compliance.Enabled && !b.Encryption.Enabled {
-		c.warnf("backup.compliance.enabled requires backup.encryption.enabled; enabling encryption")
-		b.Encryption.Enabled = true
+	c.validateBackupRetention(&b.Retention, def.Server.Backup.Retention)
+	encryptionEnabled := b.Encryption.Password != "" || b.Compliance.Enabled
+	if b.Encryption.Enabled != encryptionEnabled {
+		if b.Compliance.Enabled && encryptionEnabled {
+			c.warnf("backup.compliance.enabled requires backup.encryption.enabled; enabling encryption")
+		}
+		b.Encryption.Enabled = encryptionEnabled
 	}
 	if b.DiskThreshold < 1 || b.DiskThreshold > 99 {
 		if b.DiskThreshold != 0 {
 			c.warnf("invalid backup.disk_threshold %d, using %d", b.DiskThreshold, def.Server.Backup.DiskThreshold)
 		}
 		b.DiskThreshold = def.Server.Backup.DiskThreshold
+	}
+}
+
+func (c *Config) validateRestore(def *Config) {
+	r := &c.Server.Restore
+	d := def.Server.Restore
+	if r.MaxArchiveSize <= 0 {
+		c.warnf("invalid restore.max_archive_size %s, using %s", r.MaxArchiveSize, d.MaxArchiveSize)
+		r.MaxArchiveSize = d.MaxArchiveSize
+	}
+	if r.MaxExpandedSize <= 0 {
+		c.warnf("invalid restore.max_expanded_size %s, using %s", r.MaxExpandedSize, d.MaxExpandedSize)
+		r.MaxExpandedSize = d.MaxExpandedSize
+	}
+	if r.MaxFiles <= 0 {
+		c.warnf("invalid restore.max_files %d, using %d", r.MaxFiles, d.MaxFiles)
+		r.MaxFiles = d.MaxFiles
+	}
+	if r.MaxPathLength <= 0 {
+		c.warnf("invalid restore.max_path_length %d, using %d", r.MaxPathLength, d.MaxPathLength)
+		r.MaxPathLength = d.MaxPathLength
 	}
 }
 
@@ -245,39 +598,39 @@ var bandwidthRatePattern = regexp.MustCompile(`^\d+\s*(KB|MB)$`)
 // form PART 32.1 accepts for max_monthly_bandwidth.
 var monthlyBandwidthPattern = regexp.MustCompile(`^(\d+\s*(GB|TB)|unlimited)$`)
 
-// validateTor checks tor.* per AI.md PART 32.1. Nothing here can
+// validateTor checks server.tor.* per AI.md PART 32.1. Nothing here can
 // disable the hidden service: PART 32.1 gives it no toggle, so an
 // unusable value falls back to its default instead of switching Tor
 // off.
 func (c *Config) validateTor(def *Config) {
-	t := &c.Tor
-	d := def.Tor
+	t := &c.Server.Tor
+	d := def.Server.Tor
 
-	c.clampInt(&t.MaxCircuits, d.MaxCircuits, 1, 128, "tor.max_circuits")
-	c.clampInt(&t.CircuitTimeout, d.CircuitTimeout, 10, 300, "tor.circuit_timeout")
-	c.clampInt(&t.BootstrapTimeout, d.BootstrapTimeout, 30, 600, "tor.bootstrap_timeout")
-	c.clampInt(&t.MaxStreamsPerCircuit, d.MaxStreamsPerCircuit, 10, 500, "tor.max_streams_per_circuit")
-	c.clampInt(&t.NumIntroPoints, d.NumIntroPoints, 3, 10, "tor.num_intro_points")
-	c.clampInt(&t.VirtualPort, d.VirtualPort, 1, 65535, "tor.virtual_port")
+	c.clampInt(&t.MaxCircuits, d.MaxCircuits, 1, 128, "server.tor.max_circuits")
+	c.clampInt(&t.StartupTimeout, d.StartupTimeout, 10, 300, "server.tor.startup_timeout")
+	c.clampInt(&t.CircuitTimeout, d.CircuitTimeout, 10, 300, "server.tor.circuit_timeout")
+	c.clampInt(&t.BootstrapTimeout, d.BootstrapTimeout, 30, 600, "server.tor.bootstrap_timeout")
+	c.clampInt(&t.MaxStreamsPerCircuit, d.MaxStreamsPerCircuit, 10, 500, "server.tor.max_streams_per_circuit")
+	c.clampInt(&t.NumIntroPoints, d.NumIntroPoints, 3, 10, "server.tor.num_intro_points")
+	c.clampInt(&t.VirtualPort, d.VirtualPort, 1, 65535, "server.tor.virtual_port")
 
-	t.BandwidthRate = c.normalizeBandwidth(t.BandwidthRate, d.BandwidthRate, bandwidthRatePattern, "tor.bandwidth_rate")
-	t.BandwidthBurst = c.normalizeBandwidth(t.BandwidthBurst, d.BandwidthBurst, bandwidthRatePattern, "tor.bandwidth_burst")
-	t.MaxMonthlyBandwidth = c.normalizeBandwidth(t.MaxMonthlyBandwidth, d.MaxMonthlyBandwidth, monthlyBandwidthPattern, "tor.max_monthly_bandwidth")
+	t.BandwidthRate = c.normalizeBandwidth(t.BandwidthRate, d.BandwidthRate, bandwidthRatePattern, "server.tor.bandwidth_rate")
+	t.BandwidthBurst = c.normalizeBandwidth(t.BandwidthBurst, d.BandwidthBurst, bandwidthRatePattern, "server.tor.bandwidth_burst")
+	t.MaxMonthlyBandwidth = c.normalizeBandwidth(t.MaxMonthlyBandwidth, d.MaxMonthlyBandwidth, monthlyBandwidthPattern, "server.tor.max_monthly_bandwidth")
 
 	// A burst below the sustained rate is not a rate limit tor can
 	// honor, so the pair is reset together rather than half-corrected.
 	rate, rateErr := ParseByteSize(t.BandwidthRate)
 	burst, burstErr := ParseByteSize(t.BandwidthBurst)
 	if rateErr == nil && burstErr == nil && burst < rate {
-		c.warnf("tor.bandwidth_burst %q is below tor.bandwidth_rate %q, using %q", t.BandwidthBurst, t.BandwidthRate, d.BandwidthBurst)
+		c.warnf("server.tor.bandwidth_burst %q is below server.tor.bandwidth_rate %q, using %q", t.BandwidthBurst, t.BandwidthRate, d.BandwidthBurst)
 		t.BandwidthRate = d.BandwidthRate
 		t.BandwidthBurst = d.BandwidthBurst
 	}
 }
 
-// validateI2P checks server.i2p.* per AI.md PART 32.2. Enabled is
-// never touched here in either direction: the eepsite is opt-in only
-// and validation must not become a path that turns it on.
+// validateI2P checks server.i2p.* per AI.md PART 32.2. It preserves
+// the resolved Enabled value, including the container-derived default.
 func (c *Config) validateI2P(def *Config) {
 	i := &c.Server.I2P
 	d := def.Server.I2P
@@ -329,16 +682,32 @@ func (c *Config) normalizeBandwidth(value, fallback string, pattern *regexp.Rege
 // validateUpdate checks server.update.* per AI.md PART 23.
 func (c *Config) validateUpdate(def *Config) {
 	u := &c.Server.Update
-	validBranches := []string{"stable", "beta", "daily"}
 	if u.Branch == "" {
 		u.Branch = def.Server.Update.Branch
-	} else if !contains(validBranches, strings.ToLower(u.Branch)) {
+	} else if branch, ok := NormalizeUpdateBranch(u.Branch); ok {
+		u.Branch = branch
+	} else {
 		c.warnf("invalid update.branch %q, using %q", u.Branch, def.Server.Update.Branch)
 		u.Branch = def.Server.Update.Branch
 	}
 	if u.DeferDays < 0 {
 		c.warnf("invalid update.defer_days %d, using %d", u.DeferDays, def.Server.Update.DeferDays)
 		u.DeferDays = def.Server.Update.DeferDays
+	}
+}
+
+// NormalizeUpdateBranch maps accepted rolling-channel aliases to the
+// canonical value stored in configuration.
+func NormalizeUpdateBranch(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "stable":
+		return "stable", true
+	case "beta":
+		return "beta", true
+	case "devel", "daily", "rolling", "dev", "development":
+		return "devel", true
+	default:
+		return "", false
 	}
 }
 
@@ -349,6 +718,10 @@ func (c *Config) validateUpdate(def *Config) {
 // startup, not by shape here.
 func (c *Config) validateNotifications(def *Config) {
 	n := &c.Server.Notifications
+	if n.RetentionDays < 1 || n.RetentionDays > 3650 {
+		c.warnf("invalid notifications.retention_days %d, using %d", n.RetentionDays, def.Server.Notifications.RetentionDays)
+		n.RetentionDays = def.Server.Notifications.RetentionDays
+	}
 
 	validPositions := []string{"top-right", "top-left", "bottom-right", "bottom-left"}
 	if !contains(validPositions, strings.ToLower(n.WebUI.Position)) {
@@ -358,6 +731,10 @@ func (c *Config) validateNotifications(def *Config) {
 	if n.WebUI.Duration < 0 {
 		c.warnf("invalid notifications.webui.duration %v, using %v", n.WebUI.Duration, def.Server.Notifications.WebUI.Duration)
 		n.WebUI.Duration = def.Server.Notifications.WebUI.Duration
+	}
+	if n.WebUI.WarningDuration < 0 {
+		c.warnf("invalid notifications.webui.warning_duration %v, using %v", n.WebUI.WarningDuration, def.Server.Notifications.WebUI.WarningDuration)
+		n.WebUI.WarningDuration = def.Server.Notifications.WebUI.WarningDuration
 	}
 
 	smtp := &n.Email.SMTP
@@ -383,6 +760,20 @@ func (c *Config) validateNotifications(def *Config) {
 // identity strings.
 func (c *Config) validateServer(def *Config) {
 	s := &c.Server
+	pruneAfter := s.Cluster.PruneAfter.Duration()
+	if pruneAfter < 0 || pruneAfter > 0 && pruneAfter < time.Minute {
+		c.warnf("invalid server.cluster.prune_after %s, using %s", pruneAfter, def.Server.Cluster.PruneAfter.Duration())
+		s.Cluster.PruneAfter = def.Server.Cluster.PruneAfter
+	}
+	colorPreference := strings.ToLower(strings.TrimSpace(s.Output.Color))
+	if colorPreference == "" || colorPreference == "auto" {
+		s.Output.Color = colorPreference
+	} else if _, ok := ParseBool(colorPreference); !ok {
+		c.warnf("invalid server.output.color %q, using auto", s.Output.Color)
+		s.Output.Color = "auto"
+	} else {
+		s.Output.Color = colorPreference
+	}
 
 	if !containsFold(ValidModes, s.Mode) {
 		if strings.TrimSpace(s.Mode) != "" {
@@ -392,6 +783,7 @@ func (c *Config) validateServer(def *Config) {
 	}
 	s.Mode = strings.ToLower(strings.TrimSpace(s.Mode))
 
+	s.Listen = unbracketAddress(strings.TrimSpace(s.Listen))
 	if strings.TrimSpace(s.Listen) == "" {
 		s.Listen = def.Server.Listen
 	} else if net.ParseIP(s.Listen) == nil && s.Listen != "localhost" {
@@ -400,7 +792,10 @@ func (c *Config) validateServer(def *Config) {
 	}
 
 	if s.Port < 1 || s.Port > 65535 {
-		port := RandomUnusedPort()
+		port := c.portFallback
+		if port < 1 || port > 65535 {
+			port = RandomUnusedPort()
+		}
 		if s.Port != 0 {
 			c.warnf("invalid server.port %d, using random port %d", s.Port, port)
 		} else {
@@ -421,8 +816,13 @@ func (c *Config) validateServer(def *Config) {
 	if s.Security.EncryptionKeyVersion < 1 {
 		s.Security.EncryptionKeyVersion = 1
 	}
+	c.validateBlocklists(def)
+	c.requirePositiveDuration(&s.Auth.PartialSessionTTL, def.Server.Auth.PartialSessionTTL, "server.auth.partial_session_ttl")
+	c.validateSecurityTokens(def)
+	c.validateAccountLockout(def)
+	c.validatePasswordPolicy(def)
 
-	if !IsRouteSegment(s.AdminPath) {
+	if !IsAdminPath(s.AdminPath) {
 		if strings.TrimSpace(s.AdminPath) != "" {
 			c.warnf("invalid server.admin_path %q, using %q", s.AdminPath, def.Server.AdminPath)
 		}
@@ -434,6 +834,157 @@ func (c *Config) validateServer(def *Config) {
 			c.warnf("invalid server.api_version %q, using %q", s.APIVersion, def.Server.APIVersion)
 		}
 		s.APIVersion = def.Server.APIVersion
+	}
+	if s.SEO.Sitemap.MaxURLs < 1 || s.SEO.Sitemap.MaxURLs > 50000 {
+		c.warnf("invalid server.seo.sitemap.max_urls %d, using %d", s.SEO.Sitemap.MaxURLs, def.Server.SEO.Sitemap.MaxURLs)
+		s.SEO.Sitemap.MaxURLs = def.Server.SEO.Sitemap.MaxURLs
+	}
+	if s.SEO.Feed.MaxItems < 1 || s.SEO.Feed.MaxItems > 200 {
+		c.warnf("invalid server.seo.feed.max_items %d, using %d", s.SEO.Feed.MaxItems, def.Server.SEO.Feed.MaxItems)
+		s.SEO.Feed.MaxItems = def.Server.SEO.Feed.MaxItems
+	}
+	s.SEO.Feed.Title = strings.TrimSpace(s.SEO.Feed.Title)
+}
+
+func (c *Config) validateBlocklists(def *Config) {
+	settings := &c.Server.Security.Blocklists
+	defaults := def.Server.Security.Blocklists
+	settings.Action = strings.ToLower(strings.TrimSpace(settings.Action))
+	if settings.Action != "reject" && settings.Action != "drop" {
+		c.warnf("invalid server.security.blocklists.action %q, using %q", settings.Action, defaults.Action)
+		settings.Action = defaults.Action
+	}
+	settings.RejectMessage = strings.TrimSpace(settings.RejectMessage)
+	if settings.ExtraSources == nil {
+		settings.ExtraSources = []SecurityBlocklistSource{}
+	}
+	seen := make(map[string]struct{}, len(settings.ExtraSources))
+	valid := make([]SecurityBlocklistSource, 0, len(settings.ExtraSources))
+	for _, source := range settings.ExtraSources {
+		source.ID = strings.TrimSpace(source.ID)
+		source.Type = strings.ToLower(strings.TrimSpace(source.Type))
+		source.URL = strings.TrimSpace(source.URL)
+		source.Format = strings.ToLower(strings.TrimSpace(source.Format))
+		if source.Format == "" {
+			source.Format = "auto"
+		}
+		if !validBlocklistID.MatchString(source.ID) || source.ID == "firehol_level1" {
+			c.warnf("invalid server.security.blocklists.extra_sources id %q, omitting source", source.ID)
+			continue
+		}
+		if _, duplicate := seen[source.ID]; duplicate {
+			c.warnf("duplicate server.security.blocklists.extra_sources id %q, omitting duplicate", source.ID)
+			continue
+		}
+		if source.Type != "ip" && source.Type != "domain" {
+			c.warnf("invalid server.security.blocklists.extra_sources[%s].type, omitting source", source.ID)
+			continue
+		}
+		if source.Format != "auto" && source.Format != "plain" && source.Format != "cidr" && source.Format != "hosts" {
+			c.warnf("invalid server.security.blocklists.extra_sources[%s].format, omitting source", source.ID)
+			continue
+		}
+		if source.Type == "domain" && (source.Format == "cidr" || source.Format == "hosts") {
+			c.warnf("server.security.blocklists.extra_sources[%s].format requires type ip, omitting source", source.ID)
+			continue
+		}
+		parsed, err := url.Parse(source.URL)
+		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+			c.warnf("invalid server.security.blocklists.extra_sources[%s].url, omitting source", source.ID)
+			continue
+		}
+		if source.Enabled == nil {
+			enabled := true
+			source.Enabled = &enabled
+		}
+		seen[source.ID] = struct{}{}
+		valid = append(valid, source)
+	}
+	settings.ExtraSources = valid
+}
+
+func (c *Config) validatePasswordPolicy(def *Config) {
+	policy := &c.Server.Security.Password
+	d := def.Server.Security.Password
+	if policy.MinLength < 8 || policy.MinLength > 1024 {
+		c.warnf("invalid server.security.password.min_length %d, using %d", policy.MinLength, d.MinLength)
+		policy.MinLength = d.MinLength
+	}
+	if policy.MaxAgeDays < 0 {
+		c.warnf("invalid server.security.password.max_age_days %d, using %d", policy.MaxAgeDays, d.MaxAgeDays)
+		policy.MaxAgeDays = d.MaxAgeDays
+	}
+	if policy.HistoryCount < 0 {
+		c.warnf("invalid server.security.password.history_count %d, using %d", policy.HistoryCount, d.HistoryCount)
+		policy.HistoryCount = d.HistoryCount
+	}
+	compliance := c.Server.Compliance
+	if compliance.HIPAA || compliance.SOC2 || compliance.PCIDSS {
+		policy.MinLength = max(policy.MinLength, 12)
+		policy.RequireUppercase = true
+		policy.RequireNumber = true
+		policy.RequireSpecial = true
+		policy.MaxAgeDays = max(policy.MaxAgeDays, 90)
+		policy.HistoryCount = max(policy.HistoryCount, 12)
+	}
+}
+
+func (c *Config) validateAccountLockout(def *Config) {
+	lockout := &c.Server.Security.AccountLockout
+	d := def.Server.Security.AccountLockout
+	if lockout.SoftLockAttempts <= 0 || lockout.HardLockAttempts <= lockout.SoftLockAttempts || lockout.PermanentLockAttempts <= lockout.HardLockAttempts {
+		c.warnf("invalid server.security.account_lockout attempt thresholds, using documented defaults")
+		*lockout = d
+		return
+	}
+	if lockout.SoftLockWindow <= 0 {
+		c.warnf("invalid server.security.account_lockout.soft_lock_window %s, using %s", lockout.SoftLockWindow, d.SoftLockWindow)
+		lockout.SoftLockWindow = d.SoftLockWindow
+	}
+	if lockout.SoftLockDuration <= 0 {
+		c.warnf("invalid server.security.account_lockout.soft_lock_duration %s, using %s", lockout.SoftLockDuration, d.SoftLockDuration)
+		lockout.SoftLockDuration = d.SoftLockDuration
+	}
+	if lockout.HardLockWindow <= 0 {
+		c.warnf("invalid server.security.account_lockout.hard_lock_window %s, using %s", lockout.HardLockWindow, d.HardLockWindow)
+		lockout.HardLockWindow = d.HardLockWindow
+	}
+	if lockout.HardLockDuration <= 0 {
+		c.warnf("invalid server.security.account_lockout.hard_lock_duration %s, using %s", lockout.HardLockDuration, d.HardLockDuration)
+		lockout.HardLockDuration = d.HardLockDuration
+	}
+	if lockout.PermanentLockWindow <= 0 {
+		c.warnf("invalid server.security.account_lockout.permanent_lock_window %s, using %s", lockout.PermanentLockWindow, d.PermanentLockWindow)
+		lockout.PermanentLockWindow = d.PermanentLockWindow
+	}
+}
+
+func (c *Config) validateSecurityTokens(def *Config) {
+	tokens := &c.Server.Security.Tokens
+	d := def.Server.Security.Tokens
+	if tokens.DefaultExpiry < 0 {
+		c.warnf("invalid server.security.tokens.default_expiry %s, using %s", tokens.DefaultExpiry, d.DefaultExpiry)
+		tokens.DefaultExpiry = d.DefaultExpiry
+	}
+	if tokens.MaxExpiry <= 0 {
+		c.warnf("invalid server.security.tokens.max_expiry %s, using %s", tokens.MaxExpiry, d.MaxExpiry)
+		tokens.MaxExpiry = d.MaxExpiry
+	}
+	if tokens.DefaultExpiry > tokens.MaxExpiry {
+		c.warnf("server.security.tokens.default_expiry %s exceeds max_expiry %s, using %s", tokens.DefaultExpiry, tokens.MaxExpiry, d.DefaultExpiry)
+		tokens.DefaultExpiry = d.DefaultExpiry
+	}
+	if tokens.RotationReminder <= 0 {
+		c.warnf("invalid server.security.tokens.rotation_reminder %s, using %s", tokens.RotationReminder, d.RotationReminder)
+		tokens.RotationReminder = d.RotationReminder
+	}
+	if tokens.RotationReminder > tokens.MaxExpiry {
+		c.warnf("server.security.tokens.rotation_reminder %s exceeds max_expiry %s, using %s", tokens.RotationReminder, tokens.MaxExpiry, tokens.MaxExpiry)
+		tokens.RotationReminder = tokens.MaxExpiry
+	}
+	if c.Server.Security.Reports.RetentionDays < 1 {
+		c.warnf("invalid server.security.reports.retention_days %d, using %d", c.Server.Security.Reports.RetentionDays, def.Server.Security.Reports.RetentionDays)
+		c.Server.Security.Reports.RetentionDays = def.Server.Security.Reports.RetentionDays
 	}
 }
 
@@ -454,6 +1005,16 @@ func IsRouteSegment(s string) bool {
 		}
 	}
 	return true
+}
+
+// IsAdminPath reports whether s is a valid configurable admin path that
+// does not collide with a fixed server route such as guest preferences.
+func IsAdminPath(s string) bool {
+	if len(s) < 2 || len(s) > 32 || !IsRouteSegment(s) {
+		return false
+	}
+	_, reserved := reservedAdminPaths[s]
+	return !reserved
 }
 
 // validateSSL checks the TLS listener settings from AI.md PART 15.
@@ -502,40 +1063,93 @@ func (c *Config) validateSSL(def *Config) {
 	}
 }
 
-// validateWeb checks the CORS, CSRF, and HSTS policy settings.
+// validateWeb checks the CORS and HSTS policy settings.
 func (c *Config) validateWeb(def *Config) {
-	w := &c.Server.Web
-	d := def.Server.Web
+	w := &c.Web
+	d := def.Web
 
 	w.CORS = strings.TrimSpace(w.CORS)
-
-	if w.CSRF.ExemptPaths == nil {
-		w.CSRF.ExemptPaths = append([]string(nil), d.CSRF.ExemptPaths...)
+	w.Robots.Allow = normalizeRobotsPaths(w.Robots.Allow, d.Robots.Allow, "web.robots.allow", c.warnf)
+	w.Robots.Deny = normalizeRobotsPaths(w.Robots.Deny, d.Robots.Deny, "web.robots.deny", c.warnf)
+	w.Security.ReportURL = strings.TrimSpace(w.Security.ReportURL)
+	if !strings.HasPrefix(w.Security.ReportURL, "https://") {
+		c.warnf("invalid web.security.report_url, using the GitHub private reporting URL")
+		w.Security.ReportURL = d.Security.ReportURL
 	}
-	kept := w.CSRF.ExemptPaths[:0]
-	for _, p := range w.CSRF.ExemptPaths {
-		p = strings.TrimSpace(p)
-		if p == "" {
+	servers := make([]string, 0, len(w.Security.Keyservers))
+	for _, host := range w.Security.Keyservers {
+		host = strings.TrimSpace(host)
+		if host == "" || strings.ContainsAny(host, "/:@?#") || strings.Contains(host, "://") {
+			c.warnf("invalid web.security.keyservers entry, dropping it")
 			continue
 		}
-		if !strings.HasPrefix(p, "/") {
-			c.warnf("invalid server.web.csrf.exempt_paths entry %q, must start with /", p)
-			continue
-		}
-		kept = append(kept, p)
+		servers = append(servers, strings.ToLower(host))
 	}
-	w.CSRF.ExemptPaths = kept
+	w.Security.Keyservers = servers
 
 	if w.HSTS.MaxAge < 0 {
-		c.warnf("invalid server.web.hsts.max_age %d, using %d", w.HSTS.MaxAge, d.HSTS.MaxAge)
+		c.warnf("invalid web.hsts.max_age_seconds %d, using %d", w.HSTS.MaxAge, d.HSTS.MaxAge)
 		w.HSTS.MaxAge = d.HSTS.MaxAge
 	}
 	// Preload is only honored by browsers with a long max-age and the
 	// includeSubDomains directive, so an incomplete set is corrected.
 	if w.HSTS.Preload && (!w.HSTS.IncludeSubdomains || w.HSTS.MaxAge < 31536000) {
-		c.warnf("server.web.hsts.preload requires include_subdomains and a max_age of at least 31536000, dropping preload")
+		c.warnf("web.hsts.preload requires include_subdomains and a max_age of at least 31536000, dropping preload")
 		w.HSTS.Preload = false
 	}
+}
+
+func normalizeRobotsPaths(values, defaults []string, key string, warn func(string, ...any)) []string {
+	if len(values) == 0 {
+		return append([]string(nil), defaults...)
+	}
+	paths := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		clean := path.Clean(value)
+		if !strings.HasPrefix(value, "/") || strings.ContainsAny(value, "?#") || strings.Contains(value, "..") || clean != value && clean+"/" != value {
+			warn("invalid %s path %q, dropping it", key, value)
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		paths = append(paths, value)
+	}
+	if len(paths) == 0 {
+		warn("%s has no valid paths, using documented defaults", key)
+		return append([]string(nil), defaults...)
+	}
+	return paths
+}
+
+// validateCSRF checks server.csrf.* policy settings.
+func (c *Config) validateCSRF(def *Config) {
+	csrf := &c.Server.CSRF
+	defaults := def.Server.CSRF
+	csrf.Secure = strings.ToLower(strings.TrimSpace(csrf.Secure))
+	if csrf.Secure != "auto" && csrf.Secure != "true" && csrf.Secure != "false" {
+		c.warnf("invalid server.csrf.secure %q, using %q", csrf.Secure, defaults.Secure)
+		csrf.Secure = defaults.Secure
+	}
+	if csrf.ExemptPaths == nil {
+		csrf.ExemptPaths = append([]string(nil), defaults.ExemptPaths...)
+	}
+	kept := csrf.ExemptPaths[:0]
+	for _, p := range csrf.ExemptPaths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !strings.HasPrefix(p, "/") {
+			c.warnf("invalid server.csrf.exempt_paths entry %q, must start with /", p)
+			continue
+		}
+		kept = append(kept, p)
+	}
+	csrf.ExemptPaths = kept
 }
 
 // containsFold reports whether list holds s, ignoring case and
@@ -569,18 +1183,13 @@ func (c *Config) validateUsers(def *Config) {
 
 	u.Registration.AllowedDomains = normalizeDomainList(u.Registration.AllowedDomains)
 	u.Registration.BlockedDomains = normalizeDomainList(u.Registration.BlockedDomains)
+	u.UsernameBlocklistExtra = normalizeUsernameBlocklist(u.UsernameBlocklistExtra)
 
 	c.requirePositiveDuration(&u.Auth.SessionDuration, d.Auth.SessionDuration, "server.users.auth.session_duration")
-	c.requirePositiveDuration(&u.Auth.LockoutDuration, d.Auth.LockoutDuration, "server.users.auth.lockout_duration")
 
 	if u.Auth.PasswordMinLength < MinPasswordLength {
 		c.warnf("invalid server.users.auth.password_min_length %d, using %d", u.Auth.PasswordMinLength, d.Auth.PasswordMinLength)
 		u.Auth.PasswordMinLength = d.Auth.PasswordMinLength
-	}
-
-	if u.Auth.MaxFailedLogins <= 0 {
-		c.warnf("invalid server.users.auth.max_failed_logins %d, using %d", u.Auth.MaxFailedLogins, d.Auth.MaxFailedLogins)
-		u.Auth.MaxFailedLogins = d.Auth.MaxFailedLogins
 	}
 
 	if u.Auth.Require2FA && !u.Auth.Allow2FA {
@@ -595,6 +1204,11 @@ func (c *Config) validateUsers(def *Config) {
 
 	if u.Tokens.ExpirationDays < 0 {
 		c.warnf("invalid server.users.tokens.expiration_days %d, using %d", u.Tokens.ExpirationDays, d.Tokens.ExpirationDays)
+		u.Tokens.ExpirationDays = d.Tokens.ExpirationDays
+	}
+	maxTokenExpiry := c.Server.Security.Tokens.MaxExpiry.Duration()
+	if u.Tokens.ExpirationDays > 0 && maxTokenExpiry > 0 && time.Duration(u.Tokens.ExpirationDays)*24*time.Hour > maxTokenExpiry {
+		c.warnf("server.users.tokens.expiration_days %d exceeds server.security.tokens.max_expiry %s, using %d", u.Tokens.ExpirationDays, c.Server.Security.Tokens.MaxExpiry, d.Tokens.ExpirationDays)
 		u.Tokens.ExpirationDays = d.Tokens.ExpirationDays
 	}
 
@@ -716,6 +1330,17 @@ func normalizeDomainList(list []string) []string {
 	return out
 }
 
+func normalizeUsernameBlocklist(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, entry := range list {
+		entry = norm.NFKC.String(strings.ToLower(strings.TrimSpace(entry)))
+		if entry != "" {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
 // validateLimits checks the request size and timeout limits.
 func (c *Config) validateLimits(def *Config) {
 	l := &c.Server.Limits
@@ -816,23 +1441,46 @@ func (c *Config) validateI18n(def *Config) {
 		i.DefaultLanguage = def.Server.I18n.DefaultLanguage
 	}
 	i.DefaultLanguage = strings.ToLower(i.DefaultLanguage)
+	if !i18n.IsSupported(i.DefaultLanguage) {
+		c.warnf("unsupported server.i18n.default_language %q, using %q", i.DefaultLanguage, def.Server.I18n.DefaultLanguage)
+		i.DefaultLanguage = def.Server.I18n.DefaultLanguage
+	}
 
 	if len(i.Supported) == 0 {
-		i.Supported = []string{i.DefaultLanguage}
+		i.Supported = append([]string(nil), def.Server.I18n.Supported...)
 	} else {
-		for n, lang := range i.Supported {
-			i.Supported[n] = strings.ToLower(strings.TrimSpace(lang))
+		kept := i.Supported[:0]
+		for _, lang := range i.Supported {
+			lang = strings.ToLower(strings.TrimSpace(lang))
+			if lang == "" || !i18n.IsSupported(lang) {
+				c.warnf("unsupported server.i18n.available_languages entry %q, removing it", lang)
+				continue
+			}
+			if !contains(kept, lang) {
+				kept = append(kept, lang)
+			}
 		}
-		if !contains(i.Supported, i.DefaultLanguage) {
-			c.warnf("server.i18n.default_language %q missing from available_languages, adding it", i.DefaultLanguage)
-			i.Supported = append([]string{i.DefaultLanguage}, i.Supported...)
+		i.Supported = kept
+	}
+	for _, lang := range i18n.RequiredLanguages() {
+		if !contains(i.Supported, lang) {
+			c.warnf("required language %q missing from available_languages, adding it", lang)
+			i.Supported = append(i.Supported, lang)
 		}
+	}
+	if !contains(i.Supported, i.DefaultLanguage) {
+		c.warnf("server.i18n.default_language %q missing from available_languages, adding it", i.DefaultLanguage)
+		i.Supported = append([]string{i.DefaultLanguage}, i.Supported...)
 	}
 
 	if strings.TrimSpace(i.FallbackLanguage) == "" {
 		i.FallbackLanguage = def.Server.I18n.FallbackLanguage
 	}
 	i.FallbackLanguage = strings.ToLower(i.FallbackLanguage)
+	if !i18n.IsSupported(i.FallbackLanguage) {
+		c.warnf("unsupported server.i18n.fallback_language %q, using %q", i.FallbackLanguage, def.Server.I18n.FallbackLanguage)
+		i.FallbackLanguage = def.Server.I18n.FallbackLanguage
+	}
 	if !contains(i.Supported, i.FallbackLanguage) {
 		c.warnf("server.i18n.fallback_language %q missing from available_languages, adding it", i.FallbackLanguage)
 		i.Supported = append(i.Supported, i.FallbackLanguage)
@@ -858,6 +1506,17 @@ func (c *Config) validateCache(def *Config) {
 	} else if !contains(validCacheTypes, ca.Type) {
 		c.warnf("invalid server.cache.type %q, using %q", ca.Type, d.Type)
 		ca.Type = d.Type
+	}
+	if strings.TrimSpace(ca.URL) != "" {
+		if ca.Type == "none" {
+			c.warnf("server.cache.url is ignored when server.cache.type is none")
+			ca.URL = ""
+		} else if driver := cacheDriverForURL(ca.URL); driver == "" {
+			c.warnf("invalid server.cache.url, using the configured cache fields")
+			ca.URL = ""
+		} else {
+			ca.Type = driver
+		}
 	}
 
 	if strings.TrimSpace(ca.Host) == "" {
@@ -887,6 +1546,20 @@ func (c *Config) validateCache(def *Config) {
 	c.requirePositiveDuration(&ca.TTL, d.TTL, "server.cache.ttl")
 	if strings.TrimSpace(ca.Prefix) == "" {
 		ca.Prefix = d.Prefix
+	}
+	for _, file := range []*string{&ca.TLSCA, &ca.TLSCert, &ca.TLSKey} {
+		if strings.TrimSpace(*file) == "" {
+			*file = ""
+			continue
+		}
+		normalized := strings.ReplaceAll(strings.TrimSpace(*file), "\\", "/")
+		cleaned := path.Clean(normalized)
+		if path.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, "../") || (len(cleaned) >= 2 && cleaned[1] == ':') {
+			c.warnf("invalid server.cache TLS file path, ignoring it")
+			*file = ""
+			continue
+		}
+		*file = cleaned
 	}
 }
 
@@ -950,11 +1623,32 @@ func (c *Config) validateDatabase(def *Config) {
 	d := def.Server.Database
 
 	db.Type = NormalizeDatabaseDriver(db.Type)
-	if db.Type == "" {
-		db.Type = d.Type
-	} else if !contains(validDatabaseTypes, db.Type) {
-		c.warnf("invalid server.database.type %q, using %q", db.Type, d.Type)
-		db.Type = d.Type
+	schemeDriver := databaseDriverForURL(db.URL)
+	if nativeDriver, fields, native := parseNativeDatabaseString(db.URL); native {
+		if db.Type != "" && db.Type != nativeDriver {
+			c.warnf("server.database.url native form selects %q; ignoring server.database.driver", nativeDriver)
+		}
+		applyNativeDatabaseFields(db, nativeDriver, fields)
+		schemeDriver = nativeDriver
+	}
+	invalidURL := schemeDriver == "invalid-url" || c.databaseEnvMissingDriver
+	if invalidURL {
+		c.warnf("invalid server.database.url; use the URL form or the driver's native form")
+		db.Type = "invalid-url"
+	} else if schemeDriver != "" && schemeDriver != db.Type {
+		c.warnf("server.database.url scheme selects %q; ignoring server.database.driver", schemeDriver)
+		db.Type = schemeDriver
+	}
+	if db.Type == "libsql" && strings.TrimSpace(db.SSLCA) != "" {
+		c.warnf("server.database.ssl_ca is ignored by libSQL; install the private CA in the system trust store")
+	}
+	if !invalidURL {
+		if db.Type == "" {
+			db.Type = d.Type
+		} else if !contains(validDatabaseTypes, db.Type) {
+			c.warnf("invalid server.database.driver %q, using %q", db.Type, d.Type)
+			db.Type = d.Type
+		}
 	}
 
 	if db.Port < 0 || db.Port > 65535 {
@@ -1175,6 +1869,71 @@ func EnsureEncryptionKey(c *Config, generate func() (string, error)) (bool, erro
 		c.Server.Security.EncryptionKeyVersion = 1
 	}
 	return true, nil
+}
+
+// EnsureOperatorToken generates the built-in admin credential when it is
+// missing. The caller supplies security.GenerateToken so config stays
+// independent from the security package.
+func EnsureOperatorToken(c *Config, generate func() (string, error)) (bool, error) {
+	if strings.TrimSpace(c.Server.Token) != "" {
+		return false, nil
+	}
+	token, err := generate()
+	if err != nil {
+		return false, fmt.Errorf("config: generate operator token: %w", err)
+	}
+	c.Server.Token = token
+	return true, nil
+}
+
+// EnsureMetricsTokens creates each service credential independently. The
+// caller supplies security.RandomString and adds the mtr_ prefix because
+// metrics credentials are deliberately separate from admin/user/org tokens.
+func EnsureMetricsTokens(c *Config, generate func() (string, error)) ([]string, error) {
+	entries := []struct {
+		name  string
+		value *string
+	}{
+		{name: "server.metrics.auth.tokens.prometheus", value: &c.Server.Metrics.Auth.Tokens.Prometheus},
+		{name: "server.metrics.auth.tokens.grafana", value: &c.Server.Metrics.Auth.Tokens.Grafana},
+		{name: "server.metrics.auth.tokens.loki", value: &c.Server.Metrics.Auth.Tokens.Loki},
+	}
+	var created []string
+	for _, entry := range entries {
+		if strings.TrimSpace(*entry.value) != "" {
+			continue
+		}
+		value, err := generate()
+		if err != nil {
+			return nil, fmt.Errorf("config: generate %s: %w", entry.name, err)
+		}
+		*entry.value = value
+		created = append(created, entry.name)
+	}
+	return created, nil
+}
+
+// EnsureContactWebhookSecrets creates an independent signing key for each
+// configured webhook transport that does not already have one.
+func EnsureContactWebhookSecrets(c *Config, generate func() (string, error)) ([]string, error) {
+	var created []string
+	for _, role := range contactRoles(&c.Server.Contact) {
+		for transport := range role.role.Webhooks {
+			if role.role.WebhookSecrets[transport] != "" {
+				continue
+			}
+			secret, err := generate()
+			if err != nil {
+				return nil, fmt.Errorf("config: generate webhook secret for %s: %w", role.name, err)
+			}
+			if role.role.WebhookSecrets == nil {
+				role.role.WebhookSecrets = make(map[string]string)
+			}
+			role.role.WebhookSecrets[transport] = secret
+			created = append(created, "server.contact."+role.name+".webhooks."+transport+"_secret")
+		}
+	}
+	return created, nil
 }
 
 // SessionSecure resolves the "auto" setting of server.session.secure

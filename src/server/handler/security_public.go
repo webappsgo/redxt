@@ -1,0 +1,355 @@
+package handler
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	htmltemplate "html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/common/markdown"
+	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/server/template"
+)
+
+// SecurityThanksEntry is the public, contact-free record shown on the
+// coordinated-disclosure acknowledgments page.
+type SecurityThanksEntry struct {
+	Credit   string    `json:"credit"`
+	Date     time.Time `json:"-"`
+	DateText string    `json:"date"`
+	Severity string    `json:"severity"`
+}
+
+// SecurityReportInput is the encrypted-write request passed to server.db.
+type SecurityReportInput struct {
+	TrackingID        string
+	StatusToken       string
+	IDWindow          int64
+	Severity          string
+	Component         string
+	Body              string
+	Contact           string
+	CreditPreference  string
+	CreditName        string
+	CVERequested      bool
+	TokenHash         string
+	SecurityRecipient string
+	StatusURL         string
+}
+
+// SecurityStatus holds the only report fields the researcher may see.
+type SecurityStatus struct {
+	Status         string
+	Comment        string
+	DisclosureDate string
+}
+
+// NewPublicSecurityHandler constructs the public disclosure pages without
+// requiring the Regular User subsystem to be enabled.
+func NewPublicSecurityHandler(cfg *config.Config, pages *template.Set, securityID func(context.Context, string, time.Time) (string, int64, bool, error), thanks func(context.Context) ([]SecurityThanksEntry, error), origin func(*http.Request) (string, string)) *Handler {
+	return &Handler{config: cfg, templates: pages, securityID: securityID, securityThanks: thanks, resolveOrigin: origin, contactNonces: make(map[string]time.Time), contactRates: make(map[string][]time.Time), contactStrikes: make(map[string][]time.Time), contactBans: make(map[string]time.Time), contactDuplicates: make(map[string]time.Time)}
+}
+
+// SetContactProviders installs the storage and signing operations needed by
+// the public contact and vulnerability-report flow.
+func (h *Handler) SetContactProviders(submit func(context.Context, SecurityReportInput) (string, bool, bool, error), status func(context.Context, string, string) (SecurityStatus, error), mac func(context.Context, string, string) (string, bool, error), issue func(context.Context) (string, string, error), verify func(context.Context, string, string) (bool, error), deliver func(context.Context, string, string, string, string, string) error, invalid func(context.Context, string, string, string) error, event func(context.Context, string, map[string]any) error, clientIP func(*http.Request) string) {
+	h.securitySubmit, h.securityStatus, h.contactMAC = submit, status, mac
+	h.captchaIssue, h.captchaVerify = issue, verify
+	h.contactDeliver, h.securityIDInvalid = deliver, invalid
+	h.securityEvent = event
+	if clientIP != nil {
+		h.clientIP = clientIP
+	}
+}
+
+// SetPGPProvider installs the active public-key reader for the public key
+// download and disclosure metadata.
+func (h *Handler) SetPGPProvider(provider func(context.Context) (string, string, error)) {
+	h.securityPGP = provider
+}
+
+type publicSecurityPage struct {
+	Contacts       []securityContact
+	Expires        string
+	PGPURL         string
+	PGPAvailable   bool
+	Fingerprint    string
+	ContactEnabled bool
+	Policy         string
+	PolicyHTML     htmltemplate.HTML
+	Thanks         []SecurityThanksEntry
+	ReportURL      string
+}
+
+type securityContact struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+type securityOverviewResponse struct {
+	Contacts  []securityContact `json:"contacts"`
+	Expires   string            `json:"expires"`
+	PGP       publicPGP         `json:"pgp"`
+	PolicyURL string            `json:"policy_url"`
+	ThanksURL string            `json:"thanks_url"`
+	ReportURL string            `json:"report_url,omitempty"`
+}
+
+type publicPGP struct {
+	Available   bool    `json:"available"`
+	URL         *string `json:"url"`
+	Fingerprint *string `json:"fingerprint"`
+}
+
+// SecurityWeb serves the RFC 9116 public text file and disclosure pages.
+func (h *Handler) SecurityWeb() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/security.txt", h.wellKnownSecurity)
+	mux.HandleFunc("GET /.well-known/pgp-key.asc", h.wellKnownPGP)
+	mux.HandleFunc("GET /server/security", h.webSecurityOverview)
+	mux.HandleFunc("GET /server/security/policy", h.webSecurityPolicy)
+	mux.HandleFunc("GET /server/security/thanks", h.webSecurityThanks)
+	mux.HandleFunc("GET /server/security/report/{tracking_id}", h.webSecurityReportStatus)
+	mux.HandleFunc("GET /server/contact", h.webContact)
+	mux.HandleFunc("POST /server/contact", h.webContactPost)
+	return mux
+}
+
+// SecurityAPI serves the public JSON mirrors independently of Regular Users.
+func (h *Handler) SecurityAPI() http.Handler {
+	mux := http.NewServeMux()
+	base := h.config.APIBasePath()
+	mux.HandleFunc("GET "+base+"/server/security", h.apiSecurityOverview)
+	mux.HandleFunc("GET "+base+"/server/security/policy", h.apiSecurityPolicy)
+	mux.HandleFunc("GET "+base+"/server/security/thanks", h.apiSecurityThanks)
+	mux.HandleFunc("GET "+base+"/server/contact", h.apiContact)
+	mux.HandleFunc("POST "+base+"/server/contact", h.apiContactPost)
+	return h.negotiateAPI(mux)
+}
+
+func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error) {
+	if h.securityID == nil {
+		return publicSecurityPage{}, fmt.Errorf("security identifier provider is unavailable")
+	}
+	id, _, _, err := h.securityID(r.Context(), "", time.Now().UTC())
+	if err != nil {
+		return publicSecurityPage{}, err
+	}
+	origin := ""
+	if h.resolveOrigin != nil {
+		_, origin = h.resolveOrigin(r)
+	}
+	if origin == "" {
+		return publicSecurityPage{}, fmt.Errorf("request origin is unavailable")
+	}
+	base := strings.TrimSuffix(h.config.Server.BaseURL, "/")
+	formURL := origin + base + "/server/contact?security_id=" + id
+	hostname := requestHost(origin)
+	torRequest := strings.HasSuffix(strings.ToLower(hostname), ".onion")
+	contacts := []securityContact{}
+	if !torRequest && strings.TrimSpace(h.config.Web.Security.ReportURL) != "" {
+		contacts = append(contacts, securityContact{Type: "github", Value: h.config.Web.Security.ReportURL})
+	}
+	if h.config.Server.Pages.Contact.Enabled {
+		contacts = append(contacts, securityContact{Type: "contact_form", Value: formURL})
+	}
+	email := strings.TrimSpace(h.config.Server.Contact.Security.Email)
+	if torRequest {
+		email = strings.TrimSpace(h.config.Server.Tor.ContactEmail)
+	} else if parsed, parseErr := url.Parse(origin); parseErr == nil {
+		email = strings.ReplaceAll(email, "{fqdn}", parsed.Hostname())
+	}
+	if email != "" {
+		contacts = append(contacts, securityContact{Type: "email", Value: "mailto:" + email})
+	}
+	expires := time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
+	policy := strings.TrimSpace(h.config.Server.Security.Policy)
+	if policy == "" {
+		policy = securityPolicy(h.config.Server.ApplicationName, requestHost(origin))
+		if h.overlayAddresses != nil {
+			onion, i2p := h.overlayAddresses()
+			if onion != "" {
+				policy += "\nPublished Tor address: " + onion + "."
+			}
+			if i2p != "" {
+				policy += "\nPublished I2P address: " + i2p + "."
+			}
+		}
+	} else {
+		policy = strings.ReplaceAll(policy, "{app_name}", h.config.Server.ApplicationName)
+		policy = strings.ReplaceAll(policy, "{fqdn}", requestHost(origin))
+	}
+	policyHTML := markdown.Render(policy, 1)
+	publicKey, fingerprint := "", ""
+	if h.securityPGP != nil {
+		publicKey, fingerprint, err = h.securityPGP(r.Context())
+		if err != nil {
+			return publicSecurityPage{}, err
+		}
+	}
+	return publicSecurityPage{
+		Contacts: contacts, Expires: expires, PGPURL: origin + base + "/.well-known/pgp-key.asc", PGPAvailable: publicKey != "", Fingerprint: fingerprint,
+		ContactEnabled: h.config.Server.Pages.Contact.Enabled,
+		Policy:         policy, PolicyHTML: policyHTML,
+		ReportURL: origin + base + "/server/contact",
+	}, nil
+}
+
+func (h *Handler) logInvalidSecurityID(r *http.Request, supplied string) {
+	if h.securityIDInvalid == nil {
+		return
+	}
+	digest := sha256.Sum256([]byte(supplied))
+	ip := ""
+	if h.clientIP != nil {
+		ip = h.clientIP(r)
+	}
+	_ = h.securityIDInvalid(r.Context(), ip, r.UserAgent(), hex.EncodeToString(digest[:])[:8])
+}
+
+func requestHost(origin string) string {
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
+func (h *Handler) wellKnownSecurity(w http.ResponseWriter, r *http.Request) {
+	data, err := h.publicSecurityData(r)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	for _, contact := range data.Contacts {
+		_, _ = fmt.Fprintf(w, "Contact: %s\n", contact.Value)
+	}
+	if data.PGPAvailable {
+		_, _ = fmt.Fprintf(w, "# PGP fingerprint: %s\n", data.Fingerprint)
+		_, _ = fmt.Fprintf(w, "Encryption: %s\n", h.absoluteURL(r, "/.well-known/pgp-key.asc"))
+	}
+	_, _ = fmt.Fprintf(w, "Policy: %s\nExpires: %s\n", h.absoluteURL(r, "/server/security/policy"), data.Expires)
+}
+
+func (h *Handler) wellKnownPGP(w http.ResponseWriter, r *http.Request) {
+	if h.securityPGP == nil {
+		http.NotFound(w, r)
+		return
+	}
+	public, _, err := h.securityPGP(r.Context())
+	if err != nil || public == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pgp-keys")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_, _ = io.WriteString(w, public)
+}
+
+func (h *Handler) webSecurityOverview(w http.ResponseWriter, r *http.Request) {
+	data, err := h.publicSecurityData(r)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "publicsecurity", i18n.Translate(lang, "public.security.title"), data)
+}
+
+func (h *Handler) webSecurityPolicy(w http.ResponseWriter, r *http.Request) {
+	data, err := h.publicSecurityData(r)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "securitypolicy", i18n.Translate(lang, "public.security.policy_title"), data)
+}
+
+func (h *Handler) webSecurityThanks(w http.ResponseWriter, r *http.Request) {
+	entries, err := h.loadSecurityThanks(r)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "securitythanks", i18n.Translate(lang, "public.security.thanks_title"), publicSecurityPage{Thanks: entries})
+}
+
+func (h *Handler) apiSecurityOverview(w http.ResponseWriter, r *http.Request) {
+	data, err := h.publicSecurityData(r)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
+	}
+	pgp := publicPGP{Available: data.PGPAvailable}
+	if data.PGPAvailable {
+		keyURL, fingerprint := data.PGPURL, data.Fingerprint
+		pgp.URL, pgp.Fingerprint = &keyURL, &fingerprint
+	}
+	response := securityOverviewResponse{
+		Contacts: data.Contacts, Expires: data.Expires, PGP: pgp,
+		PolicyURL: h.absoluteURL(r, "/server/security/policy"),
+		ThanksURL: h.absoluteURL(r, "/server/security/thanks"),
+	}
+	if h.config.Server.Pages.Contact.Enabled {
+		response.ReportURL = data.ReportURL
+	}
+	_ = apierror.SendOK(w, response)
+}
+
+func (h *Handler) apiSecurityPolicy(w http.ResponseWriter, r *http.Request) {
+	data, err := h.publicSecurityData(r)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
+	}
+	_ = apierror.SendOK(w, map[string]string{"policy": data.Policy})
+}
+
+func (h *Handler) apiSecurityThanks(w http.ResponseWriter, r *http.Request) {
+	entries, err := h.loadSecurityThanks(r)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
+	}
+	_ = apierror.SendOK(w, map[string]any{"entries": entries})
+}
+
+func (h *Handler) loadSecurityThanks(r *http.Request) ([]SecurityThanksEntry, error) {
+	if h.securityThanks == nil {
+		return []SecurityThanksEntry{}, nil
+	}
+	entries, err := h.securityThanks(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		entries[i].DateText = entries[i].Date.UTC().Format("2006")
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Date.After(entries[j].Date) })
+	return entries, nil
+}
+
+func (h *Handler) absoluteURL(r *http.Request, path string) string {
+	if h.resolveOrigin == nil {
+		return path
+	}
+	_, origin := h.resolveOrigin(r)
+	return origin + strings.TrimSuffix(h.config.Server.BaseURL, "/") + path
+}
+
+func securityPolicy(appName, fqdn string) string {
+	return fmt.Sprintf("# Scope\nThe %s application served at %s, including its API.\n\n# Out of scope\nDenial of service and volumetric testing, social engineering of operators or users, physical attacks, findings in third-party services or dependencies without an exploitable path here, automated scanner output without a demonstrated impact, and missing best-practice headers on non-sensitive pages.\n\n# Coordinated disclosure\nPlease report privately through /server/security and allow 90 days from the report to publish; the window ends early once a fix is released, and may be extended by agreement.\n\n# Safe harbor\nGood-faith research that follows this policy, avoids privacy violations and service disruption, accesses only what is needed to show the issue and stops when it has done so is authorized, and no legal action will be taken for it.\n\n# Reporting\nA link to /server/security\n", appName, fqdn)
+}

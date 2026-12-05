@@ -1,15 +1,22 @@
 package startup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	mdns "github.com/miekg/dns"
 	"github.com/webappsgo/redxt/src/health"
+	"github.com/webappsgo/redxt/src/metrics"
+	"github.com/webappsgo/redxt/src/server/middleware"
 )
 
 // getURL performs a bounded GET so a hung listener fails the test
@@ -58,11 +65,117 @@ func TestStartBindsTheHTTPListener(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
 		t.Fatalf("decoding the health document: %v", err)
 	}
-	if doc.Status != health.StatusHealthy {
-		t.Errorf("status = %q, want %q", doc.Status, health.StatusHealthy)
+	if doc.Status != health.StatusDegraded && doc.Status != health.StatusHealthy {
+		t.Errorf("status = %q, want healthy or degraded depending on the first-run GeoIP refresh", doc.Status)
 	}
 	if doc.Checks.Database != health.CheckOK {
 		t.Errorf("checks.database = %q, want %q", doc.Checks.Database, health.CheckOK)
+	}
+	if doc.Checks.DNSListener != health.CheckOK {
+		t.Errorf("checks.dns_listener = %q, want %q", doc.Checks.DNSListener, health.CheckOK)
+	}
+	if doc.Checks.Scheduler != health.CheckOK {
+		t.Errorf("checks.scheduler = %q, want %q", doc.Checks.Scheduler, health.CheckOK)
+	}
+	if doc.Features.Tor.State == "" || doc.Features.Tor.Status == "" {
+		t.Errorf("Tor lifecycle fields = (%q, %q), want public state and status", doc.Features.Tor.State, doc.Features.Tor.Status)
+	}
+	if doc.Features.I2P.State == "" || doc.Features.I2P.Status == "" {
+		t.Errorf("I2P lifecycle fields = (%q, %q), want public state and status", doc.Features.I2P.State, doc.Features.I2P.Status)
+	}
+	swaggerResponse := getURL(t, urls[0]+server.Config.APIBasePath()+"/server/swagger", nil)
+	if swaggerResponse.StatusCode != http.StatusOK {
+		t.Fatalf("OpenAPI status = %d, want %d", swaggerResponse.StatusCode, http.StatusOK)
+	}
+	var openAPI struct {
+		Servers []struct {
+			URL string `json:"url"`
+		} `json:"servers"`
+		Paths map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.NewDecoder(swaggerResponse.Body).Decode(&openAPI); err != nil {
+		t.Fatalf("decoding served OpenAPI document: %v", err)
+	}
+	if _, ok := openAPI.Paths[server.Config.APIBasePath()+"/server/healthz"]; !ok {
+		t.Error("served OpenAPI document is missing the canonical health route")
+	}
+	if _, ok := openAPI.Paths[server.Config.APIBasePath()+server.Config.AdminBasePath()+"/{admin_username}/profile/security"]; !ok {
+		t.Error("served OpenAPI document is missing the configured admin profile security route")
+	}
+	if len(openAPI.Servers) != 1 || openAPI.Servers[0].URL == "" {
+		t.Errorf("served OpenAPI servers = %+v, want the resolved request origin", openAPI.Servers)
+	}
+	graphqlURL := urls[0] + server.Config.APIBasePath() + "/server/graphql"
+	graphqlBody := strings.NewReader(`{"query":"{ health { status } }"}`)
+	graphqlCtx, graphqlCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer graphqlCancel()
+	graphqlRequest, err := http.NewRequestWithContext(graphqlCtx, http.MethodPost, graphqlURL, graphqlBody)
+	if err != nil {
+		t.Fatalf("building GraphQL request: %v", err)
+	}
+	graphqlRequest.Header.Set("Content-Type", "application/json")
+	graphqlResponse, err := http.DefaultClient.Do(graphqlRequest)
+	if err != nil {
+		t.Fatalf("POST %s: %v", graphqlURL, err)
+	}
+	t.Cleanup(func() { _ = graphqlResponse.Body.Close() })
+	var graphResult struct {
+		Data   map[string]map[string]any `json:"data"`
+		Errors []json.RawMessage         `json:"errors"`
+	}
+	if err := json.NewDecoder(graphqlResponse.Body).Decode(&graphResult); err != nil {
+		t.Fatalf("decoding GraphQL response: %v", err)
+	}
+	if graphqlResponse.StatusCode != http.StatusOK || len(graphResult.Errors) != 0 || graphResult.Data["health"]["status"] == nil {
+		t.Errorf("GraphQL health response = status %d, data %#v, errors %s", graphqlResponse.StatusCode, graphResult.Data, graphResult.Errors)
+	}
+	adminAPI := getURL(t, urls[0]+server.Config.APIBasePath()+server.Config.AdminBasePath()+"/ssl", map[string]string{"Accept": "application/json"})
+	if adminAPI.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unauthenticated admin SSL API status = %d, want %d", adminAPI.StatusCode, http.StatusUnauthorized)
+	}
+	if got := adminAPI.Header.Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("admin SSL API content type = %q, want application/json", got)
+	}
+}
+
+func TestHTTPListenerServesDoH(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	query := new(mdns.Msg)
+	query.SetQuestion("outside.example.", mdns.TypeA)
+	wire, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		server.listenURLs()[0]+"/dns-query", bytes.NewReader(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
+	}
+	if got := response.Header.Get("Content-Type"); got != "application/dns-message" {
+		t.Fatalf("Content-Type = %q, want application/dns-message", got)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var message mdns.Msg
+	if err := message.Unpack(body); err != nil {
+		t.Fatalf("unpack DoH response: %v", err)
+	}
+	if message.Rcode != mdns.RcodeRefused {
+		t.Fatalf("DNS response code = %s, want REFUSED for an unhosted zone", mdns.RcodeToString[message.Rcode])
 	}
 }
 
@@ -123,11 +236,161 @@ func TestHealthProbeReportsTheDatabases(t *testing.T) {
 				}
 			}
 
+			server.refreshHealthSnapshot(context.Background())
 			snap := server.healthProbe(context.Background())
 			if snap.Checks.Database != tt.want {
 				t.Errorf("checks.database = %q, want %q", snap.Checks.Database, tt.want)
 			}
+			if snap.Checks.Zones != tt.want {
+				t.Errorf("checks.zones = %q, want %q", snap.Checks.Zones, tt.want)
+			}
 		})
+	}
+}
+
+func TestHealthProbeUsesLiveRequestAndDNSCounters(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	for range 3 {
+		server.Metrics.RecordHealthRequest(time.Now().UTC())
+	}
+	query := new(mdns.Msg)
+	query.SetQuestion("missing.example.", mdns.TypeA)
+	server.DNSQuery.Answer(context.Background(), query)
+
+	server.refreshHealthSnapshot(context.Background())
+	snapshot := server.healthProbe(context.Background())
+	if snapshot.Checks.Zones != health.CheckOK {
+		t.Fatalf("checks.zones = %q, want %q", snapshot.Checks.Zones, health.CheckOK)
+	}
+	if snapshot.Stats.RequestsTotal != 3 || snapshot.Stats.Requests24h != 3 || snapshot.Stats.ActiveConns != 0 {
+		t.Errorf("HTTP stats = (total %d, 24h %d, active %d), want (3, 3, 0) without an accepted connection", snapshot.Stats.RequestsTotal, snapshot.Stats.Requests24h, snapshot.Stats.ActiveConns)
+	}
+	if snapshot.Stats.QueriesTotal != 1 || snapshot.Stats.Queries24h != 1 {
+		t.Errorf("DNS stats = (total %d, 24h %d), want (1, 1)", snapshot.Stats.QueriesTotal, snapshot.Stats.Queries24h)
+	}
+	if snapshot.Stats.ZonesTotal != 0 || snapshot.Stats.RecordsTotal != 0 {
+		t.Errorf("empty DNS stats = (zones %d, records %d), want (0, 0)", snapshot.Stats.ZonesTotal, snapshot.Stats.RecordsTotal)
+	}
+	server.Metrics = metrics.New("redxt")
+	server.refreshHealthSnapshot(context.Background())
+	persisted := server.healthProbe(context.Background()).Stats
+	if persisted.RequestsTotal != 3 || persisted.Requests24h != 3 {
+		t.Errorf("reloaded HTTP stats = (total %d, 24h %d), want persisted (3, 3)", persisted.RequestsTotal, persisted.Requests24h)
+	}
+}
+
+func TestHealthProbeReportsInFlightHTTPRequests(t *testing.T) {
+	s := &Server{Metrics: metrics.New("redxt")}
+	h := metrics.Middleware(s.Metrics, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snapshot := s.healthProbe(r.Context())
+		if snapshot.Stats.ActiveConns != 1 {
+			t.Errorf("active_connections = %d, want health request counted", snapshot.Stats.ActiveConns)
+		}
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/server/healthz", nil))
+}
+
+func TestHealthProbeReadsCachedDatabaseStatus(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	server.refreshHealthSnapshot(context.Background())
+	if err := server.UsersDB.Close(); err != nil {
+		t.Fatalf("closing the users database: %v", err)
+	}
+	snapshot := server.healthProbe(context.Background())
+	if got := snapshot.Checks.Database; got != health.CheckOK {
+		t.Fatalf("cached checks.database = %q after closing the database, want %q", got, health.CheckOK)
+	}
+	if got := snapshot.Checks.Disk; got != health.CheckOK {
+		t.Fatalf("checks.disk = %q for writable data volume, want %q", got, health.CheckOK)
+	}
+	server.refreshHealthSnapshot(context.Background())
+	if got := server.healthProbe(context.Background()).Checks.Database; got != health.CheckError {
+		t.Fatalf("refreshed checks.database = %q after closing the database, want %q", got, health.CheckError)
+	}
+}
+
+func TestHealthDiskCheckFailsWhenDataDirectoryIsMissing(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	server.Paths.Data = filepath.Join(server.Paths.Data, "missing")
+	server.refreshHealthSnapshot(context.Background())
+	if got := server.healthProbe(context.Background()).Checks.Disk; got != health.CheckError {
+		t.Fatalf("checks.disk = %q for missing data directory, want %q", got, health.CheckError)
+	}
+}
+
+func TestHealthProbeReportsRateLimitFallback(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	server.rateLimitFallback.Store(true)
+
+	server.refreshHealthSnapshot(context.Background())
+	snap := server.healthProbe(context.Background())
+	if !snap.Features.Cache.Fallback {
+		t.Error("features.cache.fallback = false, want true while local counters enforce limits")
+	}
+	if snap.Checks.Cache != health.CheckError {
+		t.Errorf("checks.cache = %q, want %q during fallback", snap.Checks.Cache, health.CheckError)
+	}
+	if got := health.Overall(health.State{}, snap.Checks); got != health.StatusDegraded {
+		t.Errorf("overall health = %q, want %q during cache fallback", got, health.StatusDegraded)
+	}
+
+	server.rateLimitFallback.Store(false)
+	server.refreshHealthSnapshot(context.Background())
+	snap = server.healthProbe(context.Background())
+	if snap.Features.Cache.Fallback {
+		t.Error("features.cache.fallback remained true after primary recovery")
+	}
+	if snap.Checks.Cache != health.CheckOK {
+		t.Errorf("checks.cache = %q, want %q after recovery", snap.Checks.Cache, health.CheckOK)
+	}
+	if err := server.healthCache.Close(); err != nil {
+		t.Fatalf("closing the cache probe backend: %v", err)
+	}
+	server.healthCache = nil
+	server.refreshHealthSnapshot(context.Background())
+	snap = server.healthProbe(context.Background())
+	if snap.Checks.Cache != health.CheckError || !snap.Features.Cache.Fallback {
+		t.Errorf("cache failure health = (%q, fallback %v), want (error, true)", snap.Checks.Cache, snap.Features.Cache.Fallback)
+	}
+}
+
+func TestRateLimitCountersFlushAndRestore(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	now := time.Now().UTC()
+	identifier := "203.0.113.77"
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+	request.RemoteAddr = "203.0.113.44:41000"
+	response := httptest.NewRecorder()
+	server.middleware(nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(response, request)
+	var persisted int
+	if err := server.ServerDB.DB.QueryRow(`SELECT COUNT(*) FROM rate_limits WHERE identifier = ?`, "203.0.113.44").Scan(&persisted); err != nil {
+		t.Fatalf("inspect counters before flush: %v", err)
+	}
+	if persisted != 0 {
+		t.Fatalf("rate-limit request wrote %d rows before the 30-second flush", persisted)
+	}
+
+	if decision, err := server.rateLimitMemory.Allow(identifier, middleware.BucketLogin, 1, middleware.DefaultLoginWindow, now); err != nil || !decision.Allowed {
+		t.Fatalf("seed in-memory counter = %+v, %v", decision, err)
+	}
+	if err := server.flushRateLimitCounters(); err != nil {
+		t.Fatalf("flush rate-limit counters: %v", err)
+	}
+
+	counters, err := server.rateLimitSQL.LoadCounters(now.Add(-middleware.DefaultAuthLongWindow))
+	if err != nil {
+		t.Fatalf("load rate-limit counters: %v", err)
+	}
+	restored := middleware.NewMemoryStore()
+	restored.Restore(counters, middleware.RateLimitWindows(server.Config.Server.RateLimit), now.Add(time.Second))
+	decision, err := restored.Allow(identifier, middleware.BucketLogin, 1, middleware.DefaultLoginWindow, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("restored rate-limit check: %v", err)
+	}
+	if decision.Allowed {
+		t.Fatal("restored durable counter did not enforce the login limit")
 	}
 }
 
@@ -136,13 +399,40 @@ func TestHealthProbeReportsTheDatabases(t *testing.T) {
 func TestHealthProbeReportsShutdown(t *testing.T) {
 	server, _ := startForTest(t, testArgs(t))
 
+	server.refreshHealthSnapshot(context.Background())
 	if snap := server.healthProbe(context.Background()); snap.State.ShuttingDown {
 		t.Error("a running server reports itself as shutting down")
 	}
 
 	server.shuttingDown = true
+	server.refreshHealthSnapshot(context.Background())
 	if snap := server.healthProbe(context.Background()); !snap.State.ShuttingDown {
 		t.Error("a draining server does not report itself as shutting down")
+	}
+}
+
+func TestOverlayHealthMapping(t *testing.T) {
+	tests := []struct {
+		state       string
+		status      string
+		checkStatus string
+	}{
+		{state: "disabled", status: "disabled", checkStatus: health.CheckOK},
+		{state: "no_provider", status: "disabled", checkStatus: health.CheckOK},
+		{state: "starting", status: "starting", checkStatus: health.CheckOK},
+		{state: "building", status: "starting", checkStatus: health.CheckOK},
+		{state: "running", status: "healthy", checkStatus: health.CheckOK},
+		{state: "error", status: "unavailable", checkStatus: health.CheckError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.state, func(t *testing.T) {
+			if got := overlayHealthStatus(tt.state); got != tt.status {
+				t.Errorf("overlayHealthStatus(%q) = %q, want %q", tt.state, got, tt.status)
+			}
+			if got := overlayHealthCheck(tt.state); got != tt.checkStatus {
+				t.Errorf("overlayHealthCheck(%q) = %q, want %q", tt.state, got, tt.checkStatus)
+			}
+		})
 	}
 }
 

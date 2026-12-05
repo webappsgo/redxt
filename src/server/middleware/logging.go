@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/webappsgo/redxt/src/logging"
@@ -74,7 +75,7 @@ func Logging(opts LoggingOptions) Middleware {
 				Time:       finished,
 				RemoteIP:   clientIP(req),
 				Method:     req.Method,
-				Path:       req.URL.Path,
+				Path:       redactOneShotPath(req.URL.Path),
 				Query:      RedactQueryParams(req.URL.RawQuery),
 				Status:     recorder.status,
 				Bytes:      recorder.bytes,
@@ -94,6 +95,18 @@ func Logging(opts LoggingOptions) Middleware {
 			opts.Sink(entry)
 		})
 	}
+}
+
+func redactOneShotPath(path string) string {
+	const prefix = "/server/auth/verify/"
+	if !strings.HasPrefix(path, prefix) {
+		return path
+	}
+	token := strings.TrimPrefix(path, prefix)
+	if token == "" || strings.Contains(token, "/") {
+		return path
+	}
+	return prefix + "[redacted]"
 }
 
 // tlsVersion names the negotiated TLS version, or "" for plain HTTP.

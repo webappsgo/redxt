@@ -1,11 +1,15 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/common/httputil"
+	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/common/offline"
 	"github.com/webappsgo/redxt/src/ssl"
 )
 
@@ -16,6 +20,8 @@ import (
 type Routes struct {
 	// Index answers GET / with the web interface.
 	Index http.Handler
+	// DNSQuery serves DNS wire messages over HTTPS at /dns-query.
+	DNSQuery http.Handler
 	// Health answers the frontend health routes with content
 	// negotiation. When nil, the router builds one from Options.
 	Health http.Handler
@@ -25,6 +31,12 @@ type Routes struct {
 	// Autodiscover answers /api/autodiscover. When nil, the router
 	// builds one from Options.
 	Autodiscover http.Handler
+	// AuthCheck verifies a bearer credential for CLI setup and diagnostics.
+	AuthCheck http.Handler
+	// CLIBinaries streams operator-provisioned CLI release assets.
+	CLIBinaries http.Handler
+	// AgentBinaries streams operator-provisioned agent release assets.
+	AgentBinaries http.Handler
 	// SwaggerUI serves the interactive REST explorer (PART 14).
 	SwaggerUI http.Handler
 	// SwaggerSpec serves the OpenAPI JSON document (PART 14).
@@ -35,6 +47,8 @@ type Routes struct {
 	GraphQLAPI http.Handler
 	// Metrics serves the Prometheus surface (PART 21).
 	Metrics http.Handler
+	// PWA serves the manifest, service worker, and build-stamped static assets (PART 16).
+	PWA http.Handler
 	// Admin serves the admin panel (PART 17).
 	Admin http.Handler
 	// AdminAPI serves the bearer-authenticated admin API (PART 17).
@@ -48,10 +62,18 @@ type Routes struct {
 	// UsersPrefixes are the patterns Users is mounted on. The handler
 	// routes the full path itself, so nothing is stripped here.
 	UsersPrefixes []string
+	// SitemapPages lists anonymous HTML pages that the Users handler mounts.
+	SitemapPages []string
 	// UsersAPI serves the versioned REST surface for the same PARTs.
 	UsersAPI http.Handler
 	// UsersAPIPrefixes are the patterns UsersAPI is mounted on.
 	UsersAPIPrefixes []string
+	// SecurityWeb and SecurityAPI expose coordinated disclosure pages even
+	// when the Regular User subsystem is disabled.
+	SecurityWeb http.Handler
+	SecurityAPI http.Handler
+	// MCP exposes the authenticated API operations through Streamable HTTP.
+	MCP http.Handler
 }
 
 // NewRouter builds the complete route tree from the endpoint table in
@@ -72,8 +94,22 @@ func NewRouter(o Options) *http.ServeMux {
 	if routes.Autodiscover == nil {
 		routes.Autodiscover = NewAutodiscoverHandler(o)
 	}
+	if routes.AuthCheck == nil && routes.UsersAPI == nil {
+		routes.AuthCheck = NewTokenCheckHandler()
+	}
+	if routes.CLIBinaries == nil {
+		routes.CLIBinaries = NewCLIBinaryHandler(o)
+	}
+	if routes.AgentBinaries == nil {
+		routes.AgentBinaries = NewAgentBinaryHandler(o)
+	}
 	if routes.Index == nil {
 		routes.Index = newIndexHandler(o)
+	}
+	if routes.PWA != nil {
+		mux.Handle("GET /manifest.json", routes.PWA)
+		mux.Handle("GET /sw.js", routes.PWA)
+		mux.Handle("GET /static/", routes.PWA)
 	}
 	if routes.ACME == nil && o.TLS != nil {
 		routes.ACME = o.TLS.HTTP01Handler()
@@ -81,9 +117,18 @@ func NewRouter(o Options) *http.ServeMux {
 
 	api := o.Config.APIBasePath()
 	adminSegment := strings.TrimPrefix(o.Config.AdminBasePath(), "/server/")
+	publicFiles := newPublicFiles(o.Config, o.URLVars, routes.SitemapPages, routes.SwaggerUI != nil, routes.GraphQLUI != nil)
+	mux.Handle("/robots.txt", http.HandlerFunc(publicFiles.robots))
+	mux.Handle("/sitemap.xml", http.HandlerFunc(publicFiles.sitemap))
+	mux.Handle("/feed.xml", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, true) }))
+	mux.Handle("/rss.xml", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, false) }))
 
 	// The frontend surface.
 	mux.Handle("GET /{$}", routes.Index)
+	if routes.DNSQuery != nil {
+		mount(mux, "GET", routes.DNSQuery, "/dns-query")
+		mount(mux, "POST", routes.DNSQuery, "/dns-query")
+	}
 	mux.Handle("GET /server/healthz", routes.Health)
 	if o.Config.Server.Healthz.Root.Enabled {
 		// Same handler value, never a redirect, per PART 14's optional
@@ -135,17 +180,40 @@ func NewRouter(o Options) *http.ServeMux {
 	if routes.UsersAPI != nil {
 		mountPrefixes(mux, routes.UsersAPI, routes.UsersAPIPrefixes)
 	}
+	if routes.SecurityWeb != nil {
+		mountPrefixes(mux, routes.SecurityWeb, []string{"/.well-known/security.txt", "/server/security", "/server/security/"})
+	}
+	if routes.SecurityAPI != nil {
+		mountPrefixes(mux, routes.SecurityAPI, []string{
+			api + "/server/security", api + "/server/security.txt", api + "/server/security/",
+		})
+	}
+	if routes.MCP != nil {
+		mux.Handle(api+"/server/mcp", routes.MCP)
+		mux.Handle("/api/mcp", routes.MCP)
+		mux.Handle("/mcp", routes.MCP)
+	}
 
 	// The API surface. Each alias shares the handler value with the
 	// versioned path it aliases.
+	mux.Handle("GET "+api, routes.Autodiscover)
 	mux.Handle("GET /api/autodiscover", routes.Autodiscover)
-	mount(mux, "GET", routes.HealthAPI, "/api/healthz", api+"/server/healthz")
+	if routes.AuthCheck != nil {
+		mux.Handle("GET "+api+"/server/auth/check", routes.AuthCheck)
+	}
+	mux.Handle("GET "+api+"/cli/binaries/{filename}", routes.CLIBinaries)
+	mux.Handle("GET "+api+"/agent/binaries/{filename}", routes.AgentBinaries)
+	mount(mux, "GET", routes.HealthAPI,
+		"/api/healthz", "/api/healthz.txt",
+		api+"/server/healthz", api+"/server/healthz.txt",
+	)
 
 	if routes.SwaggerSpec != nil {
 		mount(mux, "GET", routes.SwaggerSpec, "/api/swagger", api+"/server/swagger")
 	}
 	if routes.GraphQLAPI != nil {
 		mount(mux, "POST", routes.GraphQLAPI, "/api/graphql", api+"/server/graphql")
+		mount(mux, "GET", routes.GraphQLAPI, "/api/graphql", api+"/server/graphql")
 	}
 
 	// The ACME HTTP-01 challenge tree is served in the clear on every
@@ -187,10 +255,9 @@ func notFoundHandler(o Options) http.Handler {
 	})
 }
 
-// newIndexHandler answers GET / until PART 16 supplies the real web
-// interface. It reports the running application rather than a
-// placeholder page, and it honors the same negotiation as every other
-// frontend route.
+// newIndexHandler is the negotiated identity response used when a router
+// is assembled without the shared server-rendered landing page. Production
+// startup supplies Handler.Index through the regular-user route set.
 func newIndexHandler(o Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		payload := map[string]any{
@@ -200,10 +267,43 @@ func newIndexHandler(o Options) http.Handler {
 		title := o.Config.Server.ApplicationName
 		body := "<h1>" + escapeHTML(title) + "</h1>\n<p>" +
 			escapeHTML(o.Config.Server.ApplicationTagline) + "</p>\n"
+		theme := "dark"
+		if cookie, err := r.Cookie("theme"); err == nil {
+			theme = cookie.Value
+		}
+		language := i18n.DefaultLanguage
+		if o.Config.Server.I18n.Enabled {
+			language = i18n.LangFromRequestCookie(r, o.Config.Server.I18n.CookieName)
+		}
+		var consent struct {
+			Essential   bool `json:"essential"`
+			Preferences bool `json:"preferences"`
+			Analytics   bool `json:"analytics"`
+		}
+		if cookie, err := r.Cookie("cookie_consent"); err == nil {
+			if decoded, err := url.PathUnescape(cookie.Value); err == nil {
+				_ = json.Unmarshal([]byte(decoded), &consent)
+			}
+		}
+		ccpa, err := r.Cookie("ccpa_opt_out")
+		variant := offline.Variant(theme, language, consent.Essential, consent.Preferences, consent.Analytics, err == nil && ccpa.Value == "true")
 		WriteNegotiated(w, r, o, httputil.NegotiateFrontend, Payload{
 			JSON: payload,
 			Text: title + "\n" + o.Config.Server.ApplicationTagline + "\n",
 			HTML: body,
+			OfflinePublic: r.Method == http.MethodGet && strings.TrimSpace(r.Header.Get("Authorization")) == "" &&
+				!hasRequestCookie(r, o.Config.Server.Session.User.CookieName) &&
+				!hasRequestCookie(r, o.Config.Server.Session.Admin.CookieName) &&
+				!hasRequestCookie(r, "partial_session"),
+			OfflineVariant: variant,
 		})
 	})
+}
+
+func hasRequestCookie(r *http.Request, name string) bool {
+	if name == "" {
+		return false
+	}
+	_, err := r.Cookie(name)
+	return err == nil
 }

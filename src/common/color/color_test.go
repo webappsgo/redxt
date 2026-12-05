@@ -22,12 +22,14 @@ func TestParseColorFlag(t *testing.T) {
 		{name: "true", value: "true", want: boolPtr(true)},
 		{name: "always", value: "always", want: boolPtr(true)},
 		{name: "on", value: "on", want: boolPtr(true)},
+		{name: "enabled", value: "enabled", want: boolPtr(true)},
 		{name: "one", value: "1", want: boolPtr(true)},
 		{name: "yes mixed case", value: "YeS", want: boolPtr(true)},
 		{name: "no", value: "no", want: boolPtr(false)},
 		{name: "false", value: "false", want: boolPtr(false)},
 		{name: "never", value: "never", want: boolPtr(false)},
 		{name: "off", value: "off", want: boolPtr(false)},
+		{name: "disabled", value: "disabled", want: boolPtr(false)},
 		{name: "zero", value: "0", want: boolPtr(false)},
 		{name: "invalid", value: "maybe", wantErr: true},
 		{name: "invalid number", value: "2", wantErr: true},
@@ -60,26 +62,60 @@ func TestParseColorFlag(t *testing.T) {
 	}
 }
 
+func TestParseOutputColor(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  *bool
+		bad   bool
+	}{
+		{value: "auto"},
+		{value: "yes", want: boolPtr(true)},
+		{value: "enabled", want: boolPtr(true)},
+		{value: "enable", want: boolPtr(true)},
+		{value: "no", want: boolPtr(false)},
+		{value: "off", want: boolPtr(false)},
+		{value: "disabled", want: boolPtr(false)},
+		{value: "always", bad: true},
+	} {
+		got, err := ParseOutputColor(tt.value)
+		if (err != nil) != tt.bad {
+			t.Fatalf("ParseOutputColor(%q) error = %v, want error %v", tt.value, err, tt.bad)
+		}
+		if tt.want == nil {
+			if got != nil {
+				t.Errorf("ParseOutputColor(%q) = %v, want auto", tt.value, *got)
+			}
+			continue
+		}
+		if got == nil || *got != *tt.want {
+			t.Errorf("ParseOutputColor(%q) = %v, want %v", tt.value, got, *tt.want)
+		}
+	}
+}
+
 func TestColorEnabled(t *testing.T) {
 	tests := []struct {
-		name    string
-		force   *bool
-		noColor string
-		term    string
-		want    bool
+		name       string
+		forceCLI   *bool
+		configured *bool
+		stdoutTTY  bool
+		noColor    string
+		term       string
+		want       bool
 	}{
-		{name: "force on beats no color", force: boolPtr(true), noColor: "1", term: "dumb", want: true},
-		{name: "force off", force: boolPtr(false), noColor: "", term: "xterm-256color", want: false},
-		{name: "no color set", noColor: "1", term: "xterm-256color", want: false},
-		{name: "dumb terminal", noColor: "", term: "dumb", want: false},
-		{name: "auto without tty", noColor: "", term: "xterm-256color", want: false},
+		{name: "non tty blocks cli override", forceCLI: boolPtr(true), stdoutTTY: false, noColor: "1", term: "xterm-256color", want: false},
+		{name: "cli on overrides dumb term", forceCLI: boolPtr(true), stdoutTTY: true, term: "dumb", want: true},
+		{name: "no color beats cli on", forceCLI: boolPtr(true), stdoutTTY: true, noColor: "1", term: "dumb", want: false},
+		{name: "cli no disables color", forceCLI: boolPtr(false), stdoutTTY: true, term: "xterm-256color", want: false},
+		{name: "no color beats configured color", configured: boolPtr(true), stdoutTTY: true, noColor: "1", term: "xterm-256color", want: false},
+		{name: "dumb term blocks config", configured: boolPtr(true), stdoutTTY: true, term: "dumb", want: false},
+		{name: "no color set", stdoutTTY: true, noColor: "1", term: "xterm-256color", want: false},
+		{name: "auto on tty", stdoutTTY: true, term: "xterm-256color", want: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("NO_COLOR", tt.noColor)
-			t.Setenv("TERM", tt.term)
-			if got := ColorEnabled(tt.force); got != tt.want {
+			if got := resolveColor(tt.forceCLI, tt.configured, tt.stdoutTTY, tt.term, tt.noColor); got != tt.want {
 				t.Errorf("ColorEnabled() = %v, want %v", got, tt.want)
 			}
 		})
@@ -88,23 +124,24 @@ func TestColorEnabled(t *testing.T) {
 
 func TestEmojiEnabled(t *testing.T) {
 	tests := []struct {
-		name    string
-		force   *bool
-		noColor string
-		term    string
-		want    bool
+		name      string
+		force     *bool
+		stdoutTTY bool
+		noColor   string
+		term      string
+		want      bool
 	}{
-		{name: "config forces emojis on despite no color", force: boolPtr(true), noColor: "1", want: true},
-		{name: "config forces emojis off", force: boolPtr(false), noColor: "", want: false},
-		{name: "no color disables emojis", noColor: "yes", term: "xterm-256color", want: false},
+		{name: "no color blocks configured emojis", force: boolPtr(true), stdoutTTY: true, noColor: "1", term: "xterm-256color", want: false},
+		{name: "config cannot force emojis through non tty", force: boolPtr(true), stdoutTTY: false, noColor: "", term: "xterm-256color", want: false},
+		{name: "config cannot force emojis through dumb term", force: boolPtr(true), stdoutTTY: true, term: "dumb", want: false},
+		{name: "config forces emojis off", force: boolPtr(false), stdoutTTY: true, noColor: "", term: "xterm-256color", want: false},
+		{name: "no color disables emojis", noColor: "yes", stdoutTTY: true, term: "xterm-256color", want: false},
 		{name: "auto without tty", noColor: "", term: "xterm-256color", want: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("NO_COLOR", tt.noColor)
-			t.Setenv("TERM", tt.term)
-			if got := EmojiEnabled(tt.force); got != tt.want {
+			if got := resolveEmoji(tt.force, tt.stdoutTTY, tt.term, tt.noColor); got != tt.want {
 				t.Errorf("EmojiEnabled() = %v, want %v", got, tt.want)
 			}
 		})

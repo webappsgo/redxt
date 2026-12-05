@@ -1,0 +1,2 @@
+{{define "public/nav"}}<nav class="nav-links" id="navigation" aria-label="{{t "a11y.navigation"}}">{{template "public/nav_items" .}}</nav>{{end}}
+{{define "public/nav_items"}}{{range .NavItems}}<a class="nav-link" href="{{$.Base}}{{.Path}}"{{if .Current}} aria-current="page"{{end}}>{{t .Key}}</a>{{end}}{{end}}

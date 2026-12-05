@@ -42,6 +42,10 @@ func TestReplaceBinaryUnix(t *testing.T) {
 	if info.Mode().Perm() != 0o750 {
 		t.Fatalf("current mode = %v, want the original 0750 restored", info.Mode().Perm())
 	}
+	previous, err := readFile(t, PreviousBinaryPath(current))
+	if err != nil || string(previous) != "old contents" {
+		t.Fatalf("previous binary = %q, %v; want original contents", previous, err)
+	}
 }
 
 func TestReplaceBinaryUnixMissingCurrent(t *testing.T) {

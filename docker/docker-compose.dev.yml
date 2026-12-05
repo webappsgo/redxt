@@ -22,6 +22,7 @@ services:
       TZ: ${TZ:-America/New_York}
       CONTAINER_NAME: redxt-dev-app
       CACHE_URL: valkey://redxt-dev-cache:6379
+      DNS_PORT: 5353
       MODE: development
       DEBUG: "true"
     volumes:
@@ -29,12 +30,9 @@ services:
       - ./volumes/data:/data:z
     ports:
       - "172.17.0.1:64581:80"
-      # DNS listener ports, remapped off the standard 53/853 so this can run
-      # alongside a production instance on the same host without conflict.
-      - "5353:53/tcp"
-      - "5353:53/udp"
-      - "8853:853/tcp"
-      - "8853:853/udp"
+      # Use a development DNS port while keeping the raw port mapping 1:1.
+      - "5353:5353/tcp"
+      - "5353:5353/udp"
     healthcheck:
       test: ["CMD", "/usr/local/bin/redxt", "--status"]
       interval: 10s

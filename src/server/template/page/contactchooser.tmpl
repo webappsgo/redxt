@@ -1,0 +1,8 @@
+{{define "content"}}
+
+  <h1 id="contact-title">{{t "public.security.contact_reports_title"}}</h1>
+  <p>{{t "public.security.contact_reports_intro"}}</p>
+  <ul>{{range .Data.Types}}<li><a href="{{.Path}}">{{.Name}}</a></li>{{end}}</ul>
+  <section><h2>{{t "public.security.issues_title"}}</h2><p>{{t "public.security.issues_intro"}} <a href="{{.Base}}/server/security">{{t "public.security.policy_link"}}</a>.</p></section>
+  <section><h2>{{t "public.security.abuse_title"}}</h2><p>{{t "public.security.abuse_intro"}}{{if .Data.AbuseEmail}} {{.Data.AbuseEmail}}{{end}}</p></section>
+{{end}}

@@ -1,0 +1,33 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_preferences.title"}}</h1></header>
+<p class="admin-muted">{{t "admin_preferences.lead"}}</p>
+<form method="post" action="{{.Base}}/{{.AdminName}}/preferences" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label for="admin-preference-theme">{{t "admin_preferences.theme"}}</label>
+  <select id="admin-preference-theme" name="theme">
+    <option value="dark" {{if eq .Data.Theme "dark"}}selected{{end}}>{{t "theme.dark"}}</option>
+    <option value="light" {{if eq .Data.Theme "light"}}selected{{end}}>{{t "theme.light"}}</option>
+    <option value="auto" {{if eq .Data.Theme "auto"}}selected{{end}}>{{t "theme.auto"}}</option>
+  </select>
+  <label for="admin-font-size">{{t "admin_preferences.font_size"}}</label>
+  <select id="admin-font-size" name="font_size">
+    <option value="small" {{if eq .Data.FontSize "small"}}selected{{end}}>{{t "admin_preferences.small"}}</option>
+    <option value="medium" {{if eq .Data.FontSize "medium"}}selected{{end}}>{{t "admin_preferences.medium"}}</option>
+    <option value="large" {{if eq .Data.FontSize "large"}}selected{{end}}>{{t "admin_preferences.large"}}</option>
+  </select>
+  <label for="admin-reduce-motion">{{t "admin_preferences.reduce_motion"}}</label>
+  <input id="admin-reduce-motion" type="checkbox" name="reduce_motion" value="1" {{if .Data.ReduceMotion}}checked{{end}}>
+  <label for="admin-date-format">{{t "admin_preferences.date_format"}}</label>
+  <select id="admin-date-format" name="date_format">
+    <option value="YYYY-MM-DD" {{if eq .Data.DateFormat "YYYY-MM-DD"}}selected{{end}}>{{t "admin_preferences.date_iso"}}</option>
+    <option value="MM/DD/YYYY" {{if eq .Data.DateFormat "MM/DD/YYYY"}}selected{{end}}>{{t "admin_preferences.date_us"}}</option>
+    <option value="DD/MM/YYYY" {{if eq .Data.DateFormat "DD/MM/YYYY"}}selected{{end}}>{{t "admin_preferences.date_eu"}}</option>
+  </select>
+  <label for="admin-time-format">{{t "admin_preferences.time_format"}}</label>
+  <select id="admin-time-format" name="time_format">
+    <option value="12h" {{if eq .Data.TimeFormat "12h"}}selected{{end}}>{{t "admin_preferences.time_12h"}}</option>
+    <option value="24h" {{if eq .Data.TimeFormat "24h"}}selected{{end}}>{{t "admin_preferences.time_24h"}}</option>
+  </select>
+  <button type="submit">{{t "admin_preferences.save"}}</button>
+</form>
+{{end}}

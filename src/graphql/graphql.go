@@ -19,6 +19,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -44,9 +45,13 @@ type Options struct {
 	// caller builds it from its own API base path, so no API version is
 	// assumed here.
 	EndpointPath string
+	// EndpointURL resolves the absolute API URL for this request.
+	EndpointURL func(*http.Request) string
 	// SwaggerUIPath is the URL of the Swagger UI page, linked from the
 	// GraphiQL page. An empty value omits the link.
 	SwaggerUIPath string
+	// URLPath resolves same-origin links with this request's proxy prefix.
+	URLPath func(*http.Request, string) string
 	// Title is the application name shown in the page heading.
 	Title string
 	// Theme is ThemeAuto, ThemeDark, or ThemeLight. Empty means auto.
@@ -96,18 +101,98 @@ func NewHandler(o Options) (http.Handler, error) {
 	}
 	limit := o.bodyLimit()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeTransportError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", http.MethodPost)
-			return
-		}
-		req, err := decodeRequest(w, r, limit)
-		if err != nil {
-			writeTransportError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), "")
+		var req Request
+		var err error
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+			req, err = decodeGETRequest(r)
+			if err != nil {
+				if err == errQueryRequired {
+					w.Header().Set("Cache-Control", "public")
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					w.Header().Set("Content-Length", strconv.Itoa(len("GraphQL endpoint. Supply a query parameter to run a read-only query.\n")))
+					w.WriteHeader(http.StatusOK)
+					if r.Method != http.MethodHead {
+						_, _ = w.Write([]byte("GraphQL endpoint. Supply a query parameter to run a read-only query.\n"))
+					}
+					return
+				}
+				if r.Method == http.MethodHead {
+					writeTransportErrorHead(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), "")
+					return
+				}
+				writeTransportError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), "")
+				return
+			}
+		case http.MethodPost:
+			req, err = decodeRequest(w, r, limit)
+			if err != nil {
+				writeTransportError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), "")
+				return
+			}
+		default:
+			writeTransportError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", "GET, HEAD, POST")
 			return
 		}
 		resp := Execute(r.Context(), o.Schema, o.Resolvers, req)
+		if r.Method == http.MethodHead {
+			writeJSONHead(w, http.StatusOK, resp)
+			return
+		}
 		writeJSON(w, http.StatusOK, resp)
 	}), nil
+}
+
+func writeJSONHead(w http.ResponseWriter, status int, v any) {
+	body, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		writeTransportError(w, http.StatusInternalServerError, "SERVER_ERROR", "Internal server error", "")
+		return
+	}
+	w.Header().Set("Content-Type", ContentTypeJSON+"; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "public")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+	w.WriteHeader(status)
+}
+
+func writeTransportErrorHead(w http.ResponseWriter, status int, code, message, allow string) {
+	body, err := json.MarshalIndent(map[string]any{
+		"ok": false, "error": code, "message": message,
+	}, "", "  ")
+	if err != nil {
+		writeJSONHead(w, http.StatusInternalServerError, map[string]string{"error": "SERVER_ERROR"})
+		return
+	}
+	if allow != "" {
+		w.Header().Set("Allow", allow)
+	}
+	w.Header().Set("Content-Type", ContentTypeJSON+"; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "public")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+	w.WriteHeader(status)
+}
+
+var errQueryRequired = fmt.Errorf("query parameter is required")
+
+func decodeGETRequest(r *http.Request) (Request, error) {
+	values := r.URL.Query()
+	query := strings.TrimSpace(values.Get("query"))
+	if query == "" {
+		return Request{}, errQueryRequired
+	}
+	req := Request{Query: query, OperationName: values.Get("operationName")}
+	if raw := strings.TrimSpace(values.Get("variables")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &req.Variables); err != nil {
+			return Request{}, fmt.Errorf("the variables parameter is not valid JSON")
+		}
+		if req.Variables == nil {
+			return Request{}, fmt.Errorf("the variables parameter must be a JSON object")
+		}
+	}
+	return req, nil
 }
 
 // decodeRequest reads a GraphQL request from the HTTP body, accepting
@@ -157,6 +242,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 	w.Header().Set("Content-Type", ContentTypeJSON+"; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "public")
 	w.WriteHeader(status)
 	_, _ = w.Write(append(b, '\n'))
 }
@@ -187,12 +273,12 @@ func NewUIHandler(o Options) (http.Handler, error) {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
-			page := []byte(renderUI(o, defaultQuery(o), "", ""))
+			page := []byte(renderUI(o, r, defaultQuery(o), "", ""))
 			writeHTML(w, page, r.Method == http.MethodHead)
 		case http.MethodPost:
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			if err := r.ParseForm(); err != nil {
-				page := []byte(renderUI(o, defaultQuery(o), "", "The submitted form could not be read."))
+				page := []byte(renderUI(o, r, defaultQuery(o), "", "The submitted form could not be read."))
 				writeHTML(w, page, false)
 				return
 			}
@@ -210,14 +296,14 @@ func NewUIHandler(o Options) (http.Handler, error) {
 			resp := Execute(r.Context(), o.Schema, o.Resolvers, req)
 			rendered, err := json.MarshalIndent(resp, "", "  ")
 			if err != nil {
-				page := []byte(renderUI(o, query, "", "The result could not be encoded."))
+				page := []byte(renderUI(o, r, query, "", "The result could not be encoded."))
 				writeHTML(w, page, false)
 				return
 			}
-			page := []byte(renderUI(o, query, string(rendered)+"\n", notice))
+			page := []byte(renderUI(o, r, query, string(rendered)+"\n", notice))
 			writeHTML(w, page, false)
 		default:
-			writeTransportError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", "GET, POST")
+			writeTransportError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", "GET, HEAD, POST")
 		}
 	}), nil
 }
@@ -226,6 +312,7 @@ func NewUIHandler(o Options) (http.Handler, error) {
 func writeHTML(w http.ResponseWriter, page []byte, headOnly bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
 	w.WriteHeader(http.StatusOK)
 	if headOnly {
 		return
@@ -270,9 +357,19 @@ func baseTypeName(rendered string) string {
 }
 
 // renderUI builds the complete GraphiQL page.
-func renderUI(o Options, query, result, notice string) string {
+func renderUI(o Options, req *http.Request, query, result, notice string) string {
 	var b strings.Builder
 	title := o.Title + " GraphQL"
+	urlPath := func(path string) string {
+		if o.URLPath != nil {
+			return o.URLPath(req, path)
+		}
+		return path
+	}
+	endpoint := urlPath(o.EndpointPath)
+	if o.EndpointURL != nil {
+		endpoint = o.EndpointURL(req)
+	}
 
 	b.WriteString("<!DOCTYPE html>\n")
 	b.WriteString(`<html lang="en" class="` + ThemeClass(o.Theme) + `">` + "\n")
@@ -289,9 +386,9 @@ func renderUI(o Options, query, result, notice string) string {
 
 	b.WriteString(`  <header class="topbar">` + "\n")
 	b.WriteString(`    <h1 class="title">` + html.EscapeString(title) + "</h1>\n")
-	b.WriteString(`    <p class="version">Endpoint <code>POST ` + html.EscapeString(o.EndpointPath) + "</code></p>\n")
+	b.WriteString(`    <p class="version">Endpoint <code>GET / POST ` + html.EscapeString(endpoint) + "</code></p>\n")
 	if o.SwaggerUIPath != "" {
-		b.WriteString(`    <nav class="links"><a href="` + html.EscapeString(o.SwaggerUIPath) + `">Swagger UI</a></nav>` + "\n")
+		b.WriteString(`    <nav class="links"><a href="` + html.EscapeString(urlPath(o.SwaggerUIPath)) + `">Swagger UI</a></nav>` + "\n")
 	}
 	b.WriteString("  </header>\n")
 

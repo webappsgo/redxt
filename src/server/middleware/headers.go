@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/webappsgo/redxt/src/common/tracking"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
@@ -107,7 +108,7 @@ var defaultRevokePaths = []string{"/logout", "/signout", "/revoke", "/account/de
 
 // HeadersOptions configures the PART 11 security header stage.
 type HeadersOptions struct {
-	// HSTS is the server.web.hsts.* block. Strict-Transport-Security is
+	// HSTS is the web.hsts.* block. Strict-Transport-Security is
 	// emitted only when the request itself arrived over TLS: sending it
 	// on a plaintext response is meaningless and RFC 6797 forbids it.
 	HSTS config.HSTS
@@ -147,11 +148,42 @@ type HeadersOptions struct {
 func DefaultHeadersOptions(cfg *config.Config) HeadersOptions {
 	apiBase := cfg.APIBasePath()
 	return HeadersOptions{
-		HSTS:                  cfg.Server.Web.HSTS,
-		ContentSecurityPolicy: DefaultCSP(apiBase, nil),
+		HSTS:                  cfg.Web.HSTS,
+		ContentSecurityPolicy: trackingCSP(DefaultCSP(apiBase, nil), cfg.Server.Tracking),
 		PermissionsPolicy:     DefaultPermissionsPolicy(),
 		ReportURL:             ReportURLFunc(apiBase),
 	}
+}
+
+func trackingCSP(policy string, cfg config.Tracking) string {
+	snippet, ok := tracking.Build(cfg)
+	if !ok {
+		return policy
+	}
+	parts := strings.Split(policy, "; ")
+	for index, part := range parts {
+		if strings.HasPrefix(part, "script-src ") {
+			parts[index] = appendCSPHosts(part, snippet.ScriptHosts)
+		}
+		if strings.HasPrefix(part, "connect-src ") {
+			parts[index] = appendCSPHosts(part, snippet.ConnectHosts)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func appendCSPHosts(directive string, hosts []string) string {
+	seen := make(map[string]bool)
+	for _, item := range strings.Fields(directive) {
+		seen[item] = true
+	}
+	for _, host := range hosts {
+		if host != "" && !seen[host] {
+			directive += " " + host
+			seen[host] = true
+		}
+	}
+	return directive
 }
 
 // SecurityHeaders returns the PART 11 security header middleware.

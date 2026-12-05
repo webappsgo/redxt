@@ -1,0 +1,18 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_email.template_title"}}: {{.Data.Name}}</h1><p class="admin-muted">{{t "admin_email.templates_lead"}}</p></header>
+{{if .Data.Errors}}<section class="admin-panel"><h2>{{t "admin_email.validation_errors"}}</h2><ul>{{range .Data.Errors}}<li class="long-string">{{.}}</li>{{end}}</ul></section>{{end}}
+{{if .Data.Warnings}}<section class="admin-panel"><h2>{{t "admin_email.validation_warnings"}}</h2><ul>{{range .Data.Warnings}}<li class="long-string">{{.}}</li>{{end}}</ul></section>{{end}}
+<section class="admin-panel"><form method="post" action="{{.Base}}/email/templates/save" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Data.Name}}">
+  <label>{{t "admin_email.subject"}}<input name="subject" value="{{.Data.Subject}}" maxlength="200" required></label>
+  <label>{{t "admin_email.body"}}<div class="admin-template-editor" data-template-editor><pre class="admin-template-highlight" aria-hidden="true"><code data-template-highlight></code><span> </span></pre><textarea name="body" rows="18" required spellcheck="false" data-template-input>{{.Data.Body}}</textarea></div></label>
+  <label>{{t "admin_email.recipient"}}<input type="email" name="recipient" value="{{.Data.Recipient}}"></label><p>{{t "admin_email.test_warning"}}</p>
+  <button type="submit">{{t "admin_email.save_template"}}</button>
+  <button type="submit" formaction="{{.Base}}/email/templates/preview">{{t "admin_email.preview"}}</button>
+  <button type="submit" formaction="{{.Base}}/email/templates/test">{{t "admin_email.send_template_test"}}</button>
+</form>
+<form method="post" action="{{.Base}}/email/templates/reset" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="name" value="{{.Data.Name}}"><label><input type="checkbox" name="confirm_reset" value="1" required> {{t "admin_email.reset_confirm"}}</label><button type="submit">{{t "admin_email.reset_template"}}</button></form>
+<aside class="admin-panel"><h2>{{t "admin_email.variables"}}</h2><ul>{{range .Data.Variables}}<li><code>{{printf "{%s}" .}}</code> <button type="button" hidden data-template-variable="{{printf "{%s}" .}}">{{t "admin_email.insert_variable"}}</button></li>{{end}}</ul></aside>
+{{if .Data.Preview}}<section class="admin-panel"><h2>{{t "admin_email.preview"}}</h2><h3>{{.Data.Preview.Subject}}</h3><pre class="long-string">{{.Data.Preview.Body}}</pre></section>{{end}}
+</section>
+{{end}}

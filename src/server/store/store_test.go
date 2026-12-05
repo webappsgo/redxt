@@ -117,6 +117,54 @@ func TestAnAccountIsUniqueByNameAndAddress(t *testing.T) {
 	}
 }
 
+func TestNotificationsAreOwnerScopedAndCapped(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	first := makeUser(t, s, "notify-first", "notify-first@example.test")
+	second := makeUser(t, s, "notify-second", "notify-second@example.test")
+	if _, err := s.CreateNotification(ctx, AccountUser, model.Notification{
+		OwnerID: first.ID, Level: "info", Title: "External redirect", Link: "https://attacker.example.test/",
+	}, 30); err == nil {
+		t.Fatal("CreateNotification accepted an external link")
+	}
+	for i := 0; i < notificationLimit+1; i++ {
+		if _, err := s.CreateNotification(ctx, AccountUser, model.Notification{
+			OwnerID: first.ID, Level: "info", Title: "Saved", Body: "Settings saved", Link: "/users/settings",
+		}, 30); err != nil {
+			t.Fatalf("CreateNotification(%d): %v", i, err)
+		}
+	}
+	list, err := s.ListNotifications(ctx, AccountUser, first.ID, false)
+	if err != nil {
+		t.Fatalf("ListNotifications: %v", err)
+	}
+	if len(list) != notificationLimit {
+		t.Fatalf("notification count = %d, want %d", len(list), notificationLimit)
+	}
+	if _, err := s.ListNotifications(ctx, AccountUser, second.ID, false); err != nil {
+		t.Fatalf("ListNotifications for other owner: %v", err)
+	} else if rows, _ := s.ListNotifications(ctx, AccountUser, second.ID, false); len(rows) != 0 {
+		t.Fatalf("other owner sees %d notifications", len(rows))
+	}
+	if err := s.MarkNotificationRead(ctx, AccountUser, first.ID, list[0].ID); err != nil {
+		t.Fatalf("MarkNotificationRead: %v", err)
+	}
+	if err := s.MarkNotificationRead(ctx, AccountUser, second.ID, list[1].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-owner read error = %v, want ErrNotFound", err)
+	}
+	count, err := s.UnreadNotificationCount(ctx, AccountUser, first.ID)
+	if err != nil || count != notificationLimit-1 {
+		t.Fatalf("unread count = %d, %v; want %d", count, err, notificationLimit-1)
+	}
+	if err := s.ClearNotifications(ctx, AccountUser, first.ID); err != nil {
+		t.Fatalf("ClearNotifications: %v", err)
+	}
+	list, err = s.ListNotifications(ctx, AccountUser, first.ID, false)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("notifications after clear = %d, %v; want zero", len(list), err)
+	}
+}
+
 // TestAMissingRowIsReportedAsNotFound covers the lookup path every
 // caller branches on.
 func TestAMissingRowIsReportedAsNotFound(t *testing.T) {
@@ -280,9 +328,10 @@ func TestFailuresAccumulateUntilTheAccountLocks(t *testing.T) {
 
 	account := makeUser(t, s, "ada", "ada@example.test")
 	const max = 3
+	policy := LockoutPolicy{SoftAttempts: max, SoftWindow: time.Minute, SoftDuration: time.Hour, HardAttempts: max + 2, HardWindow: time.Hour, HardDuration: time.Hour, PermanentAttempts: max + 4, PermanentWindow: 24 * time.Hour}
 
 	for i := 1; i <= max; i++ {
-		if err := s.RecordLoginFailure(ctx, account.ID, max, time.Hour); err != nil {
+		if err := s.RecordLoginFailure(ctx, account.ID, policy); err != nil {
 			t.Fatalf("attempt %d: %v", i, err)
 		}
 		reloaded, err := s.UserByID(ctx, account.ID)
@@ -296,6 +345,118 @@ func TestFailuresAccumulateUntilTheAccountLocks(t *testing.T) {
 		if i == max && !locked {
 			t.Fatalf("still unlocked after %d failures", i)
 		}
+	}
+}
+
+func TestAccountLockoutEscalatesAndAdminUnlockClearsHistory(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	account := makeUser(t, s, "lockout-user", "lockout@example.test")
+	now := time.Date(2026, time.November, 27, 12, 0, 0, 0, time.UTC)
+	policy := LockoutPolicy{
+		SoftAttempts: 5, SoftWindow: 15 * time.Minute, SoftDuration: 15 * time.Minute,
+		HardAttempts: 10, HardWindow: time.Hour, HardDuration: time.Hour,
+		PermanentAttempts: 15, PermanentWindow: 24 * time.Hour,
+	}
+	for attempt := 1; attempt <= 15; attempt++ {
+		at := now.Add(time.Duration(attempt-1) * time.Second)
+		event, err := s.RecordAccountLoginFailureEvent(ctx, AccountUser, account.ID, policy, at)
+		if err != nil {
+			t.Fatalf("record failure %d: %v", attempt, err)
+		}
+		got, err := s.UserByID(ctx, account.ID)
+		if err != nil {
+			t.Fatalf("load account after failure %d: %v", attempt, err)
+		}
+		switch attempt {
+		case 5:
+			if event.Name != "security.account_soft_locked" || event.Attempts != 5 || event.Duration != 15*time.Minute {
+				t.Fatalf("soft-lock event = %+v", event)
+			}
+			want := at.Add(15 * time.Minute)
+			if !got.LockedUntil.Equal(want) || got.PermanentlyLocked {
+				t.Fatalf("soft lock state = until %s permanent %t; want %s and false", got.LockedUntil, got.PermanentlyLocked, want)
+			}
+		case 10:
+			if event.Name != "security.account_hard_locked" || event.Attempts != 10 || event.Duration != time.Hour {
+				t.Fatalf("hard-lock event = %+v", event)
+			}
+			want := at.Add(time.Hour)
+			if !got.LockedUntil.Equal(want) || got.PermanentlyLocked {
+				t.Fatalf("hard lock state = until %s permanent %t; want %s and false", got.LockedUntil, got.PermanentlyLocked, want)
+			}
+		case 15:
+			if event.Name != "security.account_locked" || event.Attempts != 15 || !event.Permanent {
+				t.Fatalf("permanent-lock event = %+v", event)
+			}
+			if !got.PermanentlyLocked || !got.LockedUntil.IsZero() {
+				t.Fatalf("permanent lock state = until %s permanent %t", got.LockedUntil, got.PermanentlyLocked)
+			}
+		}
+	}
+	locked, err := s.ListLockedAccounts(ctx, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("list locked accounts: %v", err)
+	}
+	if len(locked) != 1 || locked[0].Kind != AccountUser || locked[0].ID != account.ID || !locked[0].Permanent {
+		t.Fatalf("locked accounts = %+v", locked)
+	}
+	if err := s.UnlockAccount(ctx, AccountUser, account.ID, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("unlock account: %v", err)
+	}
+	got, err := s.UserByID(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("load unlocked account: %v", err)
+	}
+	if got.FailedLogins != 0 || !got.LockedUntil.IsZero() || got.PermanentlyLocked {
+		t.Fatalf("unlocked account retained lock state: %+v", got)
+	}
+	if err := s.RecordAccountLoginFailure(ctx, AccountUser, account.ID, policy, now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("record post-unlock failure: %v", err)
+	}
+	got, err = s.UserByID(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("load account after post-unlock failure: %v", err)
+	}
+	if got.FailedLogins != 1 || got.PermanentlyLocked {
+		t.Fatalf("post-unlock history was not cleared: %+v", got)
+	}
+	for attempt := 2; attempt <= 5; attempt++ {
+		if err := s.RecordAccountLoginFailure(ctx, AccountUser, account.ID, policy, now.Add(time.Duration(attempt+2)*time.Minute)); err != nil {
+			t.Fatalf("record pre-reset failure %d: %v", attempt, err)
+		}
+	}
+	if err := s.UpdatePassword(ctx, account.ID, "new-argon2id-hash"); err != nil {
+		t.Fatalf("password reset: %v", err)
+	}
+	got, err = s.UserByID(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("load account after password reset: %v", err)
+	}
+	if got.FailedLogins != 0 || !got.LockedUntil.IsZero() || got.PermanentlyLocked {
+		t.Fatalf("password reset retained lockout state: %+v", got)
+	}
+	if err := s.RecordAccountLoginFailure(ctx, AccountUser, account.ID, policy, now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("record post-reset failure: %v", err)
+	}
+	got, err = s.UserByID(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("load account after post-reset failure: %v", err)
+	}
+	if got.FailedLogins != 1 || !got.LockedUntil.IsZero() || got.PermanentlyLocked {
+		t.Fatalf("password reset did not clear the failure window: %+v", got)
+	}
+	for attempt := 2; attempt <= 5; attempt++ {
+		if err := s.RecordAccountLoginFailure(ctx, AccountUser, account.ID, policy, now.Add(time.Duration(attempt+10)*time.Minute)); err != nil {
+			t.Fatalf("record post-reset failure %d: %v", attempt, err)
+		}
+	}
+	got, err = s.UserByID(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("load account after post-reset threshold: %v", err)
+	}
+	if got.FailedLogins != 5 || got.LockedUntil.IsZero() || got.PermanentlyLocked {
+		t.Fatalf("password reset did not start a fresh failure window: %+v", got)
 	}
 }
 

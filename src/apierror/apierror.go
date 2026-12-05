@@ -34,6 +34,12 @@ const (
 	// (admin revocation, or logout from another session), per AI.md PART 33
 	// "CLI Token Revocation Handling".
 	CodeTokenRevoked = "TOKEN_REVOKED"
+	// CodeReauthenticationRequired hides invalid, expired, and replayed
+	// identity proofs behind the same response.
+	CodeReauthenticationRequired = "REAUTHENTICATION_REQUIRED"
+	// CodeInvalidVerificationToken deliberately hides malformed, invalid,
+	// expired, consumed, and replayed email-verification tokens behind one result.
+	CodeInvalidVerificationToken = "INVALID_VERIFICATION_TOKEN"
 	// CodeTwoFactorRequired reports that a second authentication factor is needed.
 	CodeTwoFactorRequired = "2FA_REQUIRED"
 	// CodeTwoFactorInvalid reports a rejected second-factor code.
@@ -48,6 +54,9 @@ const (
 	CodeMethodNotAllowed = "METHOD_NOT_ALLOWED"
 	// CodeConflict reports a uniqueness or state conflict with an existing resource.
 	CodeConflict = "CONFLICT"
+	// CodeOrgOwnershipTransferRequired prevents self-deletion from implicitly
+	// transferring or removing an organization the caller owns.
+	CodeOrgOwnershipTransferRequired = "ORG_OWNERSHIP_TRANSFER_REQUIRED"
 	// CodeRateLimited reports that the caller exceeded its request budget.
 	CodeRateLimited = "RATE_LIMITED"
 	// CodeServerError reports an unexpected server-side failure.
@@ -78,9 +87,9 @@ type Response struct {
 // http.StatusInternalServerError.
 func HTTPStatus(code string) int {
 	switch code {
-	case CodeBadRequest, CodeValidationFailed:
+	case CodeBadRequest, CodeValidationFailed, CodeInvalidVerificationToken:
 		return http.StatusBadRequest
-	case CodeUnauthorized, CodeTokenExpired, CodeTokenInvalid, CodeTokenRevoked, CodeTwoFactorRequired, CodeTwoFactorInvalid:
+	case CodeUnauthorized, CodeTokenExpired, CodeTokenInvalid, CodeTokenRevoked, CodeTwoFactorRequired, CodeTwoFactorInvalid, CodeReauthenticationRequired:
 		return http.StatusUnauthorized
 	case CodeForbidden, CodeAccountLocked:
 		return http.StatusForbidden
@@ -88,7 +97,7 @@ func HTTPStatus(code string) int {
 		return http.StatusNotFound
 	case CodeMethodNotAllowed:
 		return http.StatusMethodNotAllowed
-	case CodeConflict:
+	case CodeConflict, CodeOrgOwnershipTransferRequired:
 		return http.StatusConflict
 	case CodeRateLimited:
 		return http.StatusTooManyRequests
@@ -116,6 +125,10 @@ func DefaultMessage(code string) string {
 		return "Invalid token"
 	case CodeTokenRevoked:
 		return "Token has been revoked"
+	case CodeReauthenticationRequired:
+		return "Fresh identity verification required"
+	case CodeInvalidVerificationToken:
+		return "Invalid verification token"
 	case CodeTwoFactorRequired:
 		return "Two-factor authentication required"
 	case CodeTwoFactorInvalid:
@@ -130,6 +143,8 @@ func DefaultMessage(code string) string {
 		return "Method not allowed"
 	case CodeConflict:
 		return "Resource already exists"
+	case CodeOrgOwnershipTransferRequired:
+		return "Transfer ownership of all organizations before deleting the account"
 	case CodeRateLimited:
 		return "Too many requests"
 	case CodeServerError:

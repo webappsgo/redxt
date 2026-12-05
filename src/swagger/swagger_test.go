@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,27 @@ import (
 // assuming a version, so the tests prove the generated document follows
 // whatever prefix the caller supplies.
 const testAPIBase = "/api/v9"
+
+func TestGraphQLExcludesCookieWritingGET(t *testing.T) {
+	read := Operation{Method: http.MethodGet, Auth: AuthNone}
+	if !read.IsGraphQLRead() {
+		t.Fatal("ordinary public GET was excluded from GraphQL")
+	}
+	read.CookieWrite = true
+	if read.IsGraphQLRead() {
+		t.Fatal("cookie-writing GET was exposed as a GraphQL query")
+	}
+	read.CookieWrite = false
+	read.Personalized = true
+	if read.IsGraphQLRead() {
+		t.Fatal("personalized GET was exposed as a GraphQL query")
+	}
+	read.Personalized = false
+	read.Redirect = true
+	if read.IsGraphQLRead() {
+		t.Fatal("redirect-only GET was exposed as a GraphQL query")
+	}
+}
 
 // newTestRegistry returns a registry holding the fixed server operations
 // plus a small object surface with a path parameter and a request body.
@@ -35,6 +57,7 @@ func newTestRegistry(t *testing.T) *Registry {
 		Fields: []Field{
 			{Name: "id", Kind: KindString, Required: true, Description: "Identifier."},
 			{Name: "size", Kind: KindInt, Description: "Size in units."},
+			{Name: "labels", AdditionalProperties: true, ValueKind: KindString, Required: true},
 		},
 	}); err != nil {
 		t.Fatalf("RegisterType: %v", err)
@@ -142,8 +165,14 @@ func TestOperationGraphQLName(t *testing.T) {
 	}{
 		{id: "server.healthz", want: "serverHealthz"},
 		{id: "server.metrics.service", want: "serverMetricsService"},
+		{id: "server.cliBinary", want: "serverCliBinary"},
 		{id: "widget-create", want: "widgetCreate"},
 		{id: "widget_list", want: "widgetList"},
+		{id: "getHealth", want: "health"},
+		{id: "listItems", want: "items"},
+		{id: "readItem", want: "item"},
+		{id: "fetchItem", want: "item"},
+		{id: "widget.get", want: "widgetGet"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.id, func(t *testing.T) {
@@ -151,6 +180,70 @@ func TestOperationGraphQLName(t *testing.T) {
 				t.Fatalf("GraphQLName() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRegisteredHealthGraphQLFieldUsesCanonicalName(t *testing.T) {
+	r := NewRegistry()
+	if err := RegisterServerOperations(r); err != nil {
+		t.Fatalf("RegisterServerOperations: %v", err)
+	}
+	if got := r.GraphQLName("server.healthz"); got != "health" {
+		t.Fatalf("GraphQLName(server.healthz) = %q, want health", got)
+	}
+}
+
+func TestRegisteredAdminMFADocumentationIncludesPasskeyContracts(t *testing.T) {
+	r := NewRegistry()
+	if err := RegisterServerOperations(r); err != nil {
+		t.Fatalf("RegisterServerOperations: %v", err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	for _, id := range []string{
+		"admin.profile.security",
+		"admin.profile.security.passkey.setup",
+		"admin.profile.security.passkey.register",
+		"admin.profile.security.passkey.rename",
+		"admin.profile.security.passkey.revoke",
+		"admin.profile.security.recoveryKeys.ack",
+		"admin.profile.security.totp.verify",
+	} {
+		if _, ok := r.Operation(id); !ok {
+			t.Errorf("missing admin MFA operation %q", id)
+		}
+	}
+	view, ok := r.Type("AdminPasskeyView")
+	if !ok || len(view.Fields) != 4 || view.Fields[0].Name != "id" || view.Fields[0].Kind != KindString {
+		t.Fatalf("AdminPasskeyView = %+v, exists=%t", view, ok)
+	}
+	doc, err := BuildDocument(Options{Registry: r, Info: DocumentInfo{Title: "redxt", Version: "test"}, APIBasePath: testAPIBase})
+	if err != nil {
+		t.Fatalf("BuildDocument: %v", err)
+	}
+	path := "/api/v9/server/{admin_path}/{admin_username}/profile/security/passkey/{passkey_id}"
+	item, ok := doc.Paths[path]
+	if !ok || item.Patch == nil || item.Delete == nil {
+		t.Fatalf("admin passkey management path is missing PATCH/DELETE: %+v", item)
+	}
+}
+
+func TestRegistryGraphQLNameRetainsVerbOnCollision(t *testing.T) {
+	r := NewRegistry()
+	for _, op := range []Operation{
+		{ID: "getHealth", Method: "GET", Scope: ScopeAPI, Path: "/health", Summary: "Health", Auth: AuthNone, ResponseKind: KindString},
+		{ID: "health", Method: "GET", Scope: ScopeAPI, Path: "/health/status", Summary: "Health status", Auth: AuthNone, ResponseKind: KindString},
+	} {
+		if err := r.Register(op); err != nil {
+			t.Fatalf("Register(%q): %v", op.ID, err)
+		}
+	}
+	if got := r.GraphQLName("health"); got != "health" {
+		t.Errorf("GraphQLName(health) = %q, want health", got)
+	}
+	if got := r.GraphQLName("getHealth"); got != "getHealth" {
+		t.Errorf("GraphQLName(getHealth) = %q, want getHealth", got)
 	}
 }
 
@@ -183,6 +276,7 @@ func TestRegistryRegisterRejects(t *testing.T) {
 		{name: "no summary", op: mutate(func(o *Operation) { o.Summary = "" }), wantErr: true},
 		{name: "object response without type", op: mutate(func(o *Operation) { o.ResponseKind = KindObject }), wantErr: true},
 		{name: "response type without object kind", op: mutate(func(o *Operation) { o.ResponseType = "Widget" }), wantErr: true},
+		{name: "non-success status", op: mutate(func(o *Operation) { o.SuccessStatus = http.StatusBadRequest }), wantErr: true},
 		{name: "object parameter", op: mutate(func(o *Operation) {
 			o.Params = []Param{{Name: "body", In: ParamQuery, Kind: KindObject}}
 		}), wantErr: true},
@@ -197,6 +291,24 @@ func TestRegistryRegisterRejects(t *testing.T) {
 				t.Fatalf("Register() = %v, want success", err)
 			}
 		})
+	}
+}
+
+func TestNoContentSuccessStatusHasNoSchema(t *testing.T) {
+	op := Operation{
+		ID: "widget.delete", Method: http.MethodDelete, Scope: ScopeAPI,
+		Path: "/widget/{id}", Summary: "Delete widget", Auth: AuthSession,
+		ResponseKind: KindJSON, SuccessStatus: http.StatusNoContent,
+	}
+	if err := validateOperation(op); err != nil {
+		t.Fatalf("validateOperation: %v", err)
+	}
+	response := operationObject(op).Responses["204"]
+	if len(response.Content) != 0 {
+		t.Fatalf("204 response content = %#v, want no content", response.Content)
+	}
+	if _, ok := operationObject(op).Responses["200"]; ok {
+		t.Fatal("204 operation also generated a 200 response")
 	}
 }
 
@@ -278,6 +390,8 @@ func TestBuildDocumentShape(t *testing.T) {
 		testAPIBase + "/server/healthz",
 		testAPIBase + "/server/metrics",
 		testAPIBase + "/server/metrics/{service}",
+		testAPIBase + "/cli/binaries/{filename}",
+		testAPIBase + "/agent/binaries/{filename}",
 		testAPIBase + "/widget",
 		testAPIBase + "/widget/{id}",
 		"/api/autodiscover",
@@ -293,11 +407,35 @@ func TestBuildDocumentShape(t *testing.T) {
 	if item := doc.Paths[testAPIBase+"/widget/{id}"]; item.Get == nil || len(item.Get.Parameters) != 1 {
 		t.Errorf("GET %s/widget/{id} is missing its path parameter", testAPIBase)
 	}
+	for _, path := range []string{testAPIBase + "/cli/binaries/{filename}", testAPIBase + "/agent/binaries/{filename}"} {
+		item := doc.Paths[path]
+		if item.Get == nil {
+			t.Errorf("GET %s is missing its binary operation", path)
+			continue
+		}
+		mediaType, ok := item.Get.Responses["200"].Content["application/octet-stream"]
+		if !ok || mediaType.Schema.Type != "string" || mediaType.Schema.Format != "binary" {
+			t.Errorf("GET %s response = %#v, want application/octet-stream binary", path, item.Get.Responses["200"].Content)
+		}
+	}
 
 	for _, name := range []string{ErrorEnvelopeName, "Widget", "HealthStatus", "AutodiscoverInfo"} {
 		if _, ok := doc.Components.Schemas[name]; !ok {
 			t.Errorf("components.schemas is missing %q", name)
 		}
+	}
+	widgetSchema := doc.Components.Schemas["Widget"]
+	labelsSchema, ok := widgetSchema.Properties["labels"]
+	if !ok || labelsSchema.Type != "object" || labelsSchema.AdditionalProperties == nil || labelsSchema.AdditionalProperties.Type != "string" {
+		t.Errorf("Widget.labels schema = %#v, want an object with string additionalProperties", labelsSchema)
+	}
+	checksSchema := doc.Components.Schemas["HealthChecks"]
+	if checksSchema.AdditionalProperties == nil || checksSchema.AdditionalProperties.Type != "string" {
+		t.Errorf("HealthChecks schema = %#v, want string-valued registered checks", checksSchema)
+	}
+	statsSchema := doc.Components.Schemas["HealthStats"]
+	if statsSchema.AdditionalProperties == nil || statsSchema.AdditionalProperties.Type != "integer" {
+		t.Errorf("HealthStats schema = %#v, want integer-valued registered counters", statsSchema)
 	}
 	if _, ok := doc.Components.SecuritySchemes[AuthBearer.SecuritySchemeName()]; !ok {
 		t.Error("components.securitySchemes is missing the bearer scheme")
@@ -384,19 +522,61 @@ func TestSpecHandler(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
 		t.Fatalf("the served document is not valid JSON: %v", err)
 	}
+	getLength := rec.Body.Len()
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, testAPIBase+"/server/swagger", nil))
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 || rec.Header().Get("Content-Length") != strconv.Itoa(getLength) {
+		t.Errorf("HEAD status=%d content-length=%q body=%q; GET length=%d", rec.Code, rec.Header().Get("Content-Length"), rec.Body.String(), getLength)
+	}
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, testAPIBase+"/server/swagger", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
 	}
-	if allow := rec.Header().Get("Allow"); allow != http.MethodGet {
-		t.Errorf("POST Allow header = %q, want %q", allow, http.MethodGet)
+	if allow := rec.Header().Get("Allow"); allow != "GET, HEAD" {
+		t.Errorf("POST Allow header = %q, want %q", allow, "GET, HEAD")
+	}
+}
+
+func TestSpecHandlerResolvesServerURLPerRequest(t *testing.T) {
+	opts := newTestOptions(t)
+	opts.ServerURL = func(req *http.Request) string { return "https://" + req.Host + "/mounted" }
+	h, err := NewSpecHandler(opts)
+	if err != nil {
+		t.Fatalf("NewSpecHandler: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://node-a.example"+testAPIBase+"/server/swagger", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var doc Document
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decoding OpenAPI document: %v", err)
+	}
+	if len(doc.Servers) != 1 || doc.Servers[0].URL != "https://node-a.example/mounted" {
+		t.Errorf("servers = %+v, want request-specific URL", doc.Servers)
 	}
 }
 
 func TestUIHandlerIsSelfContained(t *testing.T) {
-	h, err := NewUIHandler(newTestOptions(t))
+	opts := newTestOptions(t)
+	opts.URLPath = func(_ *http.Request, path string) string { return "/mounted" + path }
+	opts.ServerURL = func(_ *http.Request) string { return "https://docs.example/mounted" }
+	if err := opts.Registry.Register(Operation{
+		ID:           "widget.delete",
+		Method:       "DELETE",
+		Scope:        ScopeAPI,
+		Path:         "/widget/{id}",
+		Summary:      "Delete a widget",
+		Auth:         AuthNone,
+		Params:       []Param{{Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+		ResponseKind: KindString,
+	}); err != nil {
+		t.Fatalf("register public write: %v", err)
+	}
+	h, err := NewUIHandler(opts)
 	if err != nil {
 		t.Fatalf("NewUIHandler: %v", err)
 	}
@@ -410,12 +590,12 @@ func TestUIHandlerIsSelfContained(t *testing.T) {
 	}
 
 	page := rec.Body.String()
-	for _, forbidden := range []string{"http://", "https://", "//cdn", "<script", "src="} {
+	for _, forbidden := range []string{"src=\"http://", "src=\"https://", "//cdn", "<script", "src="} {
 		if strings.Contains(page, forbidden) {
 			t.Errorf("the page contains %q, which a strict CSP forbids", forbidden)
 		}
 	}
-	for _, want := range []string{"<style>", "--dark-bg", "prefers-color-scheme", testAPIBase + "/widget"} {
+	for _, want := range []string{"<style>", "--dark-bg", "prefers-color-scheme", "/mounted" + testAPIBase + "/server/swagger", "/mounted/server/docs/graphql", "/mounted" + testAPIBase + "/server/healthz", "https://docs.example/mounted" + testAPIBase + "/server/healthz", testAPIBase + "/widget", "<code>widgetGet</code>", "— (authentication required)", "— (binary response)", "— (state-changing operation)"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page is missing %q", want)
 		}

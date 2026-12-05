@@ -1,0 +1,68 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.privacy"}}</h1></header>
+<p class="last-updated">Last updated: {{.Data.BuildDateTime}}</p>
+<p class="page-lead">We respect your privacy. This page explains what information this server stores, how it is used, and the choices available to you.</p>
+{{if eq .Data.PrivacySignal "sec_gpc"}}<p class="notice" role="status">Global Privacy Control was detected. This request is treated as an opt-out of data sale or sharing and non-essential tracking.</p>{{else if eq .Data.PrivacySignal "dnt"}}<p class="notice" role="status">Do Not Track was detected. Optional cookies and personalized preferences remain disabled; this signal does not opt out of data sale or sharing.</p>{{end}}
+<section class="section-card" id="summary" aria-labelledby="privacy-summary"><h2 id="privacy-summary">Summary</h2><ul>
+  <li>{{if .Data.Privacy.Data.StoredOnServer}}Your data is stored on this server.{{else}}Some data may be stored outside this server.{{end}}</li>
+  {{if .Data.Privacy.Data.Sold}}<li>Your data may be sold or shared as described below; you can opt out here.</li>{{else}}<li>We do not sell your personal information.</li>{{end}}
+  <li>{{if .Data.Privacy.Retention.ExportAvailable}}You can export your data.{{else}}Data export is unavailable.{{end}} {{if .Data.Privacy.Retention.DeletionAvailable}}You can request account deletion.{{else}}Account deletion is unavailable.{{end}}</li>
+</ul></section>
+<section class="section-card" id="cookies" aria-labelledby="privacy-cookies"><h2 id="privacy-cookies">Cookie Policy</h2>
+  <p>We use cookies to ensure this website functions properly and, when you consent, to remember preferences and measure usage.</p>
+  <p>{{if .Data.Privacy.Data.Sold}}{{.Data.Privacy.Consent.MessageIfSold}}{{else}}{{.Data.Privacy.Consent.Message}}{{end}}</p>
+  {{if .Data.Privacy.Consent.Policy.URL}}<p><a href="{{.Data.Privacy.Consent.Policy.URL}}">{{if .Data.Privacy.Consent.Policy.Text}}{{.Data.Privacy.Consent.Policy.Text}}{{else}}Cookie policy{{end}}</a></p>{{end}}
+  <h3>Essential Cookies</h3><p>{{.Data.Privacy.Cookies.Essential.Description}}</p>
+  {{if .Data.Privacy.Cookies.Preferences.Enabled}}<h3>Preference Cookies</h3><p>{{.Data.Privacy.Cookies.Preferences.Description}}</p>{{end}}
+  <h3>Analytics Cookies</h3>
+  {{if .Data.TrackingEnabled}}<p>{{.Data.Privacy.Cookies.Analytics.Description}} {{if .Data.Privacy.Data.Sold}}{{.Data.Privacy.Cookies.Analytics.DescriptionSuffixSold}}{{else}}{{.Data.Privacy.Cookies.Analytics.DescriptionSuffixNotSold}}{{end}}</p><p>We use <strong>{{.Data.TrackingName}}</strong> for analytics.</p>{{else}}<p>We do not use analytics tracking on this site.</p>{{end}}
+</section>
+<section class="section-card" id="data-collection" aria-labelledby="privacy-collection"><h2 id="privacy-collection">Data We Collect</h2>
+  {{.Data.Content.DataCollection}}
+</section>
+<section class="section-card" id="data-usage" aria-labelledby="privacy-usage"><h2 id="privacy-usage">How We Use Your Data</h2>
+  {{.Data.Content.DataUsage}}
+</section>
+<section class="section-card" id="data-security" aria-labelledby="privacy-security"><h2 id="privacy-security">Data Security</h2>
+  {{.Data.Content.DataSecurity}}
+  {{if .Data.HTTPS}}<p>Connections are encrypted with HTTPS/TLS.</p>{{else}}<p>This site is currently served without TLS.</p>{{end}}
+</section>
+<section class="section-card" id="data-storage" aria-labelledby="privacy-storage"><h2 id="privacy-storage">Data Storage and Sharing</h2>
+  <p>{{if .Data.Privacy.Data.StoredOnServer}}Data is stored on this server.{{else}}Data storage may include systems outside this server.{{end}}</p>
+  {{if .Data.Privacy.Data.Sharing}}<h3>When data may be shared</h3><ul>{{range .Data.Privacy.Data.Sharing}}<li><strong>{{.Condition}}</strong>: {{.When}} Data: {{.Data}}</li>{{end}}</ul>{{else}}<p>No specific sharing conditions are configured.</p>{{end}}
+</section>
+<section class="section-card" aria-labelledby="privacy-retention"><h2 id="privacy-retention">Retention and your choices</h2>
+  <p>{{.Data.Privacy.Retention.Period}}</p>
+  {{if .Data.Privacy.Retention.ExportAvailable}}<p>Data export is available from your account settings.</p>{{end}}
+  {{if .Data.Privacy.Retention.DeletionAvailable}}<p>Account deletion is available from your account settings.</p>{{end}}
+</section>
+<section class="section-card" id="third-parties" aria-labelledby="privacy-third-party"><h2 id="privacy-third-party">Third-Party Services</h2>
+  {{if .Data.Privacy.ThirdParty.Services}}<p>These services may receive data as described below:</p><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">Service</th><th scope="col">Purpose</th><th scope="col">Data Sent</th><th scope="col">Privacy Policy</th></tr></thead><tbody>
+    {{range .Data.Privacy.ThirdParty.Services}}<tr><td>{{.Name}}</td><td>{{.Purpose}}</td><td>{{.DataSent}}</td><td>{{if .PolicyURL}}{{if $.Data.Overlay}}{{.PolicyURL}}{{else}}<a href="{{.PolicyURL}}" target="_blank" rel="noopener">View Policy</a>{{end}}{{else}}Not provided{{end}}</td></tr>{{end}}
+  </tbody></table></div>{{else}}<p><strong>We do not currently use any third-party services that receive your data.</strong></p>{{if .Data.TrackingEnabled}}<p>If analytics tracking is enabled and you consent, usage data may be sent to the configured analytics provider. See the Cookie Policy above.</p>{{end}}{{end}}
+</section>
+<section class="section-card" id="your-rights" aria-labelledby="privacy-rights"><h2 id="privacy-rights">Your Rights</h2>
+  <p>You may access and correct your account information, manage cookie preferences, and use available export or deletion controls.</p>
+  <ul><li>Access and correct information from your account settings.</li>{{if .Data.Privacy.Retention.ExportAvailable}}<li>Export a portable copy of your data.</li>{{end}}{{if .Data.Privacy.Retention.DeletionAvailable}}<li>Request deletion of your account and associated data.</li>{{end}}<li><a href="{{.Base}}/server/preferences">Manage cookie preferences</a></li></ul>
+</section>
+{{if .Data.Privacy.Data.Sold}}<form class="section-card" id="ccpa-opt-out" method="post" action="{{.Base}}/server/ccpa">
+  {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}<h2>California Privacy Rights (CCPA)</h2>
+  <p>California residents may know what information is collected, request deletion, opt out of sale, and exercise these rights without discrimination.</p><h3>Do Not Sell or Share My Personal Information</h3>
+  <p>{{if .Data.CCPAOptedOut}}Your opt-out is active.{{else}}You can opt out of the sale or sharing of your personal information.{{end}}</p>
+  {{if .Data.CCPAOptedOut}}<button {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="opt-in"{{end}}>Opt in</button>{{else}}<button {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="opt-out"{{end}}>Opt out</button>{{end}}
+</form>{{end}}
+<form class="section-card" id="cookie-preferences" method="post" action="{{.Base}}/server/consent" aria-labelledby="consent-title">
+  {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}<h2 id="consent-title">Manage Cookie Preferences</h2>
+  <p>Essential cookies are always active. Optional cookies are off until you choose to enable them.</p>
+  <label><input type="checkbox" disabled checked> Essential cookies (always active)</label>
+  {{if .Data.Privacy.Cookies.Preferences.Enabled}}<label><input type="checkbox" {{if not .Admin}}name="preferences"{{end}} {{if .Data.ConsentPreferences}}checked{{end}} {{if .Admin}}disabled{{end}}> Preferences cookies</label>{{end}}
+  {{if .Data.Privacy.Cookies.Analytics.Enabled}}<label><input type="checkbox" {{if not .Admin}}name="analytics"{{end}} {{if .Data.ConsentAnalytics}}checked{{end}} {{if .Admin}}disabled{{end}}> Analytics cookies</label>{{end}}
+  <button {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="save"{{end}}>Save choices</button>
+  <button {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="accept"{{end}}>{{if .Data.Privacy.Consent.Buttons.Accept}}{{.Data.Privacy.Consent.Buttons.Accept}}{{else}}Accept optional cookies{{end}}</button>
+  <button {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="decline"{{end}}>{{if .Data.Privacy.Consent.Buttons.Decline}}{{.Data.Privacy.Consent.Buttons.Decline}}{{else}}Decline optional cookies{{end}}</button>
+</form>
+{{operatorHTML "privacy"}}
+<section class="section-card" aria-labelledby="privacy-contact"><h2 id="privacy-contact">Contact</h2>
+  {{if .Data.DPOEmail}}<p>{{if .Data.DPOName}}{{.Data.DPOName}}: {{end}}<a href="mailto:{{.Data.DPOEmail}}">{{.Data.DPOEmail}}</a></p>{{else}}<p>For privacy questions, see <a href="{{.Base}}/server/security">security contact information</a>.</p>{{end}}
+</section>
+{{end}}

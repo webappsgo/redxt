@@ -1,20 +1,67 @@
 package template
 
 import (
+	htmltemplate "html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // pageNames are the documents a handler may ask for by name. The list is
 // asserted rather than derived, so a page deleted or renamed out of the
 // set fails here instead of at the first request for it.
 var pageNames = []string{
-	"login", "register", "twofactor", "forgot", "reset", "message",
-	"account", "settings", "security", "secret", "orgs", "org",
-	"domain", "audit", "profile", "orgprofile",
-	"adminsetup", "admindashboard",
+	"about", "help", "login", "register", "twofactor", "forgot", "reset", "message",
+	"account", "settings", "security", "publicsecurity", "secret", "orgs", "org",
+	"domain", "zone", "audit", "profile", "orgprofile",
+	"notifications", "adminnotifications",
+	"adminsetup", "admindashboard", "adminprofile", "adminpreferences", "adminmaintenance", "adminlockedaccounts",
+}
+
+func TestRelativeTimeUsesTheActiveLocale(t *testing.T) {
+	created := time.Now().Add(-3 * time.Minute)
+	if got := RelativeTime("en", created); got != "3 minutes ago" {
+		t.Fatalf("English relative time = %q", got)
+	}
+	if got := RelativeTime("fr", created); got != "Il y a 3 minutes" {
+		t.Fatalf("French relative time = %q", got)
+	}
+	if got := RelativeTime("en", time.Now()); got != "Just now" {
+		t.Fatalf("recent relative time = %q", got)
+	}
+}
+
+func TestTrackingNoscriptFollowsToastRegionAndPrecedesFinalScript(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{
+		Title: "Sign in", AppName: "redxt", Language: "en", CSRF: "tok", ShowNavDrawer: true,
+		TrackingNoscript: htmltemplate.HTML(`<noscript id="tracking-pixel"></noscript>`),
+		Data:             loginPayload{},
+	}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "login", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	header := strings.Index(body, `<header class="site-header">`)
+	main := strings.Index(body, `<main id="main-content"`)
+	footer := strings.Index(body, `<footer class="site-footer">`)
+	drawer := strings.Index(body, `id="nav-panel"`)
+	toast := strings.Index(body, `id="toast-container"`)
+	confirm := strings.Index(body, `id="confirm-dialog"`)
+	pixel := strings.Index(body, `id="tracking-pixel"`)
+	script := strings.LastIndex(body, `/static/js/app.js?v=`)
+	if header < 0 || main <= header || footer <= main || drawer <= footer || toast <= drawer || confirm <= toast || pixel <= confirm || script <= pixel {
+		t.Fatalf("base shell order is invalid: header=%d main=%d footer=%d drawer=%d toast=%d confirm=%d tracking=%d script=%d", header, main, footer, drawer, toast, confirm, pixel, script)
+	}
+	if strings.Index(body, `id="tracking-pixel"`) < strings.Index(body, "</head>") {
+		t.Fatal("tracking pixel was emitted in the document head")
+	}
 }
 
 // The payload types below mirror the shapes the handler package passes
@@ -32,6 +79,7 @@ type accountUser struct {
 	Location      string
 	Website       string
 	AvatarURL     string
+	AvatarType    string
 	Timezone      string
 	Language      string
 	Visibility    string
@@ -47,10 +95,34 @@ func TestNewParsesEveryPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	for _, name := range []string{
+		"partial/head", "partial/skip_links", "partial/banner_dock", "partial/toast", "partial/confirm_dialog",
+		"partial/scripts", "public/header", "public/nav", "public/footer",
+		"public/actions_guest", "public/actions_user",
+	} {
+		if set.pages["home"].Lookup(name) == nil {
+			t.Errorf("shared template partial %q is not defined", name)
+		}
+	}
 
 	for _, name := range pageNames {
 		if !set.Has(name) {
 			t.Errorf("page %q is not defined", name)
+		}
+	}
+	for _, dir := range []string{"page", "auth", "user", "org", "admin"} {
+		files, err := templateFiles.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read %s templates: %v", dir, err)
+		}
+		for _, file := range files {
+			if file.IsDir() || !strings.HasSuffix(file.Name(), ".tmpl") {
+				continue
+			}
+			name := strings.TrimSuffix(file.Name(), ".tmpl")
+			if !set.Has(name) {
+				t.Errorf("template %s/%s is not registered under %q", dir, file.Name(), name)
+			}
 		}
 	}
 }
@@ -124,8 +196,11 @@ func TestRenderWritesTheRequestedStatusAndType(t *testing.T) {
 	if !strings.Contains(body, "Sign in") {
 		t.Error("body omits the page title")
 	}
-	if strings.Contains(body, "<script") {
-		t.Error("body loads a script, but every page must work without one")
+	if strings.Count(body, `<main id="main-content" class="site-main"`) != 1 {
+		t.Error("public page must render exactly one site-main landmark")
+	}
+	if strings.Contains(body, "<script>") || strings.Contains(body, "<script ") && !strings.Contains(body, "/static/js/app.js?v=") {
+		t.Error("body contains inline or non-PWA JavaScript")
 	}
 }
 
@@ -152,6 +227,76 @@ func TestRenderCarriesAnErrorStatus(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "Those details did not match.") {
 		t.Error("body omits the error message")
+	}
+}
+
+func TestPublicHeaderNavigationAndThemeControls(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{
+		Title: "About", AppName: "redxt", Language: "en", RequestPath: "/server/about",
+		CSRF: "token", Theme: "dark", NextTheme: "light", ShowNavDrawer: true,
+		MultiUserEnabled: true,
+		NavItems: []NavItem{
+			{Key: "nav.home", Path: "/"},
+			{Key: "auth.login", Path: "/server/auth/login", Current: true},
+		},
+		Data: struct {
+			Tagline, Description, Version string
+			Features                      []string
+			Links                         []struct{ URL, Title string }
+		}{},
+	}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "about", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`class="site-brand"`, `class="nav-links" id="navigation"`,
+		`href="/server/auth/login" aria-current="page"`,
+		`id="nav-toggle" class="nav-checkbox"`, `class="nav-panel" id="nav-panel"`,
+		`class="nav-overlay"`, `class="site-header-actions"`,
+		`class="theme-toggle-form" method="post" action="/server/preferences"`,
+		`name="csrf_token" value="token"`, `name="theme" value="light"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rendered header does not contain %q", want)
+		}
+	}
+	checkboxAt := strings.Index(body, `id="nav-toggle"`)
+	headerAt := strings.Index(body, `<header class="site-header">`)
+	footerEnd := strings.Index(body, `</footer>`)
+	panelAt := strings.Index(body, `<nav class="nav-panel"`)
+	if checkboxAt < 0 || headerAt <= checkboxAt || footerEnd < 0 || panelAt <= footerEnd {
+		t.Errorf("drawer controls must be body siblings around the shared shell: checkbox=%d header=%d footer=%d panel=%d", checkboxAt, headerAt, footerEnd, panelAt)
+	}
+	if strings.Contains(body, `name="redirect"`) {
+		t.Error("theme form contains the forbidden redirect field")
+	}
+	if strings.Count(body, `name="theme"`) != 1 || strings.Count(body, `name="csrf_token"`) != 1 {
+		t.Error("guest theme form must contain exactly its csrf_token and theme fields")
+	}
+}
+
+func TestPreferencesPageOmitsHeaderThemeForm(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "About", AppName: "redxt", Language: "en", RequestPath: "/server/preferences", Data: struct {
+		Tagline, Description, Version string
+		Features                      []string
+		Links                         []struct{ URL, Title string }
+	}{}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "about", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(rec.Body.String(), "theme-toggle-form") || strings.Contains(rec.Body.String(), "class=\"theme-button\"") {
+		t.Fatal("preferences page header must omit the theme form")
 	}
 }
 

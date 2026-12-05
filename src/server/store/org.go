@@ -11,7 +11,7 @@ import (
 )
 
 // orgColumns is the column list shared by every organization read.
-const orgColumns = `id, slug, name, description, website, location, avatar_url,
+const orgColumns = `id, slug, name, description, website, location, avatar_url, avatar_type,
 	visibility, personal, owner_id, status, created_at, updated_at`
 
 // scanOrg reads one row in orgColumns order.
@@ -23,7 +23,7 @@ func scanOrg(scan func(...any) error) (model.Org, error) {
 		visibilityRaw string
 	)
 	err := scan(&o.ID, &o.Slug, &o.Name, &o.Description, &o.Website,
-		&o.Location, &o.AvatarURL, &visibilityRaw, &personal, &o.OwnerID,
+		&o.Location, &o.AvatarURL, &o.AvatarType, &visibilityRaw, &personal, &o.OwnerID,
 		&o.Status, &created, &upd)
 	if err != nil {
 		return model.Org{}, err
@@ -126,7 +126,7 @@ func (s *Store) PersonalOrg(ctx context.Context, userID int64) (model.Org, error
 func (s *Store) OrgsForUser(ctx context.Context, userID int64) ([]model.Org, error) {
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
 		`SELECT o.id, o.slug, o.name, o.description, o.website, o.location,
-			o.avatar_url, o.visibility, o.personal, o.owner_id, o.status,
+			o.avatar_url, o.avatar_type, o.visibility, o.personal, o.owner_id, o.status,
 			o.created_at, o.updated_at
 		 FROM organizations o
 		 JOIN organization_members m ON m.org_id = o.id
@@ -136,7 +136,7 @@ func (s *Store) OrgsForUser(ctx context.Context, userID int64) ([]model.Org, err
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.Org
 	for rows.Next() {

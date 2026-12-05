@@ -1,0 +1,13 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Terms of Service</h1></header>
+{{if hasOperatorContent "terms"}}{{operatorHTML "terms"}}{{else}}
+<section class="section-card" aria-labelledby="terms-acceptance"><h2 id="terms-acceptance">Acceptance</h2><p>Using {{.AppName}} means accepting these terms. Stop using it if you do not agree.</p></section>
+<section class="section-card" aria-labelledby="terms-account"><h2 id="terms-account">Account terms</h2><p>You are responsible for the activity under your account and for keeping its credentials secret. Tell the operator about misuse of it.</p></section>
+<section class="section-card" aria-labelledby="terms-use"><h2 id="terms-use">Acceptable use</h2><p>No unlawful use, no abuse of other people, no attempt to bypass rate limits or access controls, and no testing beyond the security policy at <a href="{{.Base}}/server/security/policy">/server/security/policy</a>.</p></section>
+<section class="section-card" aria-labelledby="terms-content"><h2 id="terms-content">Content</h2><p>You keep the rights to what you submit and you give the operator the permission needed to store and show it as the service works. Do not submit what you have no right to share.</p></section>
+<section class="section-card" aria-labelledby="terms-termination"><h2 id="terms-termination">Termination</h2><p>The operator may suspend or end access that breaks these terms. You may stop using the service at any time.</p></section>
+<section class="section-card" aria-labelledby="terms-liability"><h2 id="terms-liability">Liability</h2><p>The service is provided as is, without warranty of any kind. To the extent the law allows, the operator is not liable for loss arising from its use.</p></section>
+<section class="section-card" aria-labelledby="terms-changes"><h2 id="terms-changes">Changes</h2><p>The terms may change. The current text on this page applies from the moment it is published.</p></section>
+<section class="section-card" aria-labelledby="terms-law"><h2 id="terms-law">Governing law</h2><p>The laws of the United States, without regard to conflict-of-law rules, apply unless the operator's own terms text names another jurisdiction.</p></section>
+{{end}}
+{{end}}

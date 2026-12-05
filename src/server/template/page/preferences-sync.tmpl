@@ -1,0 +1,20 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.sync_title"}}</h1></header>
+<p><a href="{{.Base}}/server/preferences">← {{t "public.pages.preferences"}}</a></p>
+<section class="section-card" aria-labelledby="preference-export">
+  <h2 id="preference-export">{{t "public.pages.sync_export"}}</h2>
+  <h2>{{t "public.pages.sync_url"}}</h2>
+  <p class="long-string selectable"><a id="preference-sync-url" href="{{.Data.ExportURL}}">{{.Data.ExportURL}}</a></p>
+  <button type="button" data-copy-target="preference-sync-url" data-copy-success="{{t "common.copied"}}" data-copy-fallback="{{t "common.copy_fallback"}}">{{t "common.copy"}}</button>
+  <h2>{{t "public.pages.sync_code"}}</h2>
+  <p id="preference-sync-code" class="long-string selectable">{{.Data.ExportCode}}</p>
+  <button type="button" data-copy-target="preference-sync-code" data-copy-success="{{t "common.copied"}}" data-copy-fallback="{{t "common.copy_fallback"}}">{{t "common.copy"}}</button>
+  <span id="preference-sync-copy-status" role="status" aria-live="polite"></span>
+</section>
+<form class="section-card" method="post" action="{{.Base}}/server/preferences/sync">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label for="preference-sync-import">{{t "public.pages.sync_import_label"}}</label>
+  <textarea id="preference-sync-import" name="code" maxlength="2048" rows="4"></textarea>
+  <button type="submit">{{t "public.pages.sync_import"}}</button>
+</form>
+{{end}}

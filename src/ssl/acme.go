@@ -15,9 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/urlvars"
 
+	"github.com/go-acme/lego/v5/challenge"
 	"golang.org/x/crypto/acme"
 )
 
@@ -29,10 +31,6 @@ const StagingDirectoryURL = "https://acme-staging-v02.api.letsencrypt.org/direct
 // ChallengePathPrefix is the URL prefix an HTTP-01 responder serves.
 const ChallengePathPrefix = "/.well-known/acme-challenge/"
 
-// DNS01RecordPrefix is the label prepended to a domain to form the TXT record
-// name a DNS-01 challenge is published at.
-const DNS01RecordPrefix = "_acme-challenge."
-
 // acmeUserAgent identifies redxt to the CA, as recommended for tools using
 // the low-level ACME client.
 const acmeUserAgent = "redxt"
@@ -43,34 +41,6 @@ const ecPrivateKeyPEMType = "EC PRIVATE KEY"
 
 // certificatePEMType is the PEM block type of an X.509 certificate.
 const certificatePEMType = "CERTIFICATE"
-
-// DNS01RecordRequiredError reports the TXT record that must exist before a
-// DNS-01 challenge can be accepted. redxt does not talk to DNS provider APIs
-// during issuance: credentials are stored through CredentialStore and the
-// record is published by the caller, which then retries issuance.
-type DNS01RecordRequiredError struct {
-	// Domain is the identifier being validated.
-	Domain string
-	// Name is the fully qualified TXT record name to publish.
-	Name string
-	// Value is the TXT record contents.
-	Value string
-}
-
-// Error describes the record that must be published.
-func (e *DNS01RecordRequiredError) Error() string {
-	return fmt.Sprintf("ssl: dns-01 validation of %q requires TXT %s with value %q", e.Domain, e.Name, e.Value)
-}
-
-// DNS01RecordName returns the TXT record name a DNS-01 challenge for domain
-// is published at. A wildcard identifier validates on its base name.
-func DNS01RecordName(domain string) string {
-	host := normalizeHost(strings.TrimPrefix(normalizeHost(domain), "*."))
-	if host == "" {
-		return ""
-	}
-	return DNS01RecordPrefix + host
-}
 
 // DirectoryURL returns the ACME directory endpoint issuance runs against.
 func (m *Manager) DirectoryURL() string {
@@ -110,6 +80,14 @@ func (m *Manager) IssueFor(ctx context.Context, fqdn string) (*Certificate, erro
 	if !urlvars.IsValidSSLHost(host) {
 		return nil, fmt.Errorf("%w: %q", ErrHostNotEligible, host)
 	}
+	var dnsProvider challenge.Provider
+	if m.challenge == ChallengeDNS01 {
+		provider, providerErr := NewDNSProvider(m.cfg.LetsEncrypt.DNSProvider, m.cfg.LetsEncrypt.DNSCredentials)
+		if providerErr != nil {
+			return nil, providerErr
+		}
+		dnsProvider = provider
+	}
 
 	accountKey, err := m.accountKey()
 	if err != nil {
@@ -129,7 +107,7 @@ func (m *Manager) IssueFor(ctx context.Context, fqdn string) (*Certificate, erro
 		return nil, fmt.Errorf("ssl: authorize order for %q: %w", host, err)
 	}
 	for _, authzURL := range order.AuthzURLs {
-		if err := m.solve(ctx, client, authzURL); err != nil {
+		if err := m.solve(ctx, client, authzURL, dnsProvider); err != nil {
 			return nil, err
 		}
 	}
@@ -164,6 +142,9 @@ func (m *Manager) IssueFor(ctx context.Context, fqdn string) (*Certificate, erro
 	if host == m.fqdn {
 		m.install(cert)
 	}
+	if m.challenge == ChallengeDNS01 && m.onDNSCredentialSuccess != nil {
+		m.onDNSCredentialSuccess(time.Now().UTC())
+	}
 	return cert, nil
 }
 
@@ -184,7 +165,7 @@ func (m *Manager) registerAccount(ctx context.Context, client *acme.Client) erro
 }
 
 // solve satisfies one authorization using the configured challenge type.
-func (m *Manager) solve(ctx context.Context, client *acme.Client, authzURL string) error {
+func (m *Manager) solve(ctx context.Context, client *acme.Client, authzURL string, dnsProvider challenge.Provider) error {
 	authz, err := client.GetAuthorization(ctx, authzURL)
 	if err != nil {
 		return fmt.Errorf("ssl: fetch authorization: %w", err)
@@ -196,7 +177,7 @@ func (m *Manager) solve(ctx context.Context, client *acme.Client, authzURL strin
 	if challenge == nil {
 		return fmt.Errorf("%w: %s for %q", ErrChallengeUnavailable, m.challenge, authz.Identifier.Value)
 	}
-	cleanup, err := m.prepareChallenge(client, challenge, authz.Identifier.Value)
+	cleanup, err := m.prepareChallenge(ctx, client, challenge, authz.Identifier.Value, dnsProvider)
 	if err != nil {
 		return err
 	}
@@ -221,10 +202,9 @@ func pickChallenge(offered []*acme.Challenge, want ChallengeType) *acme.Challeng
 	return nil
 }
 
-// prepareChallenge arms the responder for one challenge and returns the
-// function that disarms it. DNS-01 cannot be armed from inside the process,
-// so it reports the record the caller must publish.
-func (m *Manager) prepareChallenge(client *acme.Client, challenge *acme.Challenge, identifier string) (func(), error) {
+// prepareChallenge arms the local responder or DNS provider for one
+// challenge and returns the function that removes the challenge response.
+func (m *Manager) prepareChallenge(ctx context.Context, client *acme.Client, challenge *acme.Challenge, identifier string, dnsProvider challenge.Provider) (func(), error) {
 	switch m.challenge {
 	case ChallengeHTTP01:
 		response, err := client.HTTP01ChallengeResponse(challenge.Token)
@@ -257,15 +237,20 @@ func (m *Manager) prepareChallenge(client *acme.Client, challenge *acme.Challeng
 		}, nil
 
 	case ChallengeDNS01:
-		value, err := client.DNS01ChallengeRecord(challenge.Token)
+		if dnsProvider == nil {
+			return nil, fmt.Errorf("ssl: DNS-01 provider is required")
+		}
+		keyAuth, err := client.HTTP01ChallengeResponse(challenge.Token)
 		if err != nil {
-			return nil, fmt.Errorf("ssl: build dns-01 record: %w", err)
+			return nil, fmt.Errorf("ssl: build dns-01 key authorization: %w", err)
 		}
-		return nil, &DNS01RecordRequiredError{
-			Domain: normalizeHost(identifier),
-			Name:   DNS01RecordName(identifier),
-			Value:  value,
+		domain := normalizeHost(identifier)
+		if err := dnsProvider.Present(ctx, domain, challenge.Token, keyAuth); err != nil {
+			return nil, fmt.Errorf("ssl: publish dns-01 challenge for %q: provider operation failed", domain)
 		}
+		return func() {
+			_ = dnsProvider.CleanUp(ctx, domain, challenge.Token, keyAuth)
+		}, nil
 	}
 	return nil, fmt.Errorf("%w: %q", ErrInvalidChallenge, m.challenge.String())
 }

@@ -1,0 +1,21 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_logs.title"}}</h1></header>
+<section class="admin-panel">
+  <form method="get" action="{{.Base}}/logs" class="admin-form admin-inline-form">
+    <label>{{t "admin_logs.type"}}<select name="type">{{range .Data.Types}}<option value="{{.}}" {{if eq $.Data.Type .}}selected{{end}}>{{t (printf "admin_logs.%s" .)}}</option>{{end}}</select></label>
+    <label>{{t "admin_logs.last_n"}}<select name="limit"><option value="100" {{if eq .Data.Limit 100}}selected{{end}}>100</option><option value="500" {{if eq .Data.Limit 500}}selected{{end}}>500</option><option value="1000" {{if eq .Data.Limit 1000}}selected{{end}}>1000</option></select></label>
+    <label>{{t "admin_logs.search"}}<input type="search" name="search" value="{{.Data.Search}}"></label>
+    <label><input type="checkbox" name="refresh" value="1" {{if .Data.AutoRefresh}}checked{{end}}> {{t "admin_logs.refresh"}}</label>
+    <button type="submit">{{t "admin_logs.filter"}}</button>
+  </form>
+  <div class="admin-log-lines" role="region" aria-label="{{t "admin_logs.title"}}">{{if .Data.Lines}}<ol>{{range .Data.Lines}}<li><code class="long-string">{{.}}</code></li>{{end}}</ol>{{else}}<p>{{t "admin_logs.empty"}}</p>{{end}}</div>
+  <nav class="admin-pagination" aria-label="{{t "admin_logs.pagination"}}">
+    {{if gt .Data.Page 1}}<a href="{{.Base}}/logs?type={{urlquery .Data.Type}}&amp;search={{urlquery .Data.Search}}&amp;limit={{.Data.Limit}}&amp;page={{.Data.Previous}}">{{t "admin_logs.previous"}}</a>{{end}}
+    <span>{{t "admin_logs.page"}} {{.Data.Page}} {{t "admin_logs.of"}} {{.Data.Pages}}</span>
+    {{if lt .Data.Page .Data.Pages}}<a href="{{.Base}}/logs?type={{urlquery .Data.Type}}&amp;search={{urlquery .Data.Search}}&amp;limit={{.Data.Limit}}&amp;page={{.Data.Next}}">{{t "admin_logs.next"}}</a>{{end}}
+  </nav>
+  <div class="admin-actions"><a href="{{.Base}}/logs/download?type={{urlquery .Data.Type}}">{{t "admin_logs.download"}}</a>
+    {{if .Data.CanClear}}<form method="post" action="{{.Base}}/logs/clear"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="type" value="{{.Data.Type}}"><button type="submit">{{t "admin_logs.clear"}}</button></form>{{end}}
+  </div>
+</section>
+{{end}}

@@ -1,0 +1,31 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "nav.dashboard"}}</h1></header>
+<p>{{t "admin_panel.dashboard_signed_in"}} <strong>{{.AdminName}}</strong>.</p>
+<section class="admin-card-grid" aria-label="{{t "admin_panel.overview_label"}}">
+  <article class="admin-card">
+    <h2>{{t "admin_panel.application"}}</h2>
+    <p>{{.Data.ApplicationName}}</p>
+    <p class="admin-muted">{{.Data.Tagline}}</p>
+  </article>
+  <article class="admin-card">
+    <h2>{{t "admin_panel.service_status"}}</h2>
+    <p class="admin-status">{{t "admin_panel.online"}}</p>
+    <p class="admin-muted">{{.Data.Mode}} {{t "admin_panel.mode_suffix"}}</p>
+  </article>
+  <article class="admin-card">
+    <h2>{{t "admin_panel.uptime"}}</h2>
+    {{if .Data.Uptime}}<p>{{.Data.Uptime}}</p>{{end}}
+  </article>
+  <article class="admin-card">
+    <h2>{{t "admin_panel.web_listener"}}</h2>
+    <p><code class="long-string">{{.Data.Listen}}:{{.Data.Port}}</code></p>
+  </article>
+</section>
+<section class="admin-panel">
+  <h2>{{t "admin_panel.quick_links"}}</h2>
+  <ul class="admin-link-list">
+    <li><a href="{{.Base}}/settings">{{t "nav.settings"}}</a></li>
+    <li><a href="{{.Base}}/info">{{t "admin_panel.server_information"}}</a></li>
+  </ul>
+</section>
+{{end}}

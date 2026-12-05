@@ -1,19 +1,27 @@
 package overlay
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/cretz/bine/control"
 	"github.com/cretz/bine/tor"
 	"github.com/pires/go-proxyproto"
+	"golang.org/x/net/proxy"
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/paths"
@@ -58,6 +66,13 @@ func resolveTorBinary(cfg *config.Tor) (string, error) {
 	return "", fmt.Errorf("tor binary not found - hidden service disabled")
 }
 
+// TorBinaryAvailable reports whether the configured Tor executable can
+// be resolved without starting a process or allocating a listener.
+func TorBinaryAvailable(cfg *config.Tor) bool {
+	_, err := resolveTorBinary(cfg)
+	return err == nil
+}
+
 // getTorConfig generates torrc content from cfg. The hidden service is
 // declared here via the HiddenServiceDir/HiddenServicePort block - not via
 // ADD_ONION. hsDir is the HiddenServiceDir; torBackendPort is the dedicated
@@ -66,12 +81,12 @@ func resolveTorBinary(cfg *config.Tor) (string, error) {
 // SocksPort/ControlPort use runtime "auto" detection - never saved or
 // hardcoded. torBackendPort is a random-unused loopback port allocated once
 // Tor is confirmed available.
-func getTorConfig(cfg *config.Tor, hsDir string, torBackendPort int) string {
-	controlConfig := "ControlPort 127.0.0.1:auto"
+func getTorConfig(cfg *config.Tor, torDataDir, hsDir string, torBackendPort int) string {
+	controlConfig := fmt.Sprintf("DataDirectory %s\nControlPort 127.0.0.1:auto\nControlPortWriteToFile %s\nCookieAuthentication 1\nDisableNetwork 1\n__OwningControllerProcess %d", torDataDir, filepath.Join(torDataDir, "control_port"), os.Getpid())
 
 	var socksConfig string
 	if cfg.UseNetwork || cfg.AllowUserPreference {
-		socksConfig = "SocksPort auto"
+		socksConfig = "SocksPort 127.0.0.1:auto"
 	} else {
 		socksConfig = "SocksPort 0"
 	}
@@ -79,6 +94,10 @@ func getTorConfig(cfg *config.Tor, hsDir string, torBackendPort int) string {
 	safeLogging := "1"
 	if !cfg.SafeLogging {
 		safeLogging = "0"
+	}
+	closeOnStreamLimit := "0"
+	if cfg.CloseCircuitOnStreamLimit {
+		closeOnStreamLimit = "1"
 	}
 
 	var accountingConfig string
@@ -120,6 +139,13 @@ ExitRelay 0
 ExitPolicy reject *:*
 ORPort 0
 DirPort 0
+PublishServerDescriptor 0
+SocksPolicy accept 127.0.0.1
+
+# Circuit limits
+MaxClientCircuitsPending %d
+LearnCircuitBuildTimeout 0
+CircuitBuildTimeout %d
 
 # Guard-discovery-attack defense (vanguards-lite) - built into Tor >= 0.4.7; keep enabled, never disable
 VanguardsLiteEnabled 1
@@ -139,10 +165,13 @@ DisableDebuggerAttachment 1
 # ============================================================
 HiddenServiceDir %s
 HiddenServiceVersion 3
+HiddenServiceNumIntroductionPoints %d
+HiddenServiceMaxStreams %d
+HiddenServiceMaxStreamsCloseCircuit %s
 HiddenServicePort %d 127.0.0.1:%d
 # Export per-rendezvous-circuit ID via HAProxy PROXY protocol (opaque token, not an IP)
 HiddenServiceExportCircuitID haproxy
-`, socksConfig, controlConfig, safeLogging, cfg.BandwidthRate, cfg.BandwidthBurst, accountingConfig, hsDir, cfg.VirtualPort, torBackendPort)
+`, socksConfig, controlConfig, safeLogging, cfg.BandwidthRate, cfg.BandwidthBurst, accountingConfig, cfg.MaxCircuits, cfg.CircuitTimeout, hsDir, cfg.NumIntroPoints, cfg.MaxStreamsPerCircuit, closeOnStreamLimit, cfg.VirtualPort, torBackendPort)
 }
 
 // ensureTorDirs creates {config_dir}/tor, {data_dir}/tor, and
@@ -177,38 +206,289 @@ type torProcess interface {
 	Close() error
 }
 
-// realTorProcess adapts *tor.Tor to torProcess.
+type torProcessConfig struct {
+	binary         string
+	torrcPath      string
+	controlFile    string
+	logPath        string
+	startupTimeout time.Duration
+	log            Logger
+}
+
+var controlPortLine = regexp.MustCompile(`^PORT=(127\.0\.0\.1:[0-9]{1,5})\n$`)
+var onionHostnameLine = regexp.MustCompile(`^[a-z2-7]{56}\.onion$`)
+
+// realTorProcess owns the child process and its authenticated control channel.
 type realTorProcess struct {
-	t *tor.Tor
+	cmd       *exec.Cmd
+	ctrl      *control.Conn
+	stderr    *torStderr
+	events    chan control.Event
+	cancel    context.CancelFunc
+	wait      chan struct{}
+	closeOnce sync.Once
+	socks     string
+	log       Logger
 }
 
 func (r *realTorProcess) EnableNetwork(ctx context.Context, wait bool) error {
-	return r.t.EnableNetwork(ctx, wait)
+	if err := r.ctrl.SetConf(&control.KeyVal{Key: "DisableNetwork", Val: "0"}); err != nil {
+		return err
+	}
+	if !wait {
+		return nil
+	}
+	if info, err := r.ctrl.GetInfo("status/bootstrap-phase"); err == nil && len(info) > 0 && strings.Contains(info[0].Val, "PROGRESS=100") {
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case event := <-r.events:
+			switch e := event.(type) {
+			case *control.StatusEvent:
+				if e.Type != control.EventCodeStatusClient || e.Action != "BOOTSTRAP" {
+					continue
+				}
+				if e.Severity == "WARN" || e.Severity == "ERR" {
+					r.log.Debugf("Tor bootstrap %s: %s", e.Severity, e.Raw)
+					continue
+				}
+				if e.Arguments["PROGRESS"] == "100" {
+					return nil
+				}
+			case *control.HSDescEvent:
+				if e.Action == "FAILED" {
+					r.log.Warnf("Tor hidden service descriptor publication failed: %s", e.Reason)
+				}
+			}
+		}
+	}
 }
 
 func (r *realTorProcess) Dialer(ctx context.Context, conf *tor.DialConf) (*tor.Dialer, error) {
-	return r.t.Dialer(ctx, conf)
+	if r.socks == "" {
+		info, err := r.ctrl.GetInfo("net/listeners/socks")
+		if err != nil {
+			return nil, err
+		}
+		if len(info) != 1 || info[0].Val == "" {
+			return nil, fmt.Errorf("tor SOCKS listener unavailable")
+		}
+		r.socks = strings.TrimPrefix(info[0].Val, "127.0.0.1:")
+		if r.socks == info[0].Val {
+			return nil, fmt.Errorf("tor SOCKS listener is not bound to loopback")
+		}
+	}
+	network := "tcp"
+	if conf != nil && conf.ProxyAddress != "" {
+		if conf.ProxyNetwork != "" {
+			network = conf.ProxyNetwork
+		}
+		dialer, err := proxy.SOCKS5(network, conf.ProxyAddress, conf.ProxyAuth, proxy.Direct)
+		if err != nil {
+			return nil, err
+		}
+		return &tor.Dialer{Dialer: dialer}, nil
+	}
+	dialer, err := proxy.SOCKS5("tcp", net.JoinHostPort("127.0.0.1", r.socks), nil, proxy.Direct)
+	if err != nil {
+		return nil, err
+	}
+	return &tor.Dialer{Dialer: dialer}, nil
+}
+
+func (r *realTorProcess) WaitUploaded(ctx context.Context, onionAddress string) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case event := <-r.events:
+			desc, ok := event.(*control.HSDescEvent)
+			if ok && desc.Action == "UPLOADED" && (desc.Address == "" || desc.Address == onionAddress) {
+				return nil
+			}
+		}
+	}
 }
 
 // Healthy pings the control connection, mirroring monitorTor's liveness
 // check in AI.md PART 32.1 "Tor Process Monitoring".
 func (r *realTorProcess) Healthy() error {
-	_, err := r.t.Control.GetInfo("version")
+	_, err := r.ctrl.GetInfo("version")
 	return err
 }
 
 func (r *realTorProcess) Close() error {
-	return r.t.Close()
+	return stopTor(r)
 }
 
-// startTorProcess starts a real dedicated tor process. Overridden in tests
-// so no test ever spawns a real tor binary or touches the Tor network.
-var startTorProcess = func(ctx context.Context, conf *tor.StartConf) (torProcess, error) {
-	t, err := tor.Start(ctx, conf)
+type torStderr struct {
+	mu sync.Mutex
+	bytes.Buffer
+}
+
+func (b *torStderr) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.Write(p)
+}
+
+func (b *torStderr) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.String()
+}
+
+func waitControlPort(ctx context.Context, cmd *exec.Cmd, done <-chan struct{}, file string, timeout time.Duration, stderr *torStderr) (string, error) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return "", fmt.Errorf("tor exited before opening control port: %s: %s", cmd.ProcessState, stderr.String())
+		default:
+		}
+		if data, err := os.ReadFile(file); err == nil {
+			if match := controlPortLine.FindSubmatch(data); match != nil {
+				addr := string(match[1])
+				host, portText, err := net.SplitHostPort(addr)
+				port, parseErr := strconv.Atoi(portText)
+				if err == nil && parseErr == nil && host == "127.0.0.1" && port > 0 && port <= 65535 {
+					return addr, nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-deadline.C:
+			return "", fmt.Errorf("control_port file not ready after %s: %s", timeout, stderr.String())
+		case <-tick.C:
+		}
+	}
+}
+
+func spawnTor(ctx context.Context, conf *torProcessConfig) (torProcess, error) {
+	proc, err := spawnTorOnce(ctx, conf)
+	if err == nil || !strings.Contains(err.Error(), "515") {
+		return proc, err
+	}
+	if removeErr := os.Remove(filepath.Join(filepath.Dir(conf.controlFile), "control_auth_cookie")); removeErr != nil && !os.IsNotExist(removeErr) {
+		return nil, fmt.Errorf("remove stale Tor authentication cookie after 515: %w", removeErr)
+	}
+	return spawnTorOnce(ctx, conf)
+}
+
+func spawnTorOnce(ctx context.Context, conf *torProcessConfig) (torProcess, error) {
+	if err := os.Remove(conf.controlFile); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("remove stale Tor control-port file: %w", err)
+	}
+	stderr := &torStderr{}
+	torLog, err := os.OpenFile(conf.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
+		return nil, fmt.Errorf("open Tor log %s: %w", conf.logPath, err)
+	}
+	if err := torLog.Chmod(0o600); err != nil {
+		_ = torLog.Close()
+		return nil, fmt.Errorf("secure Tor log %s: %w", conf.logPath, err)
+	}
+	cmd := exec.Command(conf.binary, "-f", conf.torrcPath)
+	output := io.MultiWriter(stderr, torLog)
+	cmd.Stdout = output
+	cmd.Stderr = output
+	if err := cmd.Start(); err != nil {
+		_ = torLog.Close()
 		return nil, err
 	}
-	return &realTorProcess{t: t}, nil
+	wait := make(chan struct{})
+	proc := &realTorProcess{cmd: cmd, stderr: stderr, wait: wait, log: orDiscard(conf.log)}
+	go func() {
+		defer close(wait)
+		_ = cmd.Wait()
+		_ = torLog.Close()
+	}()
+	startupCtx, cancel := context.WithTimeout(ctx, conf.startupTimeout)
+	defer cancel()
+	address, err := waitControlPort(startupCtx, cmd, wait, conf.controlFile, conf.startupTimeout, stderr)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		<-wait
+		return nil, err
+	}
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		<-wait
+		return nil, fmt.Errorf("connect Tor control port: %w", err)
+	}
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		_ = conn.Close()
+		_ = cmd.Process.Kill()
+		<-wait
+		return nil, fmt.Errorf("set Tor control authentication deadline: %w", err)
+	}
+	ctrl := control.NewConn(textproto.NewConn(conn))
+	if err := ctrl.Authenticate(""); err != nil {
+		_ = ctrl.Close()
+		_ = cmd.Process.Kill()
+		<-wait
+		return nil, fmt.Errorf("authenticate Tor control port: %w; tor output: %s", err, stderr.String())
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = ctrl.Close()
+		_ = cmd.Process.Kill()
+		<-wait
+		return nil, fmt.Errorf("clear Tor control authentication deadline: %w", err)
+	}
+	events := make(chan control.Event, 32)
+	if err := ctrl.AddEventListener(events, control.EventCodeStatusClient, control.EventCodeHSDesc); err != nil {
+		_ = ctrl.Close()
+		_ = cmd.Process.Kill()
+		<-wait
+		return nil, fmt.Errorf("subscribe to Tor events: %w; tor output: %s", err, stderr.String())
+	}
+	eventCtx, eventCancel := context.WithCancel(context.Background())
+	r := proc
+	r.ctrl, r.events, r.cancel = ctrl, events, eventCancel
+	go func() { _ = ctrl.HandleEvents(eventCtx) }()
+	return r, nil
+}
+
+var startTorProcess = spawnTor
+
+func stopTor(proc *realTorProcess) error {
+	if proc == nil {
+		return nil
+	}
+	proc.closeOnce.Do(func() {
+		if proc.ctrl != nil {
+			_ = proc.ctrl.Signal("SHUTDOWN")
+			proc.cancel()
+			_ = proc.ctrl.Close()
+		}
+		if proc.cmd == nil || proc.cmd.Process == nil {
+			return
+		}
+		select {
+		case <-proc.wait:
+			return
+		case <-time.After(10 * time.Second):
+		}
+		_ = proc.cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-proc.wait:
+			return
+		case <-time.After(5 * time.Second):
+		}
+		_ = proc.cmd.Process.Kill()
+		<-proc.wait
+	})
+	return nil
 }
 
 // TorService manages one running Tor hidden service and, optionally, its
@@ -291,9 +571,15 @@ func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log 
 		log.Infof("Tor binary not found, hidden service disabled: %v", err)
 		return nil, err
 	}
+	if p.Logs == "" {
+		return nil, fmt.Errorf("tor log directory is not configured")
+	}
 
 	if err := ensureTorDirs(p); err != nil {
 		return nil, fmt.Errorf("failed to create tor directories: %w", err)
+	}
+	if err := os.MkdirAll(p.Logs, 0o700); err != nil {
+		return nil, fmt.Errorf("failed to create Tor log directory: %w", err)
 	}
 
 	// Allocate the dedicated PROXY-protocol loopback port only now that Tor
@@ -305,28 +591,29 @@ func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log 
 	hsDir := filepath.Join(p.Data, "tor", "site")
 	hostnamePath := filepath.Join(hsDir, "hostname")
 
-	torrcContent := getTorConfig(cfg, hsDir, torBackendPort)
+	torrcContent := getTorConfig(cfg, torDataDir, hsDir, torBackendPort)
 	if err := updateTorrc(torrcPath, []byte(torrcContent)); err != nil {
 		return nil, fmt.Errorf("failed to write torrc: %w", err)
 	}
 	log.Infof("Regenerated torrc at %s (backend port %d)", torrcPath, torBackendPort)
 
-	conf := &tor.StartConf{
-		TorrcFile:       torrcPath,
-		DataDir:         torDataDir,
-		NoAutoSocksPort: true,
-		ExePath:         torBinary,
+	conf := &torProcessConfig{
+		binary:         torBinary,
+		torrcPath:      torrcPath,
+		controlFile:    filepath.Join(torDataDir, "control_port"),
+		logPath:        filepath.Join(p.Logs, "tor.log"),
+		startupTimeout: time.Duration(cfg.StartupTimeout) * time.Second,
+		log:            log,
 	}
 
 	log.Infof("Starting Tor hidden service...")
 	proc, err := startTorProcess(ctx, conf)
 	if err != nil {
-		log.Warnf("Tor: %v", err)
+		log.Warnf("Tor unavailable (torrc %s): %v", torrcPath, err)
 		return nil, fmt.Errorf("failed to start dedicated tor: %w", err)
 	}
 
-	bootstrapTimeout := time.Duration(cfg.BootstrapTimeout) * time.Second
-	dialCtx, cancel := context.WithTimeout(ctx, bootstrapTimeout)
+	bootstrapCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.BootstrapTimeout)*time.Second)
 	defer cancel()
 
 	// Console output rule: silent during bootstrap; only after 30s of no
@@ -334,23 +621,19 @@ func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log 
 	slowTimer := time.AfterFunc(30*time.Second, func() {
 		log.Infof("Tor: connecting...")
 	})
-	enableErr := proc.EnableNetwork(dialCtx, true)
+	enableErr := proc.EnableNetwork(bootstrapCtx, true)
 	slowTimer.Stop()
 	if enableErr != nil {
-		proc.Close()
+		_ = proc.Close()
 		log.Warnf("Tor: bootstrap failed: %v", enableErr)
 		return nil, fmt.Errorf("failed to enable tor network: %w", enableErr)
 	}
 
-	// The hidden service is already declared in torrc (HiddenServiceDir
-	// block). Tor generated (or loaded) the v3 ed25519 key during bootstrap
-	// and wrote the .onion into {hsDir}/hostname - no ADD_ONION here.
-	onionBytes, err := os.ReadFile(hostnamePath)
+	onionAddress, err := waitHostname(bootstrapCtx, hostnamePath)
 	if err != nil {
-		proc.Close()
-		return nil, fmt.Errorf("failed to read onion hostname: %w", err)
+		_ = proc.Close()
+		return nil, fmt.Errorf("failed to wait for onion hostname: %w", err)
 	}
-	onionAddress := strings.TrimSpace(string(onionBytes))
 
 	svc := &TorService{
 		proc:           proc,
@@ -366,9 +649,36 @@ func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log 
 			svc.dialer = dialer
 		}
 	}
+	if uploader, ok := proc.(interface {
+		WaitUploaded(context.Context, string) error
+	}); ok {
+		uploadCtx, uploadCancel := context.WithTimeout(ctx, 60*time.Second)
+		if err := uploader.WaitUploaded(uploadCtx, onionAddress); err != nil {
+			log.Warnf("Tor hidden service descriptor publication is still pending: %v", err)
+		}
+		uploadCancel()
+	}
 
 	log.Infof("Tor: %s", onionAddress)
 	return svc, nil
+}
+
+func waitHostname(ctx context.Context, path string) (string, error) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if data, err := os.ReadFile(path); err == nil {
+			address := strings.TrimSpace(string(data))
+			if onionHostnameLine.MatchString(address) {
+				return address, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // ShouldUseTor determines whether outbound Tor should be used for a request,
@@ -451,7 +761,7 @@ func (tm *TorManager) Restart() error {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	if tm.service != nil {
-		tm.service.Close()
+		_ = tm.service.Close()
 		tm.service = nil
 	}
 	return tm.startLocked()
@@ -465,7 +775,7 @@ func (tm *TorManager) UpdateConfig(cfg *config.Tor) error {
 	defer tm.mu.Unlock()
 	tm.config = cfg
 	if tm.service != nil {
-		tm.service.Close()
+		_ = tm.service.Close()
 		tm.service = nil
 	}
 	return tm.startLocked()
@@ -477,7 +787,7 @@ func (tm *TorManager) RegenerateAddress() (string, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	if tm.service != nil {
-		tm.service.Close()
+		_ = tm.service.Close()
 		tm.service = nil
 	}
 	keysDir := filepath.Join(tm.paths.Data, "tor", "site")
@@ -496,7 +806,7 @@ func (tm *TorManager) ApplyKeys(privateKey []byte) (string, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	if tm.service != nil {
-		tm.service.Close()
+		_ = tm.service.Close()
 		tm.service = nil
 	}
 	keysDir := filepath.Join(tm.paths.Data, "tor", "site")
@@ -515,7 +825,9 @@ func (tm *TorManager) ApplyKeys(privateKey []byte) (string, error) {
 
 // OnionAddress returns the current .onion address (empty if not running).
 func (tm *TorManager) OnionAddress() string {
-	tm.mu.Lock()
+	if !tm.mu.TryLock() {
+		return ""
+	}
 	defer tm.mu.Unlock()
 	if tm.service != nil {
 		return tm.service.OnionAddress()
@@ -525,7 +837,9 @@ func (tm *TorManager) OnionAddress() string {
 
 // Service returns the currently running TorService, or nil.
 func (tm *TorManager) Service() *TorService {
-	tm.mu.Lock()
+	if !tm.mu.TryLock() {
+		return nil
+	}
 	defer tm.mu.Unlock()
 	return tm.service
 }
@@ -596,7 +910,7 @@ func (tm *TorManager) checkHealth() {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	if tm.service != nil {
-		tm.service.Close()
+		_ = tm.service.Close()
 		tm.service = nil
 	}
 	if err := tm.startLocked(); err != nil {

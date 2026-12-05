@@ -62,11 +62,12 @@ const (
 // File describes one file on disk in the backup directory, classified for
 // retention purposes.
 type File struct {
-	Name  string
-	Path  string
-	Date  time.Time
-	Size  int64
-	Class class
+	Name    string
+	Path    string
+	Date    time.Time
+	ModTime time.Time
+	Size    int64
+	Class   class
 }
 
 // filenamePatterns compiles the four naming shapes AI.md PART 22 "Backup
@@ -106,20 +107,20 @@ func ClassifyFile(project, name string, size int64, modTime time.Time) (File, bo
 		if err != nil {
 			d = modTime
 		}
-		return File{Name: name, Date: d, Size: size, Class: classify(d)}, true
+		return File{Name: name, Date: d, ModTime: modTime, Size: size, Class: classify(d)}, true
 	}
 	if m := p.manual.FindStringSubmatch(name); m != nil {
 		d, err := time.Parse(dateLayout+"_"+timeLayout, m[1]+"_"+m[2])
 		if err != nil {
 			d = modTime
 		}
-		return File{Name: name, Date: d, Size: size, Class: classify(d)}, true
+		return File{Name: name, Date: d, ModTime: modTime, Size: size, Class: classify(d)}, true
 	}
 	if p.dailyIncr.MatchString(name) || p.hourlyIncr.MatchString(name) {
-		return File{Name: name, Date: modTime, Size: size, Class: classIncremental}, true
+		return File{Name: name, Date: modTime, ModTime: modTime, Size: size, Class: classIncremental}, true
 	}
 	if p.genericFull.MatchString(name) {
-		return File{Name: name, Date: modTime, Size: size, Class: classify(modTime)}, true
+		return File{Name: name, Date: modTime, ModTime: modTime, Size: size, Class: classify(modTime)}, true
 	}
 	return File{}, false
 }

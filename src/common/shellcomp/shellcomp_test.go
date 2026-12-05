@@ -10,7 +10,7 @@ func testSpec() Spec {
 		Flags:     []string{"--help", "--version", "--config", "--pid", "--color"},
 		DirFlags:  []string{"--config"},
 		FileFlags: []string{"--pid"},
-		EnumFlags: map[string][]string{"--color": {"auto", "yes", "no"}},
+		EnumFlags: map[string][]string{"--color": {"auto", "on", "off"}},
 	}
 }
 

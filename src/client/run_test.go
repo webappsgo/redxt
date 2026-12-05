@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/health"
 )
 
@@ -88,7 +89,11 @@ func TestRunUnknownCommand(t *testing.T) {
 func TestRunHealthCommand(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy})
+		if r.URL.Path == "/api/autodiscover" {
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"redxt"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy})
 	}))
 	defer srv.Close()
 
@@ -102,17 +107,25 @@ func TestRunHealthCommand(t *testing.T) {
 	}
 }
 
-func TestRunNoArgsLaunchesTUI(t *testing.T) {
+func TestRunNoArgsUsesPlainHelpForDumbTerminal(t *testing.T) {
+	version.Set("", "", "", "")
+	t.Setenv("REDXT_SERVER_PRIMARY", "")
+	t.Setenv("DOMAIN", "")
+	t.Setenv("PORT", "")
 	dir := t.TempDir()
 	t.Setenv("CONFIG_DIR", dir)
+	t.Setenv("TERM", "dumb")
 
 	var out, errOut bytes.Buffer
 	code := Run(nil, IO{In: strings.NewReader("quit\n"), Out: &out, Err: &errOut})
 	if code != 0 {
 		t.Fatalf("Run(nil) = %d, want 0", code)
 	}
-	if !strings.Contains(out.String(), "interactive mode") {
-		t.Error("Run(nil) did not launch the TUI")
+	if !strings.Contains(out.String(), "Usage:") {
+		t.Error("Run(nil) did not show plain CLI help")
+	}
+	if strings.Contains(out.String(), "redxt-cli - interactive mode") || strings.Contains(out.String(), "\n> ") {
+		t.Error("Run(nil) launched the TUI in TERM=dumb mode")
 	}
 }
 

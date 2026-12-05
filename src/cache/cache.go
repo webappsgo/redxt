@@ -3,8 +3,7 @@
 // Configuration" section.
 //
 // The in-process memory driver is the default and works standalone; the
-// valkey and redis drivers are the production choices for clustered and mixed
-// mode deployments and are selected through Config.Type.
+// Valkey and Redis drivers support clustered and mixed-mode deployments.
 package cache
 
 import (
@@ -55,6 +54,9 @@ type Config struct {
 	DB            int
 	TLS           bool
 	TLSSkipVerify bool
+	TLSCA         string
+	TLSCert       string
+	TLSKey        string
 	PoolSize      int
 	MinIdle       int
 	Timeout       time.Duration
@@ -81,8 +83,7 @@ func DefaultConfig() Config {
 }
 
 // New builds the cache driver named by cfg.Type. An empty type selects the
-// memory driver. The valkey and redis drivers are not compiled into this
-// build and report a clear error rather than silently degrading.
+// memory driver.
 func New(cfg Config) (Cache, error) {
 	switch cfg.Type {
 	case TypeNone:
@@ -90,7 +91,11 @@ func New(cfg Config) (Cache, error) {
 	case TypeMemory, "":
 		return newMemoryCache(), nil
 	case TypeValkey, TypeRedis:
-		return nil, fmt.Errorf("cache: driver %q is not available in this build", cfg.Type)
+		client, err := newRedisClient(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return &redisCache{client: client, prefix: cfg.Prefix}, nil
 	default:
 		return nil, fmt.Errorf("cache: unknown driver %q", cfg.Type)
 	}

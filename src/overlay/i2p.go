@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -28,6 +29,58 @@ var i2pdCommonPaths = []string{
 	"/usr/local/bin/i2pd",
 	"/opt/homebrew/bin/i2pd",
 }
+
+var i2pdCertificatePaths = []string{
+	"/usr/share/i2pd/certificates",
+	"/var/lib/i2pd/certificates",
+	"/usr/local/share/i2pd/certificates",
+}
+
+func resolveI2PDCertificatesDir() (string, error) {
+	for _, path := range i2pdCertificatePaths {
+		info, err := os.Stat(path)
+		if err == nil && info.IsDir() {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("i2pd reseed trust certificates are unavailable in %s", strings.Join(i2pdCertificatePaths, ", "))
+}
+
+func getI2PDConf(samPort int, logPath, certificatesDir string) string {
+	return fmt.Sprintf(`daemon = false
+ipv4 = true
+ipv6 = false
+notransit = true
+floodfill = false
+log = file
+logfile = %s
+loglevel = warn
+certsdir = %s
+
+[http]
+enabled = false
+[httpproxy]
+enabled = false
+[socksproxy]
+enabled = false
+[sam]
+enabled = true
+address = 127.0.0.1
+port = %d
+[bob]
+enabled = false
+[i2cp]
+enabled = false
+[i2pcontrol]
+enabled = false
+[upnp]
+enabled = false
+`, logPath, certificatesDir, samPort)
+}
+
+// ErrI2PNoProvider means neither a local i2pd binary nor a reachable SAM
+// bridge was available, so the optional eepsite remains disabled.
+var ErrI2PNoProvider = errors.New("i2p provider unavailable")
 
 // resolveI2PDBinary locates the i2pd executable: an explicit cfg.Binary
 // override wins, then common install locations, then $PATH. Returns an
@@ -65,7 +118,7 @@ func samReachable(addr string) bool {
 	if err != nil {
 		return false
 	}
-	conn.Close()
+	_ = conn.Close()
 	return true
 }
 
@@ -243,7 +296,7 @@ func startDedicatedI2P(ctx context.Context, cfg *config.I2P, p paths.Paths, log 
 		provider = I2PProviderSAM
 	} else {
 		log.Warnf("i2p enabled but no provider available (no i2pd binary, SAM %s unreachable)", cfg.SAMAddress)
-		return nil, fmt.Errorf("i2p enabled but no provider available (no i2pd binary, SAM %s unreachable)", cfg.SAMAddress)
+		return nil, fmt.Errorf("%w (no i2pd binary, SAM %s unreachable)", ErrI2PNoProvider, cfg.SAMAddress)
 	}
 
 	if err := ensureI2PDirs(p); err != nil {
@@ -283,7 +336,24 @@ func startDedicatedI2P(ctx context.Context, cfg *config.I2P, p paths.Paths, log 
 // destination and derives the .b32.i2p from it. i2pd creates/persists
 // site-keys.dat at keysPath.
 func startI2PD(ctx context.Context, cfg *config.I2P, binary, keysPath string, i2pBackendPort int, svc *I2PService, p paths.Paths) (string, error) {
+	certificatesDir, err := resolveI2PDCertificatesDir()
+	if err != nil {
+		return "", err
+	}
+	samPort := config.RandomUnusedPort()
+	configPath := filepath.Join(p.Config, "i2p", "i2pd.conf")
 	tunnelsPath := filepath.Join(p.Config, "i2p", "tunnels.conf")
+	tunnelsDir := filepath.Join(p.Config, "i2p", "tunnels.d")
+	pidPath := filepath.Join(p.Data, "i2p", "i2pd.pid")
+	if err := os.MkdirAll(tunnelsDir, 0o700); err != nil {
+		return "", fmt.Errorf("failed to create i2pd tunnels directory: %w", err)
+	}
+	if err := os.Chmod(tunnelsDir, 0o700); err != nil {
+		return "", fmt.Errorf("failed to secure i2pd tunnels directory: %w", err)
+	}
+	if err := writeSecureFile(configPath, []byte(getI2PDConf(samPort, filepath.Join(p.Logs, "i2pd.log"), certificatesDir))); err != nil {
+		return "", fmt.Errorf("failed to write i2pd.conf: %w", err)
+	}
 
 	conf := getI2PTunnelsConf(cfg, keysPath, i2pBackendPort)
 	if err := updateI2PTunnels(tunnelsPath, []byte(conf)); err != nil {
@@ -291,10 +361,11 @@ func startI2PD(ctx context.Context, cfg *config.I2P, binary, keysPath string, i2
 	}
 
 	cmd, err := startI2PDProcess(ctx, binary, []string{
+		"--conf", configPath,
 		"--datadir", filepath.Join(p.Data, "i2p"),
 		"--tunconf", tunnelsPath,
-		"--log", "file",
-		"--logfile", filepath.Join(p.Logs, "i2pd.log"),
+		"--tunnelsdir", tunnelsDir,
+		"--pidfile", pidPath,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to start i2pd: %w", err)
@@ -304,7 +375,7 @@ func startI2PD(ctx context.Context, cfg *config.I2P, binary, keysPath string, i2
 	deadline := time.Duration(cfg.BootstrapTimeout) * time.Second
 	addr, err := waitForI2PDAddress(ctx, keysPath, deadline)
 	if err != nil {
-		cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Process.Signal(os.Interrupt)
 		return "", err
 	}
 	return addr, nil
@@ -487,18 +558,18 @@ func startSAMEepsite(ctx context.Context, cfg *config.I2P, keysPath string, i2pB
 
 	// 1. Handshake
 	if _, err := fmt.Fprintf(conn, "HELLO VERSION MIN=3.0 MAX=3.3\n"); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", err
 	}
 	if _, err := readSAMReply(r, "HELLO REPLY"); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", err
 	}
 
 	// 2. Load persisted destination or generate + persist a new one.
 	dest, err := loadOrCreateSAMDestination(conn, r, keysPath, cfg.SignatureType)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", err
 	}
 
@@ -506,21 +577,21 @@ func startSAMEepsite(ctx context.Context, cfg *config.I2P, keysPath string, i2pB
 	if _, err := fmt.Fprintf(conn, "SESSION CREATE STYLE=STREAM ID=site DESTINATION=%s "+
 		"inbound.length=%d outbound.length=%d inbound.quantity=%d outbound.quantity=%d\n",
 		dest.priv, cfg.InboundLength, cfg.OutboundLength, cfg.InboundQuantity, cfg.OutboundQuantity); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", err
 	}
 	if _, err := readSAMReply(r, "SESSION STATUS"); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", err
 	}
 
 	// 4. Forward incoming eepsite streams to the backend port.
 	if _, err := fmt.Fprintf(conn, "STREAM FORWARD ID=site PORT=%d HOST=127.0.0.1\n", i2pBackendPort); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", err
 	}
 	if _, err := readSAMReply(r, "STREAM STATUS"); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return "", err
 	}
 
@@ -589,13 +660,13 @@ func (im *I2PManager) startMonitorLocked() {
 }
 
 // UpdateConfig applies new settings and restarts I2P. If the new config
-// disables I2P, the eepsite stays down - opt-in respected.
+// disables I2P, the eepsite stays down.
 func (im *I2PManager) UpdateConfig(cfg *config.I2P) error {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 	im.config = cfg
 	if im.service != nil {
-		im.service.Close()
+		_ = im.service.Close()
 		im.service = nil
 	}
 	if !cfg.Enabled {
@@ -609,7 +680,7 @@ func (im *I2PManager) RegenerateAddress() (string, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 	if im.service != nil {
-		im.service.Close()
+		_ = im.service.Close()
 		im.service = nil
 	}
 	if err := os.RemoveAll(filepath.Join(im.paths.Data, "i2p", "site")); err != nil {
@@ -624,7 +695,9 @@ func (im *I2PManager) RegenerateAddress() (string, error) {
 // EepsiteAddress returns the current .b32.i2p address (empty if not
 // running).
 func (im *I2PManager) EepsiteAddress() string {
-	im.mu.Lock()
+	if !im.mu.TryLock() {
+		return ""
+	}
 	defer im.mu.Unlock()
 	if im.service != nil {
 		return im.service.EepsiteAddress()
@@ -634,7 +707,9 @@ func (im *I2PManager) EepsiteAddress() string {
 
 // Service returns the currently running I2PService, or nil.
 func (im *I2PManager) Service() *I2PService {
-	im.mu.Lock()
+	if !im.mu.TryLock() {
+		return nil
+	}
 	defer im.mu.Unlock()
 	return im.service
 }
@@ -692,7 +767,7 @@ func (im *I2PManager) checkHealth() {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 	if im.service != nil {
-		im.service.Close()
+		_ = im.service.Close()
 		im.service = nil
 	}
 	if err := im.startLocked(); err != nil {

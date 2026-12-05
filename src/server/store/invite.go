@@ -86,7 +86,7 @@ func (s *Store) ListOrgInvites(ctx context.Context, orgID int64) ([]model.Invite
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.Invite
 	for rows.Next() {
@@ -109,7 +109,7 @@ func (s *Store) ListServerInvites(ctx context.Context) ([]model.Invite, error) {
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.Invite
 	for rows.Next() {

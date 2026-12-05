@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -99,8 +100,35 @@ func Middleware(r *Registry, durationBuckets, sizeBuckets []float64) func(http.H
 			r.Histogram("http_request_duration_seconds", "HTTP request latency.", durationBuckets, labels, duration)
 			r.Histogram("http_request_size_bytes", "HTTP request body size.", sizeBuckets, labels, requestSize(req.ContentLength))
 			r.Histogram("http_response_size_bytes", "HTTP response body size.", sizeBuckets, labels, float64(cw.size))
+			if !excludedFromHealthRequestStats(req.URL.Path) {
+				r.RecordHealthRequest(time.Now().UTC())
+			}
 		})
 	}
+}
+
+func excludedFromHealthRequestStats(path string) bool {
+	path = strings.TrimSuffix(path, ".txt")
+	if path == "/server/healthz" || path == "/healthz" || path == "/api/healthz" {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/") && strings.HasSuffix(path, "/server/healthz") {
+		return true
+	}
+	if path == "/server/metrics" || path == "/metrics" || path == "/api/metrics" {
+		return true
+	}
+	if strings.HasPrefix(path, "/server/metrics/") || strings.HasPrefix(path, "/metrics/") || strings.HasPrefix(path, "/api/metrics/") {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/") {
+		segments := strings.Split(strings.TrimPrefix(path, "/api/"), "/")
+		if len(segments) >= 3 && segments[1] == "server" && segments[2] == "metrics" {
+			return true
+		}
+		return len(segments) == 2 && segments[1] == "metrics"
+	}
+	return false
 }
 
 // requestSize converts a net/http ContentLength into an observation.

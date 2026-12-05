@@ -73,6 +73,37 @@ func TestEnsureServerSchema(t *testing.T) {
 	}
 }
 
+func TestAgentTablesLiveInServerDB(t *testing.T) {
+	dir := t.TempDir()
+	serverDB, err := OpenServer(sqliteConfig(), dir)
+	if err != nil {
+		t.Fatalf("OpenServer: %v", err)
+	}
+	t.Cleanup(func() { _ = serverDB.Close() })
+	usersDB, err := OpenUsers(sqliteConfig(), dir)
+	if err != nil {
+		t.Fatalf("OpenUsers: %v", err)
+	}
+	t.Cleanup(func() { _ = usersDB.Close() })
+	ctx := context.Background()
+	if err := EnsureServerSchema(ctx, serverDB); err != nil {
+		t.Fatalf("EnsureServerSchema: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, usersDB); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	serverTables := existingObjects(t, serverDB, "table")
+	usersTables := existingObjects(t, usersDB, "table")
+	for _, name := range []string{"agents", "agent_metrics"} {
+		if !serverTables[name] {
+			t.Errorf("server.db missing %s", name)
+		}
+		if usersTables[name] {
+			t.Errorf("users.db unexpectedly contains %s", name)
+		}
+	}
+}
+
 func TestEnsureUsersSchema(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
@@ -92,6 +123,159 @@ func TestEnsureUsersSchema(t *testing.T) {
 		if !indexes[want] {
 			t.Errorf("users.db missing index %s", want)
 		}
+	}
+	columns, err := db.Query(`PRAGMA table_info(users)`)
+	if err != nil {
+		t.Fatalf("inspect users columns: %v", err)
+	}
+	defer func() {
+		if err := columns.Close(); err != nil {
+			t.Errorf("close users columns: %v", err)
+		}
+	}()
+	for columns.Next() {
+		var cid, notNull, primary int
+		var name, columnType string
+		var defaultValue any
+		if err := columns.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primary); err != nil {
+			t.Fatalf("scan users column: %v", err)
+		}
+		if name == "language" {
+			t.Fatal("users schema stores a preferred language; language belongs to the visitor cookie")
+		}
+	}
+	if err := columns.Err(); err != nil {
+		t.Fatalf("read users columns: %v", err)
+	}
+}
+
+func TestAdminMFAStorageBelongsToServerAdmins(t *testing.T) {
+	db := openTestDB(t)
+	if err := EnsureUsersSchema(context.Background(), db); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash) VALUES (71, 'mfa-admin', 'hash')`); err != nil {
+		t.Fatalf("insert admin: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_totp_secrets (admin_id, secret_encrypted) VALUES (71, 'ciphertext')`); err != nil {
+		t.Fatalf("insert admin TOTP enrollment: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_recovery_codes (admin_id, code_hash) VALUES (71, 'hash')`); err != nil {
+		t.Fatalf("insert admin recovery code: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_passkeys (admin_id, credential_id, public_key) VALUES (71, 'credential', 'public-key')`); err != nil {
+		t.Fatalf("insert admin passkey: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_passkey_challenges (admin_id, challenge, created_at, expires_at) VALUES (71, 'challenge', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatalf("insert admin passkey challenge: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM admins WHERE id = 71`); err != nil {
+		t.Fatalf("delete admin: %v", err)
+	}
+	for _, table := range []string{"admin_totp_secrets", "admin_recovery_codes", "admin_passkeys", "admin_passkey_challenges"} {
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE admin_id = 71`).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("%s retained %d rows after deleting its admin", table, count)
+		}
+	}
+}
+
+func TestRecoveryKeysUseSharedAccountScopedSchema(t *testing.T) {
+	db := openTestDB(t)
+	if err := EnsureUsersSchema(context.Background(), db); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash) VALUES ('admin', 7, 'set-a', 'hash-a')`); err != nil {
+		t.Fatalf("insert recovery key: %v", err)
+	}
+	var state string
+	if err := db.QueryRow(`SELECT state FROM recovery_keys WHERE key_hash = 'hash-a'`).Scan(&state); err != nil {
+		t.Fatalf("read recovery key state: %v", err)
+	}
+	if state != "pending_ack" {
+		t.Fatalf("new recovery key state = %q, want pending_ack", state)
+	}
+	if _, err := db.Exec(`INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash) VALUES ('user', 7, 'set-b', 'hash-a')`); err == nil {
+		t.Fatal("duplicate recovery-key hash was accepted")
+	}
+	if _, err := db.Exec(`INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state) VALUES ('user', 8, 'set-c', 'hash-c', 'unacknowledged')`); err == nil {
+		t.Fatal("invalid recovery-key state was accepted")
+	}
+}
+
+func TestEnsureUsersSchemaMigratesLegacyRecoveryHashesOnce(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := ensureSchema(ctx, db, "users", usersTables, usersUpdates); err != nil {
+		t.Fatalf("ensure users schema: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash) VALUES (7, 'legacy-admin', 'hash')`); err != nil {
+		t.Fatalf("insert admin: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_totp_secrets (admin_id, secret_encrypted, confirmed) VALUES (7, 'ciphertext', 1)`); err != nil {
+		t.Fatalf("insert admin TOTP: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_recovery_codes (admin_id, code_hash, used_at) VALUES
+		(7, 'admin-unused', NULL), (7, 'admin-used', CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatalf("insert legacy admin recovery keys: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_passkeys (admin_id, credential_id, public_key, recovery_codes)
+		VALUES (7, 'pending-admin-key', 'public-key', '["admin-pending"]')`); err != nil {
+		t.Fatalf("insert legacy pending admin passkey recovery key: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (9, 'legacy-user', 'legacy@example.test', 'hash')`); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO totp_secrets (user_id, secret_encrypted, confirmed, recovery_codes)
+		VALUES (9, 'ciphertext', 1, '["user-a","user-b"]')`); err != nil {
+		t.Fatalf("insert legacy user TOTP recovery keys: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO passkeys (user_id, credential_id, public_key, confirmed, recovery_codes)
+		VALUES (9, 'legacy-credential', 'public-key', 1, '["user-a","user-c"]')`); err != nil {
+		t.Fatalf("insert legacy user passkey recovery keys: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("migrate legacy recovery keys: %v", err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM recovery_keys`).Scan(&count); err != nil {
+		t.Fatalf("count migrated recovery keys: %v", err)
+	}
+	if count != 6 {
+		t.Fatalf("migrated recovery-key rows = %d, want 6 unique hashes", count)
+	}
+	var userCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM recovery_keys WHERE user_type = 'user' AND user_id = 9`).Scan(&userCount); err != nil {
+		t.Fatalf("count user recovery keys: %v", err)
+	}
+	if userCount != 3 {
+		t.Fatalf("migrated user recovery-key rows = %d, want three deduplicated hashes", userCount)
+	}
+	var usedAt any
+	if err := db.QueryRow(`SELECT used_at FROM recovery_keys WHERE key_hash = 'admin-used'`).Scan(&usedAt); err != nil {
+		t.Fatalf("read migrated used key: %v", err)
+	}
+	if usedAt == nil {
+		t.Fatal("migrated used admin key became unused")
+	}
+	var pendingState string
+	if err := db.QueryRow(`SELECT state FROM recovery_keys WHERE key_hash = 'admin-pending'`).Scan(&pendingState); err != nil {
+		t.Fatalf("read migrated pending admin key: %v", err)
+	}
+	if pendingState != "pending_ack" {
+		t.Fatalf("migrated pending admin key state = %q, want pending_ack", pendingState)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("repeat users schema migration: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM recovery_keys`).Scan(&count); err != nil {
+		t.Fatalf("count recovery keys after repeat: %v", err)
+	}
+	if count != 6 {
+		t.Fatalf("recovery-key rows after repeat = %d, want 6", count)
 	}
 }
 
@@ -194,6 +378,84 @@ func TestEnsureSchemaAppliesUpdates(t *testing.T) {
 	}
 	if color != "red" {
 		t.Errorf("color = %q, want %q", color, "red")
+	}
+}
+
+func TestEnsureUsersSchemaMigratesLegacyAPITokens(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	_, err := db.Exec(`CREATE TABLE api_tokens (
+		id INTEGER PRIMARY KEY,
+		owner_type TEXT NOT NULL,
+		owner_id INTEGER NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		token_hash TEXT NOT NULL UNIQUE,
+		token_prefix TEXT NOT NULL DEFAULT '',
+		scope TEXT NOT NULL DEFAULT 'read',
+		role TEXT NOT NULL DEFAULT '',
+		org_id INTEGER NOT NULL DEFAULT 0,
+		zone_id INTEGER NOT NULL DEFAULT 0,
+		capability TEXT NOT NULL DEFAULT '',
+		last_used_at TIMESTAMP,
+		revoked_at TIMESTAMP,
+		expires_at TIMESTAMP,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	if err != nil {
+		t.Fatalf("create legacy token table: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO api_tokens (owner_type, owner_id, name, token_hash,
+		token_prefix, scope, role, org_id, zone_id, capability)
+		VALUES ('user', 7, 'automation', 'sha256-hash', 'usr_abcd', 'read', 'viewer', 12, 3, 'records:read')`)
+	if err != nil {
+		t.Fatalf("insert legacy token: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO api_tokens (owner_type, owner_id, name, token_hash,
+		token_prefix, scope) VALUES ('user', 7, 'automation', 'duplicate-hash', 'usr_efgh', 'read')`)
+	if err != nil {
+		t.Fatalf("insert duplicate legacy token name: %v", err)
+	}
+	for run := range 2 {
+		if err := EnsureUsersSchema(ctx, db); err != nil {
+			t.Fatalf("EnsureUsersSchema run %d: %v", run+1, err)
+		}
+	}
+	var count int
+	var ownerType, name, scope, role, prefix, capability string
+	var ownerID, orgID, zoneID int64
+	if err := db.QueryRow(`SELECT COUNT(*), owner_type, owner_id, name, scope, role,
+		token_prefix, org_id, zone_id, capability FROM tokens WHERE token_hash = ?`,
+		"sha256-hash").Scan(&count, &ownerType, &ownerID, &name, &scope, &role,
+		&prefix, &orgID, &zoneID, &capability); err != nil {
+		t.Fatalf("read migrated token: %v", err)
+	}
+	if count != 1 || ownerType != "user" || ownerID != 7 || name != "automation" || scope != "read" || role != "viewer" || prefix != "usr_abcd" || orgID != 12 || zoneID != 3 || capability != "records:read" {
+		t.Fatalf("migrated token = (%d, %q, %d, %q, %q, %q, %q, %d, %d, %q)", count, ownerType, ownerID, name, scope, role, prefix, orgID, zoneID, capability)
+	}
+	var legacyRevocation any
+	if err := db.QueryRow(`SELECT revoked_at FROM api_tokens WHERE token_hash = ?`, "sha256-hash").Scan(&legacyRevocation); err != nil {
+		t.Fatalf("read retired legacy token: %v", err)
+	}
+	if legacyRevocation == nil {
+		t.Fatal("legacy token row was not retired after migration")
+	}
+	if _, err := db.Exec(`DELETE FROM tokens WHERE token_hash = ?`, "sha256-hash"); err != nil {
+		t.Fatalf("delete unified token: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureUsersSchema after token deletion: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tokens WHERE token_hash = ?`, "sha256-hash").Scan(&count); err != nil {
+		t.Fatalf("count token after deletion: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("deleted unified token was restored %d time(s)", count)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tokens WHERE token_hash = ?`, "duplicate-hash").Scan(&count); err != nil {
+		t.Fatalf("count duplicate token after migration: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("duplicate legacy token name was migrated %d time(s)", count)
 	}
 }
 

@@ -17,7 +17,7 @@ func TestHTTPClientGetSendsIdentityHeaders(t *testing.T) {
 		gotUA = r.Header.Get("User-Agent")
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer srv.Close()
 
@@ -47,9 +47,9 @@ func TestHTTPClientNoServerConfigured(t *testing.T) {
 func TestHTTPClientPostJSON(t *testing.T) {
 	var gotBody map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewDecoder(r.Body).Decode(&gotBody)
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer srv.Close()
 
@@ -67,7 +67,7 @@ func TestHTTPClientTokenRevokedClearsCachedToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(apierror.Response{
+		_ = json.NewEncoder(w).Encode(apierror.Response{
 			OK:    false,
 			Error: apierror.CodeTokenRevoked,
 		})
@@ -104,7 +104,7 @@ func TestHTTPClientTokenRevokedWithoutConfigPathStillReturnsErr(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(apierror.Response{
+		_ = json.NewEncoder(w).Encode(apierror.Response{
 			OK:    false,
 			Error: apierror.CodeTokenRevoked,
 		})
@@ -128,7 +128,7 @@ func TestHTTPClientTokenExpiredClearsCachedToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(apierror.Response{
+		_ = json.NewEncoder(w).Encode(apierror.Response{
 			OK:    false,
 			Error: apierror.CodeTokenExpired,
 		})
@@ -175,7 +175,7 @@ func TestHTTPClientOtherUnauthorizedVariantsAreUnaffected(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
-				json.NewEncoder(w).Encode(apierror.Response{OK: false, Error: tt.code})
+				_ = json.NewEncoder(w).Encode(apierror.Response{OK: false, Error: tt.code})
 			}))
 			defer srv.Close()
 
@@ -221,7 +221,7 @@ func TestHTTPClientTrimsTrailingSlash(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer srv.Close()
 

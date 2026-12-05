@@ -9,6 +9,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,13 +17,18 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/mode"
+	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/middleware"
-	"github.com/webappsgo/redxt/src/server/service"
 	"github.com/webappsgo/redxt/src/server/template"
+	"github.com/webappsgo/redxt/src/service"
+	"github.com/webappsgo/redxt/src/urlvars"
 )
 
 // maxBodyBytes bounds a request body. A profile or an organization form
@@ -48,15 +54,61 @@ type Options struct {
 	// /server/auth/login form also performs. Nil disables admin sign-in
 	// on this surface, leaving the rest of the web surface working.
 	AdminService *admin.Service
+	// OverlayAddresses returns addresses for overlays that are currently
+	// running, so public help never advertises an inactive service.
+	OverlayAddresses func() (onion, i2p string)
+	// IsHTTPS resolves the effective request scheme using trusted proxy
+	// configuration, for secure cookie attributes and privacy disclosures.
+	IsHTTPS func(*http.Request) bool
+	// ResolveOrigin returns the trusted public scheme and host for absolute links.
+	ResolveOrigin func(*http.Request) (string, string)
+	// PrivacyAudit records consent and privacy-signal decisions in the
+	// append-only server audit log. Nil disables persistence in tests.
+	PrivacyAudit func(context.Context, PrivacyAuditRecord) error
+	// SecurityID derives and validates public security-report links without
+	// exposing the installation secret to the HTTP layer.
+	SecurityID        func(context.Context, string, time.Time) (string, int64, bool, error)
+	SecurityThanks    func(context.Context) ([]SecurityThanksEntry, error)
+	SecuritySubmit    func(context.Context, SecurityReportInput) (string, bool, bool, error)
+	SecurityStatus    func(context.Context, string, string) (SecurityStatus, error)
+	ContactMAC        func(context.Context, string, string) (string, bool, error)
+	CaptchaIssue      func(context.Context) (string, string, error)
+	CaptchaVerify     func(context.Context, string, string) (bool, error)
+	ContactDeliver    func(context.Context, string, string, string, string, string) error
+	SecurityIDInvalid func(context.Context, string, string, string) error
+	SecurityEvent     func(context.Context, string, map[string]any) error
+	SecurityPGP       func(context.Context) (string, string, error)
 }
 
 // Handler serves both the REST and the server-rendered surfaces.
 type Handler struct {
-	svc       *service.Service
-	config    *config.Config
-	templates *template.Set
-	clientIP  func(*http.Request) string
-	admin     *admin.Service
+	svc               *service.Service
+	config            *config.Config
+	templates         *template.Set
+	clientIP          func(*http.Request) string
+	admin             *admin.Service
+	overlayAddresses  func() (onion, i2p string)
+	isHTTPS           func(*http.Request) bool
+	resolveOrigin     func(*http.Request) (string, string)
+	publicURLs        *urlvars.Resolver
+	privacyAudit      func(context.Context, PrivacyAuditRecord) error
+	securityID        func(context.Context, string, time.Time) (string, int64, bool, error)
+	securityThanks    func(context.Context) ([]SecurityThanksEntry, error)
+	securitySubmit    func(context.Context, SecurityReportInput) (string, bool, bool, error)
+	securityStatus    func(context.Context, string, string) (SecurityStatus, error)
+	contactMAC        func(context.Context, string, string) (string, bool, error)
+	captchaIssue      func(context.Context) (string, string, error)
+	captchaVerify     func(context.Context, string, string) (bool, error)
+	contactDeliver    func(context.Context, string, string, string, string, string) error
+	securityIDInvalid func(context.Context, string, string, string) error
+	securityEvent     func(context.Context, string, map[string]any) error
+	securityPGP       func(context.Context) (string, string, error)
+	contactMu         sync.Mutex
+	contactNonces     map[string]time.Time
+	contactRates      map[string][]time.Time
+	contactStrikes    map[string][]time.Time
+	contactBans       map[string]time.Time
+	contactDuplicates map[string]time.Time
 }
 
 // New returns a Handler.
@@ -73,12 +125,45 @@ func New(opts Options) (*Handler, error) {
 	}
 
 	return &Handler{
-		svc:       opts.Service,
-		config:    opts.Config,
-		templates: opts.Templates,
-		clientIP:  resolve,
-		admin:     opts.AdminService,
+		svc:              opts.Service,
+		config:           opts.Config,
+		templates:        opts.Templates,
+		clientIP:         resolve,
+		admin:            opts.AdminService,
+		overlayAddresses: opts.OverlayAddresses,
+		isHTTPS:          opts.IsHTTPS,
+		resolveOrigin:    opts.ResolveOrigin,
+		publicURLs: urlvars.New(urlvars.Options{
+			Listen: opts.Config.Server.Listen, Port: opts.Config.Server.Port,
+			BaseURL: opts.Config.Server.BaseURL, TrustedProxies: opts.Config.Server.TrustedProxies,
+			OnionAddress: opts.Config.Server.Tor.OnionAddress,
+			Mode:         mode.Mode(opts.Config.Server.Mode), ProjectName: paths.ProjectName(),
+			SkipPublicIPDetection: opts.ResolveOrigin != nil,
+		}),
+		privacyAudit:      opts.PrivacyAudit,
+		securityID:        opts.SecurityID,
+		securityThanks:    opts.SecurityThanks,
+		securitySubmit:    opts.SecuritySubmit,
+		securityStatus:    opts.SecurityStatus,
+		contactMAC:        opts.ContactMAC,
+		captchaIssue:      opts.CaptchaIssue,
+		captchaVerify:     opts.CaptchaVerify,
+		contactDeliver:    opts.ContactDeliver,
+		securityIDInvalid: opts.SecurityIDInvalid,
+		securityEvent:     opts.SecurityEvent,
+		securityPGP:       opts.SecurityPGP,
+		contactNonces:     make(map[string]time.Time),
+		contactRates:      make(map[string][]time.Time),
+		contactStrikes:    make(map[string][]time.Time),
+		contactBans:       make(map[string]time.Time),
+		contactDuplicates: make(map[string]time.Time),
 	}, nil
+}
+
+// SetOverlayAddresses installs the live overlay provider after startup
+// has composed the handler and before it begins serving requests.
+func (h *Handler) SetOverlayAddresses(provider func() (onion, i2p string)) {
+	h.overlayAddresses = provider
 }
 
 // remoteHost returns the transport peer's address without its port.
@@ -135,7 +220,7 @@ func (h *Handler) setSession(w http.ResponseWriter, r *http.Request, token strin
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: sess.HTTPOnly,
-		Secure:   cookieSecure(sess.Secure, r),
+		Secure:   h.cookieSecure(sess.Secure, r),
 		SameSite: sameSite(sess.SameSite),
 	})
 }
@@ -149,23 +234,22 @@ func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: sess.HTTPOnly,
-		Secure:   cookieSecure(sess.Secure, r),
+		Secure:   h.cookieSecure(sess.Secure, r),
 		SameSite: sameSite(sess.SameSite),
 	})
 }
 
-// cookieSecure resolves the configured secure setting. The default,
-// auto, marks the cookie Secure exactly when the request arrived over
-// TLS, so a plain-HTTP development run still keeps a session.
-func cookieSecure(setting string, r *http.Request) bool {
+func (h *Handler) cookieSecure(setting string, r *http.Request) bool {
 	switch strings.ToLower(strings.TrimSpace(setting)) {
 	case "true":
 		return true
 	case "false":
 		return false
 	default:
-		return r.TLS != nil ||
-			strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+		if h != nil && h.isHTTPS != nil {
+			return h.isHTTPS(r)
+		}
+		return r != nil && r.TLS != nil
 	}
 }
 
@@ -194,7 +278,8 @@ func (h *Handler) sessionToken(r *http.Request) string {
 // caller is the identity behind a request, resolved from what the Auth
 // middleware attached.
 type caller struct {
-	UserID int64
+	UserID  int64
+	Binding string
 	// Token is set when the request authenticated with an API token
 	// rather than a session, which some actions refuse.
 	Token bool
@@ -223,6 +308,7 @@ func currentUser(r *http.Request) (caller, bool) {
 	}
 	return caller{
 		UserID:  id,
+		Binding: info.CredentialBinding,
 		Token:   info.SessionID == "",
 		Pending: info.HasScope(ScopeTwoFactorPending),
 	}, true
@@ -323,7 +409,19 @@ func sendOK(w http.ResponseWriter, data any) {
 
 // sendErr writes a service error in the PART 14 envelope.
 func sendErr(w http.ResponseWriter, err error) {
+	setAccountLockRetryAfter(w, err)
 	_ = apierror.SendError(w, translate(err))
+}
+
+// setAccountLockRetryAfter exposes a temporary account lock's remaining
+// wait as HTTP metadata, keeping retry timing out of the canonical body.
+func setAccountLockRetryAfter(w http.ResponseWriter, err error) {
+	var locked *service.AccountLockedError
+	if !errors.As(err, &locked) || locked.Permanent || locked.RetryAfter <= 0 {
+		return
+	}
+	seconds := int64((locked.RetryAfter + time.Second - 1) / time.Second)
+	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 }
 
 // translate maps a service error onto the PART 14 error envelope.
@@ -332,6 +430,12 @@ func sendErr(w http.ResponseWriter, err error) {
 // internal message may name a table, a driver, or a path, and PART 9
 // forbids any of that reaching a client.
 func translate(err error) *apierror.Error {
+	var ownership *service.OrgOwnershipTransferError
+	if errors.As(err, &ownership) {
+		return apierror.New(apierror.CodeOrgOwnershipTransferRequired).
+			WithDetails(map[string]any{"owned_orgs": ownership.Slugs})
+	}
+
 	var verify *service.VerificationError
 	if errors.As(err, &verify) {
 		return apierror.New(apierror.CodeValidationFailed).

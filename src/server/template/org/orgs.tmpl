@@ -1,0 +1,34 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Organizations</h1></header>
+<table>
+  <tr><th>Name</th><th>Slug</th><th>Kind</th></tr>
+  {{range .Data.Orgs}}
+  <tr>
+    <td><a href="{{$.Base}}/orgs/{{.Slug}}">{{.Name}}</a></td>
+    <td>{{.Slug}}</td>
+    <td>{{if .Personal}}Personal{{else}}Shared{{end}}</td>
+  </tr>
+  {{end}}
+</table>
+{{if .Data.CanCreate}}
+<h3>Create an organization</h3>
+<form method="post" action="{{.Base}}/orgs">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>Name
+    <input type="text" name="name" required>
+  </label>
+  <label>Slug
+    <input type="text" name="slug" required>
+  </label>
+  <label>Description
+    <input type="text" name="description">
+  </label>
+  {{if .Data.InviteRequired}}
+  <label>Invite code
+    <input type="text" name="invite" required>
+  </label>
+  {{end}}
+  <button type="submit">Create</button>
+</form>
+{{end}}
+{{end}}

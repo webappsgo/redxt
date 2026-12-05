@@ -68,6 +68,33 @@ func TestLearningIgnoresRepeatsOfTheSameHost(t *testing.T) {
 	}
 }
 
+func TestLearnedHostsReturnsDistinctRecentHosts(t *testing.T) {
+	isolateEnv(t)
+
+	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r := learningResolver(t, &clock, nil)
+	visit(r, "z.example.com", trustedPeer)
+	visit(r, "a.example.com", trustedPeer)
+	visit(r, "A.example.com", trustedPeer)
+	visit(r, "untrusted.example.com", "192.0.2.1:1234")
+
+	want := []string{"a.example.com", "z.example.com"}
+	got := r.LearnedHosts()
+	if len(got) != len(want) {
+		t.Fatalf("LearnedHosts() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("LearnedHosts()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	clock = clock.Add(2 * time.Minute)
+	if got := r.LearnedHosts(); len(got) != 0 {
+		t.Errorf("LearnedHosts() after window expiry = %v, want empty", got)
+	}
+}
+
 func TestLearningWindowExpiry(t *testing.T) {
 	isolateEnv(t)
 

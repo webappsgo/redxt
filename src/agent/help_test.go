@@ -12,7 +12,7 @@ func TestHelpMentionsBinaryName(t *testing.T) {
 	if !strings.Contains(out, "myagent") {
 		t.Error("Help() does not mention the renamed binary name")
 	}
-	if !strings.Contains(out, "--server") || !strings.Contains(out, "--token") {
+	if !strings.Contains(out, "--server") || !strings.Contains(out, "--token-file") || strings.Contains(out, "--token TOKEN") {
 		t.Error("Help() missing documented flags")
 	}
 	if !strings.Contains(out, "--status") {
@@ -22,10 +22,13 @@ func TestHelpMentionsBinaryName(t *testing.T) {
 
 func TestHelpExcludesUnimplementedFlags(t *testing.T) {
 	out := Help("redxt-agent")
-	for _, flag := range []string{"--service", "--update"} {
+	for _, flag := range []string{"--service"} {
 		if strings.Contains(out, flag) {
 			t.Errorf("Help() should not document unimplemented flag %q", flag)
 		}
+	}
+	if !strings.Contains(out, "--update {check|yes}") {
+		t.Error("Help() missing implemented --update actions")
 	}
 }
 

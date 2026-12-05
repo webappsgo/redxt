@@ -28,6 +28,7 @@ type Options struct {
 	TokenFile string
 	User      string
 	Config    string
+	Update    string
 
 	Debug    bool
 	DebugSet bool
@@ -54,7 +55,7 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(errOut)
-	fs.Usage = func() { fmt.Fprint(errOut, Help(name)) }
+	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name)) }
 
 	fs.BoolVar(&o.Help, "help", false, "Show help")
 	fs.BoolVar(&o.Help, "h", false, "Show help")
@@ -66,12 +67,17 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.StringVar(&o.TokenFile, "token-file", "", "Read token from file")
 	fs.StringVar(&o.User, "user", "", "Target user or org (@user, +org)")
 	fs.StringVar(&o.Config, "config", "", "Config profile name (default: cli.yml)")
+	fs.StringVar(&o.Update, "update", "", "Update the CLI: check or yes")
 	fs.BoolVar(&o.Debug, "debug", false, "Debug output")
-	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, yes, no")
+	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, on, off (or another truthy/falsey value)")
 	fs.StringVar(&o.Lang, "lang", "", "Language for output")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+	if o.Update != "" && o.Update != "check" && o.Update != "yes" {
+		_, _ = fmt.Fprintf(errOut, "invalid --update value %q; use check or yes\n", o.Update)
+		return nil, fmt.Errorf("invalid --update value")
 	}
 
 	fs.Visit(func(f *flag.Flag) {

@@ -1,8 +1,11 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
-// Token is one api_tokens row. Only the SHA-256 hash of the secret is
+// Token is one unified tokens row. Only the SHA-256 hash of the secret is
 // persisted, so a database read can never be replayed as a credential.
 type Token struct {
 	ID        int64
@@ -14,7 +17,10 @@ type Token struct {
 	// Prefix is the leading, non-secret part of the token kept purely so
 	// a user can tell two tokens apart in a list.
 	Prefix string
-	Scope  string
+	// Last4 stores the token's final four characters for masked display only.
+	// It cannot be used to recover or authenticate the token.
+	Last4 string
+	Scope string
 	// Role is the organization role the token was capped to when it was
 	// issued. It can never exceed the issuer's own role, which is the
 	// IDEA.md rule that stops a credential from escalating.
@@ -32,6 +38,16 @@ type Token struct {
 	RevokedAt  time.Time
 	ExpiresAt  time.Time
 	CreatedAt  time.Time
+}
+
+// Masked returns the token type prefix, concealed body, and stored suffix.
+// Legacy rows remain masked without fabricating a suffix unavailable from their hash.
+func (t Token) Masked() string {
+	prefix := t.Prefix
+	if len(prefix) > 4 {
+		prefix = prefix[:4]
+	}
+	return prefix + strings.Repeat("•", 24) + t.Last4
 }
 
 // Usable reports whether the token may authenticate a request: not

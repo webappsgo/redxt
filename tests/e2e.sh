@@ -16,7 +16,7 @@ mkdir -p "$GO_CACHE" "$GO_BUILD"
 
 echo "Running browser E2E suite in Docker (casjaysdev/go:latest + chromium)..."
 docker run --rm \
-  --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+  --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]')" \
   -v "$PWD:/app" \
   -v "$GO_CACHE:/usr/local/share/go/pkg/mod" \
   -v "$GO_BUILD:/usr/local/share/go/cache" \

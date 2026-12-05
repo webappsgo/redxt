@@ -17,11 +17,16 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/health"
+	"github.com/webappsgo/redxt/src/swagger"
 )
 
 // Resolver produces the value of one root field. args holds the
@@ -116,8 +121,9 @@ type Request struct {
 // ResponseError is one entry of the GraphQL errors array. It carries
 // only client-safe text: an internal cause belongs in the logs.
 type ResponseError struct {
-	Message string   `json:"message"`
-	Path    []string `json:"path,omitempty"`
+	Message    string         `json:"message"`
+	Path       []string       `json:"path,omitempty"`
+	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
 // Response is the standard GraphQL over HTTP response body.
@@ -753,21 +759,21 @@ func (p *parser) parseValue() (Value, error) {
 // it returns, exactly as the REST error envelope requires.
 func Execute(ctx context.Context, s *Schema, res *Resolvers, req Request) Response {
 	if s == nil {
-		return Response{Errors: []ResponseError{{Message: "the server has no GraphQL schema"}}}
+		return Response{Errors: []ResponseError{graphQLError("the server has no GraphQL schema", apierror.CodeServerError, 500, nil)}}
 	}
 	if res == nil {
-		return Response{Errors: []ResponseError{{Message: "the server has no GraphQL resolvers"}}}
+		return Response{Errors: []ResponseError{graphQLError("the server has no GraphQL resolvers", apierror.CodeServerError, 500, nil)}}
 	}
 	doc, err := ParseQuery(req.Query)
 	if err != nil {
-		return Response{Errors: []ResponseError{{Message: err.Error()}}}
+		return Response{Errors: []ResponseError{graphQLError(err.Error(), apierror.CodeBadRequest, 400, nil)}}
 	}
 	op, err := doc.Operation(req.OperationName)
 	if err != nil {
-		return Response{Errors: []ResponseError{{Message: err.Error()}}}
+		return Response{Errors: []ResponseError{graphQLError(err.Error(), apierror.CodeBadRequest, 400, nil)}}
 	}
 	if op.Type == OperationMutation && len(s.Mutations) == 0 {
-		return Response{Errors: []ResponseError{{Message: "this schema defines no mutations"}}}
+		return Response{Errors: []ResponseError{graphQLError("this schema defines no mutations", apierror.CodeBadRequest, 400, nil)}}
 	}
 
 	out := Response{Data: make(map[string]any, len(op.Selections))}
@@ -775,7 +781,7 @@ func Execute(ctx context.Context, s *Schema, res *Resolvers, req Request) Respon
 		key := sel.Key()
 		value, err := resolveSelection(ctx, s, res, op, sel, req.Variables)
 		if err != nil {
-			out.Errors = append(out.Errors, ResponseError{Message: err.Error(), Path: []string{key}})
+			out.Errors = append(out.Errors, graphQLErrorFor(err, []string{key}))
 			out.Data[key] = nil
 			continue
 		}
@@ -784,19 +790,58 @@ func Execute(ctx context.Context, s *Schema, res *Resolvers, req Request) Respon
 	return out
 }
 
+func graphQLError(message, code string, status int, path []string) ResponseError {
+	return ResponseError{
+		Message: message,
+		Path:    path,
+		Extensions: map[string]any{
+			"code":   code,
+			"status": status,
+		},
+	}
+}
+
+func graphQLErrorFor(err error, path []string) ResponseError {
+	var invalid *queryValidationError
+	if errors.As(err, &invalid) {
+		return graphQLError(invalid.Error(), apierror.CodeBadRequest, 400, path)
+	}
+	var apiErr *apierror.Error
+	if errors.As(err, &apiErr) {
+		status := apiErr.HTTPStatusCode
+		if status == 0 {
+			status = apierror.HTTPStatus(apiErr.Code)
+		}
+		return graphQLError(apiErr.Message, apiErr.Code, status, path)
+	}
+	return graphQLError(apierror.DefaultMessage(apierror.CodeServerError), apierror.CodeServerError, 500, path)
+}
+
+type queryValidationError struct {
+	message string
+}
+
+func (e *queryValidationError) Error() string {
+	return e.message
+}
+
+func invalidQuery(format string, args ...any) error {
+	return &queryValidationError{message: fmt.Sprintf(format, args...)}
+}
+
 // resolveSelection resolves one root field and narrows its result to
 // the requested subfields.
 func resolveSelection(ctx context.Context, s *Schema, res *Resolvers, op ParsedOperation, sel Selection, vars map[string]any) (any, error) {
 	if sel.Name == SDLFieldName {
 		if op.Type != OperationQuery {
-			return nil, fmt.Errorf("field %q is only available on the query root", SDLFieldName)
+			return nil, invalidQuery("field %q is only available on the query root", SDLFieldName)
 		}
 		return s.SDL(), nil
 	}
 
 	field, ok := s.Lookup(op.Type, sel.Name)
 	if !ok {
-		return nil, fmt.Errorf("cannot select field %q on the %s root", sel.Name, op.Type)
+		return nil, invalidQuery("cannot select field %q on the %s root", sel.Name, op.Type)
 	}
 
 	args := make(map[string]any, len(sel.Args))
@@ -809,20 +854,25 @@ func resolveSelection(ctx context.Context, s *Schema, res *Resolvers, op ParsedO
 			}
 		}
 		if !known {
-			return nil, fmt.Errorf("unknown argument %q on field %q", name, sel.Name)
+			return nil, invalidQuery("unknown argument %q on field %q", name, sel.Name)
 		}
 		value, err := raw.Resolve(vars)
 		if err != nil {
-			return nil, err
+			return nil, invalidQuery("invalid argument %q on field %q", name, sel.Name)
 		}
-		args[name] = value
+		wireName := defWireName(field.Args, name)
+		args[wireName] = value
 	}
 	for _, def := range field.Args {
 		if !def.Required {
 			continue
 		}
-		if _, ok := args[def.Name]; !ok {
-			return nil, fmt.Errorf("argument %q is required on field %q", def.Name, sel.Name)
+		wireName := def.WireName
+		if wireName == "" {
+			wireName = def.Name
+		}
+		if _, ok := args[wireName]; !ok {
+			return nil, invalidQuery("argument %q is required on field %q", def.Name, sel.Name)
 		}
 	}
 
@@ -841,7 +891,23 @@ func resolveSelection(ctx context.Context, s *Schema, res *Resolvers, op ParsedO
 	if err != nil {
 		return nil, err
 	}
-	return narrow(normalised, sel.Selections)
+	value, err = narrow(normalised, sel.Selections, baseTypeName(field.Type), s)
+	if err != nil {
+		return nil, invalidQuery("the requested selection is invalid")
+	}
+	return value, nil
+}
+
+func defWireName(args []ArgDef, graphqlName string) string {
+	for _, arg := range args {
+		if arg.Name == graphqlName {
+			if arg.WireName != "" {
+				return arg.WireName
+			}
+			return arg.Name
+		}
+	}
+	return graphqlName
 }
 
 // normalise converts a resolver's Go value into the plain map, slice,
@@ -861,14 +927,14 @@ func normalise(v any) (any, error) {
 
 // narrow keeps only the selected subfields of a resolved value,
 // recursing through lists and nested objects.
-func narrow(v any, sels []Selection) (any, error) {
+func narrow(v any, sels []Selection, typeName string, schema *Schema) (any, error) {
 	switch typed := v.(type) {
 	case nil:
 		return nil, nil
 	case []any:
 		out := make([]any, 0, len(typed))
 		for _, item := range typed {
-			narrowed, err := narrow(item, sels)
+			narrowed, err := narrow(item, sels, typeName, schema)
 			if err != nil {
 				return nil, err
 			}
@@ -876,17 +942,50 @@ func narrow(v any, sels []Selection) (any, error) {
 		}
 		return out, nil
 	case map[string]any:
+		typeDef, found := schema.Type(typeName)
+		if !found {
+			return nil, fmt.Errorf("type %q does not define selectable fields", typeName)
+		}
 		out := make(map[string]any, len(sels))
 		for _, sel := range sels {
-			member, ok := typed[sel.Name]
+			var field TypeField
+			fieldFound := false
+			for _, candidate := range typeDef.Fields {
+				if candidate.Name == sel.Name {
+					field = candidate
+					fieldFound = true
+					break
+				}
+			}
+			if !fieldFound {
+				return nil, fmt.Errorf("field %q is not present on type %q", sel.Name, typeName)
+			}
+			wireName := field.WireName
+			if wireName == "" {
+				wireName = field.Name
+			}
+			member, ok := typed[wireName]
 			if !ok {
-				return nil, fmt.Errorf("field %q is not present on the resolved value", sel.Name)
+				return nil, fmt.Errorf("field %q is not present on the resolved value", wireName)
+			}
+			if field.GraphQLMapShape != "" {
+				entries, err := healthMapEntries(member, field.GraphQLMapShape)
+				if err != nil {
+					return nil, err
+				}
+				member = entries
+			} else if field.AdditionalProperties {
+				entries, err := mapEntries(member)
+				if err != nil {
+					return nil, err
+				}
+				member = entries
 			}
 			if len(sel.Selections) == 0 {
 				out[sel.Key()] = member
 				continue
 			}
-			narrowed, err := narrow(member, sel.Selections)
+			narrowed, err := narrow(member, sel.Selections, baseTypeName(field.Type), schema)
 			if err != nil {
 				return nil, err
 			}
@@ -896,4 +995,97 @@ func narrow(v any, sels []Selection) (any, error) {
 	default:
 		return nil, fmt.Errorf("a scalar value has no subfields to select")
 	}
+}
+
+func healthMapEntries(value any, shape swagger.GraphQLMapShape) ([]any, error) {
+	values, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("a health map field did not resolve to an object")
+	}
+	keys := healthMapKeys(values, shape)
+	entries := make([]any, 0, len(keys))
+	for _, key := range keys {
+		switch shape {
+		case swagger.GraphQLMapHealthCheck:
+			entry := map[string]any{"name": key, "message": nil}
+			switch check := values[key].(type) {
+			case string:
+				entry["status"] = check
+			case map[string]any:
+				status, ok := check["status"].(string)
+				if !ok {
+					return nil, fmt.Errorf("health check %q has no string status", key)
+				}
+				entry["status"] = status
+				entry["message"] = check["message"]
+			default:
+				return nil, fmt.Errorf("health check %q has an unsupported value", key)
+			}
+			entries = append(entries, entry)
+		case swagger.GraphQLMapHealthStat:
+			entries = append(entries, map[string]any{"name": key, "value": values[key]})
+		default:
+			return nil, fmt.Errorf("unsupported health map projection %q", shape)
+		}
+	}
+	return entries, nil
+}
+
+func healthMapKeys(values map[string]any, shape swagger.GraphQLMapShape) []string {
+	fixed := []string{}
+	switch shape {
+	case swagger.GraphQLMapHealthCheck:
+		fixed = []string{"database", "cache", "disk", "scheduler", "cluster", "tor", "i2p", "dns_listener", "zones", "forwarders", "blocklists"}
+	case swagger.GraphQLMapHealthStat:
+		fixed = []string{"requests_total", "requests_24h", "active_connections", "queries_total", "queries_24h", "blocked_24h", "zones_total", "records_total", "cache_hit_ratio"}
+	}
+	keys := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, key := range fixed {
+		if _, ok := values[key]; ok {
+			keys = append(keys, key)
+			seen[key] = true
+		}
+	}
+	switch shape {
+	case swagger.GraphQLMapHealthCheck:
+		for _, check := range health.RegisteredChecks() {
+			if _, ok := values[check.Key]; ok && !seen[check.Key] {
+				keys = append(keys, check.Key)
+				seen[check.Key] = true
+			}
+		}
+	case swagger.GraphQLMapHealthStat:
+		for _, stat := range health.RegisteredStats() {
+			if _, ok := values[stat.Key]; ok && !seen[stat.Key] {
+				keys = append(keys, stat.Key)
+				seen[stat.Key] = true
+			}
+		}
+	}
+	remaining := make([]string, 0, len(values)-len(keys))
+	for key := range values {
+		if !seen[key] {
+			remaining = append(remaining, key)
+		}
+	}
+	sort.Strings(remaining)
+	return append(keys, remaining...)
+}
+
+func mapEntries(value any) ([]any, error) {
+	values, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("a map field did not resolve to an object")
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	entries := make([]any, 0, len(keys))
+	for _, key := range keys {
+		entries = append(entries, map[string]any{"key": key, "value": values[key]})
+	}
+	return entries, nil
 }

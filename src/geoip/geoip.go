@@ -1,5 +1,5 @@
 // Package geoip implements AI.md PART 20: built-in GeoIP support backed
-// by sapics/ip-location-db MMDB files served over the jsDelivr CDN.
+// by sapics/ip-location-db MMDB release assets.
 //
 // GeoIP is a risk signal only — never the sole access-control gate. A
 // request from a blocked country still passes through every other layer
@@ -20,12 +20,14 @@
 package geoip
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/oschwald/maxminddb-golang"
 
@@ -36,12 +38,6 @@ import (
 // AttributionHTML is the verbatim DB-IP attribution notice AI.md PART 20
 // requires on every page that displays GeoIP-derived data.
 const AttributionHTML = `<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>`
-
-// AttributionText is the verbatim NRO attribution notice AI.md PART 20
-// requires alongside AttributionHTML. Both notices are required together
-// — the DB-IP notice alone does not cover the NRO-sourced country data,
-// and vice versa.
-const AttributionText = `Country and ASN data licensed CC BY 4.0 by the Number Resource Organization (NRO).`
 
 // Logger is the narrow logging seam this package needs, satisfied by
 // src/logging's logger without importing it directly.
@@ -65,10 +61,11 @@ type ASN struct {
 	Organization string `maxminddb:"autonomous_system_organization"`
 }
 
-// Country holds the fields the geo-whois-asn-country.mmdb category
-// decodes, per AI.md PART 20.
+// Country holds the canonical nested user-country.mmdb field.
 type Country struct {
-	CountryCode string `maxminddb:"country_code"`
+	Country struct {
+		ISOCode string `maxminddb:"iso_code"`
+	} `maxminddb:"country"`
 }
 
 // City holds the fields the dbip-city-ipv4/ipv6.mmdb categories decode,
@@ -100,8 +97,18 @@ type Result struct {
 	Timezone        string
 }
 
+// DatabaseStatus describes one fixed GeoIP dataset for the admin view.
+type DatabaseStatus struct {
+	ID           string `json:"id"`
+	File         string `json:"file"`
+	DatabaseType string `json:"database_type"`
+	BuildEpoch   uint   `json:"build_epoch"`
+	Size         int64  `json:"size"`
+	LastUpdated  string `json:"last_updated"`
+}
+
 // readers bundles the three open MMDB readers a Service holds. A nil
-// field means that category is disabled or not downloaded yet.
+// field means that database is not downloaded yet.
 type readers struct {
 	asn     *maxminddb.Reader
 	country *maxminddb.Reader
@@ -114,31 +121,76 @@ type readers struct {
 // Blocked calls concurrently with a refresh swapping readers underneath.
 type Service struct {
 	cfg    config.GeoIP
+	cfgMu  sync.RWMutex
 	dir    string
 	log    Logger
 	client *http.Client
 	urls   downloadURLs
 
-	mu  sync.RWMutex
-	rdr readers
+	mu        sync.RWMutex
+	rdr       readers
+	refreshMu sync.Mutex
 
 	warnOnce sync.Once
 }
 
-// New builds a Service from server.geoip.* config. dir overrides
-// cfg.Dir when cfg.Dir is empty, matching config.GeoIP.Dir's documented
-// {data_dir}/security/geoip default. A nil logger discards log output.
+// SetPolicy updates the live operator policy without replacing open readers.
+func (s *Service) SetPolicy(policy config.GeoIP) {
+	s.cfgMu.Lock()
+	s.cfg = policy
+	s.cfgMu.Unlock()
+}
+
+// Policy returns the active operator policy.
+func (s *Service) Policy() config.GeoIP {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg
+}
+
+// Databases reports metadata and file sizes in the stable PART 20 order.
+func (s *Service) Databases() []DatabaseStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	items := []struct {
+		id, file string
+		reader   *maxminddb.Reader
+	}{
+		{"asn", asnFile, s.rdr.asn},
+		{"country", countryFile, s.rdr.country},
+		{"city_ipv4", cityIPv4File, s.rdr.city4},
+		{"city_ipv6", cityIPv6File, s.rdr.city6},
+	}
+	result := make([]DatabaseStatus, 0, len(items))
+	for _, item := range items {
+		status := DatabaseStatus{ID: item.id, File: item.file}
+		if item.reader != nil {
+			status.DatabaseType = item.reader.Metadata.DatabaseType
+			status.BuildEpoch = item.reader.Metadata.BuildEpoch
+		}
+		if info, err := os.Stat(filepath.Join(s.dir, item.file)); err == nil {
+			status.Size = info.Size()
+		}
+		if marker, err := os.ReadFile(filepath.Join(s.dir, item.id+".last_updated")); err == nil {
+			if updated, err := time.Parse(time.RFC3339, strings.TrimSpace(string(marker))); err == nil {
+				status.LastUpdated = updated.UTC().Format(time.RFC3339)
+			}
+		}
+		result = append(result, status)
+	}
+	return result
+}
+
+// New builds a Service from server.geoip.* policy config. The database
+// directory is fixed by the caller to {data_dir}/security/geoip. A nil
+// logger discards log output.
 func New(cfg config.GeoIP, defaultDir string, log Logger) *Service {
 	if log == nil {
 		log = noopLogger{}
 	}
-	dir := cfg.Dir
-	if dir == "" {
-		dir = defaultDir
-	}
 	return &Service{
 		cfg:    cfg,
-		dir:    dir,
+		dir:    defaultDir,
 		log:    log,
 		client: http.DefaultClient,
 		urls:   defaultDownloadURLs,
@@ -151,57 +203,108 @@ func (s *Service) Dir() string {
 	return s.dir
 }
 
-// Load opens whichever enabled-category MMDB files already exist on
-// disk under s.Dir(), without downloading anything. It is safe to call
-// before the first Refresh — categories whose file is missing are left
-// unloaded and Lookup/Blocked treat them as fail-open.
+// Load opens each MMDB file already present under s.Dir(), without
+// downloading anything. Missing files remain unavailable and GeoIP
+// lookups continue to fail open.
 func (s *Service) Load() error {
 	next := readers{}
 	var errs []error
+	s.mu.RLock()
+	previous := s.rdr
+	s.mu.RUnlock()
 
-	if s.cfg.Databases.ASN {
-		if r, err := openIfExists(filepath.Join(s.dir, asnFile)); err != nil {
-			errs = append(errs, err)
-		} else {
-			next.asn = r
-		}
+	if r, err := openIfExists(filepath.Join(s.dir, asnFile), "asn"); err != nil {
+		errs = append(errs, err)
+		next.asn = previous.asn
+	} else {
+		next.asn = usePreviousIfMissing(r, previous.asn)
 	}
-	if s.cfg.Databases.Country {
-		if r, err := openIfExists(filepath.Join(s.dir, countryFile)); err != nil {
-			errs = append(errs, err)
-		} else {
-			next.country = r
-		}
+	if r, err := openIfExists(filepath.Join(s.dir, countryFile), "country"); err != nil {
+		errs = append(errs, err)
+		next.country = previous.country
+	} else {
+		next.country = usePreviousIfMissing(r, previous.country)
 	}
-	if s.cfg.Databases.City {
-		if r, err := openIfExists(filepath.Join(s.dir, cityIPv4File)); err != nil {
-			errs = append(errs, err)
-		} else {
-			next.city4 = r
-		}
-		if r, err := openIfExists(filepath.Join(s.dir, cityIPv6File)); err != nil {
-			errs = append(errs, err)
-		} else {
-			next.city6 = r
-		}
+	if r, err := openIfExists(filepath.Join(s.dir, cityIPv4File), "city_ipv4"); err != nil {
+		errs = append(errs, err)
+		next.city4 = previous.city4
+	} else {
+		next.city4 = usePreviousIfMissing(r, previous.city4)
+	}
+	if r, err := openIfExists(filepath.Join(s.dir, cityIPv6File), "city_ipv6"); err != nil {
+		errs = append(errs, err)
+		next.city6 = previous.city6
+	} else {
+		next.city6 = usePreviousIfMissing(r, previous.city6)
 	}
 
 	s.swap(next)
-
-	if len(errs) > 0 {
-		return errs[0]
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // openIfExists opens path with maxminddb, returning a nil reader and a
 // nil error when the file does not exist yet (first run before the
 // first download completes).
-func openIfExists(path string) (*maxminddb.Reader, error) {
-	if _, err := os.Stat(path); err != nil {
+func openIfExists(path, id string) (*maxminddb.Reader, error) {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
-	return maxminddb.Open(path)
+	return openValidated(path, id)
+}
+
+func usePreviousIfMissing(next, previous *maxminddb.Reader) *maxminddb.Reader {
+	if next == nil {
+		return previous
+	}
+	return next
+}
+
+// HealthStatus reports the public-safe state of one database using its
+// own freshness marker. Enrichment datasets fail open, so unavailable or
+// stale data is always degraded rather than critical.
+func (s *Service) HealthStatus(id string, now time.Time) string {
+	s.mu.RLock()
+	loaded := false
+	switch id {
+	case "asn":
+		loaded = s.rdr.asn != nil
+	case "country":
+		loaded = s.rdr.country != nil
+	case "city_ipv4":
+		loaded = s.rdr.city4 != nil
+	case "city_ipv6":
+		loaded = s.rdr.city6 != nil
+	default:
+		s.mu.RUnlock()
+		return "degraded"
+	}
+	s.mu.RUnlock()
+	if !loaded {
+		return "degraded"
+	}
+	marker, err := os.ReadFile(filepath.Join(s.dir, id+".last_updated"))
+	if err != nil {
+		return "degraded"
+	}
+	updated, err := time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
+	if err != nil || updated.After(now.Add(5*time.Minute)) || now.Sub(updated) > 21*24*time.Hour {
+		return "degraded"
+	}
+	return "ok"
+}
+
+// NeedsRefresh is true when at least one enabled-by-spec database is
+// missing, unavailable, or stale. It is used for the non-blocking first-run
+// update; normal refreshes remain on the configured scheduler cadence.
+func (s *Service) NeedsRefresh(now time.Time) bool {
+	for _, id := range []string{"asn", "country", "city_ipv4", "city_ipv6"} {
+		if s.HealthStatus(id, now) != "ok" {
+			return true
+		}
+	}
+	return false
 }
 
 // swap installs next as the current reader set, closing whatever
@@ -212,10 +315,18 @@ func (s *Service) swap(next readers) {
 	s.rdr = next
 	s.mu.Unlock()
 
-	closeReader(old.asn)
-	closeReader(old.country)
-	closeReader(old.city4)
-	closeReader(old.city6)
+	if old.asn != next.asn {
+		closeReader(old.asn)
+	}
+	if old.country != next.country {
+		closeReader(old.country)
+	}
+	if old.city4 != next.city4 {
+		closeReader(old.city4)
+	}
+	if old.city6 != next.city6 {
+		closeReader(old.city6)
+	}
 }
 
 // closeReader closes r if it is non-nil, discarding the error since a
@@ -259,7 +370,7 @@ func (s *Service) Lookup(ip net.IP) Result {
 	if rdr.country != nil {
 		var rec Country
 		if err := rdr.country.Lookup(ip, &rec); err == nil {
-			res.CountryCode = rec.CountryCode
+			res.CountryCode = rec.Country.ISOCode
 		}
 	}
 
@@ -298,19 +409,13 @@ func (s *Service) Lookup(ip net.IP) Result {
 // any lookup error, fails open: not blocked, with a warning logged once
 // rather than per request.
 func (s *Service) Blocked(ip net.IP) bool {
-	if len(s.cfg.DenyCountries) == 0 && len(s.cfg.AllowCountries) == 0 {
+	policy := s.Policy()
+	if len(policy.DenyCountries) == 0 && len(policy.AllowCountries) == 0 {
 		return false
 	}
 	if !urlvars.IsPublicIP(ip) {
 		return false
 	}
-	if !s.cfg.Databases.Country {
-		s.warnOnce.Do(func() {
-			s.log.Warnf("geoip: country blocking configured but server.geoip.databases.country is disabled; failing open")
-		})
-		return false
-	}
-
 	s.mu.RLock()
 	rdr := s.rdr.country
 	s.mu.RUnlock()
@@ -323,11 +428,11 @@ func (s *Service) Blocked(ip net.IP) bool {
 	}
 
 	var rec Country
-	if err := rdr.Lookup(ip, &rec); err != nil || rec.CountryCode == "" {
+	if err := rdr.Lookup(ip, &rec); err != nil || rec.Country.ISOCode == "" {
 		return false
 	}
 
-	return countryBlocked(s.cfg, rec.CountryCode)
+	return countryBlocked(policy, rec.Country.ISOCode)
 }
 
 // countryBlocked applies the AI.md PART 20 precedence table to an

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/smtp"
 	"os"
 	"strconv"
@@ -43,7 +44,7 @@ func defaultProber(host string, port int, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 
@@ -51,7 +52,7 @@ func defaultProber(host string, port int, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	return client.Hello("localhost")
 }
@@ -226,23 +227,28 @@ func isPrivateIPv4(ip net.IP) bool {
 //   - "none": plain, unencrypted SMTP
 //   - "starttls": plain connection upgraded with STARTTLS
 //   - "tls": implicit TLS from the first byte (typically port 465)
-//   - "auto": tls on port 465, starttls otherwise
+//   - "auto": implicit TLS on port 465; otherwise upgrade when STARTTLS is offered
 func Send(ctx context.Context, cfg SMTPConfig, from, to, subject, body string) error {
+	return SendWithReplyTo(ctx, cfg, from, to, "", subject, body)
+}
+
+// SendWithReplyTo sends one plain-text message using the configured sender and
+// an independently supplied reply address.
+func SendWithReplyTo(ctx context.Context, cfg SMTPConfig, from, to, replyTo, subject, body string) error {
 	if strings.TrimSpace(cfg.Host) == "" {
 		return fmt.Errorf("notify: smtp host is empty")
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(cfg.TLS))
-	if mode == "" || mode == "auto" {
-		if cfg.Port == 465 {
-			mode = "tls"
-		} else {
-			mode = "starttls"
-		}
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode == "auto" && cfg.Port == 465 {
+		mode = "tls"
 	}
 
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
-	msg := buildMessage(from, to, subject, body)
+	msg := buildMessageWithReplyTo(from, to, replyTo, subject, body)
 
 	var auth smtp.Auth
 	if cfg.Username != "" {
@@ -257,51 +263,72 @@ func Send(ctx context.Context, cfg SMTPConfig, from, to, subject, body string) e
 
 	switch mode {
 	case "tls":
-		conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: cfg.Host})
+		conn, err := tls.DialWithDialer(dialer, "tcp", addr, smtpTLSConfig(cfg.Host))
 		if err != nil {
 			return err
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		client, err := smtp.NewClient(conn, cfg.Host)
 		if err != nil {
 			return err
 		}
-		defer client.Close()
-		return sendOverClient(client, auth, from, to, msg)
+		defer func() { _ = client.Close() }()
+		_, tlsEstablished := client.TLSConnectionState()
+		return sendOverClient(client, auth, from, to, msg, tlsEstablished)
 
-	case "starttls", "none":
+	case "starttls", "auto", "none":
 		conn, err := dialer.DialContext(ctx, "tcp", addr)
 		if err != nil {
 			return err
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		client, err := smtp.NewClient(conn, cfg.Host)
 		if err != nil {
 			return err
 		}
-		defer client.Close()
-		if mode == "starttls" {
-			if ok, _ := client.Extension("STARTTLS"); ok {
-				if err := client.StartTLS(&tls.Config{ServerName: cfg.Host}); err != nil {
-					return err
-				}
+		defer func() { _ = client.Close() }()
+		if ok, _ := client.Extension("STARTTLS"); ok && mode != "none" {
+			if err := client.StartTLS(smtpTLSConfig(cfg.Host)); err != nil {
+				return err
 			}
+		} else if mode == "starttls" {
+			return fmt.Errorf("notify: SMTP server does not offer STARTTLS")
 		}
-		return sendOverClient(client, auth, from, to, msg)
+		_, tlsEstablished := client.TLSConnectionState()
+		return sendOverClient(client, auth, from, to, msg, tlsEstablished)
 
 	default:
 		return fmt.Errorf("notify: unknown smtp tls mode %q", cfg.TLS)
 	}
 }
 
-// sendOverClient runs the MAIL/RCPT/DATA sequence on an already
-// connected, already TLS-negotiated client.
-func sendOverClient(client *smtp.Client, auth smtp.Auth, from, to, msg string) error {
+func smtpTLSConfig(host string) *tls.Config {
+	config := &tls.Config{ServerName: host}
+	address, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return config
+	}
+	address = address.Unmap()
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
+	if address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() || cgnat.Contains(address) {
+		// AI.md PART 18 permits relaxed certificate checks only for an operator-configured private IP relay; TLS remains negotiated.
+		config.ServerName = ""
+		config.InsecureSkipVerify = true
+	}
+	return config
+}
+
+// sendOverClient runs the MAIL/RCPT/DATA sequence on an already connected client.
+func sendOverClient(client *smtp.Client, auth smtp.Auth, from, to, msg string, tlsEstablished bool) error {
 	if auth != nil {
-		if ok, _ := client.Extension("AUTH"); ok {
-			if err := client.Auth(auth); err != nil {
-				return err
-			}
+		if !tlsEstablished {
+			return fmt.Errorf("notify: SMTP credentials require an established TLS connection")
+		}
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return fmt.Errorf("notify: SMTP server does not offer authentication")
+		}
+		if err := client.Auth(auth); err != nil {
+			return err
 		}
 	}
 	if err := client.Mail(from); err != nil {
@@ -326,9 +353,16 @@ func sendOverClient(client *smtp.Client, auth smtp.Auth, from, to, msg string) e
 
 // buildMessage renders the RFC 5322 headers and body for one email.
 func buildMessage(from, to, subject, body string) string {
+	return buildMessageWithReplyTo(from, to, "", subject, body)
+}
+
+func buildMessageWithReplyTo(from, to, replyTo, subject, body string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", from)
 	fmt.Fprintf(&b, "To: %s\r\n", to)
+	if strings.TrimSpace(replyTo) != "" {
+		fmt.Fprintf(&b, "Reply-To: %s\r\n", replyTo)
+	}
 	fmt.Fprintf(&b, "Subject: %s\r\n", subject)
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	b.WriteString("MIME-Version: 1.0\r\n")

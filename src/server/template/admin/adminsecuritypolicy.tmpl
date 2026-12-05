@@ -1,0 +1,6 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Disclosure policy</h1></header>
+<nav aria-label="Security"><a href="{{.Base}}/security/reports">Reports</a> · <a href="{{.Base}}/security/policy">Policy</a> · <a href="{{.Base}}/security/thanks">Acknowledgments</a> · <a href="{{.Base}}/security/keypair">Keypair</a></nav>
+<p>Leave this field empty to use the built-in policy. The public page replaces <code>{app_name}</code> and <code>{fqdn}</code> when supplied.</p>
+<form method="post" action="{{.Base}}/security/policy" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label>Policy Markdown <textarea name="policy" rows="24" maxlength="65536">{{.Data.Policy}}</textarea></label><button type="submit">Save policy</button></form>
+{{end}}

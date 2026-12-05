@@ -3,7 +3,7 @@ package scheduler
 import "testing"
 
 // The classification must match AI.md PART 19's "Global Tasks" and
-// "Local Tasks" lists exactly: a global task mistakenly treated as
+// "Local Tasks" rules: a global task mistakenly treated as
 // local would run on every cluster node at once, which is precisely
 // what the cluster_locks acquisition exists to prevent.
 func TestIsGlobalTaskMatchesSpec(t *testing.T) {
@@ -14,6 +14,7 @@ func TestIsGlobalTaskMatchesSpec(t *testing.T) {
 		"cve_update",
 		"backup_daily",
 		"update_check",
+		"privacy_request_worker",
 	}
 	for _, name := range global {
 		if !IsGlobalTask(name) {

@@ -1,0 +1,29 @@
+{{define "content"}}
+
+  <h1 id="security-contact-title">{{t "public.security.contact_title"}}</h1>
+  <p>{{t "public.security.contact_intro"}}</p>
+  {{if .Data.Error}}<p role="alert">{{.Data.Error}}</p>{{end}}
+  <form method="post" action="{{.Base}}/server/contact">
+    <input type="hidden" name="security_id" value="{{.Data.Form.SecurityID}}">
+    <input type="hidden" name="form_token" value="{{.Data.Form.FormToken}}">
+    <input type="hidden" name="step" value="submit">
+    <label>{{t "public.security.name"}} <span>{{t "public.security.required"}}</span><input name="name" maxlength="100" required value="{{.Data.Form.Name}}"></label>
+    <label>{{t "public.security.email"}} <span>{{t "public.security.required"}}</span><input name="email" type="email" maxlength="254" required value="{{.Data.Form.Email}}"></label>
+    <label>{{t "public.security.researcher_gpg"}} <span>{{t "public.security.optional"}}</span><textarea name="researcher_gpg" maxlength="16384">{{.Data.Form.ResearcherGPG}}</textarea></label>
+    <label>{{t "public.security.affected_component"}} <span>{{t "public.security.required"}}</span><input name="component" list="security-components" maxlength="255" required value="{{.Data.Form.Component}}"></label><datalist id="security-components"><option value="authoritative-dns"><option value="recursive-resolver"><option value="dns-firewall"><option value="dynamic-dns"><option value="redirect-engine"><option value="data-zones"><option value="dnssec"><option value="cluster"><option value="admin-panel"><option value="api"><option value="frontend"><option value="other"></datalist>
+    <label>{{t "public.security.affected_endpoint"}} <span>{{t "public.security.optional"}}</span><input name="endpoint" maxlength="2048" value="{{.Data.Form.Endpoint}}"></label>
+    <label>{{t "public.security.severity"}} <span>{{t "public.security.required"}}</span><select name="severity" required><option value="">{{t "public.security.select"}}</option><option value="critical">{{t "public.security.severity_critical"}}</option><option value="high">{{t "public.security.severity_high"}}</option><option value="medium">{{t "public.security.severity_medium"}}</option><option value="low">{{t "public.security.severity_low"}}</option><option value="informational">{{t "public.security.severity_informational"}}</option></select></label>
+    <label>{{t "public.security.summary"}} <span>{{t "public.security.required"}}</span><input name="summary" maxlength="200" required value="{{.Data.Form.Summary}}"></label>
+    <label>{{t "public.security.steps"}} <span>{{t "public.security.required"}}</span><textarea name="steps" maxlength="10000" required>{{.Data.Form.Steps}}</textarea></label>
+    <label>{{t "public.security.impact"}} <span>{{t "public.security.required"}}</span><textarea name="impact" maxlength="5000" required>{{.Data.Form.Impact}}</textarea></label>
+    <label>{{t "public.security.suggested_fix"}} <span>{{t "public.security.optional"}}</span><textarea name="suggested_fix" maxlength="5000">{{.Data.Form.SuggestedFix}}</textarea></label>
+    <label><input name="cve_requested" type="checkbox" {{if .Data.Form.CVERequested}}checked{{end}}> {{t "public.security.cve_requested"}}</label>
+    <label>{{t "public.security.disclosure_days"}} <input name="disclosure_days" type="number" min="1" max="365" value="{{if .Data.Form.DisclosureDays}}{{.Data.Form.DisclosureDays}}{{else}}90{{end}}"></label>
+    <label>{{t "public.security.credit_preference"}} <span>{{t "public.security.required"}}</span><select name="credit_preference" required><option value="">{{t "public.security.select"}}</option><option value="name" {{if eq .Data.Form.CreditPreference "name"}}selected{{end}}>{{t "public.security.credit_name"}}</option><option value="handle" {{if eq .Data.Form.CreditPreference "handle"}}selected{{end}}>{{t "public.security.credit_handle_option"}}</option><option value="no" {{if eq .Data.Form.CreditPreference "no"}}selected{{end}}>{{t "public.security.credit_no"}}</option><option value="anonymous" {{if eq .Data.Form.CreditPreference "anonymous"}}selected{{end}}>{{t "public.security.credit_anonymous"}}</option></select></label>
+    <label>{{t "public.security.credit_handle_label"}} <span>{{t "public.security.credit_handle_required"}}</span><input name="credit_handle" maxlength="100" value="{{.Data.Form.CreditHandle}}"></label>
+    <label><input name="coordinated_disclosure" type="checkbox" required> {{t "public.security.coordinated_disclosure"}}</label>
+    <label class="honeypot" aria-hidden="true">{{t "public.security.honeypot"}}<input name="website" tabindex="-1" autocomplete="off" value="{{.Data.Form.Website}}"></label>
+    <fieldset><legend>{{t "public.security.captcha"}}</legend><p>{{.Data.CaptchaQuestion}}</p><input type="hidden" name="captcha_id" value="{{.Data.CaptchaID}}"><label>{{t "public.security.answer"}} <input name="captcha_answer" inputmode="numeric" required></label></fieldset>
+    <button type="submit">{{t "public.security.review_report"}}</button>
+  </form>
+{{end}}

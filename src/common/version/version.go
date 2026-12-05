@@ -16,12 +16,12 @@ var (
 	version      = "dev"
 	commit       = "N/A"
 	buildEpoch   = "0"
-	officialSite = "redxt.us"
+	officialSite = ""
 )
 
 // Set pushes the values stamped into package main by -ldflags into this
-// package. Empty arguments are ignored so each field keeps its default.
-// Call once from main at startup.
+// package. Empty site values remain empty because public-site metadata is
+// optional; empty version fields retain their development defaults.
 func Set(v, c, epoch, site string) {
 	if v != "" {
 		version = v
@@ -32,9 +32,7 @@ func Set(v, c, epoch, site string) {
 	if epoch != "" {
 		buildEpoch = epoch
 	}
-	if site != "" {
-		officialSite = site
-	}
+	officialSite = site
 }
 
 // Version returns the project version string.

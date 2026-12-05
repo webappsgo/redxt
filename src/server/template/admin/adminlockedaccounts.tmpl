@@ -1,0 +1,5 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_security.locked_accounts"}}</h1></header>
+<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/reports">{{t "admin_security.reports"}}</a> · <a href="{{.Base}}/security/locked-accounts" aria-current="page">{{t "admin_security.locked_accounts"}}</a></nav>
+{{if .Data.Accounts}}{{range .Data.Accounts}}<section class="admin-card"><h2>{{if eq .Kind "admin"}}{{t "admin_security.server_admin"}}{{else}}{{t "admin_security.regular_user"}}{{end}} #{{.ID}}</h2><p>{{if .Permanent}}{{t "admin_security.permanent"}}{{else}}{{t "admin_security.locked_until"}}: {{.LockedUntil.Format "2006-01-02 15:04:05 UTC"}}{{end}}</p><form method="post" action="{{$.Base}}/security/locked-accounts/{{.Kind}}/{{.ID}}/unlock"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">{{t "admin_security.unlock"}}</button></form></section>{{end}}{{else}}<p>{{t "admin_security.none_locked"}}</p>{{end}}
+{{end}}

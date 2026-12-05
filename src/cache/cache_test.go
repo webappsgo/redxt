@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
 )
 
 // newTestCache returns a memory driver closed at the end of the test.
@@ -33,8 +35,8 @@ func TestNewDriverSelection(t *testing.T) {
 		{name: "none", cfgType: TypeNone},
 		{name: "memory", cfgType: TypeMemory},
 		{name: "empty defaults to memory", cfgType: ""},
-		{name: "valkey unavailable", cfgType: TypeValkey, wantErr: true, wantErrSub: `driver "valkey" is not available`},
-		{name: "redis unavailable", cfgType: TypeRedis, wantErr: true, wantErrSub: `driver "redis" is not available`},
+		{name: "valkey", cfgType: TypeValkey},
+		{name: "redis", cfgType: TypeRedis},
 		{name: "unknown driver", cfgType: "memcached", wantErr: true, wantErrSub: `unknown driver "memcached"`},
 	}
 	for _, tt := range tests {
@@ -60,6 +62,127 @@ func TestNewDriverSelection(t *testing.T) {
 			}
 			if err := c.Close(); err != nil {
 				t.Fatalf("Close returned error: %v", err)
+			}
+		})
+	}
+}
+
+func TestRedisOptionsSupportValkeyAndUnixSocketURLs(t *testing.T) {
+	tests := []struct {
+		name     string
+		typeName string
+		url      string
+		network  string
+		addr     string
+		db       int
+		user     string
+		pass     string
+	}{
+		{name: "valkey tcp", typeName: TypeValkey, url: "valkey://cache.example.test:6381/2", network: "tcp", addr: "cache.example.test:6381", db: 2},
+		{name: "redis tls", typeName: TypeRedis, url: "rediss://alice:secret@cache.example.test:6380/3", network: "tcp", addr: "cache.example.test:6380", db: 3, user: "alice", pass: "secret"},
+		{name: "valkey unix socket", typeName: TypeValkey, url: "unix:///run/valkey/valkey.sock?db=4", network: "unix", addr: "/run/valkey/valkey.sock", db: 4},
+		{name: "unix socket password", typeName: TypeValkey, url: "unix://:socket-secret@/run/valkey/valkey.sock?db=1", network: "unix", addr: "/run/valkey/valkey.sock", db: 1, pass: "socket-secret"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options, cluster, err := redisOptions(Config{Type: tt.typeName, URL: tt.url, Timeout: time.Second, TLSSkipVerify: true})
+			if err != nil {
+				t.Fatalf("redisOptions: %v", err)
+			}
+			if cluster != nil || options.Network != tt.network || options.Addr != tt.addr || options.DB != tt.db || options.Username != tt.user || options.Password != tt.pass {
+				t.Fatalf("redis options = %+v (cluster %v)", options, cluster)
+			}
+			if tt.name == "redis tls" && options.TLSConfig == nil {
+				t.Fatal("rediss URL did not enable TLS")
+			}
+		})
+	}
+}
+
+func TestRedisOptionsSupportSeparateUnixSocketHostSettings(t *testing.T) {
+	options, cluster, err := redisOptions(Config{
+		Type:     TypeValkey,
+		Host:     "unix:///run/valkey/valkey.sock",
+		Port:     1234,
+		Username: "cache-user",
+		Password: "cache-password",
+		DB:       4,
+		Timeout:  time.Second,
+	})
+	if err != nil {
+		t.Fatalf("redisOptions: %v", err)
+	}
+	if cluster != nil || options.Network != "unix" || options.Addr != "/run/valkey/valkey.sock" || options.Username != "cache-user" || options.Password != "cache-password" || options.DB != 4 {
+		t.Fatalf("redis options = %+v (cluster %v)", options, cluster)
+	}
+}
+
+func TestRedisOptionsRejectInvalidUnixSocketURL(t *testing.T) {
+	for _, raw := range []string{"unix://relative.sock", "unix:///run/cache.sock?tls=true", "unix://user:pass@/run/cache.sock"} {
+		if _, _, err := redisOptions(Config{Type: TypeValkey, URL: raw}); err == nil {
+			t.Errorf("redisOptions(%q) error = nil, want invalid URL error", raw)
+		}
+	}
+}
+
+func TestRedisDriversImplementCacheOperations(t *testing.T) {
+	for _, tt := range []struct {
+		typeName string
+		scheme   string
+	}{
+		{typeName: TypeValkey, scheme: "valkey"},
+		{typeName: TypeRedis, scheme: "redis"},
+	} {
+		t.Run(tt.typeName, func(t *testing.T) {
+			server := miniredis.RunT(t)
+			client, err := New(Config{
+				Type:     tt.typeName,
+				URL:      tt.scheme + "://" + server.Addr(),
+				Timeout:  time.Second,
+				PoolSize: 2,
+				Prefix:   "app:",
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer func() {
+				if err := client.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+			}()
+			ctx := context.Background()
+			if err := client.Ping(ctx); err != nil {
+				t.Fatalf("Ping: %v", err)
+			}
+			if value, found, err := client.Get(ctx, "user:1"); err != nil || found || value != nil {
+				t.Fatalf("Get missing key = (%q, %v, %v)", value, found, err)
+			}
+			if err := client.Set(ctx, "user:1", []byte("alice"), 0); err != nil {
+				t.Fatalf("Set: %v", err)
+			}
+			if value, found, err := client.Get(ctx, "user:1"); err != nil || !found || string(value) != "alice" {
+				t.Fatalf("Get value = (%q, %v, %v), want alice", value, found, err)
+			}
+			if stored, err := client.SetNX(ctx, "user:1", []byte("bob"), 0); err != nil || stored {
+				t.Fatalf("SetNX existing = (%v, %v), want false", stored, err)
+			}
+			if stored, err := client.SetNX(ctx, "user:2", []byte("bob"), time.Minute); err != nil || !stored {
+				t.Fatalf("SetNX absent = (%v, %v), want true", stored, err)
+			}
+			if err := client.Set(ctx, "other:1", []byte("untouched"), 0); err != nil {
+				t.Fatalf("Set other key: %v", err)
+			}
+			if err := client.DeletePrefix(ctx, "user:"); err != nil {
+				t.Fatalf("DeletePrefix: %v", err)
+			}
+			if server.Exists("app:user:1") || server.Exists("app:user:2") || !server.Exists("app:other:1") {
+				t.Fatal("DeletePrefix removed the wrong keys or left matching keys")
+			}
+			if err := client.Delete(ctx, "other:1"); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			if server.Exists("app:other:1") {
+				t.Fatal("Delete left the key in Redis")
 			}
 		})
 	}

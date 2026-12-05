@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -226,7 +227,7 @@ func TestValidateWeb(t *testing.T) {
 	}{
 		{
 			name: "defaults are accepted unchanged",
-			in:   def.Server.Web,
+			in:   def.Web,
 			check: func(t *testing.T, got Web, warnings []string) {
 				if len(warnings) != 0 {
 					t.Fatalf("unexpected warnings: %v", warnings)
@@ -237,32 +238,11 @@ func TestValidateWeb(t *testing.T) {
 			},
 		},
 		{
-			name: "nil exempt paths fall back to the defaults",
-			in:   Web{CORS: "*", CSRF: CSRF{Enabled: true}},
-			check: func(t *testing.T, got Web, warnings []string) {
-				if len(got.CSRF.ExemptPaths) != len(DefaultCSRFExemptPaths) {
-					t.Fatalf("ExemptPaths = %v, want %v", got.CSRF.ExemptPaths, DefaultCSRFExemptPaths)
-				}
-			},
-		},
-		{
-			name: "relative exempt paths are rejected",
-			in:   Web{CORS: "*", CSRF: CSRF{Enabled: true, ExemptPaths: []string{"/api/", "webhooks", "  "}}},
-			check: func(t *testing.T, got Web, warnings []string) {
-				if len(got.CSRF.ExemptPaths) != 1 || got.CSRF.ExemptPaths[0] != "/api/" {
-					t.Fatalf("ExemptPaths = %v, want [/api/]", got.CSRF.ExemptPaths)
-				}
-				if len(warnings) != 1 {
-					t.Fatalf("warnings = %v", warnings)
-				}
-			},
-		},
-		{
 			name: "preload without include_subdomains is dropped",
 			in: Web{
-				CORS: "*",
-				CSRF: CSRF{Enabled: true, ExemptPaths: []string{}},
-				HSTS: HSTS{Enabled: true, MaxAge: DefaultHSTSMaxAge, Preload: true},
+				CORS:     "*",
+				HSTS:     HSTS{Enabled: true, MaxAge: DefaultHSTSMaxAge, Preload: true},
+				Security: def.Web.Security,
 			},
 			check: func(t *testing.T, got Web, warnings []string) {
 				if got.HSTS.Preload {
@@ -277,7 +257,6 @@ func TestValidateWeb(t *testing.T) {
 			name: "preload with too short a max age is dropped",
 			in: Web{
 				CORS: "*",
-				CSRF: CSRF{Enabled: true, ExemptPaths: []string{}},
 				HSTS: HSTS{Enabled: true, MaxAge: 3600, IncludeSubdomains: true, Preload: true},
 			},
 			check: func(t *testing.T, got Web, warnings []string) {
@@ -290,7 +269,6 @@ func TestValidateWeb(t *testing.T) {
 			name: "negative max age falls back",
 			in: Web{
 				CORS: "*",
-				CSRF: CSRF{Enabled: true, ExemptPaths: []string{}},
 				HSTS: HSTS{Enabled: true, MaxAge: -1},
 			},
 			check: func(t *testing.T, got Web, warnings []string) {
@@ -301,7 +279,7 @@ func TestValidateWeb(t *testing.T) {
 		},
 		{
 			name: "cors value is trimmed",
-			in:   Web{CORS: "  https://example.com  ", CSRF: CSRF{Enabled: true, ExemptPaths: []string{}}},
+			in:   Web{CORS: "  https://example.com  "},
 			check: func(t *testing.T, got Web, warnings []string) {
 				if got.CORS != "https://example.com" {
 					t.Fatalf("CORS = %q, want %q", got.CORS, "https://example.com")
@@ -313,9 +291,42 @@ func TestValidateWeb(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &Config{}
-			c.Server.Web = tt.in
+			c.Web = tt.in
 			c.validateWeb(def)
-			tt.check(t, c.Server.Web, c.warnings)
+			tt.check(t, c.Web, c.warnings)
+		})
+	}
+}
+
+func TestValidateCSRF(t *testing.T) {
+	defaults := DefaultConfig().Server.CSRF
+	tests := []struct {
+		name string
+		in   CSRF
+		want CSRF
+		warn int
+	}{
+		{name: "defaults", in: defaults, want: defaults},
+		{name: "empty exemptions use defaults", in: CSRF{Enabled: true, Secure: "auto"}, want: defaults},
+		{
+			name: "invalid exemptions and secure mode are rejected",
+			in:   CSRF{Enabled: true, Secure: "sometimes", ExemptPaths: []string{"/hook/", "webhook", " "}},
+			want: CSRF{Enabled: true, Secure: "auto", ExemptPaths: []string{"/hook/"}},
+			warn: 2,
+		},
+		{name: "explicit false secure mode is preserved", in: CSRF{Enabled: true, Secure: " FALSE ", ExemptPaths: []string{}}, want: CSRF{Enabled: true, Secure: "false", ExemptPaths: []string{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Config{}
+			c.Server.CSRF = tt.in
+			c.validateCSRF(DefaultConfig())
+			if !reflect.DeepEqual(c.Server.CSRF, tt.want) {
+				t.Fatalf("CSRF = %+v, want %+v", c.Server.CSRF, tt.want)
+			}
+			if len(c.warnings) != tt.warn {
+				t.Fatalf("warnings = %v, want %d", c.warnings, tt.warn)
+			}
 		})
 	}
 }
@@ -332,6 +343,11 @@ func TestValidateServerRouteSegments(t *testing.T) {
 		wantWarnCount int
 	}{
 		{name: "valid", adminPath: "control", apiVersion: "v2", wantAdmin: "control", wantAPI: "v2"},
+		{name: "reserved preferences route", adminPath: "preferences", apiVersion: "v1", wantAdmin: DefaultAdminPath, wantAPI: "v1", wantWarnCount: 1},
+		{name: "reserved API route", adminPath: "api", apiVersion: "v1", wantAdmin: DefaultAdminPath, wantAPI: "v1", wantWarnCount: 1},
+		{name: "reserved security route", adminPath: "security", apiVersion: "v1", wantAdmin: DefaultAdminPath, wantAPI: "v1", wantWarnCount: 1},
+		{name: "too short", adminPath: "a", apiVersion: "v1", wantAdmin: DefaultAdminPath, wantAPI: "v1", wantWarnCount: 1},
+		{name: "too long", adminPath: strings.Repeat("a", 33), apiVersion: "v1", wantAdmin: DefaultAdminPath, wantAPI: "v1", wantWarnCount: 1},
 		{name: "empty is silently defaulted", adminPath: "", apiVersion: "", wantAdmin: DefaultAdminPath, wantAPI: DefaultAPIVersion},
 		{name: "invalid warns", adminPath: "Admin_Panel", apiVersion: "V1", wantAdmin: DefaultAdminPath, wantAPI: DefaultAPIVersion, wantWarnCount: 2},
 	}

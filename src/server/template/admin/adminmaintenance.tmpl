@@ -1,0 +1,27 @@
+{{define "content"}}<div class="maintenance" aria-labelledby="maintenance-title">
+  <p class="maintenance-status" role="status">{{t "maintenance.title"}}</p>
+  <h1 id="maintenance-title">{{t "maintenance.lead"}}</h1>
+  <section aria-labelledby="maintenance-database">
+    <h2 id="maintenance-database">{{t "maintenance.database_heading"}}</h2>
+    <p>{{t "maintenance.database_summary"}}</p>
+  </section>
+  <section aria-labelledby="maintenance-recovery">
+    <h2 id="maintenance-recovery">{{t "maintenance.recovery_heading"}}</h2>
+    {{if .Data.Exhausted}}
+      <p>{{t "maintenance.exhausted"}}</p>
+    {{else}}
+      <p>{{t "maintenance.retrying"}}</p>
+      {{if .Data.NextAttempt}}<p>{{t "maintenance.next_attempt"}} <time>{{.Data.NextAttempt}}</time></p>{{end}}
+    {{end}}
+    <p>{{t "maintenance.attempts"}}: {{.Data.Attempts}}</p>
+  </section>
+  <section aria-labelledby="maintenance-actions">
+    <h2 id="maintenance-actions">{{t "maintenance.actions_heading"}}</h2>
+    <ol>
+      <li>{{t "maintenance.action_service"}}</li>
+      <li>{{t "maintenance.action_network"}}</li>
+      <li>{{t "maintenance.action_credentials"}}</li>
+      <li>{{t "maintenance.action_storage"}}</li>
+    </ol>
+  </section>
+</div>{{end}}

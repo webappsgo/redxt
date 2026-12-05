@@ -1,0 +1,6 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_email.templates_title"}}</h1><p class="admin-muted">{{t "admin_email.templates_lead"}}</p></header>
+<section class="admin-panel"><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th scope="col">{{t "admin_email.template_name"}}</th><th scope="col">{{t "admin_email.template_status"}}</th><th scope="col">{{t "admin_email.actions"}}</th></tr></thead><tbody>
+{{range .Data.Templates}}<tr><th scope="row">{{.Name}}</th><td>{{if .Custom}}{{t "admin_email.custom"}}{{else}}{{t "admin_email.default"}}{{end}}</td><td><a href="{{$.Base}}/email/templates/{{urlquery .Name}}">{{t "admin_email.edit_template"}}</a></td></tr>{{end}}
+</tbody></table></div></section>
+{{end}}

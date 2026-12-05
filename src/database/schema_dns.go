@@ -11,10 +11,59 @@ package database
 // model lives in users.db. The instance-wide policy objects an operator
 // configures once for the whole server stay in server.db.
 
-// serverDNSTables holds the instance-wide DNS objects: filtering feeds,
-// firewall and client-group policy, the upstream forwarder catalog, published
-// data zones, and the reserved-name lists.
+// serverDNSTables holds the instance-wide DNS objects, enrolled agents, and
+// agent-reported metrics.
 var serverDNSTables = []string{
+	// Agent credentials live in users.db, so token_id is a logical reference
+	// enforced by the service layer across the two database files.
+	`CREATE TABLE IF NOT EXISTS agents (
+		id              TEXT PRIMARY KEY,
+		name            TEXT NOT NULL,
+		scope           TEXT NOT NULL,
+		owner_id        TEXT,
+		token_id        INTEGER NOT NULL,
+		hostname        TEXT,
+		os              TEXT,
+		arch            TEXT,
+		version         TEXT,
+		tags            TEXT,
+		status          TEXT NOT NULL DEFAULT 'pending',
+		uptime_seconds  INTEGER NOT NULL DEFAULT 0,
+		interval_seconds INTEGER NOT NULL DEFAULT 60,
+		update_available TEXT NOT NULL DEFAULT '',
+		update_required INTEGER NOT NULL DEFAULT 0,
+		ip_address      TEXT,
+		connected_at    TIMESTAMP,
+		last_seen_at    TIMESTAMP,
+		zone_scope      TEXT NOT NULL DEFAULT 'all',
+		zone_ids        TEXT NOT NULL DEFAULT '[]',
+		policy_ids      TEXT NOT NULL DEFAULT '[]',
+		listeners       TEXT NOT NULL DEFAULT '{}',
+		created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(scope, owner_id, name)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_agents_scope_owner ON agents(scope, owner_id)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_token_id ON agents(token_id)`,
+	`CREATE TABLE IF NOT EXISTS agent_metrics (
+		id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+		agent_id           TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+		cpu_percent        REAL,
+		memory_percent     REAL,
+		memory_used_bytes  INTEGER,
+		memory_total_bytes INTEGER,
+		disk_percent       REAL,
+		disk_used_bytes    INTEGER,
+		disk_total_bytes   INTEGER,
+		network_rx_bytes   INTEGER,
+		network_tx_bytes   INTEGER,
+		load_1             REAL,
+		load_5             REAL,
+		load_15            REAL,
+		custom_metrics     TEXT,
+		recorded_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_agent_metrics_agent_time ON agent_metrics(agent_id, recorded_at)`,
 	// blocklists holds the subscribed filtering feeds. format is one of the
 	// IDEA.md formats: hosts, adblock, domain, wildcard, regex. checksum is
 	// the digest of the last successfully fetched copy, so an unchanged feed
@@ -165,38 +214,18 @@ var serverDNSTables = []string{
 		reason       TEXT NOT NULL DEFAULT '',
 		created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
-
-	// agents holds the enrolled redxt-agent data-plane nodes. Agents are not
-	// cluster nodes: they never receive app_secrets and never join the
-	// management plane, so they are tracked separately from cluster_nodes.
-	// The enrollment token itself lives in the tokens table, hashed; only its
-	// row id is referenced here.
-	`CREATE TABLE IF NOT EXISTS agents (
-		id            INTEGER PRIMARY KEY,
-		agent_id      TEXT NOT NULL UNIQUE,
-		name          TEXT NOT NULL DEFAULT '',
-		owner_type    TEXT NOT NULL DEFAULT 'admin',
-		owner_id      INTEGER NOT NULL DEFAULT 0,
-		token_id      INTEGER REFERENCES tokens(id) ON DELETE SET NULL,
-		address       TEXT NOT NULL DEFAULT '',
-		app_version   TEXT NOT NULL DEFAULT '',
-		zone_scope    TEXT NOT NULL DEFAULT 'all',
-		zone_ids      TEXT NOT NULL DEFAULT '[]',
-		policy_ids    TEXT NOT NULL DEFAULT '[]',
-		listeners     TEXT NOT NULL DEFAULT '{}',
-		state         TEXT NOT NULL DEFAULT 'healthy',
-		last_seen     TIMESTAMP,
-		created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	)`,
 }
 
-// serverDNSUpdates holds the additive server.db DNS schema changes. Empty at
-// the initial schema version.
-var serverDNSUpdates = []string{}
+// serverDNSUpdates holds the additive server.db DNS schema changes.
+var serverDNSUpdates = []string{
+	// AI.md PART 33 agent health freshness uses three collection intervals.
+	`ALTER TABLE agents ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 60`,
+	`ALTER TABLE agents ADD COLUMN update_available TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE agents ADD COLUMN update_required INTEGER NOT NULL DEFAULT 0`,
+}
 
-// usersDNSTables holds the org-owned DNS data. Every table here carries an
-// org_id, which is what enforces the IDEA.md rule that isolation between
-// organizations is checked server-side on every path.
+// usersDNSTables holds user-owned data, including org-owned DNS resources.
+// Org-owned resources carry an org_id so isolation is checked server-side.
 var usersDNSTables = []string{
 	// zones holds every zone the instance is authoritative for, plus the
 	// forward, stub, and local variants. kind is primary, secondary,
@@ -232,6 +261,8 @@ var usersDNSTables = []string{
 		nsec3          INTEGER NOT NULL DEFAULT 1,
 		catalog_member TEXT NOT NULL DEFAULT '',
 		status         TEXT NOT NULL DEFAULT 'pending',
+		verification_token_hash TEXT NOT NULL DEFAULT '',
+		verification_token_encrypted TEXT NOT NULL DEFAULT '',
 		verified_at    TIMESTAMP,
 		created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -584,6 +615,8 @@ var usersDNSTables = []string{
 	)`,
 }
 
-// usersDNSUpdates holds the additive users.db DNS schema changes. Empty at the
-// initial schema version.
-var usersDNSUpdates = []string{}
+// usersDNSUpdates holds the additive users.db DNS schema changes.
+var usersDNSUpdates = []string{
+	`ALTER TABLE zones ADD COLUMN verification_token_hash TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE zones ADD COLUMN verification_token_encrypted TEXT NOT NULL DEFAULT ''`,
+}

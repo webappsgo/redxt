@@ -10,20 +10,20 @@ import (
 
 // shellSpec is the completion surface for redxt-agent, shared by the
 // --shell completions/init subcommands and the --help renderer below,
-// so the two can never drift apart. --service/--update are documented
-// in AI.md PART 33 but not yet implemented anywhere in this codebase
-// (see flags.go) and are intentionally excluded.
+// so the two can never drift apart.
 var shellSpec = shellcomp.Spec{
 	Flags: []string{
 		"--help", "--version", "--shell", "--config", "--data", "--log",
-		"--server", "--token", "--mode", "--debug", "--color", "--lang",
-		"--status",
+		"--server", "--token-file", "--mode", "--debug", "--color", "--lang",
+		"--status", "--update",
 	},
-	DirFlags: []string{"--config", "--data", "--log"},
+	DirFlags:  []string{"--config", "--data", "--log"},
+	FileFlags: []string{"--token-file"},
 	EnumFlags: map[string][]string{
-		"--shell": {"completions", "init", "help"},
-		"--mode":  {"production", "development", "debug"},
-		"--color": {"auto", "yes", "no"},
+		"--shell":  {"completions", "init", "help"},
+		"--mode":   {"production", "development", "debug"},
+		"--color":  {"auto", "on", "off"},
+		"--update": {"check", "yes"},
 	},
 }
 
@@ -49,13 +49,14 @@ func Help(name string) string {
 	b.WriteString("--data DIR                              - Data directory\n")
 	b.WriteString("--log DIR                               - Log directory\n")
 	b.WriteString("--server URL                            - Server URL to connect to\n")
-	b.WriteString("--token TOKEN                           - Authentication token\n\n")
+	b.WriteString("--token-file PATH                      - Read authentication token from a private file (- reads one line from stdin)\n\n")
 
 	b.WriteString("--mode {production|development|debug}  - Application mode\n")
 	b.WriteString("--debug                                - Enable debug mode\n")
-	b.WriteString("--color {auto|yes|no}                  - Color output (default: auto)\n")
+	b.WriteString("--color {auto|on|off}                  - Color output (default: auto)\n")
 	b.WriteString("--lang CODE                             - Language for output (default: auto)\n")
 	b.WriteString("--status                                - Show agent health (exit 0=healthy, 1=unhealthy)\n\n")
+	b.WriteString("--update {check|yes}                    - Check for or install an agent update\n\n")
 
 	fmt.Fprintf(&b, "Shells: %s\n", strings.Join(shellcomp.Shells(), ", "))
 	return b.String()

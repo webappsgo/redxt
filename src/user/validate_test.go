@@ -46,6 +46,75 @@ func TestValidateName(t *testing.T) {
 	}
 }
 
+func TestValidateSlugUsesOnlySharedReservedNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+		err  error
+	}{
+		{name: "superadmin", want: "superadmin"},
+		{name: "systematic", want: "systematic"},
+		{name: "moderator-town", want: "moderator-town"},
+		{name: "reserved exact", err: ErrNameReserved, want: "admin"},
+		{name: "privileged digit suffix", err: ErrNameReserved, want: "admin1"},
+		{name: "normalized reserved lookalike", err: ErrNameReserved, want: "＠ＡＤＭＩＮ"},
+		{name: "reserved file extension", err: ErrNameReserved, want: "zone.json"},
+		{name: "reserved dot prefix", err: ErrNameReserved, want: ".hidden"},
+		{name: "reserved underscore prefix", err: ErrNameReserved, want: "_private"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateSlug(tc.want)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("ValidateSlug(%q) error = %v, want %v", tc.want, err, tc.err)
+			}
+			if got != tc.want && tc.err == nil {
+				t.Errorf("ValidateSlug(%q) = %q, want %q", tc.want, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUsernameBlocklistIsSeparateFromOrganizationSlugs(t *testing.T) {
+	if _, err := ValidateUsername("superadmin"); !errors.Is(err, ErrNameReserved) {
+		t.Fatalf("ValidateUsername(superadmin) error = %v, want reserved username", err)
+	}
+	if got, err := ValidateSlug("superadmin"); err != nil || got != "superadmin" {
+		t.Fatalf("ValidateSlug(superadmin) = %q, %v; want the valid org slug", got, err)
+	}
+}
+
+func TestValidateUsernameWithExtraBlocklist(t *testing.T) {
+	if _, err := ValidateUsernameWithExtra("blocked", []string{" Ｂｌｏｃｋｅｄ "}); !errors.Is(err, ErrNameReserved) {
+		t.Fatalf("ValidateUsernameWithExtra(blocked) error = %v, want custom blocklist rejection", err)
+	}
+	if _, err := ValidateUsernameWithExtra("admin", []string{"allowed"}); !errors.Is(err, ErrNameReserved) {
+		t.Fatalf("ValidateUsernameWithExtra(admin) error = %v, want built-in reserved rejection", err)
+	}
+}
+
+func TestAdminNameSkipsAdditionalUsernameBlocklist(t *testing.T) {
+	if _, err := ValidateUsername("helpdesk"); !errors.Is(err, ErrNameReserved) {
+		t.Fatalf("ValidateUsername(helpdesk) error = %v, want username blocklist rejection", err)
+	}
+	if got, err := ValidateAdminName("helpdesk"); err != nil || got != "helpdesk" {
+		t.Fatalf("ValidateAdminName(helpdesk) = %q, %v; want allowed admin name", got, err)
+	}
+	if got, err := ValidateAdminName("steward"); err != nil || got != "steward" {
+		t.Fatalf("ValidateAdminName(steward) = %q, %v; want valid default admin name", got, err)
+	}
+}
+
+func TestAdminNameRejectsAdminSectionCollisions(t *testing.T) {
+	for _, name := range []string{"admins", "agents", "announcements", "backup", "branding", "breaches", "cluster", "compliance", "database", "domains", "email", "footer", "info", "logs", "maintenance", "metrics", "moderation", "network", "nodes", "notifications", "notify", "orgs", "pages", "privacy", "reports", "restart", "roles", "scheduler", "security", "seo", "settings", "setup", "ssl", "stats", "status", "tracking", "update", "updates", "url", "users", "web"} {
+		if _, err := ValidateAdminName(name); !errors.Is(err, ErrNameReserved) {
+			t.Errorf("ValidateAdminName(%q) error = %v, want section collision rejection", name, err)
+		}
+	}
+	if got, err := ValidateSlug("announcements"); err != nil || got != "announcements" {
+		t.Fatalf("ValidateSlug(announcements) = %q, %v; want allowed regular namespace name", got, err)
+	}
+}
+
 func TestValidateEmail(t *testing.T) {
 	long := make([]byte, 250)
 	for i := range long {
@@ -129,6 +198,8 @@ func TestPasswordPolicy(t *testing.T) {
 	}{
 		{name: "default minimum met", policy: PasswordPolicy{}, password: "abcdefgh"},
 		{name: "default minimum missed", policy: PasswordPolicy{}, password: "abcdefg", err: ErrPasswordLength},
+		{name: "leading whitespace rejected", policy: PasswordPolicy{}, password: " abcdefgh", err: ErrPasswordWhitespace},
+		{name: "trailing whitespace rejected", policy: PasswordPolicy{}, password: "abcdefgh ", err: ErrPasswordWhitespace},
 		{name: "strict satisfied", policy: strict, password: "Abcdefg1!x"},
 		{name: "strict too short", policy: strict, password: "Ab1!xyz", err: ErrPasswordLength},
 		{name: "strict no upper", policy: strict, password: "abcdefg1!x", err: ErrPasswordComposition},

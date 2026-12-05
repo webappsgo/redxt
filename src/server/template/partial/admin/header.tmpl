@@ -1,0 +1,24 @@
+{{define "admin/header"}}<header class="admin-header">
+  <a class="admin-brand" href="{{.Base}}/">{{.AppName}}</a>
+  <div class="admin-header-actions">
+    {{if .AdminName}}
+    {{if .NotificationCenter.Enabled}}{{template "public/notification_bell" .}}{{end}}
+    <span class="admin-identity">{{.AdminName}}</span>
+    <form method="post" action="{{.Base}}/appearance" class="theme-form">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <input type="hidden" name="return_to" value="{{.RequestPath}}">
+      <label for="admin-theme">{{t "admin_preferences.theme"}}</label>
+      <select id="admin-theme" name="theme">
+        <option value="dark" {{if eq .Theme "dark"}}selected{{end}}>{{t "theme.dark"}}</option>
+        <option value="light" {{if eq .Theme "light"}}selected{{end}}>{{t "theme.light"}}</option>
+        <option value="auto" {{if eq .Theme "auto"}}selected{{end}}>{{t "theme.auto"}}</option>
+      </select>
+      <button type="submit">{{t "common.save"}}</button>
+    </form>
+    <form method="post" action="{{.Base}}/logout">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <button type="submit">{{t "auth.logout"}}</button>
+    </form>
+    {{end}}
+  </div>
+</header>{{end}}

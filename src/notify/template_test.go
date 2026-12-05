@@ -1,6 +1,9 @@
 package notify
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseTemplate(t *testing.T) {
 	tests := []struct {
@@ -209,5 +212,12 @@ func TestLevenshtein(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("levenshtein(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
 		}
+	}
+}
+
+func TestValidateRejectsMalformedSyntaxAtLine(t *testing.T) {
+	result := Validate("test", Template{Subject: "valid", Body: "first\nsecond\n{invalid name}"})
+	if result.OK() || !strings.Contains(strings.Join(result.Errors, " "), "Invalid template syntax at line 5") {
+		t.Fatalf("Validate() errors = %v, want syntax error at line 5", result.Errors)
 	}
 }

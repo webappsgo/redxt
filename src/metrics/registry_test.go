@@ -1,6 +1,11 @@
 package metrics
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
 
 func TestCounterAccumulates(t *testing.T) {
 	r := New("redxt")
@@ -27,6 +32,55 @@ func TestCounterRejectsNegativeDelta(t *testing.T) {
 	r.mu.Unlock()
 	if got := f.series[seriesKey(nil)].get(); got != 0 {
 		t.Fatalf("negative delta should be clamped to 0, got %v", got)
+	}
+}
+
+func TestCounterTotalAndGaugeValue(t *testing.T) {
+	r := New("redxt")
+	r.Counter("requests_total", "help", map[string]string{"status": "200"}, 2)
+	r.Counter("requests_total", "help", map[string]string{"status": "404"}, 3)
+	r.Gauge("active_requests", "help", nil, 4)
+
+	if got := r.CounterTotal("requests_total"); got != 5 {
+		t.Fatalf("CounterTotal() = %v, want 5", got)
+	}
+	if got := r.GaugeValue("active_requests", nil); got != 4 {
+		t.Fatalf("GaugeValue() = %v, want 4", got)
+	}
+	if got := r.GaugeValue("missing", nil); got != 0 {
+		t.Fatalf("missing GaugeValue() = %v, want 0", got)
+	}
+}
+
+func TestHealthRequestBatchBoundsBucketsAndAcknowledgesConcurrentCounts(t *testing.T) {
+	r := New("redxt")
+	now := time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC)
+	r.RecordHealthRequest(now.Add(-25 * time.Hour))
+	r.RecordHealthRequest(now)
+	delta := r.PendingHealthRequests()
+	if delta.Total != 2 || len(delta.Buckets) != 1 || delta.Buckets[0].Requests != 1 {
+		t.Fatalf("pending request batch = %+v, want total 2 and only the current hour", delta)
+	}
+	r.RecordHealthRequest(now)
+	r.AcknowledgeHealthRequests(delta)
+	remaining := r.PendingHealthRequests()
+	if remaining.Total != 1 || len(remaining.Buckets) != 1 || remaining.Buckets[0].Requests != 1 {
+		t.Fatalf("remaining request batch = %+v, want the request recorded after snapshot", remaining)
+	}
+}
+
+func TestMiddlewareTracksActiveRequests(t *testing.T) {
+	r := New("redxt")
+	var during int64
+	h := Middleware(r, nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		during = r.ActiveRequests()
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if during != 1 {
+		t.Fatalf("active requests in handler = %d, want 1", during)
+	}
+	if got := r.ActiveRequests(); got != 0 {
+		t.Fatalf("active requests after response = %d, want 0", got)
 	}
 }
 

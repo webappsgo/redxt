@@ -2,9 +2,9 @@ name: Beta Release
 
 on:
   push:
-    branches:
-      - beta
-  workflow_dispatch:
+    tags:
+      - '*-beta'
+  workflow_dispatch: {}
 
 concurrency:
   group: beta-${{ gitea.ref }}
@@ -27,11 +27,10 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          STAMP="$(date -u +%Y%m%d%H%M%S)"
-          VERSION="${STAMP}-beta"
+          if [[ "${GITEA_REF_TYPE}" != "tag" || ! "${GITEA_REF_NAME}" =~ ^[0-9]{14}-beta$ ]]; then echo "::error::beta.yml requires an existing YYYYMMDDHHMMSS-beta tag ref" >&2; exit 1; fi
+          VERSION="${GITEA_REF_NAME}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          # Release tag is always the timestamped beta form - the update channel matches the -beta suffix
-          echo "tag=${STAMP}-beta" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITEA_REF_NAME}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: [version]
@@ -169,14 +168,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Ensure beta tag
+      - name: Verify existing beta tag
         env:
           BETA_TAG: ${{ needs.version.outputs.tag }}
         run: |
-          git tag -d "$BETA_TAG" 2>/dev/null || true
-          git push origin ":refs/tags/$BETA_TAG" 2>/dev/null || true
-          git tag "$BETA_TAG"
-          git push origin "refs/tags/$BETA_TAG"
+          if [[ "${GITEA_REF_TYPE}" != "tag" || "$BETA_TAG" != "$GITEA_REF_NAME" || ! "$BETA_TAG" =~ ^[0-9]{14}-beta$ ]]; then
+            echo "::error::Beta release requires the existing immutable beta tag selected as the run ref" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse "refs/tags/$BETA_TAG^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Beta tag '$BETA_TAG' does not point at the checked-out commit" >&2
+            exit 1
+          fi
 
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1

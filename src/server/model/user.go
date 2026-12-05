@@ -23,13 +23,18 @@ type User struct {
 	// PasswordHash is the Argon2id PHC string. It never leaves the
 	// server and is never rendered into a response.
 	PasswordHash string
-	DisplayName  string
-	Bio          string
-	Location     string
-	Website      string
-	AvatarURL    string
-	Timezone     string
-	Language     string
+	// PasswordChangedAt anchors the configured password-age policy.
+	PasswordChangedAt time.Time
+	// MustChangePassword restricts the account to completing its next
+	// password change after an invite or an expired password.
+	MustChangePassword bool
+	DisplayName        string
+	Bio                string
+	Location           string
+	Website            string
+	AvatarURL          string
+	AvatarType         string
+	Timezone           string
 	// Role is the instance-level role of the account, distinct from the
 	// per-organization role held in a Member row.
 	Role string
@@ -41,13 +46,14 @@ type User struct {
 	OrgVisibility bool
 	// Status is active, suspended, or pending. Only an active account
 	// may open a session.
-	Status        string
-	EmailVerified bool
-	FailedLogins  int
-	LockedUntil   time.Time
-	LastLoginAt   time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	Status            string
+	EmailVerified     bool
+	FailedLogins      int
+	LockedUntil       time.Time
+	PermanentlyLocked bool
+	LastLoginAt       time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Account status values.
@@ -64,7 +70,7 @@ func (u User) Active() bool {
 
 // Locked reports whether the account is inside a lockout window.
 func (u User) Locked(now time.Time) bool {
-	return !u.LockedUntil.IsZero() && u.LockedUntil.After(now)
+	return u.PermanentlyLocked || (!u.LockedUntil.IsZero() && u.LockedUntil.After(now))
 }
 
 // Public reports whether the profile is visible to an anonymous visitor.

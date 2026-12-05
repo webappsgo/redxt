@@ -52,7 +52,10 @@ RUN apk upgrade --no-cache && \
     curl \
     bash \
     tini \
-    tor
+    tor \
+    i2pd \
+    tzdata \
+    ca-certificates
 
 # NO directory creation - binary handles ALL setup based on env vars
 # This allows users to override CONFIG_DIR, DATA_DIR, etc.
@@ -78,13 +81,10 @@ RUN chmod 755 /usr/local/bin/*
 ENV TZ=America/New_York \
     DATABASE_DIR=/data/db/sqlite
 
-# Expose internal HTTP port (always 80) plus redxt's DNS listener ports:
-# 53 (Do53 UDP/TCP), 853 (DoT/DoQ) — DoH rides the existing HTTP port.
+# Expose internal HTTP port (always 80) and the core Do53 UDP/TCP listeners.
 EXPOSE 80
 EXPOSE 53/tcp
 EXPOSE 53/udp
-EXPOSE 853/tcp
-EXPOSE 853/udp
 
 # Stop signal for graceful shutdown
 STOPSIGNAL SIGRTMIN+3

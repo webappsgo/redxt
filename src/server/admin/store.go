@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/database"
+	serverstore "github.com/webappsgo/redxt/src/server/store"
 )
 
-// Store reads and writes the users.db admins and admin_sessions tables.
+// Store reads and writes the users.db admins, admin_sessions, and
+// admin_preferences tables.
 type Store struct {
 	db *database.DB
 }
@@ -79,28 +81,49 @@ func isUniqueViolation(err error) bool {
 
 // adminColumns is the column list every admin read shares.
 const adminColumns = `id, username, email, password_hash, must_change_pw,
-	disabled, last_login_at, created_at, updated_at`
+	disabled, failed_logins, locked_until, permanent_locked,
+	last_login_at, created_at, updated_at, pgp_public_key`
 
 // scanAdmin reads one row in adminColumns order. The timestamp columns
 // are scanned into any because the supported drivers disagree on
 // whether a TIMESTAMP arrives as a string or a time.Time.
 func scanAdmin(scan func(...any) error) (Admin, error) {
 	var (
-		a                       Admin
-		mustChange, disabled    int
-		lastLogin, created, upd any
+		a                                     Admin
+		mustChange, disabled, permanentLocked int
+		lockedUntil, lastLogin, created, upd  any
 	)
 	err := scan(&a.ID, &a.Username, &a.Email, &a.PasswordHash,
-		&mustChange, &disabled, &lastLogin, &created, &upd)
+		&mustChange, &disabled, &a.FailedLogins, &lockedUntil, &permanentLocked,
+		&lastLogin, &created, &upd, &a.PGPPublicKey)
 	if err != nil {
 		return Admin{}, err
 	}
 	a.MustChangePassword = mustChange != 0
 	a.Disabled = disabled != 0
+	a.LockedUntil = database.ScanTime(lockedUntil)
+	a.PermanentlyLocked = permanentLocked != 0
 	a.LastLoginAt = database.ScanTime(lastLogin)
 	a.CreatedAt = database.ScanTime(created)
 	a.UpdatedAt = database.ScanTime(upd)
 	return a, nil
+}
+
+// UpdatePGPPublicKey stores the authenticated admin's validated notification key.
+func (s *Store) UpdatePGPPublicKey(ctx context.Context, adminID int64, armored string) error {
+	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE admins SET pgp_public_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, armored, adminID)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // CreateAdmin inserts a Server Admin and returns the stored row.
@@ -130,6 +153,28 @@ func (s *Store) CreateAdmin(ctx context.Context, a Admin) (Admin, error) {
 	return s.AdminByID(ctx, id)
 }
 
+// UpdateAdminPassword replaces an administrator's Argon2id hash and revokes
+// every browser session issued to that account.
+func (s *Store) UpdateAdminPassword(ctx context.Context, adminID int64, hash string) error {
+	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx,
+			`UPDATE admins SET password_hash = ?, must_change_pw = 0, updated_at = ? WHERE id = ?`,
+			hash, database.FormatTime(now()), adminID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM admin_sessions WHERE admin_id = ?`, adminID)
+		return err
+	})
+}
+
 // AdminByID reads one admin by primary key.
 func (s *Store) AdminByID(ctx context.Context, id int64) (Admin, error) {
 	var a Admin
@@ -140,6 +185,20 @@ func (s *Store) AdminByID(ctx context.Context, id int64) (Admin, error) {
 			return scanErr
 		},
 		`SELECT `+adminColumns+` FROM admins WHERE id = ?`, id)
+	return a, notFound(err)
+}
+
+// PrimaryAdmin resolves the earliest created server admin, which is the
+// non-deletable first account in PART 17 and the account restored setup must
+// re-authenticate as.
+func (s *Store) PrimaryAdmin(ctx context.Context) (Admin, error) {
+	var a Admin
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error {
+			var scanErr error
+			a, scanErr = scanAdmin(row.Scan)
+			return scanErr
+		}, `SELECT `+adminColumns+` FROM admins ORDER BY id LIMIT 1`)
 	return a, notFound(err)
 }
 
@@ -167,14 +226,60 @@ func (s *Store) CountAdmins(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// RecordLoginSuccess stamps the login time. Brute-force protection on
-// admin login happens at the PART 11 per-IP rate-limit middleware, so
-// the admins table carries no per-account lockout counters.
+// AdminPreferences returns an administrator's appearance settings,
+// creating the default row on first read.
+func (s *Store) AdminPreferences(ctx context.Context, adminID int64) (Preferences, error) {
+	if adminID <= 0 {
+		return Preferences{}, ErrNotFound
+	}
+	prefs, err := s.readAdminPreferences(ctx, adminID)
+	if err == nil || !errors.Is(err, ErrNotFound) {
+		return prefs, err
+	}
+	_, err = database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`INSERT INTO admin_preferences (admin_id) VALUES (?)`, adminID)
+	if err != nil && !isUniqueViolation(err) {
+		return Preferences{}, err
+	}
+	return s.readAdminPreferences(ctx, adminID)
+}
+
+func (s *Store) readAdminPreferences(ctx context.Context, adminID int64) (Preferences, error) {
+	var prefs Preferences
+	var reduceMotion int
+	var updated any
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error {
+			return row.Scan(&prefs.AdminID, &prefs.Theme, &prefs.FontSize,
+				&reduceMotion, &prefs.DateFormat, &prefs.TimeFormat, &updated)
+		}, `SELECT admin_id, theme, font_size, reduce_motion, date_format,
+			time_format, updated_at FROM admin_preferences WHERE admin_id = ?`, adminID)
+	prefs.ReduceMotion = reduceMotion != 0
+	prefs.UpdatedAt = database.ScanTime(updated)
+	return prefs, notFound(err)
+}
+
+// SaveAdminPreferences updates only the caller's own appearance row.
+func (s *Store) SaveAdminPreferences(ctx context.Context, prefs Preferences) error {
+	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE admin_preferences SET theme = ?, font_size = ?, reduce_motion = ?,
+			date_format = ?, time_format = ?, updated_at = ? WHERE admin_id = ?`,
+		prefs.Theme, prefs.FontSize, boolInt(prefs.ReduceMotion), prefs.DateFormat,
+		prefs.TimeFormat, database.FormatTime(now()), prefs.AdminID)
+	return affected(result, err)
+}
+
+// RecordLoginSuccess stamps the login time and clears this admin's PART 11
+// per-account lockout counters and rolling failure history.
 func (s *Store) RecordLoginSuccess(ctx context.Context, adminID int64) error {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE admins SET last_login_at = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE admins SET failed_logins = 0, locked_until = NULL, permanent_locked = 0,
+			last_login_at = ?, updated_at = ? WHERE id = ?`,
 		database.FormatTime(now()), database.FormatTime(now()), adminID)
-	return affected(res, err)
+	if err := affected(res, err); err != nil {
+		return err
+	}
+	return serverstore.New(s.db).ClearAccountLoginFailures(ctx, serverstore.AccountAdmin, adminID, now())
 }
 
 // affected turns a write that matched no row into ErrNotFound.

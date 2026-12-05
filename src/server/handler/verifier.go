@@ -6,7 +6,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/middleware"
-	"github.com/webappsgo/redxt/src/server/service"
+	"github.com/webappsgo/redxt/src/service"
 )
 
 // ScopeTwoFactorPending marks a session that has signed in with a
@@ -54,10 +54,11 @@ func (v *Verifier) VerifySession(ctx context.Context, cookieName, value string) 
 	}
 
 	info := middleware.AuthInfo{
-		Subject:   strconv.FormatInt(account.ID, 10),
-		Kind:      middleware.SubjectUser,
-		Source:    "cookie:" + cookieName,
-		SessionID: strconv.FormatInt(session.ID, 10),
+		Subject:           strconv.FormatInt(account.ID, 10),
+		Kind:              middleware.SubjectUser,
+		Source:            "cookie:" + cookieName,
+		SessionID:         strconv.FormatInt(session.ID, 10),
+		CredentialBinding: "session:" + strconv.FormatInt(session.ID, 10),
 	}
 
 	// A session that owes a second factor is reported as pending rather
@@ -108,9 +109,12 @@ func (v *Verifier) VerifyToken(ctx context.Context, token, source string) (middl
 	}
 
 	return middleware.AuthInfo{
-		Subject: strconv.FormatInt(auth.Token.OwnerID, 10),
-		Kind:    middleware.SubjectUser,
-		Source:  source,
-		Scopes:  scopes,
+		Subject:           strconv.FormatInt(auth.Token.OwnerID, 10),
+		Kind:              middleware.SubjectUser,
+		Source:            source,
+		Scopes:            scopes,
+		TokenScope:        string(auth.Token.Scope),
+		TokenOwnerType:    auth.Token.OwnerType,
+		CredentialBinding: "token:" + security.HashToken(token),
 	}, true
 }

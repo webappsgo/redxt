@@ -74,49 +74,42 @@ func TestSizeModeString(t *testing.T) {
 
 func TestCapabilityHelpers(t *testing.T) {
 	tests := []struct {
-		name         string
-		mode         SizeMode
-		wantASCIIArt bool
-		wantBorders  bool
-		wantSidebar  bool
-		wantIcons    bool
+		name        string
+		mode        SizeMode
+		wantBorders bool
+		wantSidebar bool
+		wantIcons   bool
 	}{
 		{name: "micro", mode: SizeMicro},
 		{name: "minimal", mode: SizeMinimal, wantIcons: true},
 		{name: "compact", mode: SizeCompact, wantBorders: true, wantIcons: true},
-		{name: "standard", mode: SizeStandard, wantASCIIArt: true, wantBorders: true, wantIcons: true},
+		{name: "standard", mode: SizeStandard, wantBorders: true, wantIcons: true},
 		{
-			name:         "wide",
-			mode:         SizeWide,
-			wantASCIIArt: true,
-			wantBorders:  true,
-			wantSidebar:  true,
-			wantIcons:    true,
+			name:        "wide",
+			mode:        SizeWide,
+			wantBorders: true,
+			wantSidebar: true,
+			wantIcons:   true,
 		},
 		{
-			name:         "ultrawide",
-			mode:         SizeUltrawide,
-			wantASCIIArt: true,
-			wantBorders:  true,
-			wantSidebar:  true,
-			wantIcons:    true,
+			name:        "ultrawide",
+			mode:        SizeUltrawide,
+			wantBorders: true,
+			wantSidebar: true,
+			wantIcons:   true,
 		},
 		{
-			name:         "massive",
-			mode:         SizeMassive,
-			wantASCIIArt: true,
-			wantBorders:  true,
-			wantSidebar:  true,
-			wantIcons:    true,
+			name:        "massive",
+			mode:        SizeMassive,
+			wantBorders: true,
+			wantSidebar: true,
+			wantIcons:   true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			size := TerminalSize{Cols: 80, Rows: 24, Mode: tt.mode}
-			if got := size.ShowASCIIArt(); got != tt.wantASCIIArt {
-				t.Errorf("ShowASCIIArt() = %v, want %v", got, tt.wantASCIIArt)
-			}
 			if got := size.ShowBorders(); got != tt.wantBorders {
 				t.Errorf("ShowBorders() = %v, want %v", got, tt.wantBorders)
 			}
@@ -125,9 +118,6 @@ func TestCapabilityHelpers(t *testing.T) {
 			}
 			if got := size.ShowIcons(); got != tt.wantIcons {
 				t.Errorf("ShowIcons() = %v, want %v", got, tt.wantIcons)
-			}
-			if got := tt.mode.ShowASCIIArt(); got != tt.wantASCIIArt {
-				t.Errorf("SizeMode.ShowASCIIArt() = %v, want %v", got, tt.wantASCIIArt)
 			}
 		})
 	}

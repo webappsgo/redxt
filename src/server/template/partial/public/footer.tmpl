@@ -1,0 +1,11 @@
+{{define "public/footer"}}<footer class="site-footer">
+  {{if operatorHTML "footer"}}<div class="site-footer-branding">{{operatorHTML "footer"}}</div>{{end}}
+  {{if and .TorEnabled .TorRunning .OnionAddress .TorExpose}}<p class="footer-onion"><a href="{{.Base}}/server/help#tor-access" aria-label="{{t "public.help.tor_title"}}">🧅</a> <code class="onion-address long-string">{{.OnionAddress}}</code> <button type="button" class="copy-btn" data-js-copy data-copy="{{.OnionAddress}}" data-copied-label="{{t "common.copied"}}" data-copy-error-label="{{t "tokens.copy_error"}}" aria-label="{{t "common.copy"}}"><span class="copy-text" aria-live="polite">{{t "common.copy"}}</span></button></p>{{end}}
+  {{if and .I2PEnabled .I2PRunning .I2PAddress}}<p class="footer-i2p"><a href="{{.Base}}/server/help#i2p-access" aria-label="{{t "public.help.i2p_title"}}">🔗</a> <code class="i2p-address long-string">{{.I2PAddress}}</code> <button type="button" class="copy-btn" data-js-copy data-copy="{{.I2PAddress}}" data-copied-label="{{t "common.copied"}}" data-copy-error-label="{{t "tokens.copy_error"}}" aria-label="{{t "common.copy"}}"><span class="copy-text" aria-live="polite">{{t "common.copy"}}</span></button></p>{{end}}
+  <p><a href="{{.Base}}/server/about">{{t "public.about.title"}}</a></p>
+  <p><a href="{{.Base}}/server/help">{{t "public.help.title"}}</a></p>
+  <p><a href="{{.Base}}/server/privacy">{{t "public.pages.privacy"}}</a></p>
+  <p><a href="{{.Base}}/server/terms">{{t "admin_pages.terms"}}</a> <span>•</span> <a href="{{.Base}}/server/docs/swagger">{{t "public.about.documentation"}}</a> <span>•</span> <a href="{{.Base}}/server/preferences">{{t "public.pages.preferences"}}</a> <span>•</span> <a href="{{.Base}}/server/preferences#language" lang="{{.Language}}">{{if .LanguageName}}{{.LanguageName}}{{else}}{{.Language}}{{end}}</a></p>
+  <p><a href="https://github.com/webappsgo/redxt" target="_blank" rel="noopener noreferrer">{{t "common.made_with"}}</a> ❤️ <span>•</span> {{.FooterVersion}}</p>
+  <p><a href="{{.Base}}/server/healthz">{{t "common.last_update"}}: {{.FooterBuildDateTime}}</a></p>
+</footer>{{end}}

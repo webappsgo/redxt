@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/health"
 )
 
@@ -75,7 +76,11 @@ func TestRunShellUnknownSubcommand(t *testing.T) {
 func TestRunStatusFlag(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy})
+		if r.URL.Path == "/api/autodiscover" {
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"redxt"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy})
 	}))
 	defer srv.Close()
 
@@ -89,31 +94,94 @@ func TestRunStatusFlag(t *testing.T) {
 	}
 }
 
-func TestRunUnimplementedSubcommand(t *testing.T) {
+func TestRunStatusSubcommand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/autodiscover" {
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"redxt"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy})
+	}))
+	defer srv.Close()
 	dir := t.TempDir()
 	t.Setenv("CONFIG_DIR", dir)
 
 	var out, errOut bytes.Buffer
-	code := Run([]string{"status"}, IO{In: strings.NewReader(""), Out: &out, Err: &errOut})
-	if code != 2 {
-		t.Fatalf("Run(status) = %d, want 2", code)
+	code := Run([]string{"--server", srv.URL, "status"}, IO{In: strings.NewReader(""), Out: &out, Err: &errOut})
+	if code != 0 {
+		t.Fatalf("Run(status) = %d, want 0 (stderr: %s)", code, errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "not yet available") {
-		t.Error("Run(status) should report the subcommand as not yet available")
+	if !strings.Contains(out.String(), "Status:") {
+		t.Errorf("Run(status) output missing health status: %q", out.String())
 	}
 }
 
-func TestRunNoArgsReportsUnavailable(t *testing.T) {
+func TestRunTestSubcommandVerifiesRegisteredAgent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("autodiscovery received Authorization = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"redxt"}}`))
+			return
+		}
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/agents/heartbeat") {
+			t.Errorf("request = %s %s, want authenticated agent heartbeat", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer agent-secret" {
+			t.Errorf("Authorization = %q, want bearer credential", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	t.Setenv("CONFIG_DIR", dir)
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"--server", srv.URL, "--token-file", "-", "test"}, IO{
+		In:  strings.NewReader("agent-secret\n"),
+		Out: &out,
+		Err: &errOut,
+	})
+	if code != 0 {
+		t.Fatalf("Run(test) = %d, want 0 (stderr: %s)", code, errOut.String())
+	}
+	for _, want := range []string{"Testing connection to " + srv.URL, "Connection successful", "Authentication valid", "Agent registered"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("Run(test) output missing %q: %s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "agent-secret") {
+		t.Error("Run(test) output exposed the agent token")
+	}
+}
+
+func TestRunNoArgsRequiresServer(t *testing.T) {
+	version.Set("", "", "", "")
+	t.Setenv("REDXT_AGENT_SERVER_PRIMARY", "")
+	t.Setenv("DOMAIN", "")
+	t.Setenv("PORT", "")
 	dir := t.TempDir()
 	t.Setenv("CONFIG_DIR", dir)
 
 	var out, errOut bytes.Buffer
 	code := Run(nil, IO{In: strings.NewReader(""), Out: &out, Err: &errOut})
-	if code != 2 {
-		t.Fatalf("Run(nil) = %d, want 2", code)
+	if code != 1 {
+		t.Fatalf("Run(nil) = %d, want 1", code)
 	}
-	if !strings.Contains(errOut.String(), "not yet available") {
-		t.Error("Run(nil) should report the foreground runtime as not yet available")
+	if !strings.Contains(errOut.String(), "no server configured") {
+		t.Errorf("Run(nil) error = %q, want missing server message", errOut.String())
+	}
+}
+
+func TestRunUnknownSubcommand(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONFIG_DIR", dir)
+	var out, errOut bytes.Buffer
+	if code := Run([]string{"unknown"}, IO{Out: &out, Err: &errOut}); code != 2 {
+		t.Fatalf("Run(unknown) = %d, want 2", code)
 	}
 }
 

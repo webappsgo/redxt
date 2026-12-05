@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/webappsgo/redxt/src/daemon"
 	"github.com/webappsgo/redxt/src/paths"
 )
 
@@ -35,26 +36,9 @@ func IsContainer() bool {
 	return isContainerFunc()
 }
 
-// containerMarkerFiles are the filesystem markers container runtimes drop
-// into the image root. It is a package-level variable so tests can isolate
-// the environment-variable branch: the build toolchain itself runs inside a
-// container, where these markers are genuinely present.
-var containerMarkerFiles = []string{"/.dockerenv", "/run/.containerenv"}
-
 // detectContainer performs the actual container detection.
 func detectContainer() bool {
-	for _, marker := range containerMarkerFiles {
-		if _, err := os.Stat(marker); err == nil {
-			return true
-		}
-	}
-	if os.Getenv("CONTAINER") != "" {
-		return true
-	}
-	if os.Getenv("container") != "" {
-		return true
-	}
-	return false
+	return daemon.DetectServiceManager() == "container"
 }
 
 // Check checks if a PID file exists and if the process it names is still
@@ -71,17 +55,17 @@ func Check(pidPath string) (bool, int, error) {
 
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil {
-		os.Remove(pidPath)
+		_ = os.Remove(pidPath)
 		return false, 0, nil
 	}
 
 	if !isProcessRunning(pid) {
-		os.Remove(pidPath)
+		_ = os.Remove(pidPath)
 		return false, 0, nil
 	}
 
 	if !isOurProcess(pid) {
-		os.Remove(pidPath)
+		_ = os.Remove(pidPath)
 		return false, 0, nil
 	}
 

@@ -1,0 +1,15 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.audit.title"}}</h1></header>
+<table>
+  <tr><th>{{t "public.pages.audit.when"}}</th><th>{{t "public.pages.audit.event"}}</th><th>{{t "public.pages.audit.actor"}}</th><th>{{t "public.pages.audit.target"}}</th></tr>
+  {{range .Data.Entries}}
+  <tr>
+    <td>{{.CreatedAt}}</td>
+    <td>{{.Event}}</td>
+    <td>{{.ActorType}} {{.ActorID}}</td>
+    <td>{{.TargetID}}</td>
+  </tr>
+  {{end}}
+</table>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}">{{t "public.pages.organization.back"}}</a></p>
+{{end}}

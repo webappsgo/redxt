@@ -1,0 +1,26 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.create_account"}}</h1></header>
+{{if .Data.Closed}}
+<p>{{t "public.pages.registration_closed"}}</p>
+{{else}}
+<form method="post" action="{{.Base}}/server/auth/register">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "auth.username"}}
+    <input type="text" name="username" autocomplete="username" required>
+  </label>
+  <label>{{t "public.pages.email"}}
+    <input type="email" name="email" autocomplete="email" required>
+  </label>
+  <label>{{t "auth.password"}}
+    <input type="password" name="password" autocomplete="new-password" required>
+  </label>
+  {{if .Data.InviteRequired}}
+  <label>{{t "public.pages.invite_code"}}
+    <input type="text" name="invite" value="{{.Data.Code}}" required>
+  </label>
+  {{end}}
+  <button type="submit">{{t "public.pages.create_account"}}</button>
+</form>
+{{end}}
+<p><a href="{{.Base}}/server/auth/login">{{t "public.pages.already_account"}}</a></p>
+{{end}}

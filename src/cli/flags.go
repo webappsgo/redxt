@@ -72,7 +72,10 @@ type Options struct {
 	// DebugSet records whether --debug appeared at all, so an unset
 	// flag falls through to the DEBUG environment variable.
 	DebugSet bool
-	// Color is auto, yes, or no.
+	// I2P is an explicit override for server.i2p.enabled.
+	I2P    bool
+	I2PSet bool
+	// Color is auto or a truthy/falsey output preference.
 	Color string
 	// Lang is the output language code.
 	Lang string
@@ -97,7 +100,7 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.SetOutput(errOut)
 	// The help layout is fixed by the spec, so the default flag
 	// listing is replaced wholesale.
-	fs.Usage = func() { fmt.Fprint(errOut, Help(name)) }
+	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name)) }
 
 	fs.BoolVar(&o.Help, "help", false, "Show help")
 	fs.BoolVar(&o.Help, "h", false, "Show help")
@@ -120,7 +123,8 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.StringVar(&o.BaseURL, "baseurl", "", "URL path prefix")
 	fs.BoolVar(&o.Daemon, "daemon", false, "Run as daemon")
 	fs.BoolVar(&o.Debug, "debug", false, "Enable debug mode")
-	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, yes, no")
+	fs.BoolVar(&o.I2P, "i2p", false, "Enable or disable the I2P eepsite")
+	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, on, off (or another truthy/falsey value)")
 	fs.StringVar(&o.Lang, "lang", "", "Language for output")
 
 	if err := fs.Parse(normalizeSubcommands(args)); err != nil {
@@ -130,6 +134,9 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "debug" {
 			o.DebugSet = true
+		}
+		if f.Name == "i2p" {
+			o.I2PSet = true
 		}
 	})
 

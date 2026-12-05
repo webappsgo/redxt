@@ -68,6 +68,7 @@ func ParseTemplate(raw string) (Template, error) {
 // varPattern matches a {variable_name} placeholder: a letter or
 // underscore followed by letters, digits, or underscores.
 var varPattern = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+var varNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Render substitutes every {variable} placeholder in s with the value
 // from vars. A placeholder with no matching key is left in place
@@ -200,6 +201,9 @@ func Validate(name string, t Template) ValidationResult {
 	if strings.TrimSpace(t.Body) == "" {
 		res.Errors = append(res.Errors, "Body cannot be empty")
 	}
+	if line := invalidSyntaxLine(t); line > 0 {
+		res.Errors = append(res.Errors, fmt.Sprintf("Invalid template syntax at line %d", line))
+	}
 
 	allowed := allowedVariables(name)
 	used := make(map[string]bool)
@@ -239,6 +243,34 @@ func Validate(name string, t Template) ValidationResult {
 	}
 
 	return res
+}
+
+func invalidSyntaxLine(t Template) int {
+	if strings.ContainsAny(t.Subject, "\r\n") {
+		return 1
+	}
+	text := t.Subject + "\n---\n" + t.Body
+	line := 1
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\n':
+			line++
+		case '{':
+			end := strings.IndexByte(text[i+1:], '}')
+			if end < 0 {
+				return line
+			}
+			end += i + 1
+			name := text[i+1 : end]
+			if !varNamePattern.MatchString(name) {
+				return line
+			}
+			i = end
+		case '}':
+			return line
+		}
+	}
+	return 0
 }
 
 // allowedVariables returns the set of {variable} names name may use:

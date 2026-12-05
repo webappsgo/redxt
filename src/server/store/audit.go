@@ -21,10 +21,18 @@ const (
 	EventMemberRoleSet    = "member.role_changed"
 	EventMemberRemoved    = "member.removed"
 	EventInviteRevoked    = "invite.revoked"
-	EventTokenIssued      = "token.issued"
+	EventTokenIssued      = "token.created"
 	EventTokenRevoked     = "token.revoked"
 	EventZoneGranted      = "zone.granted"
 	EventZoneRevoked      = "zone.revoked"
+	EventZoneCreated      = "zone.created"
+	EventZoneVerified     = "zone.verified"
+	EventZoneUpdated      = "zone.updated"
+	EventZoneDeleted      = "zone.deleted"
+	EventDNSSECKeyCreated = "dnssec.key_created"
+	EventRecordCreated    = "record.created"
+	EventRecordUpdated    = "record.updated"
+	EventRecordDeleted    = "record.deleted"
 	EventDomainAdded      = "domain.added"
 	EventDomainVerified   = "domain.verified"
 	EventDomainFailed     = "domain.verification_failed"
@@ -72,7 +80,7 @@ func (s *Store) ListOrgAudit(ctx context.Context, orgID int64, limit, offset int
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.AuditEntry
 	for rows.Next() {
@@ -133,7 +141,7 @@ func (s *Store) ListDomainAudit(ctx context.Context, domainID int64, limit int) 
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.AuditEntry
 	for rows.Next() {

@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
+	"github.com/tursodatabase/libsql-client-go/libsql"
 	"github.com/webappsgo/redxt/src/config"
 )
 
@@ -59,6 +62,14 @@ func OpenServer(cfg config.Database, dir string) (*DB, error) {
 // OpenUsers opens users.db inside dir: the accounts, organizations, and
 // org-owned DNS data store.
 func OpenUsers(cfg config.Database, dir string) (*DB, error) {
+	driver := config.NormalizeDatabaseDriver(cfg.Type)
+	if (driver == "" || driver == DriverSQLite) && cfg.URL != "" {
+		path, err := configuredSQLitePath(cfg.URL)
+		if err != nil {
+			return nil, err
+		}
+		cfg.URL = (&url.URL{Scheme: "file", Path: filepath.Join(filepath.Dir(path), UsersDBFile)}).String()
+	}
 	return Open(cfg, dir, UsersDBFile, "users")
 }
 
@@ -72,20 +83,32 @@ func OpenUsers(cfg config.Database, dir string) (*DB, error) {
 // value left unset. A 5-second PingContext verifies the connection; a failed
 // ping is an error and the pool is closed before returning.
 //
-// A configured type other than sqlite returns ErrDriverUnavailable. The
-// connection string in cfg.URL, cfg.Host, cfg.User, and cfg.Password is never
+// A configured type without a compiled driver returns ErrDriverUnavailable.
+// The connection string in cfg.URL, cfg.Host, cfg.User, and cfg.Password is never
 // echoed into an error, so a password in server.yml cannot leak through a
 // startup failure message.
 func Open(cfg config.Database, dir, file, name string) (*DB, error) {
-	driver := cfg.Type
+	driver := config.NormalizeDatabaseDriver(cfg.Type)
 	if driver == "" {
 		driver = DriverSQLite
+	}
+	if driver == DriverLibSQL {
+		return openLibSQL(cfg, name)
 	}
 	if driver != DriverSQLite {
 		return nil, fmt.Errorf("database: type %q: %w", driver, ErrDriverUnavailable)
 	}
 
-	path, err := prepareFile(dir, file)
+	var path string
+	var err error
+	if cfg.URL != "" {
+		path, err = configuredSQLitePath(cfg.URL)
+		if err == nil {
+			path, err = prepareFilePath(path)
+		}
+	} else {
+		path, err = prepareFile(dir, file)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +130,48 @@ func Open(cfg config.Database, dir, file, name string) (*DB, error) {
 	return &DB{DB: handle, driver: DriverSQLite, name: name, path: path}, nil
 }
 
+func openLibSQL(cfg config.Database, name string) (*DB, error) {
+	u, err := url.Parse(cfg.URL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
+		return nil, errors.New("database: invalid libSQL URL: use libsql://, https://, or a permitted private http:// URL without query parameters")
+	}
+	switch u.Scheme {
+	case "libsql", "https":
+	case "http":
+		ctx, cancel := context.WithTimeout(context.Background(), PingTimeout)
+		defer cancel()
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname())
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("database: http libSQL host must resolve only to loopback or private addresses")
+		}
+		for _, addr := range ips {
+			ip := addr.IP
+			if !ip.IsLoopback() && !ip.IsPrivate() {
+				return nil, errors.New("database: http libSQL host must resolve only to loopback or private addresses")
+			}
+		}
+	default:
+		return nil, errors.New("database: invalid libSQL URL scheme")
+	}
+	options := []libsql.Option{}
+	if cfg.Token != "" {
+		options = append(options, libsql.WithAuthToken(cfg.Token))
+	}
+	connector, err := libsql.NewConnector(cfg.URL, options...)
+	if err != nil {
+		return nil, errors.New("database: cannot configure libSQL connection")
+	}
+	handle := sql.OpenDB(connector)
+	applyPool(handle, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), PingTimeout)
+	defer cancel()
+	if err := handle.PingContext(ctx); err != nil {
+		_ = handle.Close()
+		return nil, fmt.Errorf("database: ping %s: libSQL connection failed", name)
+	}
+	return &DB{DB: handle, driver: DriverLibSQL, name: name}, nil
+}
+
 // prepareFile creates the database directory and, when the database does not
 // yet exist, the file itself with the restrictive mode. Creating the file here
 // rather than letting SQLite create it is what guarantees the 0640 mode: the
@@ -115,18 +180,50 @@ func prepareFile(dir, file string) (string, error) {
 	if dir == "" {
 		return "", errors.New("database: empty database directory")
 	}
-	if err := os.MkdirAll(dir, DirMode); err != nil {
-		return "", fmt.Errorf("database: create %s: %w", dir, err)
+	return prepareFilePath(filepath.Join(dir, file))
+}
+
+func prepareFilePath(path string) (string, error) {
+	dir := filepath.Dir(path)
+	if path == "" || dir == "." {
+		return "", errors.New("database: invalid SQLite file path")
 	}
-	path := filepath.Join(dir, file)
+	if err := os.MkdirAll(dir, DirMode); err != nil {
+		return "", fmt.Errorf("database: create database directory: %w", err)
+	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, FileMode)
 	if err != nil {
-		return "", fmt.Errorf("database: create %s: %w", path, err)
+		return "", errors.New("database: cannot create SQLite file")
 	}
 	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("database: create %s: %w", path, err)
+		return "", errors.New("database: cannot close SQLite file")
 	}
 	return path, nil
+}
+
+func configuredSQLitePath(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("database: invalid SQLite file URL")
+	}
+	if parsed.Scheme == "" {
+		if !filepath.IsAbs(raw) {
+			return "", errors.New("database: SQLite file path must be absolute")
+		}
+		return filepath.Clean(raw), nil
+	}
+	if parsed.Scheme != "file" || (parsed.Host != "" && parsed.Host != "localhost") || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("database: invalid SQLite file URL")
+	}
+	pathText := parsed.Path
+	if runtime.GOOS == "windows" && len(pathText) >= 4 && pathText[0] == '/' && pathText[2] == ':' && pathText[3] == '/' {
+		pathText = pathText[1:]
+	}
+	path := filepath.FromSlash(pathText)
+	if !filepath.IsAbs(path) {
+		return "", errors.New("database: SQLite file URL must contain an absolute path")
+	}
+	return filepath.Clean(path), nil
 }
 
 // sqliteDSN builds the modernc.org/sqlite connection string for path.

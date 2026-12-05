@@ -40,6 +40,8 @@ var (
 	ErrNotAuthorized = errors.New("backup: operation not authorized")
 	// ErrBackupNotFound means the named backup file does not exist.
 	ErrBackupNotFound = errors.New("backup: file not found")
+	// ErrNoBaseBackup means an incremental was requested before a full backup existed.
+	ErrNoBaseBackup = errors.New("backup: incremental requires a full base backup")
 )
 
 // Logger is the narrow logging surface this package needs, matching the
@@ -105,10 +107,11 @@ type Result struct {
 	Checksum  string
 	Encrypted bool
 	CreatedAt time.Time
+	destPath  string
 }
 
-// DailyResult is RunDaily's outcome: the full backup, the daily incremental,
-// and whether retention actually ran (only true when both verified clean).
+// DailyResult is RunDaily's outcome: the full backup, an optional daily
+// incremental (omitted until a full base exists), and retention status.
 type DailyResult struct {
 	Full             *Result
 	DailyIncremental *Result

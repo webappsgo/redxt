@@ -15,7 +15,7 @@ import (
 var completionFlags = []string{
 	"--help", "--version", "--status", "--shell", "--mode", "--config",
 	"--data", "--cache", "--log", "--backup", "--pid", "--address",
-	"--port", "--baseurl", "--daemon", "--debug", "--color", "--lang",
+	"--port", "--baseurl", "--daemon", "--debug", "--i2p", "--color", "--lang",
 	"--service", "--maintenance", "--update",
 }
 
@@ -28,7 +28,7 @@ var fileFlags = []string{"--pid"}
 // enumFlags map a flag to its fixed set of values.
 var enumFlags = map[string][]string{
 	"--mode":  {"production", "development", "debug"},
-	"--color": {"auto", "yes", "no"},
+	"--color": {"auto", "on", "off"},
 	"--shell": {"completions", "init", "help"},
 	// The dash-prefixed service values are spelled exactly as PART 24
 	// documents them, so completion offers the real command form.
@@ -108,26 +108,26 @@ func RunShell(subcommand, shellName, name string, out, errOut io.Writer) int {
 
 	switch subcommand {
 	case "help", "--help", "-h":
-		fmt.Fprint(out, ShellHelp(name))
+		_, _ = fmt.Fprint(out, ShellHelp(name))
 		return 0
 	case "completions":
 		script, err := Completions(shellName, name)
 		if err != nil {
-			fmt.Fprintf(errOut, "%s\n", err)
+			_, _ = fmt.Fprintf(errOut, "%s\n", err)
 			return 1
 		}
-		fmt.Fprint(out, script)
+		_, _ = fmt.Fprint(out, script)
 		return 0
 	case "init":
 		line, err := Init(shellName, name)
 		if err != nil {
-			fmt.Fprintf(errOut, "%s\n", err)
+			_, _ = fmt.Fprintf(errOut, "%s\n", err)
 			return 1
 		}
-		fmt.Fprint(out, line)
+		_, _ = fmt.Fprint(out, line)
 		return 0
 	default:
-		fmt.Fprintf(errOut, "unknown --shell command %q (use completions, init, or help)\n", subcommand)
+		_, _ = fmt.Fprintf(errOut, "unknown --shell command %q (use completions, init, or help)\n", subcommand)
 		return 1
 	}
 }
@@ -198,7 +198,8 @@ func zshCompletions(name string) string {
 	b.WriteString("    '--baseurl[URL path prefix]:path:' \\\n")
 	b.WriteString("    '--daemon[Run as daemon]' \\\n")
 	b.WriteString("    '--debug[Enable debug mode]' \\\n")
-	b.WriteString("    '--color[Color output]:color:(auto yes no)' \\\n")
+	b.WriteString("    '--i2p[Enable or disable the I2P eepsite]' \\\n")
+	b.WriteString("    '--color[Color output]:color:(auto on off)' \\\n")
 	b.WriteString("    '--lang[Language for output]:code:'\n")
 	b.WriteString("}\n")
 	fmt.Fprintf(&b, "%s \"$@\"\n", fn)
@@ -228,7 +229,7 @@ func fishCompletions(name string) string {
 	fmt.Fprintf(&b, "complete -c %s -l baseurl -x -d 'URL path prefix'\n", name)
 	fmt.Fprintf(&b, "complete -c %s -l daemon -d 'Run as daemon'\n", name)
 	fmt.Fprintf(&b, "complete -c %s -l debug -d 'Enable debug mode'\n", name)
-	fmt.Fprintf(&b, "complete -c %s -l color -x -a 'auto yes no' -d 'Color output'\n", name)
+	fmt.Fprintf(&b, "complete -c %s -l color -x -a 'auto on off' -d 'Color output'\n", name)
 	fmt.Fprintf(&b, "complete -c %s -l lang -x -d 'Language for output'\n", name)
 	return b.String()
 }

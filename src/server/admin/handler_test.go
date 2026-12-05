@@ -1,14 +1,31 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/notify"
+	"github.com/webappsgo/redxt/src/scheduler"
+	"github.com/webappsgo/redxt/src/security"
+	"github.com/webappsgo/redxt/src/server/middleware"
+	serverstore "github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/server/template"
 )
 
@@ -27,9 +44,11 @@ func newTestHandler(t *testing.T, isRegularUser func(*http.Request) bool) (*Hand
 		t.Fatalf("template.New: %v", err)
 	}
 
+	cfg := config.DefaultConfig()
+	cfg.SetPath(filepath.Join(t.TempDir(), "server.yml"))
 	h, err := New(Options{
 		Service:       svc,
-		Config:        config.DefaultConfig(),
+		Config:        cfg,
 		Templates:     pages,
 		IsRegularUser: isRegularUser,
 	})
@@ -44,14 +63,54 @@ func newTestHandler(t *testing.T, isRegularUser func(*http.Request) bool) (*Hand
 func createAdmin(t *testing.T, svc *Service, token string) string {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := svc.CompleteSetup(ctx, token, "root", "root@example.test", "correct horse battery staple"); err != nil {
+	if _, err := svc.CompleteSetup(ctx, token, "site-manager", "root@example.test", "correct horse battery staple"); err != nil {
 		t.Fatalf("CompleteSetup: %v", err)
 	}
-	sessionToken, _, err := svc.Login(ctx, "root", "correct horse battery staple", "127.0.0.1", "test-agent")
+	sessionToken, _, err := svc.Login(ctx, "site-manager", "correct horse battery staple", "127.0.0.1", "test-agent")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
 	return sessionToken
+}
+
+func TestAdminPasskeySetupPageAndChallengeRoute(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	session := createAdmin(t, svc, setupToken)
+	h.resolveOrigin = func(*http.Request) (string, string) { return "https", "https://admin.example.test" }
+	base := h.config.AdminBasePath() + "/site-manager/profile/security"
+	request := httptest.NewRequest(http.MethodGet, base, nil)
+	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	page := httptest.NewRecorder()
+	h.Web().ServeHTTP(page, request)
+	for _, want := range []string{`id="admin-passkey-registration"`, `profile/security/passkey/setup`, `profile/security/passkey.js`} {
+		if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), want) {
+			t.Fatalf("admin security page is missing passkey markup %q: %d %s", want, page.Code, page.Body.String())
+		}
+	}
+	startPath := base + "/passkey/setup"
+	form := url.Values{"current_password": {"correct horse battery staple"}, "name": {"Test laptop"}}
+	start := httptest.NewRequest(http.MethodPost, startPath, strings.NewReader(form.Encode()))
+	start.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	start.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	response := httptest.NewRecorder()
+	h.Web().ServeHTTP(response, start)
+	var envelope struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			ChallengeID string `json:"challenge_id"`
+			Options     struct {
+				PublicKey struct {
+					Challenge string `json:"challenge"`
+					RP        struct {
+						ID string `json:"id"`
+					} `json:"rp"`
+				} `json:"publicKey"`
+			} `json:"options"`
+		} `json:"data"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil || !envelope.OK || envelope.Data.ChallengeID == "" || envelope.Data.Options.PublicKey.Challenge == "" || envelope.Data.Options.PublicKey.RP.ID != "admin.example.test" {
+		t.Fatalf("admin passkey setup response: %d %s", response.Code, response.Body.String())
+	}
 }
 
 func TestNewRequiresServiceAndConfig(t *testing.T) {
@@ -77,7 +136,7 @@ func TestSetupPageBeforeAndAfterSetup(t *testing.T) {
 	mux := h.Web()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/config/setup?token="+token, nil)
+	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/setup?token="+token, nil)
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET setup before completion: status = %d, want %d", rec.Code, http.StatusOK)
@@ -85,11 +144,14 @@ func TestSetupPageBeforeAndAfterSetup(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), token) {
 		t.Fatal("GET setup: expected the token to be echoed into the form")
 	}
+	if !strings.Contains(rec.Body.String(), `name="username" value="steward"`) {
+		t.Fatal("GET setup: expected steward as the default admin username")
+	}
 
 	createAdmin(t, svc, token)
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/config/setup", nil)
+	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/setup", nil)
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("GET setup after completion: status = %d, want %d", rec.Code, http.StatusSeeOther)
@@ -99,19 +161,96 @@ func TestSetupPageBeforeAndAfterSetup(t *testing.T) {
 	}
 }
 
+func TestRestoreReauthenticationPageConsumesTokenAndPreservesAdmin(t *testing.T) {
+	h, svc, initialToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, initialToken)
+	primary, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreToken, err := security.GenerateSetupToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.RotateSecret(context.Background(), svc.serverDB, security.SecretSetupToken, func() (string, error) {
+		return security.HashToken(restoreToken), nil
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(context.Background(), svc.serverDB, database.TimeoutWrite,
+		`INSERT INTO config (key, value, type) VALUES ('restore.reauth_pending', 'true', 'boolean')`); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := h.Web()
+	page := httptest.NewRecorder()
+	mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/setup?reauth=1", nil))
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Restore Primary Admin access") || strings.Contains(page.Body.String(), `name="username"`) {
+		t.Fatalf("restore re-auth page status/body = %d/%s", page.Code, page.Body.String())
+	}
+
+	form := url.Values{"restore_reauth": {"1"}, "token": {restoreToken}}
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/setup", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != h.config.AdminBasePath()+"/" {
+		t.Fatalf("restore re-auth POST status/location = %d/%q, want redirect to admin dashboard", rec.Code, rec.Header().Get("Location"))
+	}
+	cookie := rec.Result().Cookies()
+	var restoredSession string
+	for _, item := range cookie {
+		if item.Name == SessionCookieName(h.config) {
+			restoredSession = item.Value
+		}
+	}
+	if restoredSession == "" {
+		t.Fatal("restore re-auth did not issue the admin session cookie")
+	}
+	reauthenticated, err := svc.CurrentAdmin(context.Background(), restoredSession)
+	if err != nil || reauthenticated.ID != primary.ID {
+		t.Fatalf("restore re-authenticated admin = %+v, err %v, want %d", reauthenticated, err, primary.ID)
+	}
+}
+
+func TestAdminCSRFCookieIsReadableAndUsesTrustedHTTPS(t *testing.T) {
+	h, _, token := newTestHandler(t, nil)
+	h.config.Server.CSRF.Secure = "auto"
+	h.isHTTPS = func(*http.Request) bool { return true }
+	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/setup?token="+token, nil)
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET setup status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == middleware.DefaultCSRFCookie {
+			if cookie.HttpOnly {
+				t.Fatal("admin CSRF cookie must be readable for double-submit forms")
+			}
+			if !cookie.Secure {
+				t.Fatal("admin CSRF cookie is not Secure for trusted HTTPS")
+			}
+			return
+		}
+	}
+	t.Fatal("admin setup page did not mint a CSRF cookie")
+}
+
 func TestSetupCreatesAdminAndRedirects(t *testing.T) {
 	h, _, token := newTestHandler(t, nil)
 	mux := h.Web()
 
 	form := url.Values{
 		"token":    {token},
-		"username": {"root"},
+		"username": {"site-manager"},
 		"email":    {"root@example.test"},
 		"password": {"correct horse battery staple"},
 	}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/config/setup", strings.NewReader(form.Encode()))
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/setup", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: middleware.DefaultCSRFCookie, Value: "pre-setup-token"})
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusSeeOther {
@@ -119,6 +258,35 @@ func TestSetupCreatesAdminAndRedirects(t *testing.T) {
 	}
 	if got := rec.Header().Get("Location"); got != "/server/auth/login" {
 		t.Fatalf("POST setup: Location = %q, want %q", got, "/server/auth/login")
+	}
+	rotated := false
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == middleware.DefaultCSRFCookie && cookie.Value != "pre-setup-token" {
+			rotated = true
+		}
+	}
+	if !rotated {
+		t.Fatal("POST setup did not rotate the CSRF token after creating the Primary Admin")
+	}
+}
+
+func TestSetupReservedAdminNameUsesConflictResponse(t *testing.T) {
+	h, _, token := newTestHandler(t, nil)
+	form := url.Values{
+		"token":    {token},
+		"username": {"administrator"},
+		"email":    {"admin@example.test"},
+		"password": {"correct horse battery staple"},
+	}
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/setup", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST setup reserved username: status = %d, want %d", rec.Code, http.StatusConflict)
+	}
+	if !strings.Contains(rec.Body.String(), `name="username" value="administrator"`) {
+		t.Fatal("POST setup reserved username: expected submitted name to be preserved")
 	}
 }
 
@@ -133,7 +301,7 @@ func TestSetupWrongToken(t *testing.T) {
 		"password": {"correct horse battery staple"},
 	}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/config/setup", strings.NewReader(form.Encode()))
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/setup", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	mux.ServeHTTP(rec, req)
 
@@ -154,7 +322,7 @@ func TestSetupAlreadyComplete(t *testing.T) {
 		"password": {"correct horse battery staple"},
 	}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/config/setup", strings.NewReader(form.Encode()))
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/setup", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	mux.ServeHTTP(rec, req)
 
@@ -201,6 +369,7 @@ func TestDashboardIsolation(t *testing.T) {
 			if tc.signInAdmin {
 				sessionToken := createAdmin(t, svc, token)
 				req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+				h.started = time.Now().Add(-26*time.Hour - 3*time.Minute)
 			}
 
 			rec := httptest.NewRecorder()
@@ -214,7 +383,1301 @@ func TestDashboardIsolation(t *testing.T) {
 					t.Fatalf("dashboard: Location = %q, want %q", got, tc.wantLocation)
 				}
 			}
+			if tc.signInAdmin && !strings.Contains(rec.Body.String(), "1d 2h 3m") {
+				t.Fatalf("dashboard: uptime missing from page: %s", rec.Body.String())
+			}
 		})
+	}
+}
+
+func TestFormatUptime(t *testing.T) {
+	if got := formatUptime(26*time.Hour + 3*time.Minute); got != "1d 2h 3m" {
+		t.Fatalf("formatUptime() = %q, want %q", got, "1d 2h 3m")
+	}
+	if got := formatUptime(-time.Minute); got != "0d 0h 0m" {
+		t.Fatalf("formatUptime() for negative duration = %q, want %q", got, "0d 0h 0m")
+	}
+}
+
+func TestAdminSettingsAndInfoRequireSession(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	mux := h.Web()
+
+	for _, path := range []string{h.config.AdminBasePath() + "/settings", h.config.AdminBasePath() + "/ssl", h.config.AdminBasePath() + "/info", h.config.AdminBasePath() + "/scheduler", h.config.AdminBasePath() + "/logs", h.config.AdminBasePath() + "/email", h.config.AdminBasePath() + "/tracking"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/server/auth/login" {
+			t.Fatalf("GET %s without session: status = %d, location = %q", path, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+
+	sessionToken := createAdmin(t, svc, token)
+	for _, path := range []string{h.config.AdminBasePath() + "/settings", h.config.AdminBasePath() + "/info"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s with session: status = %d, body = %s", path, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "/static/css/admin.css?v=") {
+			t.Fatalf("GET %s: admin stylesheet link missing", path)
+		}
+	}
+}
+
+func TestAdminTrackingSettingsRequireSessionAndRenderProviderForm(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	path := h.config.AdminBasePath() + "/tracking"
+	unauthenticated := httptest.NewRecorder()
+	h.Web().ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodGet, path, nil))
+	if unauthenticated.Code != http.StatusSeeOther {
+		t.Fatalf("unauthenticated tracking page status = %d", unauthenticated.Code)
+	}
+	session := createAdmin(t, svc, token)
+	h.config.Server.Tracking = config.Tracking{Type: "matomo", ID: "1", URL: "https://analytics.example.test"}
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	response := httptest.NewRecorder()
+	h.Web().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `name="type"`) || !strings.Contains(response.Body.String(), `value="plausible"`) || !strings.Contains(response.Body.String(), `action="`+path+`/test"`) {
+		t.Fatalf("tracking page status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestAdminTrackingSettingsSaveValidatesAndPersists(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	session := createAdmin(t, svc, token)
+	path := h.config.AdminBasePath() + "/tracking"
+	post := func(values url.Values) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(values.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+		response := httptest.NewRecorder()
+		h.Web().ServeHTTP(response, request)
+		return response
+	}
+	valid := post(url.Values{"type": {"matomo"}, "id": {"1"}, "url": {"https://analytics.example.test"}})
+	want := config.Tracking{Type: "matomo", ID: "1", URL: "https://analytics.example.test"}
+	if valid.Code != http.StatusOK || h.config.Server.Tracking != want || !strings.Contains(valid.Body.String(), "Tracking settings saved.") {
+		t.Fatalf("valid tracking save: status=%d tracking=%+v body=%s", valid.Code, h.config.Server.Tracking, valid.Body.String())
+	}
+	invalid := post(url.Values{"type": {"google"}, "id": {"invalid"}})
+	if invalid.Code != http.StatusBadRequest || h.config.Server.Tracking != want {
+		t.Fatalf("invalid tracking save: status=%d tracking=%+v body=%s", invalid.Code, h.config.Server.Tracking, invalid.Body.String())
+	}
+}
+
+func TestAdminOwnProfilePageShowsNoJSPasswordForm(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	request := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/site-manager/profile", nil)
+	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	response := httptest.NewRecorder()
+	h.Web().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET own profile: status = %d, body = %s", response.Code, response.Body.String())
+	}
+	for _, expected := range []string{
+		"name=\"current_password\"", "name=\"new_password\"", "name=\"csrf_token\"",
+		"/server/administration/site-manager/profile/password", "minlength=\"8\"",
+	} {
+		if !strings.Contains(response.Body.String(), expected) {
+			t.Errorf("profile page missing %q", expected)
+		}
+	}
+	if !strings.Contains(response.Body.String(), ">Profile</a>") {
+		t.Error("profile page is not linked from the authenticated admin navigation")
+	}
+}
+
+func TestAdminEmailSettingsProtectAndPersistSMTPPassword(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	session := createAdmin(t, svc, token)
+	h.fqdn = func() string { return "mail.example.test" }
+	mux := h.Web()
+	form := url.Values{
+		"host": {"smtp.example.test"}, "port": {"2525"}, "username": {"mailer"},
+		"password": {"mail-secret-value"}, "tls": {"starttls"},
+		"from_name": {"Redxt"}, "from_email": {"no-reply@example.test"},
+	}
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/email", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "result=saved") {
+		t.Fatalf("save email settings: status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if h.config.Server.Notifications.Email.SMTP.Password != "mail-secret-value" {
+		t.Fatal("SMTP password was not applied to live config")
+	}
+	serverYAML, err := os.ReadFile(h.config.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverYAML), "mail-secret-value") {
+		t.Fatal("SMTP password leaked into server.yml")
+	}
+	secretsYAML, err := os.ReadFile(filepath.Join(filepath.Dir(h.config.Path()), "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(secretsYAML), "mail-secret-value") {
+		t.Fatal("SMTP password was not persisted in secrets.yml")
+	}
+	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/email", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "mail-secret-value") || !strings.Contains(rec.Body.String(), "password_saved") && !strings.Contains(rec.Body.String(), "A password is already stored") {
+		t.Fatalf("email settings page exposed or omitted password state: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminEmailTemplateEditPreviewSaveAndReset(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	session := createAdmin(t, svc, token)
+	h.fqdn = func() string { return "mail.example.test" }
+	mux := h.Web()
+	base := h.config.AdminBasePath()
+	req := httptest.NewRequest(http.MethodGet, base+"/email/templates", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "password_reset") {
+		t.Fatalf("template list: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	form := url.Values{"name": {"test"}, "subject": {"Hello {app_name} {fqdn}"}, "body": {"Message from {app_name}.\n"}}
+	post := func(path string, values url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, base+path, strings.NewReader(values.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	rec = post("/email/templates/preview", form)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello redxt mail.example.test") || !strings.Contains(rec.Body.String(), "Message from redxt.") {
+		t.Fatalf("template preview: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = post("/email/templates/save", form)
+	if rec.Code != http.StatusSeeOther || !notify.HasOverride(filepath.Dir(h.config.Path()), "test") {
+		t.Fatalf("save template: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = post("/email/templates/reset", url.Values{"name": {"test"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("reset without confirmation: status=%d", rec.Code)
+	}
+	rec = post("/email/templates/reset", url.Values{"name": {"test"}, "confirm_reset": {"1"}})
+	if rec.Code != http.StatusSeeOther || notify.HasOverride(filepath.Dir(h.config.Path()), "test") {
+		t.Fatalf("confirmed reset: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminLogsViewerAndAuditClearProtection(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	session := createAdmin(t, svc, token)
+	h.logRoot = t.TempDir()
+	for filename, contents := range map[string]string{"access.log": "first entry\nsecond entry\n", "audit.log": "immutable audit\n"} {
+		if err := os.WriteFile(filepath.Join(h.logRoot, filename), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := h.Web()
+	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs?type=access&search=second", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "second entry") || strings.Contains(rec.Body.String(), "first entry") {
+		t.Fatalf("filtered logs page: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/audit?refresh=1", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Refresh") != "15" || !strings.Contains(rec.Body.String(), "immutable audit") || strings.Contains(rec.Body.String(), "/logs/clear") {
+		t.Fatalf("audit logs page: status=%d refresh=%q body=%s", rec.Code, rec.Header().Get("Refresh"), rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/download?type=audit", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "immutable audit\n" {
+		t.Fatalf("audit download: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	form := url.Values{"type": {"audit"}}
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/logs/clear", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("clear audit: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	form = url.Values{"type": {"access"}}
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/logs/clear", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	data, err := os.ReadFile(filepath.Join(h.logRoot, "access.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusSeeOther || len(data) != 0 {
+		t.Fatalf("clear access: status=%d contents=%q", rec.Code, data)
+	}
+}
+
+func TestSSLPageRequiresAdminAndShowsEffectiveSettings(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	base := h.config.AdminBasePath()
+	unauthenticated := httptest.NewRecorder()
+	h.Web().ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodGet, base+"/ssl", nil))
+	if unauthenticated.Code != http.StatusSeeOther {
+		t.Fatal("unauthenticated SSL page request must redirect to the shared login")
+	}
+
+	h.config.Server.SSL.Enabled = true
+	h.config.Server.SSL.Port = 8443
+	h.config.Server.SSL.Cert = "/etc/redxt/tls/server.crt"
+	h.config.Server.SSL.Key = "/etc/redxt/tls/server.key"
+	h.config.Server.SSL.MinVersion = "TLS1.3"
+	h.config.Server.SSL.LetsEncrypt.Enabled = true
+	h.config.Server.SSL.LetsEncrypt.Email = "tls@example.test"
+	h.config.Server.SSL.LetsEncrypt.Staging = true
+	h.config.Server.SSL.LetsEncrypt.Challenge = "tls-alpn-01"
+	h.config.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"CF_DNS_API_TOKEN": "never-render-this-token"}
+	sessionToken := createAdmin(t, svc, token)
+	req := httptest.NewRequest(http.MethodGet, base+"/ssl", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authenticated SSL page status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	for _, want := range []string{"SSL/TLS settings", "8443", "/etc/redxt/tls/server.crt", "tls@example.test", "tls-alpn-01", "CF_DNS_API_TOKEN"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("SSL page does not show %q", want)
+		}
+	}
+	if strings.Contains(rec.Body.String(), "never-render-this-token") {
+		t.Fatal("SSL page exposed DNS provider credential value")
+	}
+	if !strings.Contains(rec.Body.String(), `href="`+base+`/ssl" aria-current="page"`) {
+		t.Error("SSL navigation item is not marked current")
+	}
+}
+
+func TestSaveDNSCredentialsEncryptsWriteOnlyValues(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	h.config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	h.config.Server.Security.EncryptionKeyVersion = 1
+	h.config.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
+	sessionToken := createAdmin(t, svc, token)
+	incomplete := url.Values{
+		"credential_CF_API_EMAIL": {"operator@example.test"},
+		"current_password":        {"correct horse battery staple"},
+	}
+	badRequest := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/ssl/dns-credentials", strings.NewReader(incomplete.Encode()))
+	badRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	badResponse := httptest.NewRecorder()
+	h.Web().ServeHTTP(badResponse, badRequest)
+	if badResponse.Code != http.StatusUnprocessableEntity || !strings.Contains(badResponse.Body.String(), "CF_API_KEY") {
+		t.Fatalf("POST incomplete DNS credentials: status = %d, body = %s", badResponse.Code, badResponse.Body.String())
+	}
+	form := url.Values{
+		"credential_CF_DNS_API_TOKEN": {"never-write-this-token"},
+		"current_password":            {"correct horse battery staple"},
+	}
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/ssl/dns-credentials", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != h.config.AdminBasePath()+"/ssl?saved=1" {
+		t.Fatalf("POST DNS credentials: status = %d, location = %q, body = %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if got := h.config.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"]; got != "never-write-this-token" {
+		t.Fatalf("live DNS credential = %q, want submitted value", got)
+	}
+	secretsPath := filepath.Join(filepath.Dir(h.config.Path()), "secrets.yml")
+	secrets, err := os.ReadFile(secretsPath)
+	if err != nil {
+		t.Fatalf("read secrets file: %v", err)
+	}
+	if !strings.Contains(string(secrets), "enc:v1:") || strings.Contains(string(secrets), "never-write-this-token") {
+		t.Fatalf("DNS credential was not encrypted in secrets.yml: %s", secrets)
+	}
+}
+
+func TestSaveSSLSettingsUploadsValidatedCertificatePair(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, token)
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tlsServer.Close()
+	certificate := tlsServer.TLS.Certificates[0]
+	var certPEM []byte
+	for _, der := range certificate.Certificate {
+		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+	if err != nil {
+		t.Fatalf("marshal TLS private key: %v", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for name, value := range map[string]string{"min_version": "TLS1.2", "acme_challenge": "http-01"} {
+		if err := form.WriteField(name, value); err != nil {
+			t.Fatalf("write %s field: %v", name, err)
+		}
+	}
+	for name, contents := range map[string][]byte{"cert_file": certPEM, "key_file": keyPEM} {
+		part, err := form.CreateFormFile(name, name+".pem")
+		if err != nil {
+			t.Fatalf("create %s upload: %v", name, err)
+		}
+		if _, err := part.Write(contents); err != nil {
+			t.Fatalf("write %s upload: %v", name, err)
+		}
+	}
+	if err := form.Close(); err != nil {
+		t.Fatalf("close multipart form: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/ssl", &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST uploaded SSL pair: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	certPath, keyPath := h.config.Server.SSL.Cert, h.config.Server.SSL.Key
+	if certPath == "" || keyPath == "" || filepath.Dir(certPath) != filepath.Dir(keyPath) || !strings.Contains(certPath, string(filepath.Join("ssl", "uploads"))) {
+		t.Fatalf("uploaded SSL paths = %q and %q, want a stored pair under ssl/uploads", certPath, keyPath)
+	}
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat uploaded private key: %v", err)
+	}
+	if keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("uploaded private key mode = %04o, want 0600", keyInfo.Mode().Perm())
+	}
+}
+
+func TestAdminAPISSLUsesBearerAdminTokensAndRedactsCredentials(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	adminAccount, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatalf("resolve primary admin: %v", err)
+	}
+	operatorToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate operator token: %v", err)
+	}
+	h.config.Server.Token = operatorToken
+	h.config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	h.config.Server.Security.EncryptionKeyVersion = 1
+	h.config.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"CF_DNS_API_TOKEN": "never-return-this-value"}
+	api := jsonAPIForTest(h)
+	base := h.config.APIBasePath() + h.config.AdminBasePath()
+
+	unauthorized := httptest.NewRecorder()
+	api.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, base+"/ssl", nil))
+	if unauthorized.Code != http.StatusUnauthorized || !strings.Contains(unauthorized.Header().Get("WWW-Authenticate"), "Bearer") {
+		t.Fatalf("GET without bearer token: status = %d, authenticate = %q", unauthorized.Code, unauthorized.Header().Get("WWW-Authenticate"))
+	}
+
+	request := httptest.NewRequest(http.MethodGet, base+"/ssl", nil)
+	request.Header.Set("Authorization", "Bearer "+operatorToken)
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"dns_credential_names"`) {
+		t.Fatalf("GET with operator token: status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "never-return-this-value") {
+		t.Fatal("admin SSL API exposed a DNS credential value")
+	}
+
+	operatorPatch := httptest.NewRequest(http.MethodPatch, base+"/ssl", strings.NewReader(`{"min_version":"TLS1.3","letsencrypt":{"enabled":false}}`))
+	operatorPatch.Header.Set("Authorization", "Bearer "+operatorToken)
+	operatorPatch.Header.Set("Content-Type", "application/json")
+	patched := httptest.NewRecorder()
+	api.ServeHTTP(patched, operatorPatch)
+	if patched.Code != http.StatusOK || h.config.Server.SSL.MinVersion != "TLS1.3" {
+		t.Fatalf("PATCH with operator token: status = %d, min_version = %q, body = %s", patched.Code, h.config.Server.SSL.MinVersion, patched.Body.String())
+	}
+
+	adminToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate read-only admin token: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), h.svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope) VALUES (?, ?, ?, ?, ?, ?)`,
+		string(security.OwnerAdmin), adminAccount.ID, "monitoring", security.HashToken(adminToken), security.TokenPrefixDisplay(adminToken), string(security.ScopeRead)); err != nil {
+		t.Fatalf("insert admin API token: %v", err)
+	}
+	patch := httptest.NewRequest(http.MethodPatch, base+"/ssl", strings.NewReader(`{"enabled":true}`))
+	patch.Header.Set("Authorization", "Bearer "+adminToken)
+	patch.Header.Set("Content-Type", "application/json")
+	forbidden := httptest.NewRecorder()
+	api.ServeHTTP(forbidden, patch)
+	if forbidden.Code != http.StatusForbidden {
+		t.Fatalf("PATCH with read-only admin token: status = %d, body = %s", forbidden.Code, forbidden.Body.String())
+	}
+
+	renew := httptest.NewRequest(http.MethodPost, base+"/ssl/renew", nil)
+	renew.Header.Set("Authorization", "Bearer "+operatorToken)
+	renewUnavailable := httptest.NewRecorder()
+	api.ServeHTTP(renewUnavailable, renew)
+	if renewUnavailable.Code != http.StatusConflict {
+		t.Fatalf("POST renewal without TLS manager: status = %d, body = %s", renewUnavailable.Code, renewUnavailable.Body.String())
+	}
+}
+
+func TestAdminAPIAuthenticatesClusterAPIKeyAfterCataloguedTokens(t *testing.T) {
+	h, _, _ := newTestHandler(t, nil)
+	ctx := context.Background()
+	key := strings.Repeat("c", 64)
+	initialized, err := database.InitializeClusterAPIKey(ctx, h.svc.serverDB, key)
+	if err != nil || !initialized {
+		t.Fatalf("InitializeClusterAPIKey() = %v, %v", initialized, err)
+	}
+	request := httptest.NewRequest(http.MethodGet, h.config.APIBasePath()+h.config.AdminBasePath()+"/ssl", nil)
+	request.Header.Set("Authorization", "Bearer "+key)
+	response := httptest.NewRecorder()
+	jsonAPIForTest(h).ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET SSL with cluster API key: status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodGet, h.config.APIBasePath()+h.config.AdminBasePath()+"/ssl", nil)
+	request.Header.Set("Authorization", "Bearer "+strings.Repeat("x", 64))
+	response = httptest.NewRecorder()
+	jsonAPIForTest(h).ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("GET SSL with wrong cluster key: status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAdminAPIReplacesAndRemovesClusterAPIKey(t *testing.T) {
+	h, _, _ := newTestHandler(t, nil)
+	ctx := context.Background()
+	oldKey := strings.Repeat("o", 64)
+	newKey := strings.Repeat("n", 64)
+	if initialized, err := database.InitializeClusterAPIKey(ctx, h.svc.serverDB, oldKey); err != nil || !initialized {
+		t.Fatalf("InitializeClusterAPIKey() = %v, %v", initialized, err)
+	}
+	var events []string
+	h.audit = func(event, actor string, _ map[string]any, success bool) {
+		if success && actor == "cluster_api_key" {
+			events = append(events, event)
+		}
+	}
+	api := jsonAPIForTest(h)
+	path := h.config.APIBasePath() + h.config.AdminBasePath() + "/nodes/api-key"
+	request := func(method, key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, req)
+		return response
+	}
+	invalid := request(http.MethodPut, oldKey, `{"key":"short"}`)
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PUT invalid cluster key: status = %d, body = %s", invalid.Code, invalid.Body.String())
+	}
+	replaced := request(http.MethodPut, oldKey, `{"key":"`+newKey+`"}`)
+	if replaced.Code != http.StatusOK || !strings.Contains(replaced.Body.String(), `"saved": true`) || strings.Contains(replaced.Body.String(), newKey) {
+		t.Fatalf("PUT replacement cluster key: status = %d, body = %s", replaced.Code, replaced.Body.String())
+	}
+	if ok, err := database.VerifyClusterAPIKey(ctx, h.svc.serverDB, newKey); err != nil || !ok {
+		t.Fatalf("replacement cluster key verification = %v, %v", ok, err)
+	}
+	removed := request(http.MethodDelete, newKey, "")
+	if removed.Code != http.StatusOK || !strings.Contains(removed.Body.String(), `"removed": true`) {
+		t.Fatalf("DELETE cluster key: status = %d, body = %s", removed.Code, removed.Body.String())
+	}
+	if ok, err := database.VerifyClusterAPIKey(ctx, h.svc.serverDB, newKey); err != nil || ok {
+		t.Fatalf("removed cluster key verification = %v, %v", ok, err)
+	}
+	if strings.Join(events, ",") != "cluster.api_key_set,cluster.api_key_removed" {
+		t.Fatalf("cluster key audit events = %v", events)
+	}
+}
+
+func TestAdminAPIDNSCredentialsAreWriteOnlyAndRequireCurrentPassword(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	adminAccount, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatalf("resolve Primary Admin: %v", err)
+	}
+	adminToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate admin token: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), h.svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope) VALUES (?, ?, ?, ?, ?, ?)`,
+		string(security.OwnerAdmin), adminAccount.ID, "dns-credentials", security.HashToken(adminToken), security.TokenPrefixDisplay(adminToken), string(security.ScopeGlobal)); err != nil {
+		t.Fatalf("insert admin API token: %v", err)
+	}
+	h.config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	h.config.Server.Security.EncryptionKeyVersion = 1
+	h.config.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
+	h.config.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"CF_DNS_API_TOKEN": "existing-secret"}
+	api := jsonAPIForTest(h)
+	base := h.config.APIBasePath() + h.config.AdminBasePath() + "/ssl/dns-credentials"
+	request := func(method, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, base, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, req)
+		return response
+	}
+	got := request(http.MethodGet, "")
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"name": "CF_DNS_API_TOKEN"`) || !strings.Contains(got.Body.String(), `"set": true`) || strings.Contains(got.Body.String(), "existing-secret") {
+		t.Fatalf("GET DNS credential status = %d, body = %s", got.Code, got.Body.String())
+	}
+	wrongPassword := request(http.MethodPatch, `{"credentials":{"CF_DNS_API_TOKEN":"new-secret"},"current_password":"wrong"}`)
+	if wrongPassword.Code != http.StatusUnauthorized || h.config.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"] != "existing-secret" {
+		t.Fatalf("PATCH with wrong current password = %d, credentials = %v, body = %s", wrongPassword.Code, h.config.Server.SSL.LetsEncrypt.DNSCredentials, wrongPassword.Body.String())
+	}
+	saved := request(http.MethodPatch, `{"credentials":{"CF_DNS_API_TOKEN":"new-secret"},"current_password":"correct horse battery staple"}`)
+	if saved.Code != http.StatusOK || strings.Contains(saved.Body.String(), "new-secret") || h.config.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"] != "new-secret" {
+		t.Fatalf("PATCH DNS credentials = %d, body = %s", saved.Code, saved.Body.String())
+	}
+	partial := request(http.MethodPatch, `{"credentials":{"CF_DNS_API_TOKEN":null,"CF_API_EMAIL":"operator@example.com"},"current_password":"correct horse battery staple"}`)
+	if partial.Code != http.StatusOK || !strings.Contains(partial.Body.String(), `"warnings"`) || !strings.Contains(partial.Body.String(), "CF_API_KEY") || strings.Contains(partial.Body.String(), "operator@example.com") {
+		t.Fatalf("PATCH incomplete DNS credentials = %d, body = %s", partial.Code, partial.Body.String())
+	}
+	if got := h.config.Server.SSL.LetsEncrypt.DNSCredentials["CF_API_EMAIL"]; got != "operator@example.com" {
+		t.Fatalf("PATCH incomplete DNS credentials stored email = %q", got)
+	}
+	secrets, err := os.ReadFile(filepath.Join(filepath.Dir(h.config.Path()), "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read secrets file: %v", err)
+	}
+	if !strings.Contains(string(secrets), "enc:v1:") || strings.Contains(string(secrets), "new-secret") {
+		t.Fatalf("DNS credentials were not encrypted: %s", secrets)
+	}
+	cleared := request(http.MethodPatch, `{"clear":true,"current_password":"correct horse battery staple"}`)
+	if cleared.Code != http.StatusOK || len(h.config.Server.SSL.LetsEncrypt.DNSCredentials) != 0 {
+		t.Fatalf("clear DNS credentials = %d, credentials = %v, body = %s", cleared.Code, h.config.Server.SSL.LetsEncrypt.DNSCredentials, cleared.Body.String())
+	}
+}
+
+func TestAdminAPIRegeneratesOnlyOwnTokenAndRevealsItOnce(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	adminAccount, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatalf("resolve primary admin: %v", err)
+	}
+	h.config.Server.Security.Tokens.DefaultExpiry = config.Duration(24 * time.Hour)
+	oldToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate admin token: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), h.svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope) VALUES (?, ?, 'default', ?, ?, ?, ?)`,
+		string(security.OwnerAdmin), adminAccount.ID, security.HashToken(oldToken), security.TokenPrefixDisplay(oldToken), security.TokenLast4(oldToken), string(security.ScopeGlobal)); err != nil {
+		t.Fatalf("insert admin API token: %v", err)
+	}
+	api := jsonAPIForTest(h)
+	profileURL := h.config.APIBasePath() + h.config.AdminBasePath() + "/" + adminAccount.Username + "/profile/token"
+	get := func(token string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, profileURL, nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, request)
+		return response
+	}
+	masked := get(oldToken)
+	wantMask := "adm_" + strings.Repeat("•", 24) + security.TokenLast4(oldToken)
+	if masked.Code != http.StatusOK || !strings.Contains(masked.Body.String(), wantMask) || strings.Contains(masked.Body.String(), oldToken) {
+		t.Fatalf("GET token profile: status = %d, body = %s", masked.Code, masked.Body.String())
+	}
+	otherAdminPath := h.config.APIBasePath() + h.config.AdminBasePath() + "/other-admin/profile/token"
+	otherRequest := httptest.NewRequest(http.MethodGet, otherAdminPath, nil)
+	otherRequest.Header.Set("Authorization", "Bearer "+oldToken)
+	otherResponse := httptest.NewRecorder()
+	api.ServeHTTP(otherResponse, otherRequest)
+	if otherResponse.Code != http.StatusNotFound {
+		t.Fatalf("GET another admin token profile: status = %d, body = %s", otherResponse.Code, otherResponse.Body.String())
+	}
+
+	regenerate := httptest.NewRequest(http.MethodPost, profileURL, nil)
+	regenerate.Header.Set("Authorization", "Bearer "+oldToken)
+	regenerated := httptest.NewRecorder()
+	api.ServeHTTP(regenerated, regenerate)
+	if regenerated.Code != http.StatusOK || regenerated.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST token regeneration: status = %d, cache-control = %q, body = %s", regenerated.Code, regenerated.Header().Get("Cache-Control"), regenerated.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(regenerated.Body.Bytes(), &payload); err != nil || payload.Data.Token == "" || payload.Data.Token == oldToken {
+		t.Fatalf("POST token regeneration response = %s, error = %v", regenerated.Body.String(), err)
+	}
+	var profileExpiry any
+	var profileCreated any
+	if err := database.QueryRowContext(context.Background(), h.svc.store.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&profileExpiry, &profileCreated) },
+		`SELECT expires_at, created_at FROM tokens WHERE owner_type = ? AND owner_id = ? AND name = 'default'`, string(security.OwnerAdmin), adminAccount.ID); err != nil {
+		t.Fatalf("read regenerated token expiry: %v", err)
+	}
+	if expires := database.ScanTime(profileExpiry); expires.Before(time.Now().Add(23*time.Hour)) || expires.After(time.Now().Add(25*time.Hour)) {
+		t.Fatalf("regenerated token expiry = %s, want about 24 hours from now", expires)
+	}
+	if age := time.Since(database.ScanTime(profileCreated)); age < 0 || age > time.Minute {
+		t.Fatalf("regenerated token created_at age = %s, want a recent rotation", age)
+	}
+	var event, actorID, targetID, ip, details string
+	err = database.QueryRowContext(context.Background(), h.svc.serverDB, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&event, &actorID, &targetID, &ip, &details) },
+		`SELECT event, actor_id, target_id, ip_address, details FROM audit_log WHERE event = ?`, "admin.token_regenerated")
+	if err != nil {
+		t.Fatalf("read token regeneration audit event: %v", err)
+	}
+	if event != "admin.token_regenerated" || actorID != strconv.FormatInt(adminAccount.ID, 10) || targetID != actorID || ip == "" || !strings.Contains(details, adminAccount.Username) || strings.Contains(details, payload.Data.Token) {
+		t.Fatalf("token regeneration audit row: event=%q actor=%q target=%q ip=%q details=%q", event, actorID, targetID, ip, details)
+	}
+	if response := get(oldToken); response.Code != http.StatusUnauthorized {
+		t.Fatalf("old token after regeneration: status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if response := get(payload.Data.Token); response.Code != http.StatusOK {
+		t.Fatalf("new token after regeneration: status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAdminAPITokenManagementListsRevokesAndRotates(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	adminAccount, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatalf("resolve primary admin: %v", err)
+	}
+	adminToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate admin token: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), h.svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope) VALUES (?, ?, 'operator', ?, ?, ?, ?)`,
+		string(security.OwnerAdmin), adminAccount.ID, security.HashToken(adminToken), security.TokenPrefixDisplay(adminToken), security.TokenLast4(adminToken), string(security.ScopeGlobal)); err != nil {
+		t.Fatalf("insert admin API token: %v", err)
+	}
+	readToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate revocable token: %v", err)
+	}
+	revokeResult, err := database.ExecContext(context.Background(), h.svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope) VALUES (?, ?, 'revocable', ?, ?, ?, ?)`,
+		string(security.OwnerAdmin), adminAccount.ID, security.HashToken(readToken), security.TokenPrefixDisplay(readToken), security.TokenLast4(readToken), string(security.ScopeRead))
+	if err != nil {
+		t.Fatalf("insert revocable token: %v", err)
+	}
+	revokeID, err := revokeResult.LastInsertId()
+	if err != nil {
+		t.Fatalf("get revocable token ID: %v", err)
+	}
+	rotateToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate token to rotate: %v", err)
+	}
+	expiresAt := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+	rotateResult, err := database.ExecContext(context.Background(), h.svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at) VALUES (?, ?, 'rotate-me', ?, ?, ?, ?, ?)`,
+		string(security.OwnerAdmin), adminAccount.ID, security.HashToken(rotateToken), security.TokenPrefixDisplay(rotateToken), security.TokenLast4(rotateToken), string(security.ScopeGlobal), database.FormatTime(expiresAt))
+	if err != nil {
+		t.Fatalf("insert token to rotate: %v", err)
+	}
+	rotateID, err := rotateResult.LastInsertId()
+	if err != nil {
+		t.Fatalf("get token to rotate ID: %v", err)
+	}
+	api := jsonAPIForTest(h)
+	base := h.config.APIBasePath() + h.config.AdminBasePath() + "/security/tokens"
+	request := func(method, path, bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, req)
+		return response
+	}
+	listed := request(http.MethodGet, base, adminToken)
+	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), adminToken) || strings.Contains(listed.Body.String(), security.HashToken(adminToken)) || !strings.Contains(listed.Body.String(), security.TokenPrefixDisplay(rotateToken)) || !strings.Contains(listed.Body.String(), `"last4": "`+security.TokenLast4(rotateToken)+`"`) {
+		t.Fatalf("GET admin token list: status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+	readOnlyRevoke := request(http.MethodDelete, base+"/"+strconv.FormatInt(revokeID, 10), readToken)
+	if readOnlyRevoke.Code != http.StatusForbidden {
+		t.Fatalf("DELETE with read scope: status = %d, body = %s", readOnlyRevoke.Code, readOnlyRevoke.Body.String())
+	}
+	revoked := request(http.MethodDelete, base+"/"+strconv.FormatInt(revokeID, 10), adminToken)
+	if revoked.Code != http.StatusOK || !strings.Contains(revoked.Body.String(), `"revoked": true`) {
+		t.Fatalf("DELETE token: status = %d, body = %s", revoked.Code, revoked.Body.String())
+	}
+	var revokedAt any
+	if err := database.QueryRowContext(context.Background(), h.svc.store.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&revokedAt) }, `SELECT revoked_at FROM tokens WHERE id = ?`, revokeID); err != nil || database.ScanTime(revokedAt).IsZero() {
+		t.Fatalf("revoked token timestamp = %v, error = %v", revokedAt, err)
+	}
+	rotated := request(http.MethodPost, base+"/"+strconv.FormatInt(rotateID, 10)+"/rotate", adminToken)
+	if rotated.Code != http.StatusOK || rotated.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST rotate token: status = %d, headers = %#v, body = %s", rotated.Code, rotated.Header(), rotated.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			Token string `json:"token"`
+			ID    int64  `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rotated.Body.Bytes(), &payload); err != nil || payload.Data.ID != rotateID || payload.Data.Token == "" || payload.Data.Token == rotateToken || !strings.HasPrefix(payload.Data.Token, security.PrefixAdmin) {
+		t.Fatalf("POST rotate response = %s, error = %v", rotated.Body.String(), err)
+	}
+	var storedHash, storedLast4 string
+	var storedExpiry any
+	var storedCreated any
+	if err := database.QueryRowContext(context.Background(), h.svc.store.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&storedHash, &storedLast4, &storedExpiry, &storedCreated) }, `SELECT token_hash, token_last4, expires_at, created_at FROM tokens WHERE id = ?`, rotateID); err != nil {
+		t.Fatalf("read rotated token: %v", err)
+	}
+	createdAt := database.ScanTime(storedCreated)
+	createdAge := time.Since(createdAt)
+	if storedHash != security.HashToken(payload.Data.Token) || storedLast4 != security.TokenLast4(payload.Data.Token) || !database.ScanTime(storedExpiry).Equal(expiresAt) || createdAge < 0 || createdAge > time.Minute {
+		t.Fatalf("rotated token hash/expiry/created_at = %q/%v/%v, want new hash, expiry %v, and a recent creation time", storedHash, storedExpiry, storedCreated, expiresAt)
+	}
+	var createdEvents, revokedEvents int
+	if err := database.QueryRowContext(context.Background(), h.svc.serverDB, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&createdEvents, &revokedEvents) },
+		`SELECT SUM(CASE WHEN event = 'token.created' THEN 1 ELSE 0 END),
+		 SUM(CASE WHEN event = 'token.revoked' THEN 1 ELSE 0 END) FROM audit_log`); err != nil {
+		t.Fatalf("read token audit events: %v", err)
+	}
+	if createdEvents < 1 || revokedEvents < 2 {
+		t.Fatalf("token audit event counts = created:%d revoked:%d", createdEvents, revokedEvents)
+	}
+}
+
+func TestAdminAPILockedAccountsListsAndUnlocks(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	account, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatalf("resolve primary admin: %v", err)
+	}
+	policy := serverstore.LockoutPolicy{
+		SoftAttempts: 1, SoftWindow: time.Minute, SoftDuration: time.Minute,
+		HardAttempts: 2, HardWindow: time.Hour, HardDuration: time.Hour,
+		PermanentAttempts: 3, PermanentWindow: 24 * time.Hour,
+	}
+	if err := serverstore.New(h.svc.store.db).RecordAccountLoginFailure(context.Background(), serverstore.AccountAdmin, account.ID, policy, time.Now().UTC()); err != nil {
+		t.Fatalf("record admin failure: %v", err)
+	}
+	operatorToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("generate operator token: %v", err)
+	}
+	h.config.Server.Token = operatorToken
+	var unlockedEvent string
+	h.securityEvent = func(event string, _ map[string]any) { unlockedEvent = event }
+	api := jsonAPIForTest(h)
+	base := h.config.APIBasePath() + h.config.AdminBasePath() + "/security/locked-accounts"
+	request := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+operatorToken)
+		response := httptest.NewRecorder()
+		api.ServeHTTP(response, req)
+		return response
+	}
+	listed := request(http.MethodGet, base)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"kind": "admin"`) || !strings.Contains(listed.Body.String(), `"id": `+strconv.FormatInt(account.ID, 10)) {
+		t.Fatalf("GET locked accounts: status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+	unlocked := request(http.MethodDelete, base+"/admin/"+strconv.FormatInt(account.ID, 10))
+	if unlocked.Code != http.StatusOK || !strings.Contains(unlocked.Body.String(), `"unlocked": true`) {
+		t.Fatalf("DELETE locked account: status = %d, body = %s", unlocked.Code, unlocked.Body.String())
+	}
+	if unlockedEvent != "security.account_unlocked" {
+		t.Fatalf("unlock security event = %q", unlockedEvent)
+	}
+	admin, err := svc.store.AdminByID(context.Background(), account.ID)
+	if err != nil {
+		t.Fatalf("reload unlocked admin: %v", err)
+	}
+	if admin.FailedLogins != 0 || !admin.LockedUntil.IsZero() || admin.PermanentlyLocked {
+		t.Fatalf("admin lockout state after API unlock = %+v", admin)
+	}
+}
+
+func TestAdminTokenPageCreatesListsAndRevokesOwnTokens(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	admin, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatalf("resolve created admin session: %v", err)
+	}
+	base := h.config.AdminBasePath()
+	mux := h.Web()
+	page := httptest.NewRequest(http.MethodGet, base+"/security/tokens", nil)
+	page.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	pageResponse := httptest.NewRecorder()
+	mux.ServeHTTP(pageResponse, page)
+	if pageResponse.Code != http.StatusOK || !strings.Contains(pageResponse.Body.String(), "name=\"expiration\"") || !strings.Contains(pageResponse.Body.String(), `value="default" selected`) || !strings.Contains(pageResponse.Body.String(), "admin.js") {
+		t.Fatalf("GET admin tokens page: status = %d, body = %s", pageResponse.Code, pageResponse.Body.String())
+	}
+
+	csrf := "admin-token-csrf"
+	form := url.Values{
+		"csrf_token": {csrf},
+		"name":       {"monitoring"},
+		"scope":      {string(security.ScopeRead)},
+		"expiration": {"7d"},
+	}
+	create := httptest.NewRequest(http.MethodPost, base+"/security/tokens", strings.NewReader(form.Encode()))
+	create.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	create.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	create.AddCookie(&http.Cookie{Name: middleware.DefaultCSRFCookie, Value: csrf})
+	created := httptest.NewRecorder()
+	mux.ServeHTTP(created, create)
+	if created.Code != http.StatusCreated || created.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST create admin token: status = %d, headers = %#v", created.Code, created.Header())
+	}
+	const tokenMarker = `<code class="copy-value code-content api-token long-string">`
+	start := strings.Index(created.Body.String(), tokenMarker)
+	if start < 0 {
+		t.Fatal("created page omitted one-time token block")
+	}
+	start += len(tokenMarker)
+	end := strings.Index(created.Body.String()[start:], "</code>")
+	if end < 0 {
+		t.Fatal("created page omitted token close tag")
+	}
+	secret := created.Body.String()[start : start+end]
+	if !strings.HasPrefix(secret, "adm_") || strings.Count(created.Body.String(), secret) != 1 || strings.Contains(created.Body.String(), `data-copy="`) {
+		t.Fatal("one-time admin token output is not visible-only or appears in a data attribute")
+	}
+	var tokenID int64
+	var storedHash, storedScope string
+	var expiresCell any
+	err = database.QueryRowContext(context.Background(), h.svc.store.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&tokenID, &storedHash, &storedScope, &expiresCell) },
+		`SELECT id, token_hash, scope, expires_at FROM tokens WHERE owner_type = ? AND owner_id = ? AND name = ?`,
+		string(security.OwnerAdmin), admin.ID, "monitoring")
+	if err != nil {
+		t.Fatalf("read created admin token: %v", err)
+	}
+	if storedHash != security.HashToken(secret) || storedScope != string(security.ScopeRead) || database.ScanTime(expiresCell).IsZero() {
+		t.Fatalf("stored admin token hash/scope/expiration = %q/%q/%v", storedHash, storedScope, expiresCell)
+	}
+	h.config.Server.Security.Tokens.RotationReminder = config.Duration(time.Hour)
+	if _, err := database.ExecContext(context.Background(), h.svc.store.db, database.TimeoutWrite,
+		`UPDATE tokens SET created_at = ? WHERE id = ?`, database.FormatTime(time.Now().Add(-2*time.Hour)), tokenID); err != nil {
+		t.Fatalf("age admin token for rotation reminder: %v", err)
+	}
+	tokenData, err := h.adminTokensData(context.Background(), admin.ID)
+	if err != nil {
+		t.Fatalf("load admin token list data: %v", err)
+	}
+	rotationDue := false
+	for _, row := range tokenData.Tokens {
+		if row.ID == tokenID {
+			rotationDue = row.RotationDue
+		}
+	}
+	if !rotationDue {
+		t.Fatal("admin token page did not mark a token due for rotation")
+	}
+	listed := httptest.NewRequest(http.MethodGet, base+"/security/tokens", nil)
+	listed.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	listedResponse := httptest.NewRecorder()
+	mux.ServeHTTP(listedResponse, listed)
+	wantMask := "adm_" + strings.Repeat("•", 24) + security.TokenLast4(secret)
+	if listedResponse.Code != http.StatusOK || strings.Contains(listedResponse.Body.String(), secret) || !strings.Contains(listedResponse.Body.String(), wantMask) {
+		t.Fatalf("GET token list did not expose only the prefix: status = %d", listedResponse.Code)
+	}
+
+	revokeForm := url.Values{"csrf_token": {csrf}}
+	revoke := httptest.NewRequest(http.MethodPost, base+"/security/tokens/"+strconv.FormatInt(tokenID, 10)+"/revoke", strings.NewReader(revokeForm.Encode()))
+	revoke.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	revoke.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	revoke.AddCookie(&http.Cookie{Name: middleware.DefaultCSRFCookie, Value: csrf})
+	revoked := httptest.NewRecorder()
+	mux.ServeHTTP(revoked, revoke)
+	if revoked.Code != http.StatusSeeOther || revoked.Header().Get("Location") != base+"/security/tokens?revoked=1" {
+		t.Fatalf("POST revoke admin token: status = %d, location = %q, body = %s", revoked.Code, revoked.Header().Get("Location"), revoked.Body.String())
+	}
+	var revokedAt any
+	err = database.QueryRowContext(context.Background(), h.svc.store.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&revokedAt) }, `SELECT revoked_at FROM tokens WHERE id = ?`, tokenID)
+	if err != nil || database.ScanTime(revokedAt).IsZero() {
+		t.Fatalf("admin token revocation timestamp = %v, error = %v", revokedAt, err)
+	}
+	var createdEvent, revokedEvent int
+	if err := database.QueryRowContext(context.Background(), h.svc.serverDB, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&createdEvent, &revokedEvent) },
+		`SELECT SUM(CASE WHEN event = 'token.created' THEN 1 ELSE 0 END),
+		 SUM(CASE WHEN event = 'token.revoked' THEN 1 ELSE 0 END) FROM audit_log`); err != nil {
+		t.Fatalf("read token audit events: %v", err)
+	}
+	if createdEvent != 1 || revokedEvent != 1 {
+		t.Fatalf("token audit event counts = created:%d revoked:%d", createdEvent, revokedEvent)
+	}
+}
+
+func TestAdminTokenExpirationPolicy(t *testing.T) {
+	now := time.Date(2026, time.January, 2, 3, 4, 0, 0, time.UTC)
+	policy := config.SecurityTokens{
+		DefaultExpiry: config.Duration(30 * 24 * time.Hour),
+		MaxExpiry:     config.Duration(365 * 24 * time.Hour),
+	}
+	if got, err := adminTokenExpiration("default", "", now, policy); err != nil || !got.Equal(now.Add(30*24*time.Hour)) {
+		t.Fatalf("default expiry = %s, error = %v", got, err)
+	}
+	if got, err := adminTokenExpiration("never", "", now, policy); err != nil || !got.IsZero() {
+		t.Fatalf("never expiry = %s, error = %v", got, err)
+	}
+	if got, err := adminTokenExpiration("1m", "", now, policy); err != nil || !got.Equal(now.Add(30*24*time.Hour)) {
+		t.Fatalf("one-month expiry = %s, error = %v", got, err)
+	}
+	policy.MaxExpiry = config.Duration(10 * 24 * time.Hour)
+	if _, err := adminTokenExpiration("1m", "", now, policy); err == nil {
+		t.Fatal("one-month expiry exceeded the configured maximum without an error")
+	}
+}
+
+func TestSaveAdminSettings(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, token)
+	form := url.Values{
+		"application_name":    {"Redxt Operations"},
+		"application_tagline": {"Authoritative DNS"},
+	}
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/settings", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != h.config.AdminBasePath()+"/settings?saved=1" {
+		t.Fatalf("POST settings: status = %d, location = %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if h.config.Server.ApplicationName != "Redxt Operations" || h.config.Server.ApplicationTagline != "Authoritative DNS" {
+		t.Fatal("POST settings did not update the live configuration")
+	}
+}
+
+func TestAdminCanEditMCPHelpProjectContent(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	path := h.config.AdminBasePath() + "/pages/help"
+	session := &http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken}
+
+	page := httptest.NewRequest(http.MethodGet, path, nil)
+	page.AddCookie(session)
+	pageRec := httptest.NewRecorder()
+	h.Web().ServeHTTP(pageRec, page)
+	if pageRec.Code != http.StatusOK || !strings.Contains(pageRec.Body.String(), h.config.Server.Pages.Help.MCP) {
+		t.Fatalf("GET Pages → Help: status=%d body=%s", pageRec.Code, pageRec.Body.String())
+	}
+
+	content := "## DNS zone workflows\n\nUse orgs.zones.list to inspect zones."
+	form := url.Values{"mcp": {content}}
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(session)
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path+"?saved=1" {
+		t.Fatalf("POST Pages → Help: status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if h.config.Server.Pages.Help.MCP != content {
+		t.Fatalf("live MCP help = %q, want %q", h.config.Server.Pages.Help.MCP, content)
+	}
+	persisted, err := os.ReadFile(h.config.Path())
+	if err != nil || !strings.Contains(string(persisted), "orgs.zones.list") {
+		t.Fatalf("persisted pages area = %q, error=%v", persisted, err)
+	}
+
+	empty := httptest.NewRequest(http.MethodPost, path, strings.NewReader("mcp="))
+	empty.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	empty.AddCookie(session)
+	emptyRec := httptest.NewRecorder()
+	h.Web().ServeHTTP(emptyRec, empty)
+	if emptyRec.Code != http.StatusBadRequest || h.config.Server.Pages.Help.MCP != content {
+		t.Fatalf("empty MCP help update: status=%d, content=%q", emptyRec.Code, h.config.Server.Pages.Help.MCP)
+	}
+}
+
+func TestAdminPageEditorsSavePreviewAndReset(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	web := h.Web()
+	session := &http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken}
+	editorsPath := h.config.AdminBasePath() + "/pages"
+	get := httptest.NewRequest(http.MethodGet, editorsPath, nil)
+	get.AddCookie(session)
+	getRec := httptest.NewRecorder()
+	web.ServeHTTP(getRec, get)
+	if getRec.Code != http.StatusOK || !strings.Contains(getRec.Body.String(), "page-body-about") || !strings.Contains(getRec.Body.String(), "page-body-footer") {
+		t.Fatalf("GET page editors: status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	post := func(path, values string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(values))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(session)
+		rec := httptest.NewRecorder()
+		web.ServeHTTP(rec, req)
+		return rec
+	}
+	save := post(h.config.AdminBasePath()+"/pages/about", "format=md&body=%23+Operator+about")
+	if save.Code != http.StatusSeeOther || h.config.Server.Branding.Content["about"].Body.Text != "# Operator about" {
+		t.Fatalf("save About: status=%d body=%s content=%+v", save.Code, save.Body.String(), h.config.Server.Branding.Content["about"])
+	}
+	preview := post(h.config.AdminBasePath()+"/pages/about/preview", "format=md&body=%23+Preview%0A%0A%3Cscript%3Ealert%281%29%3C%2Fscript%3E")
+	if preview.Code != http.StatusOK || strings.Contains(preview.Body.String(), "<script>") || !strings.Contains(preview.Body.String(), "<h3>Preview</h3>") {
+		t.Fatalf("preview About: status=%d body=%s", preview.Code, preview.Body.String())
+	}
+	privacyPreview := post(h.config.AdminBasePath()+"/pages/privacy/preview", "format=md&body=Operator+privacy+preview&sold_preview=sold")
+	if privacyPreview.Code != http.StatusOK || !strings.Contains(privacyPreview.Body.String(), "Data We Collect") || !strings.Contains(privacyPreview.Body.String(), "Operator privacy preview") || !strings.Contains(privacyPreview.Body.String(), "Third-party sharing:") || !strings.Contains(privacyPreview.Body.String(), `id="ccpa-opt-out"`) {
+		t.Fatalf("preview full Privacy page: status=%d body=%s", privacyPreview.Code, privacyPreview.Body.String())
+	}
+	reset := post(h.config.AdminBasePath()+"/pages/about/reset", "")
+	if reset.Code != http.StatusSeeOther {
+		t.Fatalf("reset About: status=%d body=%s", reset.Code, reset.Body.String())
+	}
+	if _, exists := h.config.Server.Branding.Content["about"]; exists {
+		t.Fatal("About override remained after reset")
+	}
+}
+
+func TestAdminPrivacySettingsRenderSaveAndValidate(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	web := h.Web()
+	session := &http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken}
+	path := h.config.AdminBasePath() + "/privacy"
+
+	get := httptest.NewRequest(http.MethodGet, path, nil)
+	get.AddCookie(session)
+	getRec := httptest.NewRecorder()
+	web.ServeHTTP(getRec, get)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET privacy settings: status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	for _, want := range []string{"Data policies", "name=\"data_sold\"", "Stored on this server: yes (read-only)", "name=\"sharing\"", "name=\"services\"", "name=\"retention_period\"", "name=\"consent_message_sold\" rows=\"4\" disabled", "name=\"operator_privacy_content\"", "Preview full Privacy page"} {
+		if !strings.Contains(getRec.Body.String(), want) {
+			t.Errorf("GET privacy settings: missing %q", want)
+		}
+	}
+
+	post := func(postPath string, values url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, postPath, strings.NewReader(values.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(session)
+		rec := httptest.NewRecorder()
+		web.ServeHTTP(rec, req)
+		return rec
+	}
+	valid := url.Values{
+		"data_sold": {"on"}, "sharing": {"support|when requested|account email"},
+		"services":         {"Metrics|Aggregate usage|page views|https://metrics.example.test/privacy"},
+		"retention_period": {"Keep data while the account is active."},
+		"retention_export": {"on"}, "retention_deletion": {"on"},
+		"consent_show": {"on"}, "consent_show_preferences": {"on"},
+		"consent_preferences_text": {"Manage choices"},
+		"consent_message":          {"Optional cookies require consent."},
+		"consent_message_sold":     {"Some data may be shared."},
+		"policy_text":              {"Cookie policy"}, "policy_url": {"/server/privacy"}, "policy_version": {"2"},
+		"button_accept": {"Accept"}, "button_decline": {"Decline"},
+		"cookie_essential": {"Required"}, "cookie_preferences_enabled": {"on"}, "cookie_preferences": {"Preferences"},
+		"cookie_analytics_enabled": {"on"}, "cookie_analytics": {"Analytics"},
+		"cookie_analytics_not_sold": {"Not sold"}, "cookie_analytics_sold": {"May be shared"},
+		"operator_privacy_content": {"Additional privacy details."}, "sold_preview": {"sold"},
+	}
+	saved := post(path, valid)
+	if saved.Code != http.StatusSeeOther || saved.Header().Get("Location") != path+"?saved=1" {
+		t.Fatalf("POST privacy settings: status=%d location=%q body=%s", saved.Code, saved.Header().Get("Location"), saved.Body.String())
+	}
+	privacy := h.config.Server.Privacy
+	if !privacy.Data.Sold || !privacy.Data.StoredOnServer || len(privacy.Data.Sharing) != 1 || privacy.Data.Sharing[0].Condition != "support" || len(privacy.ThirdParty.Services) != 1 || privacy.ThirdParty.Services[0].Name != "Metrics" || privacy.Consent.MessageIfSold != "Some data may be shared." || h.config.Server.Branding.Content["privacy"].Body.Text != "Additional privacy details." {
+		t.Fatalf("saved privacy settings = %+v", privacy)
+	}
+	preview := post(path+"/preview", valid)
+	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), "Data We Collect") || !strings.Contains(preview.Body.String(), "Additional privacy details.") || !strings.Contains(preview.Body.String(), "consent-banner") || !strings.Contains(preview.Body.String(), "Some data may be shared.") || !strings.Contains(preview.Body.String(), `id="ccpa-opt-out"`) || !strings.Contains(preview.Body.String(), `type="button" disabled>Accept optional cookies`) {
+		t.Fatalf("preview full Privacy from settings: status=%d body=%s", preview.Code, preview.Body.String())
+	}
+
+	invalid := valid.Clone()
+	invalid.Set("policy_url", "javascript:alert(1)")
+	bad := post(path, invalid)
+	if bad.Code != http.StatusBadRequest || h.config.Server.Privacy.Consent.Policy.URL != "/server/privacy" {
+		t.Fatalf("invalid privacy URL: status=%d configured_url=%q", bad.Code, h.config.Server.Privacy.Consent.Policy.URL)
+	}
+}
+
+func TestAdminAppearancePersistsTheme(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, token)
+	form := url.Values{"theme": {"light"}, "return_to": {h.config.AdminBasePath() + "/settings"}}
+	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/appearance", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != h.config.AdminBasePath()+"/settings" {
+		t.Fatalf("POST appearance: status = %d, location = %q", rec.Code, rec.Header().Get("Location"))
+	}
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == "admin_theme" {
+			if cookie.Value != "light" || cookie.Path != h.config.AdminBasePath() {
+				t.Fatalf("theme cookie = %#v", cookie)
+			}
+			return
+		}
+	}
+	t.Fatal("POST appearance: theme cookie missing")
+}
+
+func TestAdminPreferencesArePrivateAndPersisted(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, token)
+	path := h.config.AdminBasePath() + "/site-manager/preferences"
+	mux := h.Web()
+
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET preferences: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{"Appearance preferences", "name=\"font_size\"", "name=\"date_format\"", "name=\"time_format\""} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("GET preferences: response missing %q", want)
+		}
+	}
+
+	form := url.Values{
+		"theme": {"light"}, "font_size": {"large"}, "reduce_motion": {"1"},
+		"date_format": {"MM/DD/YYYY"}, "time_format": {"12h"},
+	}
+	req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path+"?saved=1" {
+		t.Fatalf("POST preferences: status = %d, location = %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	current, err := svc.CurrentAdmin(context.Background(), sessionToken)
+	if err != nil {
+		t.Fatalf("CurrentAdmin: %v", err)
+	}
+	prefs, err := svc.Preferences(context.Background(), current.ID)
+	if err != nil {
+		t.Fatalf("Preferences: %v", err)
+	}
+	if prefs.Theme != "light" || prefs.FontSize != "large" || !prefs.ReduceMotion || prefs.DateFormat != "MM/DD/YYYY" || prefs.TimeFormat != "12h" {
+		t.Fatalf("Preferences = %#v, want submitted appearance settings", prefs)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/other/preferences", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET another admin's preferences: status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+}
+
+func TestSchedulerPageUpdatesAndRunsTasks(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	session := createAdmin(t, svc, token)
+	calls := make(chan struct{}, 1)
+	manager := scheduler.New(svc.serverDB, "test-node", time.UTC, time.Hour, nil, nil)
+	if err := manager.Register(scheduler.Task{
+		Name: "test_task", Schedule: "@hourly", Enabled: true,
+		Run: func(context.Context) error { calls <- struct{}{}; return nil },
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := manager.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Stop(context.Background()) })
+	h.scheduler = func() *scheduler.Scheduler { return manager }
+	mux := h.Web()
+
+	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/scheduler", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET scheduler: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{"Scheduled tasks", "test_task", "schedule_preset", "Run now"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("GET scheduler: response missing %q", want)
+		}
+	}
+
+	form := url.Values{"task": {"test_task"}, "schedule_preset": {"custom"}, "schedule_custom": {"@daily"}}
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "result=saved") {
+		t.Fatalf("POST scheduler update: status = %d, location = %q, body = %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+
+	form = url.Values{"task": {"test_task"}}
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/run", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "result=started") {
+		t.Fatalf("POST scheduler run: status = %d, location = %q, body = %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	select {
+	case <-calls:
+	case <-time.After(time.Second):
+		t.Fatal("manual scheduler run did not execute")
+	}
+}
+
+func TestAdminUnknownPathDoesNotRenderDashboard(t *testing.T) {
+	h, svc, token := newTestHandler(t, nil)
+	mux := h.Web()
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/unknown", nil))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/server/auth/login" {
+		t.Fatalf("unknown path without session: status = %d, location = %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	sessionToken := createAdmin(t, svc, token)
+	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/unknown", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown path with session: status = %d, want %d", rec.Code, http.StatusNotFound)
 	}
 }
 
@@ -225,6 +1688,7 @@ func TestLogoutClearsSessionAndRedirects(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/logout", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	req.AddCookie(&http.Cookie{Name: middleware.DefaultCSRFCookie, Value: "pre-logout-token"})
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
@@ -247,6 +1711,15 @@ func TestLogoutClearsSessionAndRedirects(t *testing.T) {
 	}
 	if cleared == nil || cleared.MaxAge >= 0 {
 		t.Fatal("logout: expected the session cookie to be cleared")
+	}
+	rotated := false
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == middleware.DefaultCSRFCookie && cookie.Value != "pre-logout-token" {
+			rotated = true
+		}
+	}
+	if !rotated {
+		t.Fatal("logout: CSRF token was not rotated")
 	}
 }
 

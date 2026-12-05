@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/webappsgo/redxt/src/daemon"
 )
 
 // internalOrg and internalName are frozen per IDEA.md Project variables.
@@ -63,35 +65,18 @@ type Paths struct {
 	DB         string
 }
 
-// IsDockerContainer reports whether the process is running inside a
-// container built from docker/Dockerfile (detected via /.dockerenv or
-// the CONTAINER env var set by the entrypoint script).
-func IsDockerContainer() bool {
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		return true
-	}
-	return os.Getenv("CONTAINER") != ""
-}
-
-// IsPrivileged reports whether the current process has elevated
-// (root/Administrator) privileges.
-func IsPrivileged() bool {
-	if runtime.GOOS == "windows" {
-		// Windows privilege detection is handled by the service
-		// installer (PART 24); default to non-privileged here.
-		return false
-	}
-	return os.Geteuid() == 0
+// IsApplicationContainer reports whether application-container defaults apply.
+func IsApplicationContainer() bool {
+	return daemon.DetectServiceManager() == "container"
 }
 
 // Resolve returns the full set of resolved paths for the current
-// platform and privilege level, honoring CONFIG_DIR/DATA_DIR/LOG_DIR/
-// DATABASE_DIR/BACKUP_DIR init-only environment variable overrides.
+// platform and privilege level, honoring every-start directory overrides.
 func Resolve() Paths {
 	var p Paths
 
 	switch {
-	case IsDockerContainer():
+	case IsApplicationContainer():
 		p = dockerPaths()
 	case runtime.GOOS == "windows":
 		p = windowsPaths(IsPrivileged())
@@ -103,7 +88,7 @@ func Resolve() Paths {
 		p = linuxPaths(IsPrivileged())
 	}
 
-	applyInitOverrides(&p)
+	applyEveryStartOverrides(&p)
 	return p
 }
 
@@ -116,12 +101,11 @@ func isBSD() bool {
 	}
 }
 
-// applyInitOverrides applies the init-only environment variables
-// (CONFIG_DIR, DATA_DIR, CACHE_DIR, LOG_DIR, PID_FILE, DATABASE_DIR,
-// BACKUP_DIR) documented
-// in AI.md PART 5. These are consulted only on first run by the config
-// package; paths.Resolve exposes the override so config can decide.
-func applyInitOverrides(p *Paths) {
+// applyEveryStartOverrides applies the deployment directory environment
+// variables (CONFIG_DIR, DATA_DIR, CACHE_DIR, LOG_DIR, PID_FILE,
+// DATABASE_DIR and BACKUP_DIR) documented in AI.md PART 5. They are
+// applied on every startup and overridden by explicit path flags.
+func applyEveryStartOverrides(p *Paths) {
 	if v := os.Getenv("CONFIG_DIR"); v != "" {
 		p.Config = v
 		p.ConfigFile = filepath.Join(v, "server.yml")

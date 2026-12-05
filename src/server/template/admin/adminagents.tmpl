@@ -1,0 +1,6 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_agents.title"}}</h1><p>{{t "admin_agents.lead"}}</p><a class="button" href="{{.Base}}/agents/add">{{t "admin_agents.add"}}</a></header>
+<div class="table-wrap"><table><thead><tr><th>{{t "admin_agents.name"}}</th><th>{{t "admin_agents.status"}}</th><th>{{t "admin_agents.connected"}}</th><th>{{t "admin_agents.last_seen"}}</th><th>{{t "admin_agents.health"}}</th></tr></thead><tbody>
+{{range .Data}}<tr><td><a href="{{$.Base}}/agents/{{.Name}}">{{.Name}}</a></td><td>{{if eq .Status "pending"}}{{t "admin_agents.pending"}}{{else if eq .Status "online"}}{{t "admin_agents.online"}}{{else}}{{t "admin_agents.offline"}}{{end}}</td><td>{{if .ConnectedAt.IsZero}}—{{else}}{{.ConnectedAt.Format "2006-01-02 15:04:05 UTC"}}{{end}}</td><td>{{if .LastSeenAt.IsZero}}—{{else}}{{.LastSeenAt.Format "2006-01-02 15:04:05 UTC"}}{{end}}</td><td>{{if eq .Health "good"}}{{t "admin_agents.good"}}{{else if eq .Health "warn"}}{{t "admin_agents.warn"}}{{else}}{{t "admin_agents.error"}}{{end}}</td></tr>{{else}}<tr><td colspan="5">{{t "admin_agents.empty"}}</td></tr>{{end}}
+</tbody></table></div>
+{{end}}

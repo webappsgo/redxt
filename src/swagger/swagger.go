@@ -18,6 +18,7 @@ import (
 	"html"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -103,13 +104,14 @@ type Parameter struct {
 
 // Schema is the subset of JSON Schema the generator emits.
 type Schema struct {
-	Ref         string            `json:"$ref,omitempty"`
-	Type        string            `json:"type,omitempty"`
-	Format      string            `json:"format,omitempty"`
-	Description string            `json:"description,omitempty"`
-	Items       *Schema           `json:"items,omitempty"`
-	Properties  map[string]Schema `json:"properties,omitempty"`
-	Required    []string          `json:"required,omitempty"`
+	Ref                  string            `json:"$ref,omitempty"`
+	Type                 string            `json:"type,omitempty"`
+	Format               string            `json:"format,omitempty"`
+	Description          string            `json:"description,omitempty"`
+	Items                *Schema           `json:"items,omitempty"`
+	Properties           map[string]Schema `json:"properties,omitempty"`
+	Required             []string          `json:"required,omitempty"`
+	AdditionalProperties *Schema           `json:"additionalProperties,omitempty"`
 }
 
 // RequestBody is the OpenAPI request body object.
@@ -161,12 +163,20 @@ type Options struct {
 	// returned by the config package's APIBasePath. The version segment
 	// is supplied by the caller and never assumed here.
 	APIBasePath string
+	// AdminPath is the configured server-admin route segment substituted
+	// for {admin_path} in admin operation declarations.
+	AdminPath string
 	// SpecPath is the URL the UI links to for the raw OpenAPI JSON.
 	SpecPath string
 	// GraphQLUIPath is the URL of the GraphiQL page, linked from the UI.
 	GraphQLUIPath string
 	// Servers are the server URLs advertised in the document.
 	Servers []DocumentServer
+	// ServerURL resolves the public origin and proxy prefix per request.
+	// When set, it overrides Servers on the served OpenAPI document.
+	ServerURL func(*http.Request) string
+	// URLPath resolves same-origin links with this request's proxy prefix.
+	URLPath func(*http.Request, string) string
 	// Theme is ThemeAuto, ThemeDark, or ThemeLight. An empty value
 	// means ThemeAuto.
 	Theme string
@@ -220,7 +230,7 @@ func BuildDocument(o Options) (*Document, error) {
 	tags := make(map[string]bool)
 	for _, op := range o.Registry.Operations() {
 		tags[op.TagOrDefault()] = true
-		path := op.FullPath(o.APIBasePath)
+		path := operationPath(o, op)
 		item := doc.Paths[path]
 		obj := operationObject(op)
 		switch op.Method {
@@ -253,6 +263,14 @@ func BuildDocument(o Options) (*Document, error) {
 		doc.Tags = append(doc.Tags, DocumentTag{Name: name})
 	}
 	return doc, nil
+}
+
+func operationPath(o Options, op Operation) string {
+	path := op.FullPath(o.APIBasePath)
+	if o.AdminPath != "" {
+		path = strings.ReplaceAll(path, "{admin_path}", o.AdminPath)
+	}
+	return path
 }
 
 // securitySchemes returns the credential definitions matching the Auth
@@ -297,6 +315,10 @@ func objectSchema(t ObjectType) Schema {
 		Description: t.Description,
 		Properties:  make(map[string]Schema, len(t.Fields)),
 	}
+	if t.AdditionalProperties != "" {
+		valueType, valueFormat := t.AdditionalProperties.OpenAPIType()
+		s.AdditionalProperties = &Schema{Type: valueType, Format: valueFormat}
+	}
 	for _, f := range t.Fields {
 		s.Properties[f.Name] = fieldSchema(f)
 		if f.Required {
@@ -310,6 +332,14 @@ func objectSchema(t ObjectType) Schema {
 // fieldSchema renders one field as a JSON Schema, wrapping it in an
 // array schema for list fields.
 func fieldSchema(f Field) Schema {
+	if f.AdditionalProperties {
+		value := fieldValueSchema(f.ValueKind, f.ValueRef, f.ValueList)
+		return Schema{
+			Type:                 "object",
+			Description:          f.Description,
+			AdditionalProperties: &value,
+		}
+	}
 	inner := Schema{Description: f.Description}
 	if f.Kind == KindObject {
 		inner.Ref = "#/components/schemas/" + f.Ref
@@ -325,9 +355,25 @@ func fieldSchema(f Field) Schema {
 	return Schema{Type: "array", Description: f.Description, Items: &inner}
 }
 
+func fieldValueSchema(kind Kind, ref string, list bool) Schema {
+	inner := Schema{}
+	if kind == KindObject {
+		inner.Ref = "#/components/schemas/" + ref
+	} else {
+		inner.Type, inner.Format = kind.OpenAPIType()
+	}
+	if !list {
+		return inner
+	}
+	return Schema{Type: "array", Items: &inner}
+}
+
 // successSchema returns the response schema for an operation, wrapping
 // JSON payloads in the PART 9 success envelope.
 func successSchema(op Operation) Schema {
+	if op.Binary != "" {
+		return Schema{Type: "string", Format: "binary"}
+	}
 	if op.ContentTypeOrDefault() != "application/json" {
 		t, format := op.ResponseKind.OpenAPIType()
 		return Schema{Type: t, Format: format}
@@ -343,7 +389,8 @@ func successSchema(op Operation) Schema {
 		data = Schema{Type: t, Format: format}
 	}
 	if op.ResponseList {
-		data = Schema{Type: "array", Items: &data}
+		item := data
+		data = Schema{Type: "array", Items: &item}
 	}
 	return Schema{
 		Type:     "object",
@@ -386,12 +433,21 @@ func operationObject(op Operation) *OperationObject {
 		}
 	}
 
-	obj.Responses["200"] = APIResult{
-		Description: "Successful response.",
-		Content: map[string]MediaType{
-			op.ContentTypeOrDefault(): {Schema: successSchema(op)},
-		},
+	contentType := op.ContentTypeOrDefault()
+	if op.Binary != "" {
+		contentType = op.Binary
 	}
+	successStatus := op.SuccessStatus
+	if successStatus == 0 {
+		successStatus = http.StatusOK
+	}
+	success := APIResult{Description: "Successful response."}
+	if successStatus != http.StatusNoContent {
+		success.Content = map[string]MediaType{
+			contentType: {Schema: successSchema(op)},
+		}
+	}
+	obj.Responses[strconv.Itoa(successStatus)] = success
 	errContent := map[string]MediaType{
 		"application/json": {Schema: Schema{Ref: "#/components/schemas/" + ErrorEnvelopeName}},
 	}
@@ -425,26 +481,51 @@ func MarshalDocument(doc *Document) ([]byte, error) {
 // every caller. PART 14 allows JSON only: there is no YAML variant and
 // no file suffix on the route.
 func NewSpecHandler(o Options) (http.Handler, error) {
-	doc, err := BuildDocument(o)
-	if err != nil {
+	if err := o.validate(); err != nil {
 		return nil, err
 	}
-	body, err := MarshalDocument(doc)
-	if err != nil {
+	if err := o.Registry.Validate(); err != nil {
 		return nil, err
+	}
+	var body []byte
+	if o.ServerURL == nil {
+		doc, err := BuildDocument(o)
+		if err != nil {
+			return nil, err
+		}
+		body, err = MarshalDocument(doc)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			methodNotAllowed(w, http.MethodGet)
+			methodNotAllowed(w, "GET, HEAD")
 			return
+		}
+		responseBody := body
+		if o.ServerURL != nil {
+			requestOptions := o
+			if serverURL := o.ServerURL(r); serverURL != "" {
+				requestOptions.Servers = []DocumentServer{{URL: serverURL}}
+			}
+			doc, err := BuildDocument(requestOptions)
+			if err == nil {
+				responseBody, err = MarshalDocument(doc)
+			}
+			if err != nil {
+				http.Error(w, "OpenAPI document unavailable", http.StatusInternalServerError)
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Length", strconv.Itoa(len(responseBody)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodHead {
 			return
 		}
-		_, _ = w.Write(body)
+		_, _ = w.Write(responseBody)
 	}), nil
 }
 
@@ -462,19 +543,27 @@ func NewUIHandler(o Options) (http.Handler, error) {
 	if err := o.Registry.Validate(); err != nil {
 		return nil, err
 	}
-	page := []byte(renderUI(o))
+	var page []byte
+	if o.URLPath == nil {
+		page = []byte(renderUI(o, nil))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			methodNotAllowed(w, http.MethodGet)
+			methodNotAllowed(w, "GET, HEAD")
 			return
+		}
+		responsePage := page
+		if o.URLPath != nil {
+			responsePage = []byte(renderUI(o, r))
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Length", strconv.Itoa(len(responsePage)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodHead {
 			return
 		}
-		_, _ = w.Write(page)
+		_, _ = w.Write(responsePage)
 	}), nil
 }
 
@@ -497,9 +586,16 @@ func methodNotAllowed(w http.ResponseWriter, allow string) {
 }
 
 // renderUI builds the complete Swagger UI document.
-func renderUI(o Options) string {
+func renderUI(o Options, req *http.Request) string {
 	var b strings.Builder
 	title := o.Info.Title + " API"
+	graphQLNames := o.Registry.GraphQLNames()
+	urlPath := func(path string) string {
+		if o.URLPath != nil {
+			return o.URLPath(req, path)
+		}
+		return path
+	}
 
 	b.WriteString("<!DOCTYPE html>\n")
 	b.WriteString(`<html lang="en" class="` + ThemeClass(o.Theme) + `">` + "\n")
@@ -519,10 +615,10 @@ func renderUI(o Options) string {
 	b.WriteString(`    <p class="version">Version ` + html.EscapeString(o.Info.Version) + " &middot; OpenAPI " + OpenAPIVersion + "</p>\n")
 	b.WriteString(`    <nav class="links">` + "\n")
 	if o.SpecPath != "" {
-		b.WriteString(`      <a href="` + html.EscapeString(o.SpecPath) + `">OpenAPI JSON</a>` + "\n")
+		b.WriteString(`      <a href="` + html.EscapeString(urlPath(o.SpecPath)) + `">OpenAPI JSON</a>` + "\n")
 	}
 	if o.GraphQLUIPath != "" {
-		b.WriteString(`      <a href="` + html.EscapeString(o.GraphQLUIPath) + `">GraphiQL</a>` + "\n")
+		b.WriteString(`      <a href="` + html.EscapeString(urlPath(o.GraphQLUIPath)) + `">GraphiQL</a>` + "\n")
 	}
 	b.WriteString("    </nav>\n")
 	b.WriteString("  </header>\n")
@@ -537,7 +633,11 @@ func renderUI(o Options) string {
 		b.WriteString(`    <section class="tag">` + "\n")
 		b.WriteString(`      <h2 class="tag-name">` + html.EscapeString(tag.name) + "</h2>\n")
 		for _, op := range tag.ops {
-			writeOperation(&b, o, op)
+			field := graphQLNames[op.ID]
+			if field == "" {
+				field = graphQLExclusionReason(op)
+			}
+			writeOperation(&b, o, req, op, field)
 		}
 		b.WriteString("    </section>\n")
 	}
@@ -586,8 +686,8 @@ func groupedOperations(r *Registry) []tagGroup {
 }
 
 // writeOperation renders one collapsible operation block.
-func writeOperation(b *strings.Builder, o Options, op Operation) {
-	path := op.FullPath(o.APIBasePath)
+func writeOperation(b *strings.Builder, o Options, req *http.Request, op Operation, graphQLField string) {
+	path := operationPath(o, op)
 	method := strings.ToLower(op.Method)
 
 	b.WriteString(`      <details class="opblock opblock-` + method + `">` + "\n")
@@ -603,7 +703,7 @@ func writeOperation(b *strings.Builder, o Options, op Operation) {
 	}
 	b.WriteString(`          <dl class="meta">` + "\n")
 	b.WriteString("            <dt>Operation ID</dt><dd><code>" + html.EscapeString(op.ID) + "</code></dd>\n")
-	b.WriteString("            <dt>GraphQL field</dt><dd><code>" + html.EscapeString(op.GraphQLName()) + "</code></dd>\n")
+	b.WriteString("            <dt>GraphQL field</dt><dd><code>" + html.EscapeString(graphQLField) + "</code></dd>\n")
 	b.WriteString("            <dt>Authentication</dt><dd>" + html.EscapeString(authLabel(op.Auth)) + "</dd>\n")
 	b.WriteString("            <dt>Responds with</dt><dd><code>" + html.EscapeString(op.ContentTypeOrDefault()) + "</code></dd>\n")
 	b.WriteString("          </dl>\n")
@@ -639,7 +739,11 @@ func writeOperation(b *strings.Builder, o Options, op Operation) {
 		}
 	}
 
-	b.WriteString(`          <h3 class="section-title">Response</h3>` + "\n")
+	successStatus := op.SuccessStatus
+	if successStatus == 0 {
+		successStatus = http.StatusOK
+	}
+	b.WriteString(`<h3 class="section-title">Response (` + strconv.Itoa(successStatus) + `)</h3>` + "\n")
 	if op.ResponseKind == KindObject {
 		if t, ok := o.Registry.Type(op.ResponseType); ok {
 			b.WriteString(`          <p class="description">Returned inside the <code>data</code> member of the success envelope`)
@@ -653,13 +757,38 @@ func writeOperation(b *strings.Builder, o Options, op Operation) {
 		b.WriteString(`          <p class="description">Returns a <code>` + html.EscapeString(string(op.ResponseKind)) + `</code> payload.</p>` + "\n")
 	}
 
-	writeTryIt(b, op, path)
+	formPath := path
+	if o.URLPath != nil {
+		formPath = o.URLPath(req, path)
+	}
+	writeTryIt(b, op, formPath)
 
 	b.WriteString(`          <h3 class="section-title">Command line</h3>` + "\n")
-	b.WriteString(`          <pre class="code">` + html.EscapeString(curlExample(op, path)) + "</pre>\n")
+	curlPath := path
+	if o.ServerURL != nil {
+		if origin := o.ServerURL(req); origin != "" {
+			curlPath = strings.TrimSuffix(origin, "/") + path
+		}
+	}
+	b.WriteString(`          <pre class="code">` + html.EscapeString(curlExample(op, curlPath)) + "</pre>\n")
 
 	b.WriteString("        </div>\n")
 	b.WriteString("      </details>\n")
+}
+
+func graphQLExclusionReason(op Operation) string {
+	switch {
+	case op.Binary != "":
+		return "— (binary response)"
+	case op.Internal:
+		return "— (internal)"
+	case op.Auth != AuthNone:
+		return "— (authentication required)"
+	case op.IsMutation():
+		return "— (state-changing operation)"
+	default:
+		return "— (not a public read)"
+	}
 }
 
 // writeTypeTable renders the fields of an object type.

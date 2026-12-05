@@ -30,6 +30,7 @@ var (
 	ErrDecryptFailed = errors.New("security: unable to decrypt value")
 	// ErrInvalidKeyVersion means a key version below 1 was supplied.
 	ErrInvalidKeyVersion = errors.New("security: encryption key version must be >= 1")
+	ErrCipherUnavailable = errors.New("security: encryption key is unavailable")
 )
 
 // GenerateEncryptionKey returns a new base64 std-encoded 32-byte AES-256 key,
@@ -80,6 +81,9 @@ func NewCipher(base64Key string, version int) (*Cipher, error) {
 
 // Version returns the key version this Cipher encrypts with.
 func (c *Cipher) Version() int {
+	if c == nil {
+		return 0
+	}
 	return c.version
 }
 
@@ -93,6 +97,9 @@ func (c *Cipher) Version() int {
 // string. The v{n}: tag lets a rotation grace window identify which key to try
 // first without decrypting.
 func (c *Cipher) Encrypt(plaintext []byte) (string, error) {
+	if c == nil || c.aead == nil {
+		return "", ErrCipherUnavailable
+	}
 	nonce := make([]byte, c.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("security: read random bytes: %w", err)
@@ -114,6 +121,9 @@ func (c *Cipher) EncryptString(s string) (string, error) {
 // for compatibility with data written before versioning existed; such a value
 // only opens under a version 1 cipher.
 func (c *Cipher) Decrypt(encoded string) ([]byte, error) {
+	if c == nil || c.aead == nil {
+		return nil, ErrDecryptFailed
+	}
 	payload, version, err := splitVersionTag(encoded)
 	if err != nil {
 		return nil, err

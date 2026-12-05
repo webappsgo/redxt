@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -12,13 +13,17 @@ import (
 func TestRouterRootLevelEndpoints(t *testing.T) {
 	o := testOptions(t)
 	o.Routes = Routes{
-		SwaggerUI:   stubHandler("swagger-ui"),
-		SwaggerSpec: stubHandler("swagger-spec"),
-		GraphQLUI:   stubHandler("graphql-ui"),
-		GraphQLAPI:  stubHandler("graphql-api"),
-		Metrics:     stubHandler("metrics"),
-		Admin:       stubHandler("admin"),
-		AdminAPI:    stubHandler("admin-api"),
+		Index:         stubHandler("landing"),
+		SwaggerUI:     stubHandler("swagger-ui"),
+		SwaggerSpec:   stubHandler("swagger-spec"),
+		GraphQLUI:     stubHandler("graphql-ui"),
+		GraphQLAPI:    stubHandler("graphql-api"),
+		Metrics:       stubHandler("metrics"),
+		CLIBinaries:   stubHandler("cli-binary"),
+		AgentBinaries: stubHandler("agent-binary"),
+		AuthCheck:     stubHandler("auth-check"),
+		Admin:         stubHandler("admin"),
+		AdminAPI:      stubHandler("admin-api"),
 	}
 
 	tests := []struct {
@@ -28,11 +33,19 @@ func TestRouterRootLevelEndpoints(t *testing.T) {
 		want   string
 	}{
 		{"swagger ui", http.MethodGet, "/server/docs/swagger", "swagger-ui"},
+		{"public landing page", http.MethodGet, "/", "landing"},
 		{"graphql ui", http.MethodGet, "/server/docs/graphql", "graphql-ui"},
 		{"swagger spec alias", http.MethodGet, "/api/swagger", "swagger-spec"},
 		{"swagger spec versioned", http.MethodGet, "/api/v1/server/swagger", "swagger-spec"},
 		{"graphql alias", http.MethodPost, "/api/graphql", "graphql-api"},
+		{"graphql GET alias", http.MethodGet, "/api/graphql", "graphql-api"},
+		{"graphql HEAD alias", http.MethodHead, "/api/graphql", "graphql-api"},
 		{"graphql versioned", http.MethodPost, "/api/v1/server/graphql", "graphql-api"},
+		{"graphql GET versioned", http.MethodGet, "/api/v1/server/graphql", "graphql-api"},
+		{"graphql HEAD versioned", http.MethodHead, "/api/v1/server/graphql", "graphql-api"},
+		{"CLI binary versioned", http.MethodGet, "/api/v1/cli/binaries/redxt-cli-linux-amd64", "cli-binary"},
+		{"agent binary versioned", http.MethodGet, "/api/v1/agent/binaries/redxt-agent-linux-amd64", "agent-binary"},
+		{"machine token check", http.MethodGet, "/api/v1/server/auth/check", "auth-check"},
 		{"metrics frontend", http.MethodGet, "/server/metrics", "metrics"},
 		{"metrics per service", http.MethodGet, "/server/metrics/loki", "metrics"},
 		{"metrics root alias", http.MethodGet, "/metrics", "metrics"},
@@ -56,6 +69,54 @@ func TestRouterRootLevelEndpoints(t *testing.T) {
 	}
 }
 
+func TestVersionedAPIRootMatchesAutodiscover(t *testing.T) {
+	o := testOptions(t)
+
+	root := do(t, o, http.MethodGet, "/api/v1", nil)
+	if root.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1 status = %d, want %d: %s", root.Code, http.StatusOK, root.Body.String())
+	}
+	autodiscover := do(t, o, http.MethodGet, "/api/autodiscover", nil)
+	if autodiscover.Code != http.StatusOK {
+		t.Fatalf("GET /api/autodiscover status = %d, want %d: %s", autodiscover.Code, http.StatusOK, autodiscover.Body.String())
+	}
+	if got, want := root.Body.String(), autodiscover.Body.String(); got != want {
+		t.Fatalf("versioned API root response differs from autodiscovery:\nroot: %s\nautodiscover: %s", got, want)
+	}
+}
+
+func TestRootOfflineCacheUsesPreferenceVariants(t *testing.T) {
+	o := testOptions(t)
+	o.Config.Server.I18n.Enabled = true
+	mux := NewRouter(o)
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	public := httptest.NewRecorder()
+	mux.ServeHTTP(public, request)
+	if got := public.Header().Get("X-Offline-Cache"); got != "public" {
+		t.Fatalf("default-language page marker = %q, want public", got)
+	}
+	if got := public.Header().Get("X-Offline-Variant"); got != "dark.en.e0p0a0c0" {
+		t.Fatalf("default-language variant = %q", got)
+	}
+	if got := public.Header().Values("Vary"); len(got) != 2 || got[0] != "Cookie" || got[1] != "Accept-Language" {
+		t.Fatalf("Vary = %v, want Cookie and Accept-Language", got)
+	}
+	if !strings.Contains(public.Body.String(), `name="offline-variant" content="dark.en.e0p0a0c0"`) {
+		t.Fatal("HTML omitted the offline variant meta")
+	}
+
+	localized := httptest.NewRequest(http.MethodGet, "/", nil)
+	localized.Header.Set("Accept", "text/html")
+	localized.AddCookie(&http.Cookie{Name: o.Config.Server.I18n.CookieName, Value: "ja"})
+	localizedVariant := httptest.NewRecorder()
+	mux.ServeHTTP(localizedVariant, localized)
+	if got := localizedVariant.Header().Get("X-Offline-Variant"); got != "dark.ja.e0p0a0c0" {
+		t.Fatalf("localized page variant = %q", got)
+	}
+}
+
 func TestRouterAliasesAreNotRedirects(t *testing.T) {
 	o := testOptions(t)
 	o.Routes = Routes{
@@ -72,6 +133,7 @@ func TestRouterAliasesAreNotRedirects(t *testing.T) {
 	}{
 		{"swagger", http.MethodGet, "/api/swagger"},
 		{"graphql", http.MethodPost, "/api/graphql"},
+		{"graphql GET", http.MethodGet, "/api/graphql"},
 		{"healthz", http.MethodGet, "/api/healthz"},
 	}
 
@@ -149,7 +211,7 @@ func TestRouterHealthNegotiation(t *testing.T) {
 			target:      "/server/healthz",
 			headers:     map[string]string{"User-Agent": "Mozilla/5.0"},
 			wantType:    "text/html; charset=utf-8",
-			wantContain: "<table>",
+			wantContain: `class="data-table"`,
 		},
 		{
 			name:        "frontend honors accept json",
@@ -163,7 +225,7 @@ func TestRouterHealthNegotiation(t *testing.T) {
 			target:      "/server/healthz",
 			headers:     map[string]string{"Accept": "text/plain"},
 			wantType:    "text/plain; charset=utf-8",
-			wantContain: "project.name:",
+			wantContain: "Uptime",
 		},
 		{
 			name:        "api defaults to json",
@@ -171,6 +233,18 @@ func TestRouterHealthNegotiation(t *testing.T) {
 			headers:     map[string]string{"User-Agent": "Mozilla/5.0"},
 			wantType:    "application/json; charset=utf-8",
 			wantContain: `"status"`,
+		},
+		{
+			name:        "unversioned api text suffix",
+			target:      "/api/healthz.txt",
+			wantType:    "text/plain; charset=utf-8",
+			wantContain: "project.name:",
+		},
+		{
+			name:        "versioned api text suffix",
+			target:      "/api/v1/server/healthz.txt",
+			wantType:    "text/plain; charset=utf-8",
+			wantContain: "project.name:",
 		},
 		{
 			name:        "our cli always gets json",

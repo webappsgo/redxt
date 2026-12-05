@@ -44,7 +44,7 @@ func (s *Store) ListMembers(ctx context.Context, orgID int64) ([]model.Member, e
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.Member
 	for rows.Next() {
@@ -116,7 +116,7 @@ func (s *Store) RemoveMember(ctx context.Context, orgID, userID int64) error {
 		}
 
 		_, err = tx.ExecContext(ctx,
-			`UPDATE api_tokens SET revoked_at = ?
+			`UPDATE tokens SET revoked_at = ?
 			 WHERE org_id = ? AND owner_type = 'user' AND owner_id = ?
 			   AND revoked_at IS NULL`,
 			database.FormatTime(now()), orgID, userID)

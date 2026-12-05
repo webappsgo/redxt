@@ -1,0 +1,88 @@
+{{define "content"}}
+<header class="page-header">
+  <h1 class="page-title">{{t "tokens.title"}}</h1>
+  <p class="admin-muted">{{t "tokens.admin_lead"}}</p>
+</header>
+{{if .Data.CreatedToken}}
+<section class="admin-panel" aria-labelledby="created-token-heading">
+  <h2 id="created-token-heading">{{t "public.pages.copy_secret_once"}}</h2>
+  <p>{{t "tokens.one_time"}} <strong>{{.Data.CreatedName}}</strong></p>
+  <div class="admin-code-block">
+    <code class="copy-value code-content api-token long-string">{{.Data.CreatedToken}}</code>
+    <button class="copy-btn" type="button" data-js-copy data-copied-label="{{t "tokens.copied"}}" data-copy-error-label="{{t "tokens.copy_error"}}" aria-label="{{t "tokens.copy_button"}}" hidden>
+      <span class="copy-icon" aria-hidden="true">📋</span>
+      <span class="copy-text" aria-live="polite">{{t "tokens.copy_button"}}</span>
+    </button>
+  </div>
+</section>
+{{end}}
+<section class="admin-panel" aria-labelledby="admin-token-list-heading">
+  <h2 id="admin-token-list-heading">{{t "tokens.yours"}}</h2>
+  {{if .Data.Tokens}}
+  <div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead><tr>
+        <th scope="col">{{t "tokens.name_column"}}</th>
+        <th scope="col">{{t "tokens.prefix_column"}}</th>
+        <th scope="col">{{t "tokens.scope_column"}}</th>
+        <th scope="col">{{t "tokens.expiration"}}</th>
+        <th scope="col">{{t "tokens.created_column"}}</th>
+        <th scope="col">{{t "tokens.status_column"}}</th>
+        <th scope="col">{{t "tokens.actions_column"}}</th>
+      </tr></thead>
+      <tbody>
+      {{range .Data.Tokens}}
+      <tr>
+        <td>{{.Name}}</td>
+        <td><code class="api-token long-string">{{.Masked}}</code></td>
+        <td>{{if eq .Scope "global"}}{{t "tokens.scope_global"}}{{else if eq .Scope "read-write"}}{{t "tokens.scope_read_write"}}{{else}}{{t "tokens.scope_read"}}{{end}}</td>
+        <td>{{if .ExpiresAt}}{{.ExpiresAt}}{{else}}{{t "tokens.never"}}{{end}}</td>
+        <td>{{.CreatedAt}}</td>
+        <td>{{if .Revoked}}<span>{{t "tokens.revoked"}}</span>{{else if .Expired}}<span>{{t "tokens.expired"}}</span>{{else if .RotationDue}}<span>{{t "tokens.rotation_due"}}</span>{{else}}<span>{{t "tokens.active"}}</span>{{end}}</td>
+        <td>{{if not .Revoked}}
+          <form method="post" action="{{$.Base}}/security/tokens/{{.ID}}/revoke" class="admin-inline-form">
+            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            <button type="submit">{{t "tokens.revoke"}}</button>
+          </form>
+        {{end}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <p>{{t "tokens.empty_admin"}}</p>
+  {{end}}
+</section>
+<section class="admin-panel" aria-labelledby="create-admin-token-heading">
+  <h2 id="create-admin-token-heading">{{t "tokens.create"}}</h2>
+  <form method="post" action="{{.Base}}/security/tokens" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label for="admin-token-name">{{t "tokens.name"}}
+      <input id="admin-token-name" type="text" name="name" value="default" autocomplete="off" required>
+    </label>
+    <label for="admin-token-scope">{{t "tokens.scope_column"}}
+      <select id="admin-token-scope" name="scope" required>
+        <option value="global">{{t "tokens.scope_global"}}</option>
+        <option value="read-write">{{t "tokens.scope_read_write"}}</option>
+        <option value="read">{{t "tokens.scope_read"}}</option>
+      </select>
+    </label>
+    <label for="admin-token-expiration">{{t "tokens.expiration"}}
+      <select id="admin-token-expiration" name="expiration" required>
+        <option value="default" selected>{{t "tokens.default_expiry"}}</option>
+        <option value="never">{{t "tokens.never"}}</option>
+        <option value="7d">{{t "tokens.seven_days"}}</option>
+        <option value="1m">{{t "tokens.one_month"}}</option>
+        <option value="6m">{{t "tokens.six_months"}}</option>
+        <option value="1y">{{t "tokens.one_year"}}</option>
+        <option value="custom">{{t "tokens.custom"}}</option>
+      </select>
+    </label>
+    <label for="admin-token-expires-at">{{t "tokens.custom_date"}}
+      <input id="admin-token-expires-at" type="datetime-local" name="expires_at">
+    </label>
+    <button type="submit">{{t "tokens.create_button"}}</button>
+  </form>
+</section>
+{{end}}

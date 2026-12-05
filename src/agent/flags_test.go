@@ -22,9 +22,9 @@ func TestParseBasicFlags(t *testing.T) {
 			want: Options{Version: true, Color: "auto"},
 		},
 		{
-			name: "server and token",
-			args: []string{"--server", "https://example.com", "--token", "adm_agt_abc"},
-			want: Options{Server: "https://example.com", Token: "adm_agt_abc", Color: "auto"},
+			name: "server and token file",
+			args: []string{"--server", "https://example.com", "--token-file", "-"},
+			want: Options{Server: "https://example.com", TokenFile: "-", Color: "auto"},
 		},
 		{
 			name: "equals syntax",
@@ -36,6 +36,11 @@ func TestParseBasicFlags(t *testing.T) {
 			args: []string{"--status"},
 			want: Options{Status: true, Color: "auto"},
 		},
+		{
+			name: "update yes",
+			args: []string{"--update", "yes"},
+			want: Options{Update: "yes", Color: "auto"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -45,11 +50,26 @@ func TestParseBasicFlags(t *testing.T) {
 				t.Fatalf("Parse() error: %v", err)
 			}
 			if got.Help != tt.want.Help || got.Version != tt.want.Version ||
-				got.Server != tt.want.Server || got.Token != tt.want.Token ||
-				got.Color != tt.want.Color || got.Status != tt.want.Status {
+				got.Server != tt.want.Server || got.TokenFile != tt.want.TokenFile ||
+				got.Color != tt.want.Color || got.Status != tt.want.Status ||
+				got.Update != tt.want.Update {
 				t.Errorf("Parse() = %+v, want %+v", *got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseRejectsTokenArgument(t *testing.T) {
+	var errOut bytes.Buffer
+	if _, err := Parse("redxt-agent", []string{"--token", "secret"}, &errOut); err == nil {
+		t.Fatal("Parse() accepted a credential in process arguments")
+	}
+}
+
+func TestParseRejectsInvalidUpdateAction(t *testing.T) {
+	var errOut bytes.Buffer
+	if _, err := Parse("redxt-agent", []string{"--update", "later"}, &errOut); err == nil {
+		t.Fatal("Parse() accepted an unsupported update action")
 	}
 }
 

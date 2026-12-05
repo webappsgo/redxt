@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/webappsgo/redxt/src/server/service"
+	"github.com/webappsgo/redxt/src/service"
 	"github.com/webappsgo/redxt/src/user"
 )
 

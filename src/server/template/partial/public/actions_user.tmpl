@@ -1,0 +1,22 @@
+{{define "public/actions_user"}}<div class="site-header-actions">
+  {{if .NotificationCenter.Enabled}}{{template "public/notification_bell" .}}{{end}}
+  <details class="profile-menu">
+    <summary class="profile-button" aria-label="{{t "nav.profile"}}"><span class="avatar" aria-hidden="true">{{printf "%.1s" .Viewer.DisplayName}}</span><span class="sr-only">{{t "nav.profile"}}</span></summary>
+    <div class="profile-dropdown">
+      <div class="dropdown-header">{{if .Viewer.DisplayName}}{{.Viewer.DisplayName}}{{else}}{{.Viewer.Username}}{{end}}</div>
+      <a class="dropdown-item" href="{{.Base}}/users">{{t "nav.profile"}}</a>
+      <a class="dropdown-item" href="{{.Base}}/users/settings">{{t "nav.settings"}}</a>
+      <a class="dropdown-item" href="{{.Base}}/users/security">{{t "public.pages.security"}}</a>
+      <a class="dropdown-item" href="{{.Base}}/users/tokens">{{t "tokens.nav"}}</a>
+      <a class="dropdown-item" href="{{.Base}}/server/preferences">{{t "public.pages.preferences"}}</a>
+      {{if ne .RequestPath "/server/preferences"}}<form class="theme-toggle-form" method="post" action="{{.Base}}/server/preferences">
+        <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+        <input type="hidden" name="theme" value="{{.NextTheme}}">
+        <button class="dropdown-item theme-button" type="submit">{{t "public.pages.switch_theme"}}: {{if eq .Theme "dark"}}{{t "theme.dark"}}{{else if eq .Theme "light"}}{{t "theme.light"}}{{else}}{{t "theme.auto"}}{{end}}</button>
+      </form>{{end}}
+      <hr class="dropdown-divider">
+      <a class="dropdown-item" href="{{.Base}}/server/help">{{t "public.help.title"}}</a>
+      <form method="post" action="{{.Base}}/server/auth/logout"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="dropdown-item" type="submit">{{t "auth.logout"}}</button></form>
+    </div>
+  </details>
+</div>{{end}}

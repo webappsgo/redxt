@@ -5,7 +5,7 @@ import "github.com/webappsgo/redxt/src/security"
 // AdminRecovery clears every Server Admin's password hash and API tokens
 // for RunSetup, per AI.md PART 22 "Admin Recovery Command". Implementations
 // typically wrap the caller's users.db handle: UPDATE admins SET
-// password_hash=” and DELETE FROM api_tokens WHERE owner_type='admin'. It
+// password_hash=” and DELETE FROM tokens WHERE owner_type='admin'. It
 // must not touch user accounts, user data, or configuration.
 type AdminRecovery interface {
 	ClearAdminCredentials() error

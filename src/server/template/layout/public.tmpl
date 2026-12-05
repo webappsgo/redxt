@@ -1,0 +1,10 @@
+{{define "nav_toggle"}}{{if .ShowNavDrawer}}<input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-label="{{t "a11y.navigation"}}">{{end}}{{end}}
+{{define "nav_drawer"}}{{if .ShowNavDrawer}}<nav class="nav-panel" id="nav-panel" aria-label="{{t "a11y.navigation"}}"><label class="nav-close" for="nav-toggle" aria-label="{{t "common.close"}}">×</label><div class="nav-links">{{template "public/nav_items" .}}</div></nav><label class="nav-overlay" for="nav-toggle" aria-label="{{t "common.close"}}"></label>{{end}}{{end}}
+{{define "body"}}{{template "public/header" .}}
+<main id="main-content" class="site-main{{if .Homepage}} page-home{{end}}" aria-label="{{t "a11y.main_content"}}">
+  {{if .Notice}}<p class="notice" role="status" aria-live="polite">{{.Notice}}</p>{{end}}
+  {{if .Error}}<p class="error" role="alert" aria-live="assertive">{{.Error}}</p>{{end}}
+  {{if .ConsentRequired}}<p class="notice" role="status"><a href="{{.Base}}/server/preferences#cookie-preferences">{{t "public.pages.consent_required"}}</a></p>{{end}}
+  <div class="{{if .Homepage}}container stack{{else}}container container-md{{end}}">{{block "content" .}}{{end}}</div>
+</main>
+{{template "public/footer" .}}{{end}}

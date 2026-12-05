@@ -2,9 +2,13 @@ package config
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/webappsgo/redxt/src/common/i18n"
+	"gopkg.in/yaml.v3"
 )
 
 func TestNormalizeBaseURL(t *testing.T) {
@@ -27,6 +31,292 @@ func TestNormalizeBaseURL(t *testing.T) {
 				t.Fatalf("NormalizeBaseURL(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBlocklistDefaultsAndSourceValidation(t *testing.T) {
+	defaults := DefaultConfig().Server.Security.Blocklists
+	if !defaults.Enabled || !defaults.AutoUpdate || defaults.Action != "reject" || !defaults.LogBlocked {
+		t.Fatalf("blocklist defaults = %#v", defaults)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Security.Blocklists.Action = "invalid"
+	cfg.Server.Security.Blocklists.ExtraSources = []SecurityBlocklistSource{
+		{ID: "good-feed", Type: "ip", URL: "https://example.com/feed"},
+		{ID: "http-feed", Type: "domain", URL: "http://example.com/feed"},
+		{ID: "wrong-format", Type: "domain", Format: "hosts", URL: "https://example.com/feed"},
+		{ID: "firehol_level1", Type: "ip", URL: "https://example.com/feed"},
+		{ID: "disabled-feed", Type: "domain", URL: "https://example.com/domains", Enabled: boolPointer(false)},
+	}
+	if !cfg.Validate() {
+		t.Fatal("Validate() did not report invalid blocklist settings")
+	}
+	settings := cfg.Server.Security.Blocklists
+	if settings.Action != "reject" || len(settings.ExtraSources) != 2 {
+		t.Fatalf("normalized blocklist settings = %#v", settings)
+	}
+	if settings.ExtraSources[0].Enabled == nil || !*settings.ExtraSources[0].Enabled {
+		t.Fatalf("omitted enabled did not default to true: %#v", settings.ExtraSources[0])
+	}
+	if settings.ExtraSources[1].Enabled == nil || *settings.ExtraSources[1].Enabled {
+		t.Fatalf("explicit disabled setting was not preserved: %#v", settings.ExtraSources[1])
+	}
+}
+
+func boolPointer(value bool) *bool { return &value }
+
+func TestGeoIPConfigUsesAlwaysOnPolicySchema(t *testing.T) {
+	defaults := DefaultConfig()
+	if defaults.Server.GeoIP.UnknownBehavior != "allow" || defaults.Server.GeoIP.TorBehavior != "allow" {
+		t.Fatalf("GeoIP defaults = %+v, want allow behavior for unknown and Tor requests", defaults.Server.GeoIP)
+	}
+	encoded, err := yaml.Marshal(defaults.Server.GeoIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, removed := range []string{"enabled:", "dir:", "databases:"} {
+		if strings.Contains(string(encoded), removed) {
+			t.Errorf("default GeoIP config contains removed setting %q:\n%s", removed, encoded)
+		}
+	}
+
+	defaults.Server.GeoIP = GeoIP{
+		DenyCountries:       []string{" cn ", "CN", "bad"},
+		AllowCountries:      []string{"us"},
+		UnknownBehavior:     "reject",
+		TorBehavior:         "block",
+		ContentRestrictions: map[string][]string{"us": {"article:post_1", "bad id"}, "invalid": {"page:about"}},
+		Presets:             map[string][]string{"Office": {"us", "US", "bad"}},
+	}
+	defaults.Validate()
+	policy := defaults.Server.GeoIP
+	if !reflect.DeepEqual(policy.DenyCountries, []string{"CN"}) || !reflect.DeepEqual(policy.AllowCountries, []string{"US"}) {
+		t.Errorf("country lists = deny:%v allow:%v", policy.DenyCountries, policy.AllowCountries)
+	}
+	if policy.UnknownBehavior != "allow" || policy.TorBehavior != "block" {
+		t.Errorf("unknown/tor behavior = %q/%q", policy.UnknownBehavior, policy.TorBehavior)
+	}
+	if !reflect.DeepEqual(policy.ContentRestrictions, map[string][]string{"US": {"article:post_1"}}) {
+		t.Errorf("content restrictions = %v", policy.ContentRestrictions)
+	}
+	if !reflect.DeepEqual(policy.Presets, map[string][]string{"Office": {"US"}}) {
+		t.Errorf("presets = %v", policy.Presets)
+	}
+	if len(defaults.Warnings()) == 0 {
+		t.Error("invalid GeoIP policy values produced no warnings")
+	}
+}
+
+func TestRateLimitConfigHasNoEnableToggle(t *testing.T) {
+	encoded, err := yaml.Marshal(DefaultConfig().Server.RateLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "enabled:") {
+		t.Errorf("rate-limit config exposes a removable enable toggle:\n%s", encoded)
+	}
+}
+
+func TestNormalizeUpdateBranch(t *testing.T) {
+	for input, want := range map[string]string{
+		"stable": "stable", "BETA": "beta", "devel": "devel", "daily": "devel",
+		"rolling": "devel", "dev": "devel", "development": "devel",
+	} {
+		got, ok := NormalizeUpdateBranch(input)
+		if !ok || got != want {
+			t.Errorf("NormalizeUpdateBranch(%q) = (%q, %v), want (%q, true)", input, got, ok, want)
+		}
+	}
+	if got, ok := NormalizeUpdateBranch("nightly"); ok || got != "" {
+		t.Errorf("NormalizeUpdateBranch(nightly) = (%q, %v), want empty and false", got, ok)
+	}
+	cfg := DefaultConfig()
+	cfg.Server.Update.Branch = "daily"
+	cfg.Validate()
+	if got := cfg.Server.Update.Branch; got != "devel" {
+		t.Errorf("validated update.branch = %q, want canonical devel", got)
+	}
+}
+
+func TestValidateNormalizesExtraUsernameBlocklist(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Users.UsernameBlocklistExtra = []string{"  Company ", "Ｔｅｓｔ", "", " company "}
+	if !cfg.Validate() {
+		t.Fatal("Validate() did not report normalized username blocklist entries")
+	}
+	want := []string{"company", "test", "company"}
+	got := cfg.Server.Users.UsernameBlocklistExtra
+	if len(got) != len(want) {
+		t.Fatalf("username_blocklist_extra = %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("username_blocklist_extra = %#v, want %#v", got, want)
+		}
+	}
+}
+
+func TestValidateDNSListener(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DNS.Address = "not-an-address"
+	cfg.DNS.Port = 70000
+	cfg.DNS.DoT.Address = "not-an-address"
+	cfg.DNS.DoT.Port = 70000
+	cfg.DNS.DoQ.Address = "not-an-address"
+	cfg.DNS.DoQ.Port = 70000
+	if !cfg.Validate() {
+		t.Fatal("Validate() did not report invalid DNS listener settings")
+	}
+	if cfg.DNS.Address != "" || cfg.DNSAddress() != cfg.Server.Listen {
+		t.Fatalf("invalid DNS address fallback = %q, want inherited server address %q", cfg.DNSAddress(), cfg.Server.Listen)
+	}
+	if cfg.DNS.Port != 53 {
+		t.Fatalf("DNS port = %d, want standard port 53", cfg.DNS.Port)
+	}
+	if cfg.DNS.DoT.Address != "" || cfg.DoTAddress() != cfg.DNSAddress() {
+		t.Fatalf("invalid DoT address fallback = %q, want inherited DNS address %q", cfg.DoTAddress(), cfg.DNSAddress())
+	}
+	if cfg.DNS.DoT.Port != 853 {
+		t.Fatalf("DoT port = %d, want standard port 853", cfg.DNS.DoT.Port)
+	}
+	if cfg.DNS.DoQ.Address != "" || cfg.DoQAddress() != cfg.DNSAddress() {
+		t.Fatalf("invalid DoQ address fallback = %q, want inherited DNS address %q", cfg.DoQAddress(), cfg.DNSAddress())
+	}
+	if cfg.DNS.DoQ.Port != 853 {
+		t.Fatalf("DoQ port = %d, want standard port 853", cfg.DNS.DoQ.Port)
+	}
+	if len(cfg.Warnings()) < 6 {
+		t.Fatalf("warnings = %v, want a warning for each invalid DNS setting", cfg.Warnings())
+	}
+	cfg.DNS.Address = "[::1]"
+	cfg.Validate()
+	if cfg.DNSAddress() != "::1" {
+		t.Fatalf("bracketed DNS address = %q, want normalized IPv6 address ::1", cfg.DNSAddress())
+	}
+}
+
+func TestValidateMaintenanceSettings(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Maintenance.SelfHealing.RetryInterval = 0
+	cfg.Server.Maintenance.SelfHealing.MaxAttempts = -1
+	cfg.Server.Maintenance.Cleanup.DiskThreshold = 101
+	cfg.Server.Maintenance.Cleanup.LogRetentionDays = -1
+	if !cfg.Validate() {
+		t.Fatal("Validate() did not report invalid maintenance settings")
+	}
+	want := DefaultConfig().Server.Maintenance
+	if cfg.Server.Maintenance != want {
+		t.Fatalf("maintenance settings = %+v, want defaults %+v", cfg.Server.Maintenance, want)
+	}
+}
+
+func TestValidateTrackingConfiguration(t *testing.T) {
+	valid := []Tracking{
+		{Type: "google", ID: "G-ABC123"},
+		{Type: "matomo", ID: "1", URL: "https://analytics.example.test"},
+		{Type: "piwik", ID: "2", URL: "https://analytics.example.test"},
+		{Type: "owa", ID: "site", URL: "https://analytics.example.test"},
+		{Type: "fathom", ID: "ABCDEFGH"},
+		{Type: "plausible", ID: "example.test"},
+		{Type: "umami", ID: "550e8400-e29b-41d4-a716-446655440000", URL: "https://analytics.example.test"},
+		{Type: "simple"},
+		{Type: "cloudflare", ID: "beacon-token"},
+	}
+	for _, tracking := range valid {
+		t.Run(tracking.Type, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Tracking = tracking
+			if cfg.Validate() && cfg.Server.Tracking.Type == "" {
+				t.Fatalf("valid %s configuration was disabled: %v", tracking.Type, cfg.Warnings())
+			}
+			if cfg.Server.Tracking.Type != tracking.Type {
+				t.Fatalf("tracking config = %+v, want type %q", cfg.Server.Tracking, tracking.Type)
+			}
+		})
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Tracking = Tracking{Type: "umami", ID: "not-a-uuid", URL: "http://analytics.example.test"}
+	if !cfg.Validate() || cfg.Server.Tracking != (Tracking{}) {
+		t.Fatalf("invalid tracking config = %+v, want disabled defaults", cfg.Server.Tracking)
+	}
+}
+
+func TestValidateSecurityTokenPolicy(t *testing.T) {
+	defaults := DefaultConfig().Server.Security.Tokens
+	if defaults.DefaultExpiry.Duration() != 0 || defaults.MaxExpiry.Duration() != 365*24*time.Hour || defaults.RotationReminder.Duration() != 90*24*time.Hour {
+		t.Fatalf("security token defaults = %+v", defaults)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Security.Tokens.DefaultExpiry = Duration(-time.Hour)
+	cfg.Server.Security.Tokens.MaxExpiry = 0
+	cfg.Server.Security.Tokens.RotationReminder = Duration(-time.Hour)
+	if !cfg.Validate() {
+		t.Fatal("Validate() did not report invalid security token policy")
+	}
+	got := cfg.Server.Security.Tokens
+	if got.DefaultExpiry != defaults.DefaultExpiry || got.MaxExpiry != defaults.MaxExpiry || got.RotationReminder != defaults.RotationReminder {
+		t.Fatalf("invalid security token policy = %+v, want defaults %+v", got, defaults)
+	}
+
+	cfg = DefaultConfig()
+	cfg.Server.Security.Tokens.MaxExpiry = Duration(30 * 24 * time.Hour)
+	cfg.Server.Security.Tokens.RotationReminder = Duration(90 * 24 * time.Hour)
+	cfg.Validate()
+	if cfg.Server.Security.Tokens.RotationReminder != cfg.Server.Security.Tokens.MaxExpiry {
+		t.Fatalf("rotation reminder = %s, want max expiry %s", cfg.Server.Security.Tokens.RotationReminder, cfg.Server.Security.Tokens.MaxExpiry)
+	}
+}
+
+func TestValidateBackupRetention(t *testing.T) {
+	cfg := DefaultConfig()
+	want := cfg.Server.Backup.Retention
+	cfg.Server.Backup.Retention = BackupRetention{
+		MaxBackups:  0,
+		KeepWeekly:  -2,
+		KeepMonthly: 24,
+		KeepYearly:  -1,
+	}
+	if !cfg.Validate() {
+		t.Fatal("Validate() did not report invalid or high backup retention settings")
+	}
+	got := cfg.Server.Backup.Retention
+	if got.MaxBackups != want.MaxBackups || got.KeepWeekly != want.KeepWeekly || got.KeepMonthly != 24 || got.KeepYearly != want.KeepYearly {
+		t.Fatalf("backup retention = %+v, want invalid values reset and high monthly value retained", got)
+	}
+	warnings := strings.Join(cfg.Warnings(), "\n")
+	for _, key := range []string{"server.backup.retention.max_backups", "server.backup.retention.keep_weekly", "server.backup.retention.keep_monthly", "server.backup.retention.keep_yearly"} {
+		if !strings.Contains(warnings, key) {
+			t.Errorf("warnings omit %s: %v", key, cfg.Warnings())
+		}
+	}
+}
+
+func TestValidateCaptchaProvider(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.Pages.Contact.Captcha = "recaptcha"
+	if !c.Validate() {
+		t.Fatal("missing reCAPTCHA credentials did not trigger a fallback")
+	}
+	if c.Server.Pages.Contact.Captcha != "simple" {
+		t.Fatalf("captcha = %q, want safe simple fallback", c.Server.Pages.Contact.Captcha)
+	}
+	warnings := strings.Join(c.Warnings(), "\n")
+	if !strings.Contains(warnings, "captcha_site_key") || !strings.Contains(warnings, "captcha_secret_key") {
+		t.Fatalf("warnings = %v, want missing credential names", c.Warnings())
+	}
+
+	c = DefaultConfig()
+	c.Server.Pages.Contact.Captcha = "hcaptcha"
+	c.Server.Pages.Contact.CaptchaSiteKey = "site-key"
+	c.Server.Pages.Contact.CaptchaSecretKey = "secret-key"
+	c.Validate()
+	for _, warning := range c.Warnings() {
+		if strings.Contains(warning, "captcha") {
+			t.Fatalf("valid hCaptcha settings produced captcha warning: %s", warning)
+		}
 	}
 }
 
@@ -154,6 +444,32 @@ func TestNormalizeDatabaseDriver(t *testing.T) {
 	}
 }
 
+func TestNormalizeLibSQLURLMovesTokenAndDropsOptions(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.Database.URL = "libsql://db.example/redxt?authToken=secret-value&tls=1"
+	if !normalizeLibSQLURL(c) {
+		t.Fatal("normalization reported no change")
+	}
+	if c.Server.Database.URL != "libsql://db.example/redxt" || c.Server.Database.Token != "secret-value" {
+		t.Fatalf("normalized database config = URL %q token %q", c.Server.Database.URL, c.Server.Database.Token)
+	}
+	for _, warning := range c.Warnings() {
+		if strings.Contains(warning, "secret-value") {
+			t.Fatalf("warning leaked token: %q", warning)
+		}
+	}
+}
+
+func TestNormalizeLibSQLURLKeepsExistingToken(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.Database.Token = "saved-token"
+	c.Server.Database.URL = "https://db.example/redxt?jwt=url-token"
+	normalizeLibSQLURL(c)
+	if c.Server.Database.Token != "saved-token" || c.Server.Database.URL != "https://db.example/redxt" {
+		t.Fatalf("existing token was not preserved: URL=%q token=%q", c.Server.Database.URL, c.Server.Database.Token)
+	}
+}
+
 func TestSessionSecure(t *testing.T) {
 	tests := []struct {
 		setting string
@@ -212,6 +528,68 @@ func TestEnsureEncryptionKeyPropagatesGeneratorError(t *testing.T) {
 	}
 }
 
+func TestEnsureOperatorToken(t *testing.T) {
+	c := DefaultConfig()
+	created, err := EnsureOperatorToken(c, func() (string, error) { return "adm_generated", nil })
+	if err != nil {
+		t.Fatalf("EnsureOperatorToken: %v", err)
+	}
+	if !created || c.Server.Token != "adm_generated" {
+		t.Fatalf("first call = (%v, %q), want (true, generated token)", created, c.Server.Token)
+	}
+	created, err = EnsureOperatorToken(c, func() (string, error) { return "adm_second", nil })
+	if err != nil || created || c.Server.Token != "adm_generated" {
+		t.Fatalf("existing token call = (%v, %q, %v), want (false, existing token, nil)", created, c.Server.Token, err)
+	}
+}
+
+func TestEnsureOperatorTokenPropagatesGeneratorError(t *testing.T) {
+	sentinel := errors.New("no entropy")
+	c := DefaultConfig()
+	if _, err := EnsureOperatorToken(c, func() (string, error) { return "", sentinel }); !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want it to wrap %v", err, sentinel)
+	}
+	if c.Server.Token != "" {
+		t.Fatal("a token was stored despite the generator failing")
+	}
+}
+
+func TestEnsureMetricsTokens(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.Metrics.Auth.Tokens.Grafana = "mtr_existing"
+	created, err := EnsureMetricsTokens(c, func() (string, error) { return "mtr_generated", nil })
+	if err != nil {
+		t.Fatalf("EnsureMetricsTokens: %v", err)
+	}
+	want := []string{"server.metrics.auth.tokens.prometheus", "server.metrics.auth.tokens.loki"}
+	if len(created) != len(want) {
+		t.Fatalf("generated keys = %v, want %v", created, want)
+	}
+	for i := range want {
+		if created[i] != want[i] {
+			t.Fatalf("generated keys = %v, want %v", created, want)
+		}
+	}
+	if c.Server.Metrics.Auth.Tokens.Prometheus != "mtr_generated" || c.Server.Metrics.Auth.Tokens.Grafana != "mtr_existing" || c.Server.Metrics.Auth.Tokens.Loki != "mtr_generated" {
+		t.Fatalf("metrics tokens = %#v", c.Server.Metrics.Auth.Tokens)
+	}
+}
+
+func TestEnsureContactWebhookSecrets(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.Contact.Admin.Webhooks = map[string]string{"telegram": "https://example.test/hook"}
+	created, err := EnsureContactWebhookSecrets(c, func() (string, error) { return "encoded-random-secret", nil })
+	if err != nil {
+		t.Fatalf("EnsureContactWebhookSecrets: %v", err)
+	}
+	if len(created) != 1 || created[0] != "server.contact.admin.webhooks.telegram_secret" {
+		t.Fatalf("created keys = %v", created)
+	}
+	if c.Server.Contact.Admin.WebhookSecrets["telegram"] != "encoded-random-secret" {
+		t.Fatal("generated webhook secret was not stored on its transport")
+	}
+}
+
 // TestDefaultConfigValidatesClean checks that nothing in the shipped
 // defaults is itself rejected by validation. The one expected warning
 // is the first-run port selection, which reports the random 64xxx port
@@ -227,6 +605,56 @@ func TestDefaultConfigValidatesClean(t *testing.T) {
 	}
 	if c.Server.Port <= 0 {
 		t.Fatal("validation left the port unset")
+	}
+}
+
+func TestValidateI18nUsesLocaleRegistry(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.I18n.Supported = []string{"it", "unknown", "it"}
+	c.Server.I18n.DefaultLanguage = "unknown"
+	c.Server.I18n.FallbackLanguage = "unsupported"
+	c.Validate()
+
+	if c.Server.I18n.DefaultLanguage != i18n.DefaultLanguage {
+		t.Errorf("default language = %q, want %q", c.Server.I18n.DefaultLanguage, i18n.DefaultLanguage)
+	}
+	if c.Server.I18n.FallbackLanguage != i18n.DefaultLanguage {
+		t.Errorf("fallback language = %q, want %q", c.Server.I18n.FallbackLanguage, i18n.DefaultLanguage)
+	}
+	for _, lang := range i18n.RequiredLanguages() {
+		if !contains(c.Server.I18n.Supported, lang) {
+			t.Errorf("available languages %v omit required locale %q", c.Server.I18n.Supported, lang)
+		}
+	}
+	if contains(c.Server.I18n.Supported, "unknown") || contains(c.Server.I18n.Supported, "unsupported") {
+		t.Errorf("available languages contain unregistered locales: %v", c.Server.I18n.Supported)
+	}
+	count := 0
+	for _, lang := range c.Server.I18n.Supported {
+		if lang == "it" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("Italian appears %d times in available languages, want once: %v", count, c.Server.I18n.Supported)
+	}
+}
+
+func TestValidateI18nEmptyListDefaultsToEveryEmbeddedLocale(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.I18n.Supported = nil
+	c.Validate()
+
+	got := c.Server.I18n.Supported
+	want := i18n.Supported()
+	if len(got) != len(want) {
+		t.Fatalf("available languages = %v, want every embedded locale %v", got, want)
+	}
+	for index, lang := range want {
+		if got[index] != lang {
+			t.Errorf("available languages = %v, want %v", got, want)
+			break
+		}
 	}
 }
 
@@ -445,6 +873,52 @@ func TestValidateNeverFailsStartup(t *testing.T) {
 	}
 }
 
+func TestValidateRestoreLimits(t *testing.T) {
+	defaults := DefaultConfig().Server.Restore
+	if defaults.MaxArchiveSize != 20<<30 || defaults.MaxExpandedSize != 50<<30 || defaults.MaxFiles != 1000000 || defaults.MaxPathLength != 4096 {
+		t.Fatalf("restore defaults = %+v", defaults)
+	}
+	c := DefaultConfig()
+	c.Server.Restore.MaxArchiveSize = -1
+	c.Server.Restore.MaxExpandedSize = 0
+	c.Server.Restore.MaxFiles = -1
+	c.Server.Restore.MaxPathLength = 0
+	if !c.Validate() {
+		t.Fatal("Validate() did not report invalid restore limits")
+	}
+	if c.Server.Restore != defaults {
+		t.Fatalf("invalid restore limits = %+v, want defaults %+v", c.Server.Restore, defaults)
+	}
+}
+
+func TestBackupEncryptionFollowsPasswordAndCompliance(t *testing.T) {
+	defaults := DefaultConfig()
+	if defaults.Server.Backup.Encryption.Enabled {
+		t.Fatal("backup encryption must be optional when no password or compliance mode is configured")
+	}
+	tests := []struct {
+		name       string
+		password   string
+		compliance bool
+		want       bool
+	}{
+		{name: "no password", want: false},
+		{name: "password set", password: "backup-key-material", want: true},
+		{name: "compliance requires encryption", compliance: true, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Backup.Encryption.Password = tt.password
+			cfg.Server.Backup.Compliance.Enabled = tt.compliance
+			cfg.Validate()
+			if got := cfg.Server.Backup.Encryption.Enabled; got != tt.want {
+				t.Fatalf("encryption enabled = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestRandomUnusedPortIsUsable checks the documented contract rather
 // than a fixed range: the 64xxx range is preferred, but a fully
 // occupied range legitimately falls back to a kernel-assigned port so
@@ -456,4 +930,35 @@ func TestRandomUnusedPortIsUsable(t *testing.T) {
 			t.Fatalf("RandomUnusedPort() = %d, want a usable TCP port", port)
 		}
 	}
+}
+
+func TestValidateCacheURLSelectsDriverAndRejectsUnknownSchemes(t *testing.T) {
+	t.Run("unix URL selects Valkey", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Server.Cache.URL = "unix:///run/valkey/valkey.sock?db=0"
+		cfg.Validate()
+		if cfg.Server.Cache.Type != "valkey" {
+			t.Fatalf("cache type = %q, want valkey", cfg.Server.Cache.Type)
+		}
+	})
+	t.Run("unknown URL falls back", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Server.Cache.URL = "memcached://cache.example.test"
+		cfg.Validate()
+		if cfg.Server.Cache.URL != "" || cfg.Server.Cache.Type != "memory" {
+			t.Fatalf("cache config = URL %q, type %q; want empty URL and memory", cfg.Server.Cache.URL, cfg.Server.Cache.Type)
+		}
+		if len(cfg.Warnings()) == 0 {
+			t.Fatal("invalid cache URL was not reported")
+		}
+	})
+	t.Run("none disables URL", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Server.Cache.Type = "none"
+		cfg.Server.Cache.URL = "redis://cache.example.test"
+		cfg.Validate()
+		if cfg.Server.Cache.URL != "" || cfg.Server.Cache.Type != "none" {
+			t.Fatalf("cache config = URL %q, type %q; want empty URL and none", cfg.Server.Cache.URL, cfg.Server.Cache.Type)
+		}
+	})
 }

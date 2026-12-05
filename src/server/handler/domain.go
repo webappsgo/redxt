@@ -3,7 +3,7 @@ package handler
 import (
 	"net/http"
 
-	"github.com/webappsgo/redxt/src/server/service"
+	"github.com/webappsgo/redxt/src/service"
 )
 
 // apiListDomains lists an organization's custom domains.

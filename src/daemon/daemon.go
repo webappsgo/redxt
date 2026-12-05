@@ -111,7 +111,7 @@ func Daemonize(opts Options) (pid int, err error) {
 	var closers []*os.File
 	defer func() {
 		for _, f := range closers {
-			f.Close()
+			_ = f.Close()
 		}
 	}()
 

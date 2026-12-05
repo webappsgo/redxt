@@ -13,11 +13,11 @@ func TestHTTPClientGetSendsIdentityHeaders(t *testing.T) {
 		gotUA = r.Header.Get("User-Agent")
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer srv.Close()
 
-	client := NewHTTPClient(srv.URL, "adm_agt_secret")
+	client := NewHTTPClient(srv.URL, "adm_0123456789abcdefghijklmnopqrstuv")
 	var out map[string]any
 	if _, err := client.Get("/ping", &out); err != nil {
 		t.Fatalf("Get() error: %v", err)
@@ -25,8 +25,8 @@ func TestHTTPClientGetSendsIdentityHeaders(t *testing.T) {
 	if gotUA != UserAgent() {
 		t.Errorf("User-Agent = %q, want %q", gotUA, UserAgent())
 	}
-	if gotAuth != "Bearer adm_agt_secret" {
-		t.Errorf("Authorization = %q, want Bearer adm_agt_secret", gotAuth)
+	if gotAuth != "Bearer adm_0123456789abcdefghijklmnopqrstuv" {
+		t.Errorf("Authorization = %q, want owner-prefixed agent token", gotAuth)
 	}
 	if out["ok"] != true {
 		t.Errorf("decoded body = %v, want ok:true", out)
@@ -45,7 +45,7 @@ func TestHTTPClientTrimsTrailingSlash(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer srv.Close()
 

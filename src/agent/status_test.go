@@ -13,7 +13,7 @@ import (
 func TestRunStatusHealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy, Version: "1.0.0", Mode: "production"})
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy, Version: "1.0.0", Mode: "production"})
 	}))
 	defer srv.Close()
 
@@ -30,7 +30,7 @@ func TestRunStatusHealthy(t *testing.T) {
 func TestRunStatusUnhealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health.Response{Status: health.StatusUnhealthy})
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusUnhealthy})
 	}))
 	defer srv.Close()
 

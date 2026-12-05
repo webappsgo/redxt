@@ -18,15 +18,23 @@ import (
 // contents of any on-disk credential file (config with an embedded
 // token, or a separate token file).
 func CheckPerms(path string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	info, err := os.Stat(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	defer func() { _ = file.Close() }()
+	return CheckFile(path, file)
+}
+
+// CheckFile checks the opened credential itself to avoid trusting a
+// different file if its path changes between validation and reading.
+func CheckFile(path string, file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("credential file %s has permissive mode %04o; expected 0600 (chmod 600 %s)", path, info.Mode().Perm(), path)
 	}
-	return nil
+	return checkOwner(path, file, info)
 }

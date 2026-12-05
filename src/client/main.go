@@ -13,7 +13,7 @@ var (
 	Version      = "devel"
 	CommitID     = "N/A"
 	BuildEpoch   = "0"
-	OfficialSite = "redxt.us"
+	OfficialSite = ""
 )
 
 func main() {

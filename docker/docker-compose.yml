@@ -27,13 +27,9 @@ services:
       - ./volumes/data:/data:z
     ports:
       - "172.17.0.1:64580:80"
-      # DNS listener ports (Do53 UDP/TCP, DoT/DoQ) — bound to all interfaces,
-      # unlike the admin HTTP port above, since resolvers must reach these
-      # directly on their standard well-known ports.
+      # DNS listeners use their standard ports and are reachable directly by resolvers.
       - "53:53/tcp"
       - "53:53/udp"
-      - "853:853/tcp"
-      - "853:853/udp"
     healthcheck:
       test: ["CMD", "/usr/local/bin/redxt", "--status"]
       interval: 10s

@@ -91,6 +91,42 @@ func baseI2PConfig() *config.I2P {
 	}
 }
 
+func withFakeI2PDCertificates(t *testing.T, parent string) {
+	t.Helper()
+	dir := filepath.Join(parent, "i2pd-certificates")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := i2pdCertificatePaths
+	i2pdCertificatePaths = []string{dir}
+	t.Cleanup(func() { i2pdCertificatePaths = original })
+}
+
+func TestResolveI2PDCertificatesDirUsesFirstPackagedDirectory(t *testing.T) {
+	parent := t.TempDir()
+	first := filepath.Join(parent, "first")
+	second := filepath.Join(parent, "second")
+	if err := os.MkdirAll(second, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := i2pdCertificatePaths
+	i2pdCertificatePaths = []string{first, second}
+	t.Cleanup(func() { i2pdCertificatePaths = original })
+	got, err := resolveI2PDCertificatesDir()
+	if err != nil || got != second {
+		t.Fatalf("resolveI2PDCertificatesDir() = %q, %v; want %q", got, err, second)
+	}
+}
+
+func TestGetI2PDConfUsesPackagedCertificateDirectory(t *testing.T) {
+	got := getI2PDConf(12345, "/logs/i2pd.log", "/usr/share/i2pd/certificates")
+	for _, want := range []string{"certsdir = /usr/share/i2pd/certificates", "port = 12345", "notransit = true", "floodfill = false"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("i2pd.conf omits %q", want)
+		}
+	}
+}
+
 func TestGetI2PTunnelsConf(t *testing.T) {
 	cfg := baseI2PConfig()
 	got := getI2PTunnelsConf(cfg, "/data/i2p/site/site-keys.dat", 54321)
@@ -167,10 +203,10 @@ func fakeSAMServer(t *testing.T, script func(r *bufio.Reader, w net.Conn)) (addr
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		script(bufio.NewReader(conn), conn)
 	}()
-	return ln.Addr().String(), func() { ln.Close() }
+	return ln.Addr().String(), func() { _ = ln.Close() }
 }
 
 func TestSAMHandshakeAndEepsiteStart(t *testing.T) {
@@ -186,25 +222,25 @@ func TestSAMHandshakeAndEepsiteStart(t *testing.T) {
 		if !strings.HasPrefix(line, "HELLO VERSION") {
 			t.Errorf("unexpected first line: %q", line)
 		}
-		w.Write([]byte("HELLO REPLY RESULT=OK VERSION=3.1\n"))
+		_, _ = w.Write([]byte("HELLO REPLY RESULT=OK VERSION=3.1\n"))
 
 		line, _ = r.ReadString('\n')
 		if !strings.HasPrefix(line, "DEST GENERATE") {
 			t.Errorf("expected DEST GENERATE, got %q", line)
 		}
-		w.Write([]byte("DEST REPLY PUB=" + fakePub + " PRIV=" + fakePriv + "\n"))
+		_, _ = w.Write([]byte("DEST REPLY PUB=" + fakePub + " PRIV=" + fakePriv + "\n"))
 
 		line, _ = r.ReadString('\n')
 		if !strings.HasPrefix(line, "SESSION CREATE") {
 			t.Errorf("expected SESSION CREATE, got %q", line)
 		}
-		w.Write([]byte("SESSION STATUS RESULT=OK\n"))
+		_, _ = w.Write([]byte("SESSION STATUS RESULT=OK\n"))
 
 		line, _ = r.ReadString('\n')
 		if !strings.HasPrefix(line, "STREAM FORWARD") {
 			t.Errorf("expected STREAM FORWARD, got %q", line)
 		}
-		w.Write([]byte("STREAM STATUS RESULT=OK\n"))
+		_, _ = w.Write([]byte("STREAM STATUS RESULT=OK\n"))
 	})
 	defer cleanup()
 
@@ -233,7 +269,7 @@ func TestSAMHandshakeAndEepsiteStart(t *testing.T) {
 		t.Errorf("expected destination to be persisted: %v", err)
 	}
 
-	svc.Close()
+	_ = svc.Close()
 }
 
 func TestLoadOrCreateSAMDestinationReusesPersisted(t *testing.T) {
@@ -316,6 +352,7 @@ func TestStartDedicatedI2PModelA(t *testing.T) {
 	withFakeBinaryFS(t, map[string]bool{"/usr/bin/i2pd": true}, "")
 
 	tmp := t.TempDir()
+	withFakeI2PDCertificates(t, tmp)
 	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
 	cfg := baseI2PConfig()
 	cfg.BootstrapTimeout = 2
@@ -335,7 +372,7 @@ func TestStartDedicatedI2PModelA(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 			payload := make([]byte, 384)
 			payload = append(payload, 0x00, 0x00, 0x00)
-			os.WriteFile(keysPath, payload, 0o600)
+			_ = os.WriteFile(keysPath, payload, 0o600)
 		}()
 		return exec.Command("true"), nil
 	}
@@ -356,6 +393,13 @@ func TestStartDedicatedI2PModelA(t *testing.T) {
 	if _, err := os.Stat(tunnelsPath); err != nil {
 		t.Errorf("expected tunnels.conf to be written: %v", err)
 	}
+	configBytes, err := os.ReadFile(filepath.Join(p.Config, "i2p", "i2pd.conf"))
+	if err != nil {
+		t.Fatalf("read generated i2pd.conf: %v", err)
+	}
+	if !strings.Contains(string(configBytes), "certsdir = "+i2pdCertificatePaths[0]) {
+		t.Errorf("generated i2pd.conf omitted the packaged certificate directory: %s", configBytes)
+	}
 }
 
 func TestNewI2PBackendListenerIsPlain(t *testing.T) {
@@ -363,7 +407,7 @@ func TestNewI2PBackendListenerIsPlain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewI2PBackendListener: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	// A plain net.Listener from net.Listen, not wrapped with proxyproto.
 	if _, ok := ln.(*net.TCPListener); !ok {
@@ -374,6 +418,7 @@ func TestNewI2PBackendListenerIsPlain(t *testing.T) {
 func TestI2PManagerUpdateConfigDisablingStopsService(t *testing.T) {
 	withFakeBinaryFS(t, map[string]bool{"/usr/bin/i2pd": true}, "")
 	tmp := t.TempDir()
+	withFakeI2PDCertificates(t, tmp)
 	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
 	cfg := baseI2PConfig()
 	cfg.BootstrapTimeout = 2
@@ -389,7 +434,7 @@ func TestI2PManagerUpdateConfigDisablingStopsService(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 			payload := make([]byte, 384)
 			payload = append(payload, 0x00, 0x00, 0x00)
-			os.WriteFile(keysPath, payload, 0o600)
+			_ = os.WriteFile(keysPath, payload, 0o600)
 		}()
 		return exec.Command("true"), nil
 	}

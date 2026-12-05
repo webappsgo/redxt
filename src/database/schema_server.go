@@ -19,6 +19,19 @@ var serverUpdates = slices.Concat(serverCoreUpdates, serverDNSUpdates)
 // Database Schema Summary" rule, everything that describes the running server
 // rather than a user's data lives here.
 var serverCoreTables = []string{
+	// PART 13: public health request totals persist across restarts; the
+	// hourly table keeps the bounded rolling window used by requests_24h.
+	`CREATE TABLE IF NOT EXISTS health_request_totals (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		requests_total INTEGER NOT NULL DEFAULT 0 CHECK (requests_total >= 0)
+	)`,
+	`INSERT INTO health_request_totals (id, requests_total)
+	 SELECT 1, 0 WHERE NOT EXISTS (SELECT 1 FROM health_request_totals WHERE id = 1)`,
+	`CREATE TABLE IF NOT EXISTS health_request_buckets (
+		hour INTEGER PRIMARY KEY,
+		requests INTEGER NOT NULL DEFAULT 0 CHECK (requests >= 0)
+	)`,
+
 	// app_secrets holds the project-level cryptographic secrets from PART 11
 	// "Cryptographic Keys": installation_secret, cookie_signing_key, and
 	// csrf_token_secret. Values are base64-encoded 32-byte secrets and are
@@ -43,6 +56,14 @@ var serverCoreTables = []string{
 		PRIMARY KEY (name, version)
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_app_secrets_name ON app_secrets(name, version DESC)`,
+	// app_secret_revocations records the exact shared secret versions a removed node had loaded.
+	`CREATE TABLE IF NOT EXISTS app_secret_revocations (
+		name       TEXT NOT NULL,
+		version    INTEGER NOT NULL,
+		node_id    TEXT NOT NULL,
+		revoked_at TIMESTAMP NOT NULL,
+		PRIMARY KEY (name, version, node_id)
+	)`,
 
 	// config is the database-driven configuration store from PART 5
 	// "Database Schema for Configuration". value holds JSON; type records the
@@ -68,10 +89,20 @@ var serverCoreTables = []string{
 		requires_restart INTEGER NOT NULL DEFAULT 0
 	)`,
 
-	// cluster_state is the PART 5 cluster state table. node_id is NULL for
-	// values that are global to the cluster and set for per-node values such
-	// as tor.onion_address.
+	// cluster_state is the PART 5 cluster state table. The empty node_id is
+	// reserved for values that are global to the cluster; per-node values
+	// such as tor.onion_address carry the owning node ID.
 	`CREATE TABLE IF NOT EXISTS cluster_state (
+		key        TEXT NOT NULL,
+		node_id    TEXT NOT NULL DEFAULT '',
+		value      TEXT NOT NULL,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (key, node_id)
+	)`,
+	// srv_cluster_state is the shared-database cluster state table. It uses
+	// the required server prefix so cluster bootstrap and API-key state have
+	// the same name on local and remote database backends.
+	`CREATE TABLE IF NOT EXISTS srv_cluster_state (
 		key        TEXT NOT NULL,
 		node_id    TEXT NOT NULL DEFAULT '',
 		value      TEXT NOT NULL,
@@ -125,31 +156,6 @@ var serverCoreTables = []string{
 		hits        INTEGER NOT NULL DEFAULT 1
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_learned_origins_observed ON learned_origins(observed_at)`,
-
-	// tokens is the PART 11 "Token Database Schema" table, reproduced
-	// verbatim. Only the SHA-256 hash of a token is stored; the plaintext is
-	// shown once at creation and never again. token_prefix is the first eight
-	// characters, kept purely for display.
-	//
-	// It lives in server.db even though user and org tokens reference user
-	// and org ids, because token verification happens on the request hot path
-	// for admin, user, org, and agent callers alike, and admin tokens exist
-	// in every deployment whether or not multi-user is enabled.
-	`CREATE TABLE IF NOT EXISTS tokens (
-		id            INTEGER PRIMARY KEY,
-		owner_type    TEXT NOT NULL,
-		owner_id      INTEGER NOT NULL,
-		name          TEXT NOT NULL,
-		token_hash    TEXT NOT NULL,
-		token_prefix  TEXT NOT NULL,
-		scope         TEXT NOT NULL DEFAULT 'global',
-		expires_at    TIMESTAMP,
-		last_used_at  TIMESTAMP,
-		created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		UNIQUE(owner_type, owner_id, name)
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash)`,
-	`CREATE INDEX IF NOT EXISTS idx_tokens_owner ON tokens(owner_type, owner_id)`,
 
 	// rate_limits holds the per-identifier sliding-window counters. The
 	// identifier is an IP, a login name, or an API token fingerprint; bucket
@@ -224,6 +230,17 @@ var serverCoreTables = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_name, started_at)`,
 
+	// update_check_state is the singleton result of the last successful PART 23
+	// manual or scheduled release check. Failed attempts leave this row intact.
+	`CREATE TABLE IF NOT EXISTS update_check_state (
+		id              TEXT PRIMARY KEY CHECK (id = 'server'),
+		branch          TEXT NOT NULL,
+		current_version TEXT NOT NULL,
+		latest_version  TEXT NOT NULL,
+		available       INTEGER NOT NULL CHECK (available IN (0, 1)),
+		checked_at      TIMESTAMP NOT NULL
+	)`,
+
 	// backups holds snapshot metadata: where the snapshot went, how large it
 	// is, and its checksum. Backup contents are encrypted client-side before
 	// upload, so no key material is recorded here.
@@ -253,6 +270,56 @@ var serverCoreTables = []string{
 		enabled       INTEGER NOT NULL DEFAULT 1,
 		created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
+
+	// Security reports contain only ciphertext and public triage metadata. The
+	// researcher identity is separately encrypted under the server AES key.
+	`CREATE TABLE IF NOT EXISTS security_reports (
+		tracking_id TEXT PRIMARY KEY,
+		id_window INTEGER NOT NULL,
+		severity TEXT NOT NULL,
+		component TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'received',
+		body_enc BLOB NOT NULL,
+		body_alg TEXT NOT NULL,
+		contact_enc BLOB,
+		credit_pref TEXT NOT NULL DEFAULT 'no',
+		credit_name TEXT,
+		researcher_comment TEXT NOT NULL DEFAULT '',
+		disclosure_date DATE,
+		cve_requested INTEGER NOT NULL DEFAULT 0,
+		token_hash TEXT NOT NULL,
+		token_last_used DATE,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		closed_at TIMESTAMP
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at)`,
+	`CREATE TABLE IF NOT EXISTS security_thanks (
+		tracking_id TEXT PRIMARY KEY,
+		credit TEXT NOT NULL,
+		severity TEXT NOT NULL,
+		disclosed_on DATE NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS security_thanks_visibility (
+		tracking_id TEXT PRIMARY KEY,
+		visible INTEGER NOT NULL DEFAULT 1,
+		credit_override TEXT,
+		sort_order INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE TABLE IF NOT EXISTS security_keypair (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		fingerprint TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL,
+		expires_at TIMESTAMP NOT NULL,
+		last_rotated_at TIMESTAMP,
+		revoked INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE TABLE IF NOT EXISTS captcha_challenges (
+		id TEXT PRIMARY KEY,
+		answer_hash TEXT NOT NULL,
+		expires_at TIMESTAMP NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
 }
 
 // serverCoreUpdates holds the additive server.db schema changes. It is empty

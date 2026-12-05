@@ -1,0 +1,34 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "nav.settings"}}</h1></header>
+<form method="post" action="{{.Base}}/users/settings">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <h3>{{t "public.pages.privacy"}}</h3>
+  <label><input type="checkbox" name="show_email" value="1" {{if .Data.ShowEmail}}checked{{end}}> {{t "public.pages.show_email"}}</label>
+  <label><input type="checkbox" name="show_activity" value="1" {{if .Data.ShowActivity}}checked{{end}}> {{t "public.pages.show_activity"}}</label>
+  <label><input type="checkbox" name="show_orgs" value="1" {{if .Data.ShowOrgs}}checked{{end}}> {{t "public.pages.show_orgs"}}</label>
+  <label><input type="checkbox" name="searchable" value="1" {{if .Data.Searchable}}checked{{end}}> {{t "public.pages.searchable"}}</label>
+  <h3>{{t "public.pages.email"}}</h3>
+  <label><input type="checkbox" name="email_security" value="1" {{if .Data.EmailSecurity}}checked{{end}}> {{t "public.pages.security_notifications"}}</label>
+  <label><input type="checkbox" name="email_org" value="1" {{if .Data.EmailOrg}}checked{{end}}> {{t "public.pages.organization_notifications"}}</label>
+  <label><input type="checkbox" name="email_product" value="1" {{if .Data.EmailProduct}}checked{{end}}> {{t "public.pages.product_announcements"}}</label>
+  <h3>{{t "public.pages.display"}}</h3>
+  <label>{{t "public.pages.theme"}}
+    <select name="theme">
+      <option value="auto" {{if eq .Data.Theme "auto"}}selected{{end}}>{{t "theme.auto"}}</option>
+      <option value="light" {{if eq .Data.Theme "light"}}selected{{end}}>{{t "theme.light"}}</option>
+      <option value="dark" {{if eq .Data.Theme "dark"}}selected{{end}}>{{t "theme.dark"}}</option>
+    </select>
+  </label>
+  <label>{{t "public.pages.font_size"}}
+    <input type="text" name="font_size" value="{{.Data.FontSize}}">
+  </label>
+  <label><input type="checkbox" name="reduce_motion" value="1" {{if .Data.ReduceMotion}}checked{{end}}> {{t "public.pages.reduce_motion"}}</label>
+  <label>{{t "public.pages.date_format"}}
+    <input type="text" name="date_format" value="{{.Data.DateFormat}}">
+  </label>
+  <label>{{t "public.pages.time_format"}}
+    <input type="text" name="time_format" value="{{.Data.TimeFormat}}">
+  </label>
+  <button type="submit">{{t "public.pages.save_settings"}}</button>
+</form>
+{{end}}

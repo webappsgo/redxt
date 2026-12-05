@@ -2,6 +2,9 @@ package config
 
 import (
 	"time"
+
+	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/paths"
 )
 
 // Default application identity. These are the first-run values for
@@ -44,10 +47,21 @@ const (
 const (
 	DefaultInviteExpirationDays = 7
 	DefaultPasswordMinLength    = 8
-	DefaultMaxFailedLogins      = 5
 	DefaultMaxTokensPerUser     = 10
-	DefaultTokenExpirationDays  = 90
+	DefaultTokenExpirationDays  = 0
 )
+
+// DefaultMCPHelp explains the real DNS zone tools currently exposed by redxt.
+const DefaultMCPHelp = `## DNS zone workflows
+
+Use orgs.list to find an organization, then orgs.zones.list to inspect its zones. orgs.zones.read returns one zone, and orgs.zones.dnssec.read plus orgs.zones.dnssec.keys.list report its DNSSEC state and public key metadata. orgs.zones.export returns a BIND, JSON, or CSV export.
+
+Example prompts:
+- List the zones in an organization I select and report their statuses.
+- Check DNSSEC status and public key metadata for the zones in my selected organization.
+- Export a zone I select as BIND.
+
+Zone creation and import tools return one-time ownership challenges. Review changes before using write tools, and publish the returned DNS TXT challenge before activating a zone. This project exposes tools only; it defines no MCP resources or prompts.`
 
 // DefaultOrgMemberRole is the role a newly added organization member
 // receives. IDEA.md makes viewer the least-privilege starting point.
@@ -75,8 +89,7 @@ var DefaultBlockedDomainPatterns = []string{
 	`.*\.(gov|mil|edu)$`,
 }
 
-// DefaultCSRFExemptPaths lists the route prefixes that never carry a
-// browser session cookie and therefore never need a CSRF token.
+// DefaultCSRFExemptPaths lists protocol paths that do not use browser forms.
 var DefaultCSRFExemptPaths = []string{
 	"/api/",
 	"/.well-known/",
@@ -105,16 +118,51 @@ var DefaultCompressionTypes = []string{
 // from server.yml keeps its default without needing a zero check.
 func DefaultConfig() *Config {
 	return &Config{
-		Tor: DefaultTorConfig(),
+		Web: Web{
+			CORS: "*",
+			Robots: Robots{
+				Allow: []string{"/", "/api"},
+				Deny:  []string{},
+			},
+			Security: WebSecurity{
+				ReportURL:  "https://github.com/" + paths.ProjectOrg() + "/" + paths.ProjectName() + "/security/advisories/new",
+				Keyservers: []string{"keys.openpgp.org"},
+			},
+			HSTS: HSTS{
+				Enabled:           true,
+				MaxAge:            DefaultHSTSMaxAge,
+				IncludeSubdomains: true,
+				Preload:           true,
+			},
+		},
+		DNS: DNS{
+			Enabled: true,
+			Port:    53,
+			DoT: DoT{
+				Enabled: true,
+				Port:    853,
+			},
+			DoQ: DoQ{
+				Enabled: true,
+				Port:    853,
+			},
+		},
 		Server: Server{
 			Mode:               DefaultMode,
-			Listen:             "0.0.0.0",
+			PIDFile:            true,
+			Listen:             "::",
 			Port:               0,
 			BaseURL:            "/",
 			ApplicationName:    DefaultApplicationName,
 			ApplicationTagline: DefaultApplicationTagline,
 			AdminPath:          DefaultAdminPath,
 			APIVersion:         DefaultAPIVersion,
+			SEO: SEO{
+				Sitemap: Sitemap{MaxURLs: 50000},
+				Feed:    Feed{MaxItems: 50},
+			},
+			Auth:    ExternalAuth{PartialSessionTTL: Duration(5 * time.Minute)},
+			Contact: Contact{Security: ContactRole{Email: "security@{fqdn}"}},
 
 			SSL: SSL{
 				Enabled:    false,
@@ -126,18 +174,10 @@ func DefaultConfig() *Config {
 				},
 			},
 
-			Web: Web{
-				CORS: "*",
-				CSRF: CSRF{
-					Enabled:     true,
-					ExemptPaths: append([]string(nil), DefaultCSRFExemptPaths...),
-				},
-				HSTS: HSTS{
-					Enabled:           true,
-					MaxAge:            DefaultHSTSMaxAge,
-					IncludeSubdomains: true,
-					Preload:           true,
-				},
+			CSRF: CSRF{
+				Enabled:     true,
+				Secure:      "auto",
+				ExemptPaths: append([]string(nil), DefaultCSRFExemptPaths...),
 			},
 
 			Limits: Limits{
@@ -175,7 +215,6 @@ func DefaultConfig() *Config {
 			},
 
 			RateLimit: RateLimit{
-				Enabled:     true,
 				Read:        RateBucket{Requests: 120, Window: Duration(60 * time.Second)},
 				Write:       RateBucket{Requests: 10, Window: Duration(60 * time.Second)},
 				Health:      RateBucket{Requests: 120, Window: Duration(60 * time.Second)},
@@ -190,24 +229,27 @@ func DefaultConfig() *Config {
 			I18n: I18n{
 				Enabled:          true,
 				DefaultLanguage:  "en",
-				Supported:        []string{"en", "es", "zh", "fr", "ar", "de", "ja"},
+				Supported:        i18n.Supported(),
 				FallbackLanguage: "en",
 				CookieName:       "lang",
 				CookieMaxAge:     Duration(365 * 24 * time.Hour),
 			},
 
 			Cache: Cache{
-				Type:     "memory",
-				Host:     "localhost",
-				Port:     6379,
-				DB:       0,
-				PoolSize: 10,
-				MinIdle:  2,
-				Timeout:  Duration(5 * time.Second),
-				Prefix:   DefaultApplicationName + ":",
-				TTL:      Duration(time.Hour),
-				Cluster:  false,
+				Type:          "memory",
+				Host:          "localhost",
+				Port:          6379,
+				DB:            0,
+				TLSSkipVerify: true,
+				PoolSize:      10,
+				MinIdle:       2,
+				Timeout:       Duration(5 * time.Second),
+				Prefix:        DefaultApplicationName + ":",
+				TTL:           Duration(time.Hour),
+				Cluster:       false,
 			},
+
+			Cluster: ClusterConfig{PruneAfter: ClusterPruneDuration(time.Hour)},
 
 			Logs: Logs{
 				Level: "warn",
@@ -270,6 +312,22 @@ func DefaultConfig() *Config {
 
 			Security: Security{
 				EncryptionKeyVersion: 1,
+				Blocklists: SecurityBlocklists{
+					Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true,
+					ExtraSources: []SecurityBlocklistSource{},
+				},
+				Reports:  SecurityReports{RetentionDays: 365},
+				Password: PasswordPolicy{MinLength: 8},
+				AccountLockout: AccountLockout{
+					SoftLockAttempts: 5, SoftLockWindow: Duration(15 * time.Minute), SoftLockDuration: Duration(15 * time.Minute),
+					HardLockAttempts: 10, HardLockWindow: Duration(time.Hour), HardLockDuration: Duration(time.Hour),
+					PermanentLockAttempts: 15, PermanentLockWindow: Duration(24 * time.Hour),
+				},
+				Tokens: SecurityTokens{
+					DefaultExpiry:    0,
+					MaxExpiry:        Duration(365 * 24 * time.Hour),
+					RotationReminder: Duration(90 * 24 * time.Hour),
+				},
 			},
 
 			Healthz: Healthz{
@@ -292,8 +350,6 @@ func DefaultConfig() *Config {
 					PasswordRequireUppercase: true,
 					PasswordRequireLowercase: true,
 					PasswordRequireNumber:    true,
-					MaxFailedLogins:          DefaultMaxFailedLogins,
-					LockoutDuration:          Duration(15 * time.Minute),
 				},
 				Tokens: UserTokens{
 					Enabled:        true,
@@ -340,9 +396,11 @@ func DefaultConfig() *Config {
 			},
 
 			Notifications: Notifications{
+				RetentionDays: 30,
 				WebUI: NotificationsWebUI{
-					Position: DefaultNotificationPosition,
-					Duration: Duration(5 * time.Second),
+					Position:        DefaultNotificationPosition,
+					Duration:        Duration(3 * time.Second),
+					WarningDuration: Duration(5 * time.Second),
 				},
 				Email: NotificationsEmail{
 					SMTP: SMTPConfig{
@@ -360,14 +418,12 @@ func DefaultConfig() *Config {
 			},
 
 			GeoIP: GeoIP{
-				Enabled:        true,
-				DenyCountries:  []string{},
-				AllowCountries: []string{},
-				Databases: GeoIPDatabases{
-					ASN:     true,
-					Country: true,
-					City:    true,
-				},
+				DenyCountries:       []string{},
+				AllowCountries:      []string{},
+				UnknownBehavior:     "allow",
+				TorBehavior:         "allow",
+				ContentRestrictions: map[string][]string{},
+				Presets:             map[string][]string{},
 			},
 
 			I2P: DefaultI2PConfig(),
@@ -389,12 +445,29 @@ func DefaultConfig() *Config {
 
 			Backup: Backup{
 				Encryption: BackupEncryption{
-					Enabled: true,
+					Enabled: false,
 				},
 				Compliance: BackupCompliance{
 					Enabled: false,
 				},
+				Retention: BackupRetention{
+					MaxBackups:   1,
+					MaxTotalSize: "10%",
+				},
 				DiskThreshold: DefaultBackupDiskThreshold,
+			},
+			Restore: Restore{
+				MaxArchiveSize:  20 << 30,
+				MaxExpandedSize: 50 << 30,
+				MaxFiles:        1000000,
+				MaxPathLength:   4096,
+			},
+			Import: Import{
+				MaxArchiveSize:  1 << 30,
+				MaxExpandedSize: 4 << 30,
+				MaxFiles:        10000,
+				MaxFileSize:     512 << 20,
+				MaxRatio:        100,
 			},
 
 			Update: Update{
@@ -402,7 +475,73 @@ func DefaultConfig() *Config {
 				AutoInstall: false,
 				DeferDays:   0,
 			},
+			Maintenance: Maintenance{
+				SelfHealing: SelfHealing{RetryInterval: Duration(30 * time.Second)},
+				Cleanup:     MaintenanceCleanup{DiskThreshold: 90, LogRetentionDays: 7},
+				Notify:      MaintenanceNotify{OnEnter: true, OnExit: true},
+			},
+			Tor: DefaultTorConfig(),
+			Pages: Pages{
+				Contact: ContactPage{
+					Enabled: true, Captcha: "simple",
+					Antispam: ContactAntispam{
+						Honeypot: true, MinFillSeconds: 3, MaxAgeSeconds: 43200,
+						PerIP: 5, PerEmail: 3, Global: 60, Window: Duration(time.Hour),
+						MaxLinks: 10, RejectMarkup: true, Strikes: 3, BanHours: 24,
+						ReviewMinSeconds: 2, ReviewMaxSeconds: 900, DuplicateWindowHours: 24,
+					},
+					SuccessMessage: "Thank you for your message. We'll respond soon.",
+				},
+				Help: HelpPages{MCP: DefaultMCPHelp},
+			},
+			Privacy: defaultPrivacyConfig(),
 		},
+	}
+}
+
+func defaultPrivacyConfig() Privacy {
+	return Privacy{
+		Data: PrivacyData{
+			StoredOnServer: true,
+			Sharing: []SharingCondition{
+				{Condition: "analytics", When: "Tracking configured (server.tracking.type set) AND user consents", Data: "Anonymized: page views, browser type, country"},
+				{Condition: "email", When: "SMTP configured for sending emails", Data: "Email address, message content"},
+				{Condition: "user_initiated", When: "User explicitly shares content (social buttons, exports)", Data: "Whatever user chooses to share"},
+			},
+		},
+		Retention: PrivacyRetention{
+			Period:            "Account data is retained while your account is active. Upon account deletion, all personal data is permanently deleted within 30 days. Anonymized analytics data may be retained for up to 12 months.",
+			ExportAvailable:   true,
+			DeletionAvailable: true,
+		},
+		Consent: PrivacyConsent{
+			ShowUntilAcknowledged: true,
+			Message:               "In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data is stored on our servers and is never sold.",
+			MessageIfSold:         "In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data may be shared with or sold to third parties as described in our Privacy Policy.",
+			Policy:                PrivacyPolicy{Text: "Privacy Policy", URL: "/server/privacy", Version: "1"},
+			Buttons:               PrivacyButtons{Decline: "Decline", Accept: "I Agree"},
+			ShowPreferences:       true,
+			PreferencesText:       "Manage Preferences",
+		},
+		Cookies: PrivacyCookies{
+			Essential: PrivacyCookieCategory{
+				Enabled:     true,
+				Description: "Required for the site to function. Includes session management, security tokens (CSRF), and authentication. These cookies are strictly necessary and cannot be disabled.",
+			},
+			Preferences: PrivacyCookieCategory{
+				Enabled:     true,
+				Description: "Remember your settings such as theme (dark/light), language, and UI preferences. Without it nothing is saved and the defaults apply on each visit.",
+			},
+			Analytics: PrivacyAnalyticsCookie{
+				PrivacyCookieCategory: PrivacyCookieCategory{
+					Enabled:     true,
+					Description: "Help us understand how visitors use our site to improve the experience.",
+				},
+				DescriptionSuffixNotSold: "Analytics data is anonymized and never sold.",
+				DescriptionSuffixSold:    "Analytics data may be shared with third parties.",
+			},
+		},
+		ThirdParty: PrivacyThirdParty{Services: []ThirdPartyService{}},
 	}
 }
 
@@ -421,7 +560,9 @@ const DefaultBackupDiskThreshold = 90
 // runs, never whether it does.
 func DefaultTorConfig() Tor {
 	return Tor{
+		Expose:                    false,
 		Binary:                    "",
+		StartupTimeout:            60,
 		UseNetwork:                false,
 		AllowUserPreference:       true,
 		MaxCircuits:               32,
@@ -439,11 +580,11 @@ func DefaultTorConfig() Tor {
 }
 
 // DefaultI2PConfig returns the AI.md PART 32.2 first-run i2p block.
-// Enabled is false and stays false unless an operator sets it: the
-// eepsite is the one overlay network redxt never auto-enables.
+// The enabled default is computed from application-container detection.
 func DefaultI2PConfig() I2P {
 	return I2P{
-		Enabled:          false,
+		Enabled:          paths.IsApplicationContainer(),
+		Expose:           false,
 		Binary:           "",
 		SAMAddress:       "127.0.0.1:7656",
 		VirtualPort:      80,
@@ -473,28 +614,29 @@ var DefaultMetricsSizeBuckets = []float64{100, 1000, 10000, 100000, 1000000, 100
 // schedule even before an operator touches server.yml.
 func defaultSchedulerTasks() map[string]SchedulerTask {
 	return map[string]SchedulerTask{
-		"ssl_renewal":      {Schedule: "0 3 * * *", Enabled: true},
-		"geoip_update":     {Schedule: "0 3 * * 0", Enabled: true},
-		"blocklist_update": {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
-		"cve_update":       {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
-		"update_check":     {Schedule: "0 6 * * *", Enabled: true},
-		"session_cleanup":  {Schedule: "@every 15m", Enabled: true},
-		"token_cleanup":    {Schedule: "@every 15m", Enabled: true},
-		"log_rotation":     {Schedule: "0 0 * * *", Enabled: true},
+		"ssl_renewal":             {Schedule: "0 3 * * *", Enabled: true},
+		"geoip_update":            {Schedule: "0 3 * * 0", Enabled: true},
+		"blocklist_update":        {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
+		"cve_update":              {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
+		"update_check":            {Schedule: "0 6 * * *", Enabled: true},
+		"session_cleanup":         {Schedule: "@every 15m", Enabled: true},
+		"token_cleanup":           {Schedule: "@every 15m", Enabled: true},
+		"privacy_request_worker":  {Schedule: "@every 1m", Enabled: true},
+		"privacy_request_cleanup": {Schedule: "45 3 * * *", Enabled: true},
+		"security_cleanup":        {Schedule: "30 3 * * *", Enabled: true},
+		"keyserver_retry":         {Schedule: "@every 15m", Enabled: true},
+		"log_rotation":            {Schedule: "0 0 * * *", Enabled: true},
 		"backup_daily": {
 			Schedule: "0 2 * * *",
 			Enabled:  true,
-			Verify:   true,
-			Retention: BackupRetention{
-				MaxBackups:   1,
-				MaxTotalSize: "10%",
-			},
 		},
 		"backup_hourly":     {Schedule: "@hourly", Enabled: false},
 		"healthcheck_self":  {Schedule: "@every 5m", Enabled: true},
-		"tor_health":        {Schedule: "@every 10m", Enabled: true, RestartOnFail: true},
-		"i2p_health":        {Schedule: "@every 10m", Enabled: true, RestartOnFail: true},
+		"health_probe":      {Schedule: "@every 30s", Enabled: true},
+		"tor_health":        {Schedule: "@every 10m", Enabled: true},
+		"i2p_health":        {Schedule: "@every 10m", Enabled: true},
 		"cluster_heartbeat": {Schedule: "@every 30s", Enabled: true},
+		"cluster_prune":     {Schedule: "@every 1m", Enabled: true},
 	}
 }
 

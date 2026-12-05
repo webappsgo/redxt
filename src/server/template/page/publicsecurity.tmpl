@@ -1,0 +1,9 @@
+{{define "content"}}
+
+  <h1 id="security-title">{{t "public.security.title"}}</h1>
+  <p>{{t "public.security.intro"}}</p>
+  <ul>{{range .Data.Contacts}}<li><a href="{{.Value}}">{{.Type}}: {{.Value}}</a></li>{{end}}</ul>
+  <p>{{t "public.security.expires"}}: <time>{{.Data.Expires}}</time></p>
+  {{if .Data.ContactEnabled}}<h2>{{t "public.security.other_reports"}}</h2><p>{{t "public.security.other_reports_intro"}} <a href="{{.Base}}/server/contact">{{t "public.security.contact_form"}}</a>.</p>{{end}}
+  <nav aria-label="{{t "public.security.resources"}}"><a href="{{.Base}}/server/security/policy">{{t "public.security.disclosure_policy"}}</a> · <a href="{{.Base}}/server/security/thanks">{{t "public.security.acknowledgments"}}</a> · <a href="{{.Base}}/.well-known/security.txt">{{t "public.security.security_txt"}}</a>{{if .Data.PGPAvailable}} · <a href="{{.Data.PGPURL}}">{{t "public.security.pgp_key"}}</a>{{end}}</nav>
+{{end}}

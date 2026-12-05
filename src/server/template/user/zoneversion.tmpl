@@ -1,0 +1,21 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.zone.version"}} {{.Data.Version.ID}}</h1></header>
+<p>{{.Data.Zone.Name}}</p>
+<dl class="info-list">
+  <dt>{{t "public.pages.zone.serial"}}</dt><dd>{{.Data.Version.Serial}}</dd>
+  <dt>{{t "public.pages.zone.created"}}</dt><dd>{{.Data.Version.CreatedAt}}</dd>
+  <dt>{{t "public.pages.zone.summary"}}</dt><dd class="long-string">{{.Data.Version.Summary}}</dd>
+</dl>
+<h2>{{t "public.pages.zone.diff"}}</h2>
+<pre class="code-block"><code>{{.Data.Version.Diff}}</code></pre>
+<h2>{{t "public.pages.zone.content"}}</h2>
+<pre class="code-block"><code>{{.Data.Version.Content}}</code></pre>
+{{if .Data.CanRestore}}
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/history/{{.Data.Version.ID}}/restore">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label><input type="checkbox" name="confirm" value="restore" required> {{t "public.pages.zone.restore_confirm"}}</label>
+  <button type="submit">{{t "public.pages.zone.restore"}}</button>
+</form>
+{{end}}
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/history">{{t "public.pages.zone.history"}}</a></p>
+{{end}}

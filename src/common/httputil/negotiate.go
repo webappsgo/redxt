@@ -2,6 +2,7 @@ package httputil
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -63,13 +64,22 @@ const TextExtension = ".txt"
 // order wins rather than the client's q-values.
 func acceptsMediaType(accept, mediaType string) bool {
 	for _, entry := range strings.Split(accept, ",") {
-		value := entry
-		if idx := strings.Index(value, ";"); idx >= 0 {
-			value = value[:idx]
+		parts := strings.Split(entry, ";")
+		if !strings.EqualFold(strings.TrimSpace(parts[0]), mediaType) {
+			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(value), mediaType) {
-			return true
+		for _, parameter := range parts[1:] {
+			name, value, found := strings.Cut(strings.TrimSpace(parameter), "=")
+			if !found || !strings.EqualFold(strings.TrimSpace(name), "q") {
+				continue
+			}
+			quality, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil || quality <= 0 || quality > 1 {
+				goto nextEntry
+			}
 		}
+		return true
+	nextEntry:
 	}
 	return false
 }
@@ -108,7 +118,7 @@ func AcceptsJSON(r *http.Request) bool {
 //  1. ".txt" path extension  -> text (always)
 //  2. Accept: application/json -> json
 //  3. Accept: text/plain       -> text
-//  4. Non-interactive client   -> text
+//  4. Identified HTTP tool     -> text
 //  5. Default                  -> json
 //
 // API text output is raw data, never HTML2TextConverter output, because an
@@ -131,7 +141,7 @@ func NegotiateAPI(r *http.Request) Format {
 		return FormatText
 	}
 
-	// 4. curl, wget, httpie and friends, including an empty User-Agent.
+	// 4. Identified HTTP tools such as curl, wget and httpie.
 	if IsNonInteractiveClient(r) {
 		return FormatText
 	}

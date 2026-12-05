@@ -1,9 +1,12 @@
 package notify
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -212,6 +215,139 @@ func TestSendUnknownTLSMode(t *testing.T) {
 	err := Send(context.Background(), SMTPConfig{Host: "localhost", Port: 587, TLS: "bogus-mode"}, "a@b.c", "d@e.f", "s", "b")
 	if err == nil {
 		t.Fatal("expected error for unknown tls mode")
+	}
+}
+
+func TestSendNeverAuthenticatesWithoutTLS(t *testing.T) {
+	for _, mode := range []string{"auto", "none", "starttls"} {
+		t.Run(mode, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = listener.Close() }()
+			port := listener.Addr().(*net.TCPAddr).Port
+			authSeen := make(chan bool, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					authSeen <- false
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = fmt.Fprint(conn, "220 localhost ESMTP\r\n")
+				scanner := bufio.NewScanner(conn)
+				auth := false
+				for scanner.Scan() {
+					line := scanner.Text()
+					if strings.HasPrefix(strings.ToUpper(line), "AUTH ") {
+						auth = true
+					}
+					if strings.HasPrefix(strings.ToUpper(line), "EHLO ") {
+						_, _ = fmt.Fprint(conn, "250-localhost\r\n250 AUTH PLAIN\r\n")
+					} else {
+						_, _ = fmt.Fprint(conn, "250 OK\r\n")
+					}
+				}
+				authSeen <- auth
+			}()
+			err = Send(context.Background(), SMTPConfig{Host: "127.0.0.1", Port: port, Username: "user", Password: "secret", TLS: mode}, "from@example.test", "to@example.test", "test", "body")
+			if err == nil {
+				t.Fatal("Send succeeded without TLS")
+			}
+			select {
+			case auth := <-authSeen:
+				if auth {
+					t.Fatal("SMTP AUTH command was sent over plaintext")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("SMTP test server did not finish")
+			}
+		})
+	}
+}
+
+func TestSendAutoAllowsUnauthenticatedPlainRelay(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	port := listener.Addr().(*net.TCPAddr).Port
+	finished := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			finished <- err
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 localhost ESMTP\r\n")
+		scanner := bufio.NewScanner(conn)
+		inData := false
+		for scanner.Scan() {
+			line := scanner.Text()
+			if inData {
+				if line == "." {
+					inData = false
+					_, _ = fmt.Fprint(conn, "250 queued\r\n")
+				}
+				continue
+			}
+			switch {
+			case strings.HasPrefix(strings.ToUpper(line), "EHLO "):
+				_, _ = fmt.Fprint(conn, "250-localhost\r\n250 SIZE 1000000\r\n")
+			case strings.HasPrefix(strings.ToUpper(line), "MAIL FROM:") || strings.HasPrefix(strings.ToUpper(line), "RCPT TO:"):
+				_, _ = fmt.Fprint(conn, "250 accepted\r\n")
+			case strings.EqualFold(line, "DATA"):
+				inData = true
+				_, _ = fmt.Fprint(conn, "354 continue\r\n")
+			case strings.EqualFold(line, "QUIT"):
+				_, _ = fmt.Fprint(conn, "221 bye\r\n")
+				finished <- nil
+				return
+			default:
+				finished <- fmt.Errorf("unexpected SMTP command %q", line)
+				return
+			}
+		}
+		finished <- scanner.Err()
+	}()
+	if err := Send(context.Background(), SMTPConfig{Host: "127.0.0.1", Port: port, TLS: "auto"}, "from@example.test", "to@example.test", "test", "body"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SMTP test server did not finish")
+	}
+}
+
+func TestSMTPTLSConfigRelaxesVerificationOnlyForPrivateIPHosts(t *testing.T) {
+	tests := []struct {
+		host    string
+		relaxed bool
+	}{
+		{host: "127.0.0.1", relaxed: true}, {host: "10.1.2.3", relaxed: true}, {host: "172.31.255.254", relaxed: true},
+		{host: "192.168.1.5", relaxed: true}, {host: "100.64.0.1", relaxed: true}, {host: "100.127.255.254", relaxed: true},
+		{host: "fc00::1", relaxed: true}, {host: "fe80::1", relaxed: true}, {host: "8.8.8.8"}, {host: "2001:4860:4860::8888"}, {host: "smtp.example.test"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			cfg := smtpTLSConfig(tt.host)
+			if cfg.InsecureSkipVerify != tt.relaxed {
+				t.Fatalf("InsecureSkipVerify=%v, want %v", cfg.InsecureSkipVerify, tt.relaxed)
+			}
+			if tt.relaxed && cfg.ServerName != "" {
+				t.Fatalf("private host ServerName=%q, want empty", cfg.ServerName)
+			}
+			if !tt.relaxed && cfg.ServerName != tt.host {
+				t.Fatalf("ServerName=%q, want %q", cfg.ServerName, tt.host)
+			}
+		})
 	}
 }
 

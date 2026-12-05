@@ -10,13 +10,9 @@ import (
 )
 
 // Options holds every value redxt-agent accepts on the command line.
-// Per AI.md PART 33 "Agent Flags", the agent has no --port/--address
-// (it never serves HTTP). --service and --update are documented but
-// depend on PART 24/25 (service install) and PART 23 (self-update),
-// neither of which is built anywhere in this codebase yet (confirmed:
-// no other binary implements them either) — they are intentionally
-// omitted from this pass rather than parsed and left non-functional.
-// See TODO.AI.md.
+// Per AI.md PART 33 "Agent Flags", the documented agent flags do not
+// expose --port/--address. --service is implemented by the service
+// package; --update invokes the agent's release check or installation.
 type Options struct {
 	Help    bool
 	Version bool
@@ -32,8 +28,8 @@ type Options struct {
 	Data   string
 	Log    string
 
-	Server string
-	Token  string
+	Server    string
+	TokenFile string
 
 	Mode     string
 	Debug    bool
@@ -44,6 +40,7 @@ type Options struct {
 	// Status requests a one-shot connectivity health check
 	// (exit 0=healthy, 1=unhealthy) instead of starting the agent.
 	Status bool
+	Update string
 
 	// Args holds any leftover positional arguments (e.g. the
 	// documented but not-yet-implemented status/test/register
@@ -66,7 +63,7 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(errOut)
-	fs.Usage = func() { fmt.Fprint(errOut, Help(name)) }
+	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name)) }
 
 	fs.BoolVar(&o.Help, "help", false, "Show help")
 	fs.BoolVar(&o.Help, "h", false, "Show help")
@@ -77,12 +74,13 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.StringVar(&o.Data, "data", "", "Data directory override")
 	fs.StringVar(&o.Log, "log", "", "Log directory override")
 	fs.StringVar(&o.Server, "server", "", "Server URL to connect to")
-	fs.StringVar(&o.Token, "token", "", "Authentication token")
+	fs.StringVar(&o.TokenFile, "token-file", "", "Read authentication token from file or stdin (-)")
 	fs.StringVar(&o.Mode, "mode", "", "Application mode: production, development, debug")
 	fs.BoolVar(&o.Debug, "debug", false, "Enable debug logging")
-	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, yes, no")
+	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, on, off (or another truthy/falsey value)")
 	fs.StringVar(&o.Lang, "lang", "", "Language for output")
 	fs.BoolVar(&o.Status, "status", false, "Show agent health (exit 0=healthy, 1=unhealthy)")
+	fs.StringVar(&o.Update, "update", "", "Check or install an update: check, yes")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -102,6 +100,9 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 		rest = rest[1:]
 	}
 	o.Args = rest
+	if o.Update != "" && o.Update != "check" && o.Update != "yes" {
+		return nil, fmt.Errorf("invalid --update value %q (expected check or yes)", o.Update)
+	}
 
 	return &o, nil
 }

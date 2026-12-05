@@ -7,10 +7,10 @@ import (
 	"unsafe"
 )
 
-// diskUsage returns the total and free byte capacity of the volume holding
+// DiskUsage returns the total and free byte capacity of the volume holding
 // path, via GetDiskFreeSpaceExW loaded from kernel32.dll through the
 // stdlib syscall package — no third-party dependency required.
-func diskUsage(path string) (totalBytes, freeBytes uint64, err error) {
+func DiskUsage(path string) (totalBytes, freeBytes uint64, err error) {
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
 	proc := kernel32.NewProc("GetDiskFreeSpaceExW")
 

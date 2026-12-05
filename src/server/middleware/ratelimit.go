@@ -2,8 +2,10 @@ package middleware
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
@@ -81,8 +83,7 @@ type Decision struct {
 // Allow counts one request against a bucket and returns the verdict. It
 // must be safe for concurrent use. An implementation that fails — a
 // database that is briefly unreachable, say — returns an error rather
-// than a verdict, and the middleware lets the request through: a broken
-// counter must not take the whole server offline.
+// than a verdict, and middleware uses its warmed in-process store.
 type RateLimitStore interface {
 	Allow(identifier, bucket string, limit int, window time.Duration, now time.Time) (Decision, error)
 }
@@ -104,8 +105,11 @@ type RateLimitOptions struct {
 	// zero fall back to the PART 12 defaults.
 	Config config.RateLimit
 
-	// Store persists the sliding windows. Nil disables enforcement.
+	// Store records the sliding windows. Nil selects an in-process store.
 	Store RateLimitStore
+	// FallbackStore is preloaded with the last durable counter snapshot.
+	// Nil creates an empty in-process store for fallback enforcement.
+	FallbackStore *MemoryStore
 
 	// ClientIP resolves the trusted-proxy-aware client address, which is
 	// the identifier every bucket is keyed by. Nil falls back to the
@@ -122,10 +126,13 @@ type RateLimitOptions struct {
 	// clock here so a window boundary is exact rather than raced.
 	Now func() time.Time
 
-	// OnError is called when the store fails. The request is allowed
-	// through regardless; this hook exists so the failure is visible in
-	// the logs. Nil discards the error.
+	// OnError is called once when the store enters fallback mode. Nil
+	// discards the error.
 	OnError func(*http.Request, error)
+
+	// OnFallback reports whether local counters are enforcing limits
+	// because the primary store failed. Nil discards the state.
+	OnFallback func(bool)
 }
 
 // rateLimitBody is the PART 14 envelope for a 429. It is a dedicated
@@ -156,12 +163,11 @@ type rateLimitBody struct {
 // Allow-listed clients skip the stage entirely.
 //
 // A rejection is a 429 carrying Retry-After and the PART 14 envelope. A
-// store failure is not a rejection: the request proceeds and OnError is
-// notified, because an unavailable counter must degrade to unlimited
-// rather than to unavailable.
+// primary-store failure switches to a warmed local counter so the outage
+// never disables enforcement.
 func RateLimit(opts RateLimitOptions) Middleware {
-	if !opts.Config.Enabled || opts.Store == nil {
-		return passthrough
+	if opts.Store == nil {
+		opts.Store = NewMemoryStore()
 	}
 	clientIP := opts.ClientIP
 	if clientIP == nil {
@@ -176,6 +182,12 @@ func RateLimit(opts RateLimitOptions) Middleware {
 		healthPaths = defaultHealthPaths
 	}
 	global := globalBucket(opts.Config)
+	fallback := opts.FallbackStore
+	if fallback == nil {
+		fallback = NewMemoryStore()
+	}
+	_, primaryIsMemory := opts.Store.(*MemoryStore)
+	var fallbackActive atomic.Bool
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -187,25 +199,43 @@ func RateLimit(opts RateLimitOptions) Middleware {
 			identifier := clientIP(req)
 			at := now()
 			bucket, limit, window, isAuth := classify(opts, healthPaths, req)
-
-			decision, err := opts.Store.Allow(identifier, bucket, limit, window, at)
-			if err != nil {
-				reportRateLimitError(opts, req, err)
-				next.ServeHTTP(w, req)
-				return
+			usedFallback := false
+			defer func() {
+				if usedFallback {
+					fallbackActive.Store(true)
+					if opts.OnFallback != nil {
+						opts.OnFallback(true)
+					}
+					return
+				}
+				if fallbackActive.Swap(false) && opts.OnFallback != nil {
+					opts.OnFallback(false)
+				}
+			}()
+			allow := func(bucket string, limit int, window time.Duration) Decision {
+				decision, err := opts.Store.Allow(identifier, bucket, limit, window, at)
+				if err == nil {
+					if !primaryIsMemory && decision.Allowed {
+						_, _ = fallback.Allow(identifier, bucket, limit, window, at)
+					}
+					return decision
+				}
+				usedFallback = true
+				if !fallbackActive.Swap(true) {
+					reportRateLimitError(opts, req, err)
+				}
+				local, _ := fallback.Allow(identifier, bucket, limit, window, at)
+				return local
 			}
+
+			decision := allow(bucket, limit, window)
 			if !decision.Allowed {
 				writeRateLimited(w, decision)
 				return
 			}
 
 			if !isAuth && global.Requests > 0 {
-				globalDecision, gerr := opts.Store.Allow(identifier, BucketGlobal, global.Requests, global.Window.Duration(), at)
-				if gerr != nil {
-					reportRateLimitError(opts, req, gerr)
-					next.ServeHTTP(w, req)
-					return
-				}
+				globalDecision := allow(BucketGlobal, global.Requests, global.Window.Duration())
 				if !globalDecision.Allowed {
 					writeRateLimited(w, globalDecision)
 					return
@@ -263,6 +293,26 @@ func globalBucket(cfg config.RateLimit) config.RateBucket {
 	return config.RateBucket{Requests: requests, Window: config.Duration(DefaultWindow)}
 }
 
+// RateLimitWindows returns the active duration for every persisted bucket.
+func RateLimitWindows(cfg config.RateLimit) map[string]time.Duration {
+	read := resolveBucket(cfg.Read, DefaultReadRequests, DefaultWindow)
+	write := resolveBucket(cfg.Write, DefaultWriteRequests, DefaultWindow)
+	health := resolveBucket(cfg.Health, DefaultHealthRequests, DefaultWindow)
+	login := authBucket(cfg.Auth, BucketLogin)
+	passwordReset := authBucket(cfg.Auth, BucketPasswordReset)
+	registration := authBucket(cfg.Auth, BucketRegistration)
+	global := globalBucket(cfg)
+	return map[string]time.Duration{
+		BucketRead:          read.Window.Duration(),
+		BucketWrite:         write.Window.Duration(),
+		BucketHealth:        health.Window.Duration(),
+		BucketGlobal:        global.Window.Duration(),
+		BucketLogin:         login.Window.Duration(),
+		BucketPasswordReset: passwordReset.Window.Duration(),
+		BucketRegistration:  registration.Window.Duration(),
+	}
+}
+
 // resolveBucket fills a bucket's unset fields from the PART 12 defaults.
 func resolveBucket(bucket config.RateBucket, requests int, window time.Duration) config.RateBucket {
 	if bucket.Requests <= 0 {
@@ -308,18 +358,23 @@ func reportRateLimitError(opts RateLimitOptions, req *http.Request, err error) {
 	}
 }
 
-// MemoryStore is an in-process sliding-window log. It is exact rather
-// than approximate — it remembers each request's timestamp — which makes
-// it the right store for a single-node deployment and for tests. A
-// cluster needs SQLStore so every node reads one shared budget.
+// MemoryStore is the in-process sliding-window counter used on the
+// request path. Its snapshots are persisted by SQLStore outside requests.
 type MemoryStore struct {
 	mu      sync.Mutex
-	windows map[string][]time.Time
+	windows map[string]*memoryWindow
+}
+
+type memoryWindow struct {
+	identifier string
+	bucket     string
+	duration   time.Duration
+	stamps     []time.Time
 }
 
 // NewMemoryStore returns an empty in-process store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{windows: make(map[string][]time.Time)}
+	return &MemoryStore{windows: make(map[string]*memoryWindow)}
 }
 
 // Allow counts one request against a bucket and returns the verdict.
@@ -333,13 +388,18 @@ func (s *MemoryStore) Allow(identifier, bucket string, limit int, window time.Du
 	if limit <= 0 || window <= 0 {
 		return Decision{Allowed: true, Bucket: bucket, Limit: limit}, nil
 	}
-	key := identifier + "\x00" + bucket
+	key := memoryWindowKey(identifier, bucket, window)
 	cutoff := now.Add(-window)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	stamps := s.windows[key]
+	state := s.windows[key]
+	if state == nil {
+		state = &memoryWindow{identifier: identifier, bucket: bucket, duration: window}
+		s.windows[key] = state
+	}
+	stamps := state.stamps
 	kept := stamps[:0]
 	for _, stamp := range stamps {
 		if stamp.After(cutoff) {
@@ -348,7 +408,7 @@ func (s *MemoryStore) Allow(identifier, bucket string, limit int, window time.Du
 	}
 
 	if len(kept) >= limit {
-		s.windows[key] = kept
+		state.stamps = kept
 		retry := kept[0].Add(window).Sub(now)
 		if retry < 0 {
 			retry = 0
@@ -357,8 +417,88 @@ func (s *MemoryStore) Allow(identifier, bucket string, limit int, window time.Du
 	}
 
 	kept = append(kept, now)
-	s.windows[key] = kept
+	state.stamps = kept
 	return Decision{Allowed: true, Bucket: bucket, Limit: limit, Remaining: limit - len(kept)}, nil
+}
+
+// RateLimitCounter is one persisted bucket/window snapshot.
+type RateLimitCounter struct {
+	Identifier  string
+	Bucket      string
+	WindowStart time.Time
+	Count       int
+	UpdatedAt   time.Time
+}
+
+// Snapshot returns accepted requests grouped into the persisted bucket
+// windows. Expired events are omitted and output order is deterministic.
+func (s *MemoryStore) Snapshot() []RateLimitCounter {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	counters := make([]RateLimitCounter, 0)
+	for _, state := range s.windows {
+		grouped := make(map[time.Time]RateLimitCounter)
+		for _, stamp := range state.stamps {
+			start := stamp.UTC().Truncate(state.duration)
+			counter := grouped[start]
+			counter.Identifier = state.identifier
+			counter.Bucket = state.bucket
+			counter.WindowStart = start
+			counter.Count++
+			if stamp.After(counter.UpdatedAt) {
+				counter.UpdatedAt = stamp
+			}
+			grouped[start] = counter
+		}
+		for _, counter := range grouped {
+			counters = append(counters, counter)
+		}
+	}
+	sort.Slice(counters, func(i, j int) bool {
+		if counters[i].Identifier != counters[j].Identifier {
+			return counters[i].Identifier < counters[j].Identifier
+		}
+		if counters[i].Bucket != counters[j].Bucket {
+			return counters[i].Bucket < counters[j].Bucket
+		}
+		return counters[i].WindowStart.Before(counters[j].WindowStart)
+	})
+	return counters
+}
+
+// Restore seeds the in-process windows from the last durable database
+// snapshot. The bucket window map comes from the active rate-limit config.
+func (s *MemoryStore) Restore(counters []RateLimitCounter, windows map[string]time.Duration, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, counter := range counters {
+		window := windows[counter.Bucket]
+		if window <= 0 || counter.Count <= 0 {
+			continue
+		}
+		stamp := counter.UpdatedAt
+		if stamp.IsZero() {
+			stamp = counter.WindowStart
+		}
+		if !stamp.After(now.Add(-window)) {
+			continue
+		}
+		key := memoryWindowKey(counter.Identifier, counter.Bucket, window)
+		state := s.windows[key]
+		if state == nil {
+			state = &memoryWindow{identifier: counter.Identifier, bucket: counter.Bucket, duration: window}
+			s.windows[key] = state
+		}
+		for i := 0; i < counter.Count; i++ {
+			state.stamps = append(state.stamps, stamp)
+		}
+	}
+}
+
+func memoryWindowKey(identifier, bucket string, window time.Duration) string {
+	return identifier + "\x00" + bucket + "\x00" + strconv.FormatInt(int64(window), 10)
 }
 
 // Purge drops every recorded request older than cutoff, and every key
@@ -369,9 +509,9 @@ func (s *MemoryStore) Purge(cutoff time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for key, stamps := range s.windows {
-		live := stamps[:0]
-		for _, stamp := range stamps {
+	for key, state := range s.windows {
+		live := state.stamps[:0]
+		for _, stamp := range state.stamps {
 			if stamp.After(cutoff) {
 				live = append(live, stamp)
 			}
@@ -380,6 +520,6 @@ func (s *MemoryStore) Purge(cutoff time.Time) {
 			delete(s.windows, key)
 			continue
 		}
-		s.windows[key] = live
+		state.stamps = live
 	}
 }

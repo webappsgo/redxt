@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -31,15 +30,15 @@ func TestTheDocumentedSurfaceIsWellFormed(t *testing.T) {
 	if err := reg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
-	if got := reg.Len(); got < len(apiRoutes) {
-		t.Fatalf("registry holds %d operations, want at least the %d routes served", got, len(apiRoutes))
+	if got := reg.Len(); got < len(apiRoutes()) {
+		t.Fatalf("registry holds %d operations, want at least the %d routes served", got, len(apiRoutes()))
 	}
 }
 
 func TestEveryServedRouteIsDocumented(t *testing.T) {
 	reg := documented(t)
 
-	for _, rt := range apiRoutes {
+	for _, rt := range apiRoutes() {
 		if _, ok := reg.Operation(rt.op.ID); !ok {
 			t.Errorf("route %s %s is served but absent from the registry", rt.op.Method, rt.op.Path)
 		}
@@ -54,12 +53,9 @@ func TestEveryDocumentedRouteIsServed(t *testing.T) {
 	// asked to serve it. A served request cannot answer the question: a
 	// mounted handler legitimately reports not found for a record that
 	// does not exist, which is indistinguishable from the catch-all.
-	mux, ok := ts.handler.API().(*http.ServeMux)
-	if !ok {
-		t.Fatal("API does not return a mux, so its patterns cannot be inspected")
-	}
+	mux := ts.handler.apiMux()
 
-	for _, rt := range apiRoutes {
+	for _, rt := range apiRoutes() {
 		path := strings.NewReplacer("{", "", "}", "").Replace(rt.op.FullPath(base))
 		req := httptest.NewRequest(rt.op.Method, path, nil)
 
@@ -70,9 +66,9 @@ func TestEveryDocumentedRouteIsServed(t *testing.T) {
 }
 
 func TestOperationIdentifiersAreUnique(t *testing.T) {
-	seen := make(map[string]bool, len(apiRoutes))
+	seen := make(map[string]bool, len(apiRoutes()))
 
-	for _, rt := range apiRoutes {
+	for _, rt := range apiRoutes() {
 		if seen[rt.op.ID] {
 			t.Errorf("operation id %q is declared twice", rt.op.ID)
 		}
@@ -81,7 +77,7 @@ func TestOperationIdentifiersAreUnique(t *testing.T) {
 }
 
 func TestRoutesFollowThePathRules(t *testing.T) {
-	for _, rt := range apiRoutes {
+	for _, rt := range apiRoutes() {
 		path := rt.op.Path
 
 		if path != strings.ToLower(path) {
@@ -104,16 +100,17 @@ func TestCredentialChangingRoutesRefuseTokens(t *testing.T) {
 	// browser session. Were a token enough, a leaked token could rotate
 	// the password or the second factor and take the account outright.
 	sessionOnly := map[string]bool{
-		"users.password.change":   true,
-		"users.email.change":      true,
-		"users.twofactor.start":   true,
-		"users.twofactor.confirm": true,
-		"users.twofactor.disable": true,
-		"users.tokens.issue":      true,
-		"users.tokens.revoke":     true,
+		"users.password.change":       true,
+		"users.email.change":          true,
+		"users.twofactor.start":       true,
+		"users.twofactor.confirm":     true,
+		"users.twofactor.acknowledge": true,
+		"users.twofactor.disable":     true,
+		"users.tokens.issue":          true,
+		"users.tokens.revoke":         true,
 	}
 
-	for _, rt := range apiRoutes {
+	for _, rt := range apiRoutes() {
 		if sessionOnly[rt.op.ID] && rt.op.Auth != swagger.AuthSession {
 			t.Errorf("%s accepts %v, want a session", rt.op.ID, rt.op.Auth)
 		}
@@ -125,9 +122,10 @@ func TestNoCredentialMaterialIsDocumentedAsReadable(t *testing.T) {
 	// documented shape. The enrollment and issue responses are the sole
 	// exceptions: they serve their material once and never again.
 	oncePerLifetime := map[string]bool{
-		"TwoFactorEnrollment": true,
-		"IssuedToken":         true,
-		"IssuedInvite":        true,
+		"TwoFactorEnrollment":   true,
+		"RecoveryKeyEnrollment": true,
+		"IssuedToken":           true,
+		"IssuedInvite":          true,
 	}
 	forbidden := []string{"password", "hash", "secret", "seed"}
 
@@ -153,16 +151,46 @@ func TestTheGraphSchemaDerivesFromTheSameSurface(t *testing.T) {
 		t.Fatalf("build schema: %v", err)
 	}
 
-	// A read becomes a query field and a write becomes a mutation field,
-	// so each operation is looked up under the root its method implies.
-	for _, rt := range apiRoutes {
-		root := graphql.OperationQuery
-		if rt.op.IsMutation() {
-			root = graphql.OperationMutation
+	// Only public, non-binary reads become GraphQL query fields.
+	for _, rt := range apiRoutes() {
+		_, found := schema.Lookup(graphql.OperationQuery, reg.GraphQLName(rt.op.ID))
+		if rt.op.IsGraphQLRead() && !found {
+			t.Errorf("public read operation %s is missing from the GraphQL query root", rt.op.ID)
 		}
-		if _, ok := schema.Lookup(root, rt.op.GraphQLName()); !ok {
-			t.Errorf("operation %s is missing from the %s root of the graph schema", rt.op.ID, root)
+		if !rt.op.IsGraphQLRead() && found {
+			t.Errorf("non-public read operation %s appears in the GraphQL query root", rt.op.ID)
 		}
+	}
+	if len(schema.Mutations) != 0 {
+		t.Errorf("GraphQL has %d mutation fields, want none", len(schema.Mutations))
+	}
+	if len(schema.Scalars) != 0 {
+		t.Errorf("GraphQL exposes custom scalars %v; public reads must use typed fields", schema.Scalars)
+	}
+	privacy, ok := schema.Type("PublicPrivacyPage")
+	if !ok {
+		t.Fatal("GraphQL schema is missing PublicPrivacyPage")
+	}
+	var cookies graphql.TypeField
+	for _, field := range privacy.Fields {
+		if field.Name == "cookies" {
+			cookies = field
+			break
+		}
+	}
+	if !cookies.AdditionalProperties || cookies.Type != "[PublicPrivacyPageCookiesEntry!]!" {
+		t.Errorf("privacy cookies field = %+v, want a required typed map-entry list", cookies)
+	}
+	entry, ok := schema.Type("PublicPrivacyPageCookiesEntry")
+	if !ok {
+		t.Fatal("GraphQL schema is missing the privacy cookie map entry type")
+	}
+	entryFields := make(map[string]string, len(entry.Fields))
+	for _, field := range entry.Fields {
+		entryFields[field.Name] = field.Type
+	}
+	if entryFields["key"] != "String!" || entryFields["value"] != "PrivacyCookie!" {
+		t.Errorf("privacy cookie entry fields = %v, want key String! and value PrivacyCookie!", entryFields)
 	}
 
 	if sdl := schema.SDL(); sdl == "" {

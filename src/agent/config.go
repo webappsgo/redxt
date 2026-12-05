@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bufio"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/webappsgo/redxt/src/common/credfile"
 	"github.com/webappsgo/redxt/src/paths"
@@ -11,10 +16,8 @@ import (
 
 // Config is the on-disk shape of agent.yml, AI.md PART 33 "agent.yml
 // Configuration". The full documented schema is modeled here (it is a
-// pure data contract with sane defaults, so nothing about it is a
-// stub); the collection loop and health reporting that would consume
-// Collection/Health at runtime are the deferred items tracked in
-// TODO.AI.md, not this struct.
+// pure data contract with sane defaults, consumed by the foreground
+// runtime in runtime.go).
 type Config struct {
 	// Lang is the default --lang value: "auto" or a language code.
 	Lang string `yaml:"lang"`
@@ -25,12 +28,20 @@ type Config struct {
 	Collection CollectionConfig `yaml:"collection"`
 	Logging    LoggingConfig    `yaml:"logging"`
 	Health     HealthConfig     `yaml:"health"`
+	Update     UpdateConfig     `yaml:"update"`
+	Output     OutputConfig     `yaml:"output"`
 
 	// Debug enables debug mode, same as --debug.
 	Debug bool `yaml:"debug"`
 	// Mode overrides auto-detection: production, development, debug.
 	// Empty means auto-detect.
 	Mode string `yaml:"mode"`
+}
+
+// OutputConfig controls foreground terminal color and emoji output.
+type OutputConfig struct {
+	Color string `yaml:"color,omitempty"`
+	Emoji *bool  `yaml:"emoji,omitempty"`
 }
 
 // ServerConfig holds the redxt-agent server connection settings.
@@ -55,7 +66,7 @@ type ServerConfig struct {
 
 // AuthConfig holds the redxt-agent authentication settings.
 type AuthConfig struct {
-	// Token is the agent token ({scope}_agt_xxx).
+	// Token is an owner-prefixed API token whose database scope is agent.
 	Token string `yaml:"token"`
 	// TokenFile reads the token from a file instead.
 	TokenFile string `yaml:"token_file"`
@@ -73,8 +84,7 @@ type IdentityConfig struct {
 	Labels map[string]string `yaml:"labels"`
 }
 
-// CollectionConfig controls the (not yet implemented) data collection
-// loop's parameters.
+// CollectionConfig controls the data collection loop's parameters.
 type CollectionConfig struct {
 	Enabled    bool   `yaml:"enabled"`
 	Interval   string `yaml:"interval"`
@@ -90,11 +100,16 @@ type LoggingConfig struct {
 	MaxFiles int    `yaml:"max_files"`
 }
 
-// HealthConfig controls the (not yet implemented) periodic health
-// report to the server.
+// HealthConfig controls periodic health reports to the server.
 type HealthConfig struct {
 	Enabled  bool   `yaml:"enabled"`
 	Interval string `yaml:"interval"`
+}
+
+// UpdateConfig controls agent self-update checks and automatic installation.
+type UpdateConfig struct {
+	Auto          bool   `yaml:"auto"`
+	CheckInterval string `yaml:"check_interval"`
 }
 
 // DefaultConfig returns the sane, zero-config defaults agent.yml is
@@ -126,6 +141,7 @@ func DefaultConfig() *Config {
 			Enabled:  true,
 			Interval: "30s",
 		},
+		Update: UpdateConfig{CheckInterval: "6h"},
 	}
 }
 
@@ -144,7 +160,9 @@ func ConfigPath(configDir string) string {
 // the file does not exist yet.
 func LoadConfig(path string) (*Config, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return DefaultConfig(), nil
+		cfg := DefaultConfig()
+		applyAgentEnvironment(cfg)
+		return cfg, nil
 	}
 	if err := credfile.CheckPerms(path); err != nil {
 		return nil, err
@@ -159,7 +177,33 @@ func LoadConfig(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
+	applyAgentEnvironment(cfg)
 	return cfg, nil
+}
+
+func applyAgentEnvironment(cfg *Config) {
+	if value, ok := os.LookupEnv("REDXT_AGENT_SERVER_PRIMARY"); ok && value != "" {
+		cfg.Server.Primary = value
+	}
+	if value, ok := os.LookupEnv("REDXT_AGENT_HOSTNAME"); ok && value != "" {
+		cfg.Identity.Hostname = value
+	}
+	if value, ok := os.LookupEnv("REDXT_AGENT_COLLECTION_INTERVAL"); ok && value != "" {
+		cfg.Collection.Interval = value
+	}
+	if value := os.Getenv("REDXT_OUTPUT_COLOR"); value != "" {
+		cfg.Output.Color = value
+	}
+	if value, ok := os.LookupEnv("REDXT_OUTPUT_EMOJI"); ok {
+		if parsed, err := strconv.ParseBool(value); err == nil {
+			cfg.Output.Emoji = &parsed
+		}
+	}
+	if value, ok := os.LookupEnv("REDXT_DEBUG"); ok {
+		if parsed, err := strconv.ParseBool(value); err == nil {
+			cfg.Debug = parsed
+		}
+	}
 }
 
 // SaveConfig writes cfg to path as YAML, creating parent directories as
@@ -175,13 +219,15 @@ func SaveConfig(path string, cfg *Config) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// ResolveToken applies the AI.md PART 33 "Config precedence" priority
-// for the agent token: --token flag, then {PROJECT_NAME}_AGENT_TOKEN
-// environment variable, then auth.token in agent.yml, then
-// auth.token_file in agent.yml.
-func ResolveToken(flagToken, envToken string, cfg *Config) (string, error) {
-	if flagToken != "" {
-		return flagToken, nil
+// ResolveToken applies the agent token precedence without accepting a
+// credential as a process argument: token-file flag, environment, saved
+// config token, then configured token file.
+func ResolveToken(tokenFile, envToken string, stdin io.Reader, cfg *Config) (string, error) {
+	if tokenFile != "" {
+		if tokenFile == "-" {
+			return readAgentTokenLine(stdin)
+		}
+		return readAgentTokenFile(tokenFile)
 	}
 	if envToken != "" {
 		return envToken, nil
@@ -190,23 +236,41 @@ func ResolveToken(flagToken, envToken string, cfg *Config) (string, error) {
 		return cfg.Auth.Token, nil
 	}
 	if cfg.Auth.TokenFile != "" {
-		if err := credfile.CheckPerms(cfg.Auth.TokenFile); err != nil {
-			return "", err
+		if cfg.Auth.TokenFile == "-" {
+			return readAgentTokenLine(stdin)
 		}
-		data, err := os.ReadFile(cfg.Auth.TokenFile)
-		if err != nil {
-			return "", err
-		}
-		return trimNewline(string(data)), nil
+		return readAgentTokenFile(cfg.Auth.TokenFile)
 	}
 	return "", nil
 }
 
-// trimNewline strips a single trailing newline sequence, the common
-// shape of a token written by "echo TOKEN > file".
-func trimNewline(s string) string {
-	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == '\r') {
-		s = s[:len(s)-1]
+func readAgentTokenFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	return s
+	defer func() { _ = file.Close() }()
+	if err := credfile.CheckFile(path, file); err != nil {
+		return "", err
+	}
+	return readAgentTokenLine(file)
+}
+
+func readAgentTokenLine(input io.Reader) (string, error) {
+	if input == nil {
+		return "", errors.New("token input is unavailable")
+	}
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 256), 4096)
+	if !scanner.Scan() {
+		if err := scanner.Err(); err != nil {
+			return "", errors.New("read token input: line exceeds 4096 bytes or could not be read")
+		}
+		return "", errors.New("token input is empty")
+	}
+	token := scanner.Text()
+	if token == "" || strings.TrimSpace(token) != token {
+		return "", errors.New("token input must contain one non-empty token line")
+	}
+	return token, nil
 }

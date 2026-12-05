@@ -78,7 +78,7 @@ func (s *Store) ListSessions(ctx context.Context, userID int64) ([]model.Session
 		return nil, err
 	}
 	defer cancel()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []model.Session
 	for rows.Next() {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/common/httputil"
 	"github.com/webappsgo/redxt/src/health"
@@ -42,6 +44,12 @@ func TestBuildHealthResponseFillsTheStaticHalf(t *testing.T) {
 	}
 	if doc.Status != health.StatusHealthy {
 		t.Errorf("status = %q, want %q", doc.Status, health.StatusHealthy)
+	}
+	if doc.Features.GeoIP != "active" {
+		t.Errorf("features.geoip = %q, want active", doc.Features.GeoIP)
+	}
+	if doc.Features.Cache.Fallback {
+		t.Error("features.cache.fallback = true, want false with the in-process memory backend")
 	}
 }
 
@@ -178,16 +186,51 @@ func TestHealthHandlerWithoutAProbe(t *testing.T) {
 	}
 }
 
+func TestHealthTextUsesFrontendAndAPISpecificRepresentations(t *testing.T) {
+	o := testOptions(t)
+	snap := HealthSnapshot{
+		Checks: okChecks(),
+		Features: health.FeaturesInfo{
+			Tor: health.TorInfo{Enabled: true, Running: true, State: "running", Status: "healthy", Hostname: "node.onion"},
+		},
+	}
+	o.HealthProbe = StaticHealthProbe(snap)
+	tests := []struct {
+		name string
+		path string
+		want string
+		omit string
+	}{
+		{"frontend text is derived from the human-readable page", "/server/healthz", "Uptime", "uptime:"},
+		{"API text uses compact keys and one feature line", o.Config.APIBasePath() + "/v1/server/healthz", "features.tor: healthy node.onion", "features.tor.enabled:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			req.Header.Set("Accept", "text/plain")
+			rec := httptest.NewRecorder()
+			negotiate := httputil.NegotiateFrontend
+			if isAPIPath(tt.path, o.Config.APIBasePath()) {
+				negotiate = httputil.NegotiateAPI
+			}
+			NewHealthHandler(o, negotiate).ServeHTTP(rec, req)
+			if !strings.Contains(rec.Body.String(), tt.want) || strings.Contains(rec.Body.String(), tt.omit) {
+				t.Fatalf("unexpected text response:\n%s", rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestHealthHTMLOmitsDisabledOptionalChecks(t *testing.T) {
 	o := testOptions(t)
 
 	doc := BuildHealthResponse(o, HealthSnapshot{Checks: okChecks()})
-	page := healthHTML(doc)
+	page := healthHTML(doc, "en")
 
-	if !strings.Contains(page, "Check: database") {
+	if !strings.Contains(page, "Database") {
 		t.Errorf("health page is missing the database check:\n%s", page)
 	}
-	if strings.Contains(page, "Check: tor") {
+	if strings.Contains(page, "<td>Tor</td>") {
 		t.Errorf("health page reports a check for a disabled subsystem:\n%s", page)
 	}
 }
@@ -197,10 +240,88 @@ func TestHealthHTMLEscapesTheApplicationName(t *testing.T) {
 	o.Config.Server.ApplicationName = `<script>alert(1)</script>`
 
 	doc := BuildHealthResponse(o, HealthSnapshot{Checks: okChecks()})
-	page := healthHTML(doc)
+	page := healthHTML(doc, "en")
 
 	if strings.Contains(page, "<script>") {
 		t.Errorf("health page did not escape the application name:\n%s", page)
+	}
+}
+
+func TestHealthHTMLUsesLocalizedGenericCheckLabel(t *testing.T) {
+	o := testOptions(t)
+	doc := BuildHealthResponse(o, HealthSnapshot{Checks: okChecks()})
+	doc.Checks.Registered = []health.RegisteredCheck{{Key: "custom_probe", Value: health.CheckOK}}
+
+	page := healthHTML(doc, "es")
+	if !strings.Contains(page, "Base de datos") {
+		t.Fatalf("health page lacks the Spanish database label:\n%s", page)
+	}
+	if !strings.Contains(page, "Comprobación: custom_probe") {
+		t.Fatalf("health page lacks the Spanish generic check label:\n%s", page)
+	}
+}
+
+func TestHealthHTMLUsesLocalizedStatLabelsAndFallback(t *testing.T) {
+	o := testOptions(t)
+	doc := BuildHealthResponse(o, HealthSnapshot{Stats: health.StatsInfo{RequestsTotal: 7}})
+	doc.Stats.Registered = []health.RegisteredStat{{Key: "custom_total", Value: 3}}
+
+	page := healthHTML(doc, "es")
+	for _, want := range []string{"Solicitudes totales", "Estadística: custom_total"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("health page lacks localized stat label %q", want)
+		}
+	}
+}
+
+func TestHealthHTMLRendersSectionsInSpecOrderAndEscapesCopyValues(t *testing.T) {
+	doc := health.Response{
+		Project:   health.ProjectInfo{Name: "Example", Tagline: "Tagline"},
+		Status:    health.StatusHealthy,
+		Version:   "1.2.3",
+		GoVersion: "go1.27.4",
+		Build:     health.BuildInfo{Commit: "abc1234", Date: "2026-12-03T00:00:00Z"},
+		Uptime:    "2d 5h 30m",
+		Mode:      "production",
+		Timestamp: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
+		Cluster: health.ClusterInfo{
+			Enabled: true, Status: health.ClusterConnected, NodeCount: 1, Role: health.RolePrimary,
+			Primary: "https://node.example/?a=1&b=2", Nodes: []string{"https://node.example/?a=1&b=2"},
+		},
+		Features: health.FeaturesInfo{
+			GeoIP: "active",
+			Tor:   health.TorInfo{Enabled: true, Running: true, State: "running", Status: "healthy", Hostname: "example.onion"},
+			I2P:   health.I2PInfo{Provider: "none", Status: "disabled", State: "disabled"},
+		},
+		Checks: okChecks(),
+		Stats:  health.StatsInfo{RequestsTotal: 1234},
+	}
+	page := healthHTML(doc, "en")
+	sections := []string{
+		`class="health-header"`, `class="status-banner`, `aria-labelledby="health-version"`,
+		`aria-labelledby="health-runtime"`, `aria-labelledby="health-cluster"`,
+		`aria-labelledby="health-features"`, `aria-labelledby="health-checks"`,
+		`aria-labelledby="health-stats"`,
+	}
+	last := -1
+	for _, section := range sections {
+		position := strings.Index(page, section)
+		if position <= last {
+			t.Fatalf("section %q is missing or out of order in health page", section)
+		}
+		last = position
+	}
+	for _, want := range []string{
+		`data-copy="https://node.example/?a=1&amp;b=2"`,
+		`example.onion`,
+		`<dt>Total requests</dt><dd>1,234</dd>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("health page is missing %q", want)
+		}
+	}
+	if strings.Contains(page, "I2P state") {
+		t.Error("health page displayed disabled I2P details")
 	}
 }
 
@@ -241,7 +362,7 @@ func TestStaticHealthProbe(t *testing.T) {
 	probe := StaticHealthProbe(snap)
 
 	got := probe(context.Background())
-	if got.Checks != snap.Checks {
+	if !reflect.DeepEqual(got.Checks, snap.Checks) {
 		t.Errorf("probe returned %+v, want %+v", got.Checks, snap.Checks)
 	}
 }

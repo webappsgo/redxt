@@ -17,6 +17,7 @@ package swagger
 
 import (
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,17 @@ import (
 // render itself as an OpenAPI type and as a GraphQL type, which is what
 // keeps the two documents describing the same thing.
 type Kind string
+
+// GraphQLMapShape describes a GraphQL list projection for an object field.
+// OpenAPI keeps the field's declared object schema; GraphQL uses entry
+// objects because dynamic keys cannot be represented as schema fields.
+type GraphQLMapShape string
+
+const (
+	GraphQLMapKeyValue    GraphQLMapShape = "key_value"
+	GraphQLMapHealthCheck GraphQLMapShape = "health_check"
+	GraphQLMapHealthStat  GraphQLMapShape = "health_stat"
+)
 
 const (
 	// KindString is a UTF-8 text value.
@@ -156,6 +168,16 @@ type Field struct {
 	Kind Kind
 	// Ref names the object type when Kind is KindObject.
 	Ref string
+	// AdditionalProperties marks this object field as a string-keyed map.
+	AdditionalProperties bool
+	// ValueKind is the value schema kind when AdditionalProperties is true.
+	ValueKind Kind
+	// ValueRef names the object type when ValueKind is KindObject.
+	ValueRef string
+	// ValueList marks each map value as an array.
+	ValueList bool
+	// GraphQLMapShape selects a typed list-entry projection for GraphQL.
+	GraphQLMapShape GraphQLMapShape
 	// List marks the field as a list of Kind rather than a single value.
 	List bool
 	// Required marks the field as always present (responses) or
@@ -178,6 +200,8 @@ type ObjectType struct {
 	Input bool
 	// Fields are the type's properties.
 	Fields []Field
+	// AdditionalProperties declares a typed string-keyed property map.
+	AdditionalProperties Kind
 }
 
 // Param describes a path, query, or header parameter.
@@ -205,12 +229,12 @@ const (
 	ParamHeader = "header"
 )
 
-// Operation is one REST endpoint, one OpenAPI operation, and one
-// GraphQL field, declared once.
+// Operation is one REST endpoint and one OpenAPI operation. Public reads
+// may also derive a GraphQL field from this declaration.
 type Operation struct {
 	// ID is the stable operation identifier, for example
-	// "server.healthz". It becomes the OpenAPI operationId and, camel
-	// cased, the GraphQL field name.
+	// "server.healthz". It becomes the OpenAPI operationId and derives
+	// the GraphQL field name for public reads.
 	ID string
 	// Method is the uppercase HTTP method.
 	Method string
@@ -227,6 +251,8 @@ type Operation struct {
 	Tag string
 	// Auth is the credential the endpoint requires.
 	Auth Auth
+	// Internal excludes service and diagnostic operations from GraphQL and MCP.
+	Internal bool
 	// Params are the path, query, and header parameters.
 	Params []Param
 	// RequestType names the object type carried in the request body.
@@ -240,9 +266,25 @@ type Operation struct {
 	ResponseType string
 	// ResponseList marks a success payload that is a list.
 	ResponseList bool
+	// SuccessStatus overrides the default 200 success status. A 204 response
+	// has no content and is documented without a response schema.
+	SuccessStatus int
 	// ResponseContentType overrides the success media type. Empty means
 	// application/json.
 	ResponseContentType string
+	// Primary names the response data field returned by itself for text clients.
+	Primary string
+	// Message overrides the default plain-text success message.
+	Message string
+	// Binary marks successful responses that must retain their bytes and media type.
+	Binary string
+	// CookieWrite marks a GET that changes the caller's preference cookies.
+	// GraphQL queries must never expose these state-changing operations.
+	CookieWrite bool
+	// Personalized marks a read whose result depends on the visitor's cookies.
+	Personalized bool
+	// Redirect marks a read whose only documented result is an HTTP redirect.
+	Redirect bool
 }
 
 // DefaultTag is the tag applied to operations that declare none.
@@ -264,17 +306,39 @@ func (o Operation) ContentTypeOrDefault() string {
 	return o.ResponseContentType
 }
 
-// IsMutation reports whether the operation changes state, which decides
-// whether GraphQL exposes it as a mutation rather than a query.
+// IsMutation reports whether the operation changes state.
 func (o Operation) IsMutation() bool {
 	return o.Method != "GET" && o.Method != "HEAD"
 }
 
-// GraphQLName returns the camel cased GraphQL field name derived from
-// the operation ID, so that the REST and GraphQL surfaces cannot name
-// the same operation differently.
+// IsGraphQLRead reports whether an operation is a public read that GraphQL
+// may expose.
+func (o Operation) IsGraphQLRead() bool {
+	return !o.Internal && !o.CookieWrite && !o.Personalized && !o.Redirect && o.Auth == AuthNone && o.Method == "GET" && o.Binary == ""
+}
+
+// GraphQLName returns the preferred GraphQL field name derived from the
+// operation ID. Registry.GraphQLName applies the collision rule.
 func (o Operation) GraphQLName() string {
-	return graphQLName(o.ID)
+	if o.Method == "GET" && isHealthPath(o.Path) {
+		return "health"
+	}
+	return preferredGraphQLName(o.ID)
+}
+
+func isHealthPath(path string) bool {
+	switch path {
+	case "/server/healthz", "/healthz", "/api/healthz":
+		return true
+	default:
+		return false
+	}
+}
+
+// GraphQLFieldName converts a JSON property or query parameter name to
+// lowerCamelCase without removing an operation verb.
+func GraphQLFieldName(name string) string {
+	return graphQLName(name)
 }
 
 // FullPath returns the operation's URL. apiBase is the versioned API
@@ -336,17 +400,40 @@ func (r *Registry) Register(op Operation) error {
 	if _, ok := r.ops[op.ID]; ok {
 		return fmt.Errorf("swagger: operation %q already registered", op.ID)
 	}
-	name := op.GraphQLName()
 	for _, existing := range r.ops {
 		if existing.Method == op.Method && existing.Scope == op.Scope && existing.Path == op.Path {
 			return fmt.Errorf("swagger: %s %s already registered as %q", op.Method, op.Path, existing.ID)
 		}
-		if existing.GraphQLName() == name {
-			return fmt.Errorf("swagger: operation %q collides with %q on GraphQL field %q", op.ID, existing.ID, name)
-		}
+	}
+	ops := make([]Operation, 0, len(r.ops)+1)
+	for _, existing := range r.ops {
+		ops = append(ops, existing)
+	}
+	ops = append(ops, op)
+	if _, err := resolveGraphQLNames(ops); err != nil {
+		return err
 	}
 	r.ops[op.ID] = op
 	return nil
+}
+
+// GraphQLName returns the effective field name for an operation in this
+// registry. A colliding shortened name retains its leading verb.
+func (r *Registry) GraphQLName(id string) string {
+	names, err := resolveGraphQLNames(r.Operations())
+	if err != nil {
+		return ""
+	}
+	return names[id]
+}
+
+// GraphQLNames returns the effective public-read field names by operation ID.
+func (r *Registry) GraphQLNames() map[string]string {
+	names, err := resolveGraphQLNames(r.Operations())
+	if err != nil {
+		return map[string]string{}
+	}
+	return names
 }
 
 // MustRegister adds an operation and panics if it is invalid. A bad
@@ -445,6 +532,19 @@ func (r *Registry) Validate() error {
 	for _, name := range names {
 		t := r.types[name]
 		for _, f := range t.Fields {
+			if f.AdditionalProperties {
+				if !f.ValueKind.Valid() || f.ValueKind == KindJSON {
+					return fmt.Errorf("swagger: type %q field %q has invalid additionalProperties kind %q", t.Name, f.Name, f.ValueKind)
+				}
+				if f.ValueKind == KindObject {
+					if _, ok := r.types[f.ValueRef]; !ok {
+						return fmt.Errorf("swagger: type %q field %q references unknown additionalProperties type %q", t.Name, f.Name, f.ValueRef)
+					}
+				} else if f.ValueRef != "" {
+					return fmt.Errorf("swagger: type %q field %q sets an additionalProperties ref for scalar kind %q", t.Name, f.Name, f.ValueKind)
+				}
+				continue
+			}
 			if f.Kind != KindObject {
 				continue
 			}
@@ -509,6 +609,12 @@ func validateOperation(op Operation) error {
 	if !op.ResponseKind.Valid() {
 		return fmt.Errorf("swagger: operation %q has invalid response kind %q", op.ID, op.ResponseKind)
 	}
+	if op.SuccessStatus != 0 && (op.SuccessStatus < 200 || op.SuccessStatus >= 300) {
+		return fmt.Errorf("swagger: operation %q has invalid success status %d", op.ID, op.SuccessStatus)
+	}
+	if op.SuccessStatus == http.StatusNoContent && (op.ResponseList || op.ResponseType != "") {
+		return fmt.Errorf("swagger: operation %q gives a 204 response a content schema", op.ID)
+	}
 	if op.ResponseKind == KindObject && op.ResponseType == "" {
 		return fmt.Errorf("swagger: operation %q has an object response with no response type", op.ID)
 	}
@@ -545,6 +651,9 @@ func validateType(t ObjectType) error {
 	if len(t.Fields) == 0 {
 		return fmt.Errorf("swagger: type %q has no fields", t.Name)
 	}
+	if t.AdditionalProperties != "" && !t.AdditionalProperties.Valid() {
+		return fmt.Errorf("swagger: type %q has invalid additional property kind %q", t.Name, t.AdditionalProperties)
+	}
 	seen := make(map[string]bool, len(t.Fields))
 	for _, f := range t.Fields {
 		if !identifier(f.Name) {
@@ -554,13 +663,24 @@ func validateType(t ObjectType) error {
 			return fmt.Errorf("swagger: type %q declares field %q twice", t.Name, f.Name)
 		}
 		seen[f.Name] = true
-		if !f.Kind.Valid() {
+		if !f.AdditionalProperties && !f.Kind.Valid() {
 			return fmt.Errorf("swagger: type %q field %q has invalid kind %q", t.Name, f.Name, f.Kind)
 		}
-		if f.Kind == KindObject && f.Ref == "" {
+		if !f.AdditionalProperties && f.Kind == KindObject && f.Ref == "" {
 			return fmt.Errorf("swagger: type %q field %q is an object with no referenced type", t.Name, f.Name)
 		}
-		if f.Kind != KindObject && f.Ref != "" {
+		if f.AdditionalProperties && (f.Kind != "" || f.Ref != "") {
+			return fmt.Errorf("swagger: type %q field %q cannot combine additionalProperties with its field kind or ref", t.Name, f.Name)
+		}
+		if f.GraphQLMapShape != "" {
+			if f.GraphQLMapShape != GraphQLMapHealthCheck && f.GraphQLMapShape != GraphQLMapHealthStat {
+				return fmt.Errorf("swagger: type %q field %q has invalid GraphQL map shape %q", t.Name, f.Name, f.GraphQLMapShape)
+			}
+			if f.AdditionalProperties || f.Kind != KindObject || f.Ref == "" || f.List {
+				return fmt.Errorf("swagger: type %q field %q has an invalid GraphQL map projection", t.Name, f.Name)
+			}
+		}
+		if !f.AdditionalProperties && f.Kind != KindObject && f.Ref != "" {
 			return fmt.Errorf("swagger: type %q field %q sets a ref but its kind is %q", t.Name, f.Name, f.Kind)
 		}
 	}
@@ -617,14 +737,59 @@ func graphQLName(id string) string {
 			continue
 		}
 		if first {
-			b.WriteString(strings.ToLower(p))
+			b.WriteString(lowerFirst(p))
 			first = false
 			continue
 		}
 		b.WriteString(strings.ToUpper(p[:1]))
-		b.WriteString(strings.ToLower(p[1:]))
+		b.WriteString(p[1:])
 	}
 	return b.String()
+}
+
+func preferredGraphQLName(id string) string {
+	name := graphQLName(id)
+	for _, prefix := range []string{"get", "list", "read", "fetch"} {
+		if strings.HasPrefix(name, prefix) && len(name) > len(prefix) && name[len(prefix)] >= 'A' && name[len(prefix)] <= 'Z' {
+			return lowerFirst(name[len(prefix):])
+		}
+	}
+	return name
+}
+
+func lowerFirst(value string) string {
+	if value == "" {
+		return value
+	}
+	return strings.ToLower(value[:1]) + value[1:]
+}
+
+func resolveGraphQLNames(ops []Operation) (map[string]string, error) {
+	ops = append([]Operation(nil), ops...)
+	sort.Slice(ops, func(i, j int) bool { return ops[i].ID < ops[j].ID })
+	counts := make(map[string]int, len(ops))
+	for _, op := range ops {
+		if op.IsGraphQLRead() {
+			counts[op.GraphQLName()]++
+		}
+	}
+	names := make(map[string]string, len(counts))
+	owners := make(map[string]string, len(counts))
+	for _, op := range ops {
+		if !op.IsGraphQLRead() {
+			continue
+		}
+		name := op.GraphQLName()
+		if counts[name] > 1 && (op.Method != "GET" || !isHealthPath(op.Path)) {
+			name = graphQLName(op.ID)
+		}
+		if other, exists := owners[name]; exists {
+			return nil, fmt.Errorf("swagger: operations %q and %q collide on GraphQL field %q", other, op.ID, name)
+		}
+		owners[name] = op.ID
+		names[op.ID] = name
+	}
+	return names, nil
 }
 
 // pathPlaceholders returns the {name} placeholders found in a path.
@@ -663,12 +828,141 @@ func RegisterServerOperations(r *Registry) error {
 			Name:        "HealthStatus",
 			Description: "Public health document served without authentication.",
 			Fields: []Field{
+				{Name: "project", Kind: KindObject, Ref: "HealthProject", Required: true},
 				{Name: "status", Kind: KindString, Required: true, Description: "healthy, degraded, unhealthy, restart_required, maintenance, or shutting_down."},
+				{Name: "pending_restart", Kind: KindBool},
+				{Name: "restart_reason", Kind: KindString, List: true},
+				{Name: "maintenance", Kind: KindObject, Ref: "HealthMaintenance"},
 				{Name: "version", Kind: KindString, Required: true, Description: "SemVer application version."},
 				{Name: "go_version", Kind: KindString, Required: true, Description: "Go runtime version of this build."},
+				{Name: "build", Kind: KindObject, Ref: "HealthBuild", Required: true},
 				{Name: "uptime", Kind: KindString, Required: true, Description: "Human readable uptime, for example 2d 5h 30m."},
 				{Name: "mode", Kind: KindString, Required: true, Description: "Resolved application mode."},
 				{Name: "timestamp", Kind: KindTime, Required: true, Description: "Current server time in UTC."},
+				{Name: "cluster", Kind: KindObject, Ref: "HealthCluster", Required: true},
+				{Name: "features", Kind: KindObject, Ref: "HealthFeatures", Required: true},
+				{Name: "checks", Kind: KindObject, Ref: "HealthChecks", Required: true, GraphQLMapShape: GraphQLMapHealthCheck},
+				{Name: "stats", Kind: KindObject, Ref: "HealthStats", Required: true, GraphQLMapShape: GraphQLMapHealthStat},
+			},
+		},
+		{
+			Name: "HealthProject", Description: "Branding identity of this server.",
+			Fields: []Field{
+				{Name: "name", Kind: KindString, Required: true},
+				{Name: "tagline", Kind: KindString, Required: true},
+				{Name: "description", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "HealthBuild", Description: "Build-time identity.",
+			Fields: []Field{
+				{Name: "commit", Kind: KindString, Required: true},
+				{Name: "date", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "HealthMaintenance", Description: "Public-safe maintenance and recovery state.",
+			Fields: []Field{
+				{Name: "reason", Kind: KindString, Required: true},
+				{Name: "message", Kind: KindString, Required: true},
+				{Name: "since", Kind: KindTime, Required: true},
+				{Name: "self_healing", Kind: KindObject, Ref: "HealthSelfHealing", Required: true},
+			},
+		},
+		{
+			Name: "HealthSelfHealing", Description: "Automatic recovery retry state.",
+			Fields: []Field{
+				{Name: "enabled", Kind: KindBool, Required: true},
+				{Name: "exhausted", Kind: KindBool, Required: true},
+				{Name: "attempts", Kind: KindInt, Required: true},
+				{Name: "last_attempt", Kind: KindTime},
+				{Name: "next_attempt", Kind: KindTime},
+			},
+		},
+		{
+			Name: "HealthCluster", Description: "Cluster membership view.",
+			Fields: []Field{
+				{Name: "enabled", Kind: KindBool, Required: true},
+				{Name: "status", Kind: KindString},
+				{Name: "primary", Kind: KindString},
+				{Name: "nodes", Kind: KindString, List: true},
+				{Name: "node_count", Kind: KindInt},
+				{Name: "role", Kind: KindString},
+			},
+		},
+		{
+			Name: "HealthFeatures", Description: "Public feature availability.",
+			Fields: []Field{
+				{Name: "tor", Kind: KindObject, Ref: "HealthTor", Required: true},
+				{Name: "i2p", Kind: KindObject, Ref: "HealthI2P", Required: true},
+				{Name: "geoip", Kind: KindString, Required: true},
+				{Name: "multi_user", Kind: KindBool, Required: true},
+				{Name: "organizations", Kind: KindBool, Required: true},
+				{Name: "custom_domains", Kind: KindBool, Required: true},
+				{Name: "authoritative", Kind: KindBool, Required: true},
+				{Name: "recursion", Kind: KindBool, Required: true},
+				{Name: "forwarding", Kind: KindBool, Required: true},
+				{Name: "dnssec", Kind: KindBool, Required: true},
+				{Name: "dot", Kind: KindBool, Required: true},
+				{Name: "doh", Kind: KindBool, Required: true},
+				{Name: "doq", Kind: KindBool, Required: true},
+				{Name: "dnscrypt", Kind: KindBool, Required: true},
+				{Name: "filtering", Kind: KindBool, Required: true},
+				{Name: "ddns", Kind: KindBool, Required: true},
+				{Name: "redirects", Kind: KindBool, Required: true},
+				{Name: "data_zones", Kind: KindBool, Required: true},
+				{Name: "rdap", Kind: KindBool, Required: true},
+			},
+		},
+		{
+			Name: "HealthTor", Description: "Tor hidden service status.",
+			Fields: []Field{
+				{Name: "enabled", Kind: KindBool, Required: true},
+				{Name: "running", Kind: KindBool, Required: true},
+				{Name: "state", Kind: KindString, Required: true},
+				{Name: "status", Kind: KindString, Required: true},
+				{Name: "hostname", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "HealthI2P", Description: "I2P eepsite status.",
+			Fields: []Field{
+				{Name: "enabled", Kind: KindBool, Required: true},
+				{Name: "running", Kind: KindBool, Required: true},
+				{Name: "state", Kind: KindString, Required: true},
+				{Name: "status", Kind: KindString, Required: true},
+				{Name: "hostname", Kind: KindString, Required: true},
+				{Name: "provider", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "HealthChecks", Description: "Core and registered public dependency checks.", AdditionalProperties: KindString,
+			Fields: []Field{
+				{Name: "database", Kind: KindString, Required: true},
+				{Name: "cache", Kind: KindString, Required: true},
+				{Name: "disk", Kind: KindString, Required: true},
+				{Name: "scheduler", Kind: KindString, Required: true},
+				{Name: "cluster", Kind: KindString},
+				{Name: "tor", Kind: KindString},
+				{Name: "i2p", Kind: KindString},
+				{Name: "dns_listener", Kind: KindString, Required: true},
+				{Name: "zones", Kind: KindString, Required: true},
+				{Name: "forwarders", Kind: KindString},
+				{Name: "blocklists", Kind: KindString},
+			},
+		},
+		{
+			Name: "HealthStats", Description: "Public aggregate counters, ratios, and registered project counters.", AdditionalProperties: KindInt,
+			Fields: []Field{
+				{Name: "requests_total", Kind: KindInt, Required: true},
+				{Name: "requests_24h", Kind: KindInt, Required: true},
+				{Name: "active_connections", Kind: KindInt, Required: true},
+				{Name: "queries_total", Kind: KindInt, Required: true},
+				{Name: "queries_24h", Kind: KindInt, Required: true},
+				{Name: "blocked_24h", Kind: KindInt, Required: true},
+				{Name: "zones_total", Kind: KindInt, Required: true},
+				{Name: "records_total", Kind: KindInt, Required: true},
+				{Name: "cache_hit_ratio", Kind: KindFloat, Required: true},
 			},
 		},
 		{
@@ -683,6 +977,97 @@ func RegisterServerOperations(r *Registry) error {
 				{Name: "swagger_path", Kind: KindString, Required: true, Description: "Path of the OpenAPI JSON document."},
 				{Name: "graphql_path", Kind: KindString, Required: true, Description: "Path that accepts GraphQL queries."},
 			},
+		},
+		{
+			Name: "AdminPasskeyView", Description: "Safe metadata for one active Server Admin passkey; WebAuthn credential material is never returned.",
+			Fields: []Field{
+				{Name: "id", Kind: KindString, Required: true, Description: "Opaque UUID from admin_passkeys.id; never the WebAuthn credential ID."},
+				{Name: "name", Kind: KindString, Required: true, Description: "Admin-selected passkey label."},
+				{Name: "created_at", Kind: KindTime, Required: true},
+				{Name: "last_used_at", Kind: KindTime},
+			},
+		},
+		{
+			Name: "AdminMFAStatus", Description: "Safe own-profile MFA status and active passkeys.",
+			Fields: []Field{
+				{Name: "totp_enabled", Kind: KindBool, Required: true},
+				{Name: "passkey_count", Kind: KindInt, Required: true},
+				{Name: "recovery_keys_remaining", Kind: KindInt, Required: true},
+				{Name: "passkeys", Kind: KindObject, Ref: "AdminPasskeyView", List: true, Required: true},
+			},
+		},
+		{
+			Name: "AdminPasskeySetupInput", Description: "Password-confirmed request to start admin passkey enrollment.", Input: true,
+			Fields: []Field{
+				{Name: "current_password", Kind: KindString, Required: true},
+				{Name: "name", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "AdminPasskeySetupResult", Description: "WebAuthn registration options with a one-use server-side challenge ID.",
+			Fields: []Field{
+				{Name: "options", Kind: KindJSON, Required: true},
+				{Name: "challenge_id", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "AdminPasskeyRegisterInput", Description: "WebAuthn attestation bound to an admin registration challenge.", Input: true,
+			Fields: []Field{
+				{Name: "challenge_id", Kind: KindString, Required: true},
+				{Name: "credential", Kind: KindJSON, Required: true},
+			},
+		},
+		{
+			Name: "AdminPasskeyEnrollment", Description: "One-time recovery keys and the acknowledgement ID required to activate a pending passkey.",
+			Fields: []Field{
+				{Name: "recovery_keys", Kind: KindString, List: true, Required: true},
+				{Name: "acknowledgement_id", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "AdminPasskeyRenameInput", Description: "New label for an active passkey.", Input: true,
+			Fields: []Field{{Name: "name", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminMFAAcknowledgmentInput", Description: "One-use acknowledgement for recovery keys shown during enrollment.", Input: true,
+			Fields: []Field{
+				{Name: "acknowledgement_id", Kind: KindString, Required: true},
+				{Name: "acknowledged", Kind: KindBool, Required: true},
+			},
+		},
+		{
+			Name: "AdminTOTPSetupInput", Description: "Password-confirmed request to start admin TOTP enrollment.", Input: true,
+			Fields: []Field{{Name: "current_password", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminTOTPSetupResult", Description: "TOTP secret and QR payload shown during enrollment.",
+			Fields: []Field{
+				{Name: "secret", Kind: KindString, Required: true},
+				{Name: "qr_payload", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "AdminTOTPVerifyInput", Description: "Six-digit TOTP code to verify enrollment.", Input: true,
+			Fields: []Field{{Name: "code", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminTOTPDisableInput", Description: "Current password and exactly one TOTP code or recovery key.", Input: true,
+			Fields: []Field{
+				{Name: "current_password", Kind: KindString, Required: true},
+				{Name: "totp_code", Kind: KindString},
+				{Name: "recovery_key", Kind: KindString},
+			},
+		},
+		{
+			Name: "AdminRecoveryKeysInput", Description: "Current TOTP code or unused recovery key to regenerate recovery keys.", Input: true,
+			Fields: []Field{
+				{Name: "code", Kind: KindString},
+				{Name: "recovery_key", Kind: KindString},
+			},
+		},
+		{
+			Name: "AdminRecoveryKeysResult", Description: "One-time replacement recovery keys.",
+			Fields: []Field{{Name: "recovery_keys", Kind: KindString, List: true, Required: true}},
 		},
 	}
 	for _, t := range types {
@@ -717,6 +1102,34 @@ func RegisterServerOperations(r *Registry) error {
 			ResponseType: "AutodiscoverInfo",
 		},
 		{
+			ID:                  "server.cliBinary",
+			Method:              "GET",
+			Scope:               ScopeAPI,
+			Path:                "/cli/binaries/{filename}",
+			Summary:             "Download a verified CLI binary",
+			Description:         "Streams the operator-provisioned CLI release binary after verifying its SHA-256 checksum. Public by default; requires a bearer token when cli.binary_download.require_auth is enabled.",
+			Tag:                 "server",
+			Auth:                AuthNone,
+			Params:              []Param{{Name: "filename", In: ParamPath, Kind: KindString, Required: true, Description: "Supported project CLI binary filename for one operating system and architecture."}},
+			ResponseKind:        KindString,
+			ResponseContentType: "application/octet-stream",
+			Binary:              "application/octet-stream",
+		},
+		{
+			ID:                  "server.agentBinary",
+			Method:              "GET",
+			Scope:               ScopeAPI,
+			Path:                "/agent/binaries/{filename}",
+			Summary:             "Download a verified agent binary",
+			Description:         "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires an agent-scoped bearer token.",
+			Tag:                 "server",
+			Auth:                AuthBearer,
+			Params:              []Param{{Name: "filename", In: ParamPath, Kind: KindString, Required: true, Description: "Supported project agent binary filename for one operating system and architecture."}},
+			ResponseKind:        KindString,
+			ResponseContentType: "application/octet-stream",
+			Binary:              "application/octet-stream",
+		},
+		{
 			ID:                  "server.metrics",
 			Method:              "GET",
 			Scope:               ScopeAPI,
@@ -725,6 +1138,7 @@ func RegisterServerOperations(r *Registry) error {
 			Description:         "Prometheus exposition of every metric category. Requires a bearer token.",
 			Tag:                 "server",
 			Auth:                AuthBearer,
+			Internal:            true,
 			ResponseKind:        KindString,
 			ResponseContentType: "text/plain",
 		},
@@ -737,11 +1151,88 @@ func RegisterServerOperations(r *Registry) error {
 			Description: "Prometheus exposition limited to a single service. Requires the bearer token configured for that service.",
 			Tag:         "server",
 			Auth:        AuthBearer,
+			Internal:    true,
 			Params: []Param{
 				{Name: "service", In: ParamPath, Kind: KindString, Required: true, Description: "Service whose metrics are returned."},
 			},
 			ResponseKind:        KindString,
 			ResponseContentType: "text/plain",
+		},
+		{
+			ID: "admin.profile.security", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security", Summary: "Read admin MFA status",
+			Description: "Returns TOTP status, recovery-key count and safe metadata for the signed-in admin's passkeys.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminMFAStatus",
+		},
+		{
+			ID: "admin.profile.security.passkey.setup", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/passkey/setup", Summary: "Start admin passkey enrollment",
+			Description: "Verifies the current password and creates a five-minute WebAuthn challenge bound to the admin, trusted origin and RP ID.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminPasskeySetupInput", ResponseKind: KindObject, ResponseType: "AdminPasskeySetupResult",
+		},
+		{
+			ID: "admin.profile.security.passkey.register", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/passkey/register", Summary: "Complete admin passkey enrollment",
+			Description: "Consumes and validates the one-use challenge, stores the credential pending acknowledgement, and returns recovery keys once.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminPasskeyRegisterInput", ResponseKind: KindObject, ResponseType: "AdminPasskeyEnrollment",
+		},
+		{
+			ID: "admin.profile.security.passkey.rename", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/passkey/{passkey_id}", Summary: "Rename an admin passkey",
+			Description: "Renames one of the signed-in admin's own active passkeys. The ID is the UUID returned by the safe passkey list.", Tag: "admin", Auth: AuthBearer,
+			Params: []Param{
+				{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true},
+				{Name: "passkey_id", In: ParamPath, Kind: KindString, Required: true, Description: "Opaque UUID passkeys.id, never the WebAuthn credential ID."},
+			},
+			RequestType: "AdminPasskeyRenameInput", ResponseKind: KindObject, ResponseType: "AdminPasskeyView",
+		},
+		{
+			ID: "admin.profile.security.passkey.revoke", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/passkey/{passkey_id}", Summary: "Revoke an admin passkey",
+			Description: "Revokes one active passkey owned by the signed-in admin.", Tag: "admin", Auth: AuthBearer,
+			Params: []Param{
+				{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true},
+				{Name: "passkey_id", In: ParamPath, Kind: KindString, Required: true, Description: "Opaque UUID passkeys.id, never the WebAuthn credential ID."},
+			},
+			SuccessStatus: 204, ResponseKind: KindJSON,
+		},
+		{
+			ID: "admin.profile.security.recoveryKeys.ack", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack", Summary: "Acknowledge admin recovery keys",
+			Description: "Consumes the one-use acknowledgement ID and activates only the matching pending credential.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminMFAAcknowledgmentInput", ResponseKind: KindJSON,
+		},
+		{
+			ID: "admin.profile.security.totp.setup", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/totp/setup", Summary: "Start admin TOTP enrollment",
+			Description: "Verifies the current password and returns a TOTP secret and QR payload.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminTOTPSetupInput", ResponseKind: KindObject, ResponseType: "AdminTOTPSetupResult",
+		},
+		{
+			ID: "admin.profile.security.totp.verify", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/totp/verify", Summary: "Verify admin TOTP enrollment",
+			Description: "Verifies the six-digit TOTP code and returns recovery keys once pending acknowledgement.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminTOTPVerifyInput", ResponseKind: KindObject, ResponseType: "AdminRecoveryKeysResult",
+		},
+		{
+			ID: "admin.profile.security.totp.disable", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/totp/disable", Summary: "Disable admin TOTP",
+			Description: "Disables TOTP after current-password and current TOTP or recovery-key verification.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminTOTPDisableInput", ResponseKind: KindJSON,
+		},
+		{
+			ID: "admin.profile.security.totp.recoveryKeys", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys", Summary: "Regenerate admin recovery keys",
+			Description: "Verifies the current TOTP code or unused recovery key and returns replacement recovery keys once.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminRecoveryKeysInput", ResponseKind: KindObject, ResponseType: "AdminRecoveryKeysResult",
 		},
 	}
 	for _, op := range ops {

@@ -1,0 +1,6 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.dpo.title"}}</h1></header>
+{{if .Data.Name}}<p>{{.Data.Name}}</p>{{end}}
+{{if .Data.Email}}<p>{{t "public.dpo.email"}}: <a href="mailto:{{.Data.Email}}">{{.Data.Email}}</a></p>{{else}}<p>{{t "public.dpo.unavailable"}} <a href="{{.Base}}/server/security">{{t "public.dpo.security_contact"}}</a>.</p>{{end}}
+<p><a href="{{.Base}}/server/privacy">{{t "public.dpo.privacy"}}</a></p>
+{{end}}

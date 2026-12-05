@@ -1,8 +1,7 @@
 package scheduler
 
-// globalTasks is AI.md PART 19's "Global Tasks (run once per cluster)"
-// list, verbatim (line 34477) — six tasks, no more. Every other built-in
-// task is local and runs on every node, matching the fallback below.
+// globalTasks contains PART 19's cluster-wide tasks and the privacy request
+// worker, which has its own one-global-lease requirement in the data lifecycle.
 //
 // PART 19 does not name backup_hourly or i2p_health in either list.
 // Rather than guess a cluster scope the spec never states, both are
@@ -10,12 +9,14 @@ package scheduler
 // scheduler backlog item in the project's task file tracks resolving
 // this properly instead of assuming an answer.
 var globalTasks = map[string]bool{
-	"ssl_renewal":      true,
-	"geoip_update":     true,
-	"blocklist_update": true,
-	"cve_update":       true,
-	"backup_daily":     true,
-	"update_check":     true,
+	"ssl_renewal":            true,
+	"geoip_update":           true,
+	"blocklist_update":       true,
+	"cve_update":             true,
+	"backup_daily":           true,
+	"update_check":           true,
+	"privacy_request_worker": true,
+	"cluster_prune":          true,
 }
 
 // IsGlobalTask reports whether a built-in task runs on one cluster node

@@ -464,6 +464,41 @@ func TestPruneNodes(t *testing.T) {
 	}
 }
 
+func TestPruneStaleNodesProtectsPrimaryAndRevokesReportedSecretVersions(t *testing.T) {
+	db := openServerDB(t)
+	ctx := context.Background()
+	cutoff := time.Now().UTC().Add(-time.Hour)
+	old := FormatTime(cutoff.Add(-time.Second))
+	for _, row := range []struct {
+		id    string
+		seen  string
+		state string
+	}{
+		{"primary", old, NodeOffline},
+		{"stale", old, NodeOffline},
+		{"live", FormatTime(time.Now().UTC()), NodeHealthy},
+	} {
+		if _, err := db.Exec(`INSERT INTO cluster_nodes (node_id, state, installation_secret_version, cookie_signing_key_version, csrf_token_secret_version, last_seen, joined_at) VALUES (?, ?, 2, 3, 4, ?, ?)`, row.id, row.state, row.seen, row.seen); err != nil {
+			t.Fatalf("insert node %s: %v", row.id, err)
+		}
+	}
+	removed, err := PruneStaleNodes(ctx, db, cutoff, "primary")
+	if err != nil {
+		t.Fatalf("PruneStaleNodes: %v", err)
+	}
+	if len(removed) != 1 || removed[0].ID != "stale" {
+		t.Fatalf("removed nodes = %+v, want only stale", removed)
+	}
+	var remaining int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM cluster_nodes`).Scan(&remaining); err != nil || remaining != 2 {
+		t.Fatalf("remaining node count = %d, err = %v, want primary and live", remaining, err)
+	}
+	var revocations int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM app_secret_revocations WHERE node_id = 'stale'`).Scan(&revocations); err != nil || revocations != 3 {
+		t.Fatalf("revocation count = %d, err = %v, want 3", revocations, err)
+	}
+}
+
 func TestNodeID(t *testing.T) {
 	db := openServerDB(t)
 	ctx := context.Background()

@@ -1,0 +1,7 @@
+{{define "public/header"}}<header class="site-header">
+  <a class="site-brand" href="{{.Base}}/">{{.AppName}}</a>
+  {{template "public/nav" .}}
+  {{if .ShowNavDrawer}}<label class="nav-toggle" for="nav-toggle" aria-label="{{t "a11y.navigation"}}">☰</label>{{end}}
+  {{if and .SignedIn .MultiUserEnabled}}{{template "public/actions_user" .}}{{else}}{{template "public/actions_guest" .}}{{end}}
+  {{operatorHTML "header"}}
+</header>{{end}}

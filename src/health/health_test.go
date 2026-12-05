@@ -100,6 +100,20 @@ func TestOverall(t *testing.T) {
 			want:   StatusDegraded,
 		},
 		{
+			name: "degraded optional dependency degrades",
+			mutate: func(c *ChecksInfo) {
+				c.Registered = []RegisteredCheck{{Key: "geoip_city", Value: CheckDegraded}}
+			},
+			want: StatusDegraded,
+		},
+		{
+			name: "failed critical registered dependency is unhealthy",
+			mutate: func(c *ChecksInfo) {
+				c.Registered = []RegisteredCheck{{Key: "core_rules", Value: CheckError, Critical: true}}
+			},
+			want: StatusUnhealthy,
+		},
+		{
 			name:   "absent optional check is ignored",
 			mutate: func(c *ChecksInfo) { c.Blocklists = "" },
 			want:   StatusHealthy,
@@ -173,6 +187,37 @@ func TestApplyCopiesRestartReasons(t *testing.T) {
 	}
 }
 
+func TestMaintenanceDetailsAreOrderedAndOmittedAfterRecovery(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	r := &Response{
+		Checks: allOK(),
+		Maintenance: &MaintenanceInfo{
+			Reason:      "database_connection",
+			Message:     "Database connection failed",
+			Since:       now,
+			SelfHealing: SelfHealingInfo{Enabled: true},
+		},
+	}
+	r.Apply(State{Maintenance: true}, nil)
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("marshal maintenance response: %v", err)
+	}
+	out := string(b)
+	maintenanceIndex := strings.Index(out, `"maintenance"`)
+	versionIndex := strings.Index(out, `"version"`)
+	if maintenanceIndex < 0 || versionIndex < 0 || maintenanceIndex > versionIndex {
+		t.Fatalf("maintenance fields out of order: %s", out)
+	}
+	if !strings.Contains(out, `"last_attempt":null`) || !strings.Contains(out, `"next_attempt":null`) {
+		t.Fatalf("nil retry timestamps must remain explicit nulls: %s", out)
+	}
+	r.Apply(State{}, nil)
+	if r.Maintenance != nil {
+		t.Fatalf("maintenance details survived recovery: %+v", r.Maintenance)
+	}
+}
+
 // sample returns a fully populated response for the rendering tests.
 func sample() *Response {
 	return &Response{
@@ -188,6 +233,7 @@ func sample() *Response {
 		Uptime:    "2d 5h 30m",
 		Mode:      "production",
 		Timestamp: time.Date(2026, 1, 15, 10, 30, 0, 0, time.UTC),
+		Features:  FeaturesInfo{GeoIP: "active"},
 		Cluster: ClusterInfo{
 			Enabled:   true,
 			Status:    ClusterConnected,
@@ -215,8 +261,10 @@ func TestTextRendersCanonicalOrder(t *testing.T) {
 		"cluster.enabled: true",
 		"cluster.nodes: https://ns1.example.com, https://ns2.example.com",
 		"cluster.node_count: 2",
-		"features.geoip: false",
-		"features.dnssec: false",
+		"features.tor: disabled",
+		"features.i2p: disabled",
+		"features.geoip: active",
+		"features.dnssec: disabled",
 		"checks.database: ok",
 		"checks.dns_listener: ok",
 		"stats.queries_total: 99",
@@ -232,6 +280,26 @@ func TestTextRendersCanonicalOrder(t *testing.T) {
 			t.Fatalf("line %q is out of canonical order", key)
 		}
 		last = idx
+	}
+}
+
+func TestTextRendersEachFeatureOnOneLine(t *testing.T) {
+	r := sample()
+	r.Features.Tor = TorInfo{Enabled: true, Running: true, Status: "healthy", Hostname: "node.onion"}
+	r.Features.I2P = I2PInfo{Enabled: true, Running: true, Status: "healthy", Hostname: "node.b32.i2p", Provider: "i2pd", State: "running"}
+	out := r.Text()
+	for _, want := range []string{
+		"features.tor: healthy node.onion\n",
+		"features.i2p: healthy node.b32.i2p provider=i2pd state=running\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing feature line %q in:\n%s", want, out)
+		}
+	}
+	for _, forbidden := range []string{"features.tor.enabled:", "features.tor.running:", "features.i2p.provider:"} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("split feature field %q in:\n%s", forbidden, out)
+		}
 	}
 }
 

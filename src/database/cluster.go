@@ -359,6 +359,81 @@ func PruneNodes(ctx context.Context, db *DB, cutoff time.Time) (int64, error) {
 	return n, nil
 }
 
+// PruneStaleNodes removes expired members other than the current primary and
+// records the shared secret versions each removed member reported by heartbeat.
+func PruneStaleNodes(ctx context.Context, db *DB, cutoff time.Time, primaryID string) ([]Node, error) {
+	if primaryID == "" {
+		return nil, fmt.Errorf("database: prune nodes: empty primary id")
+	}
+	var removed []Node
+	err := WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT node_id, installation_secret_version,
+			cookie_signing_key_version, csrf_token_secret_version,
+			server_security_encryption_key_version, last_seen
+			FROM cluster_nodes WHERE node_id <> ? AND last_seen < ?`, primaryID, FormatTime(cutoff))
+		if err != nil {
+			return fmt.Errorf("database: select stale nodes: %w", err)
+		}
+		var candidates []Node
+		for rows.Next() {
+			var n Node
+			var seen any
+			if err := rows.Scan(&n.ID, &n.InstallationSecretVersion, &n.CookieSigningKeyVersion,
+				&n.CSRFTokenSecretVersion, &n.EncryptionKeyVersion, &seen); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("database: scan stale node: %w", err)
+			}
+			n.LastSeen = toTime(seen)
+			candidates = append(candidates, n)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("database: read stale nodes: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("database: close stale nodes: %w", err)
+		}
+		revokedAt := FormatTime(time.Now().UTC())
+		for _, n := range candidates {
+			res, err := tx.ExecContext(ctx, `DELETE FROM cluster_nodes WHERE node_id = ? AND last_seen < ?`, n.ID, FormatTime(cutoff))
+			if err != nil {
+				return fmt.Errorf("database: delete stale node: %w", err)
+			}
+			count, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("database: count deleted stale nodes: %w", err)
+			}
+			if count == 0 {
+				continue
+			}
+			versions := []struct {
+				name    string
+				version int
+			}{
+				{"installation_secret", n.InstallationSecretVersion},
+				{"cookie_signing_key", n.CookieSigningKeyVersion},
+				{"csrf_token_secret", n.CSRFTokenSecretVersion},
+			}
+			for _, secret := range versions {
+				if secret.version == 0 {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO app_secret_revocations (name, version, node_id, revoked_at)
+					VALUES (?, ?, ?, ?) ON CONFLICT (name, version, node_id) DO NOTHING`,
+					secret.name, secret.version, n.ID, revokedAt); err != nil {
+					return fmt.Errorf("database: record revoked secret version: %w", err)
+				}
+			}
+			removed = append(removed, n)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
 // NodeID returns this node's stable cluster identifier, creating and
 // persisting it on first call.
 //

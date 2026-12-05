@@ -52,6 +52,9 @@ var healthCheckEndpoints = []string{"healthz", "readyz", "livez"}
 // mid-scale on the 0-10 CEF range.
 const cefDefaultSeverity = 5
 
+// ConsoleMu serializes complete console messages with the startup banner.
+var ConsoleMu sync.Mutex
+
 // Options carries the process-level settings the configuration tree
 // does not hold.
 type Options struct {
@@ -115,7 +118,6 @@ type Logger struct {
 
 	consoleOut   io.Writer
 	consoleColor bool
-	consoleMu    sync.Mutex
 
 	hostname string
 	nodeID   string
@@ -493,8 +495,8 @@ func (l *Logger) consolef(format string, args ...any) {
 	if l.consoleOut == nil {
 		return
 	}
-	l.consoleMu.Lock()
-	defer l.consoleMu.Unlock()
+	ConsoleMu.Lock()
+	defer ConsoleMu.Unlock()
 	_, _ = fmt.Fprintf(l.consoleOut, format+"\n", args...)
 }
 

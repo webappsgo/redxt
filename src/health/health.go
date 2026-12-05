@@ -30,11 +30,13 @@ const (
 	StatusShuttingDown = "shutting_down"
 )
 
-// Component check values. AI.md PART 13 allows only these two words in
-// the checks section so that no failure detail leaks publicly.
+// Component check values. They carry no failure detail because the
+// health document is public.
 const (
 	// CheckOK reports a passing component check.
 	CheckOK = "ok"
+	// CheckDegraded reports a usable dependency running on stale or partial data.
+	CheckDegraded = "degraded"
 	// CheckError reports a failing component check.
 	CheckError = "error"
 )
@@ -68,6 +70,9 @@ type Response struct {
 	PendingRestart bool `json:"pending_restart,omitempty"`
 	// RestartReason names the settings that changed.
 	RestartReason []string `json:"restart_reason,omitempty"`
+	// Maintenance carries public-safe recovery state only while the service
+	// is in maintenance mode.
+	Maintenance *MaintenanceInfo `json:"maintenance,omitempty"`
 
 	// Version is the SemVer application version.
 	Version string `json:"version"`
@@ -95,6 +100,24 @@ type Response struct {
 
 	// Stats reports public-safe aggregate counters.
 	Stats StatsInfo `json:"stats"`
+}
+
+// MaintenanceInfo describes the public recovery state without exposing
+// connection strings, paths, or internal error details.
+type MaintenanceInfo struct {
+	Reason      string          `json:"reason"`
+	Message     string          `json:"message"`
+	Since       time.Time       `json:"since"`
+	SelfHealing SelfHealingInfo `json:"self_healing"`
+}
+
+// SelfHealingInfo reports retry progress; nil timestamps are emitted as null.
+type SelfHealingInfo struct {
+	Enabled     bool       `json:"enabled"`
+	Exhausted   bool       `json:"exhausted"`
+	Attempts    int        `json:"attempts"`
+	LastAttempt *time.Time `json:"last_attempt"`
+	NextAttempt *time.Time `json:"next_attempt"`
 }
 
 // ProjectInfo carries the branding identity of this instance.
@@ -140,8 +163,11 @@ type FeaturesInfo struct {
 	Tor TorInfo `json:"tor"`
 	// I2P reports the opt-in eepsite state.
 	I2P I2PInfo `json:"i2p"`
-	// GeoIP reports whether the optional GeoIP database is loaded.
-	GeoIP bool `json:"geoip"`
+	// GeoIP reports that the GeoIP capability is part of this server.
+	// Dataset availability is reported through checks.geoip_*.
+	GeoIP string `json:"geoip"`
+	// Cache reports whether rate limits are using the in-process fallback.
+	Cache CacheInfo `json:"cache"`
 
 	// MultiUser reports whether user accounts are enabled.
 	MultiUser bool `json:"multi_user"`
@@ -179,13 +205,20 @@ type FeaturesInfo struct {
 	RDAP bool `json:"rdap"`
 }
 
+// CacheInfo reports whether rate-limit counters are using their local fallback.
+type CacheInfo struct {
+	Fallback bool `json:"fallback"`
+}
+
 // TorInfo describes the Tor hidden service.
 type TorInfo struct {
 	// Enabled reports that the Tor binary was found and configured.
 	Enabled bool `json:"enabled"`
 	// Running reports an active hidden service.
 	Running bool `json:"running"`
-	// Status is healthy, starting, or an error summary.
+	// State is the full lifecycle state used by operators.
+	State string `json:"state"`
+	// Status is the stable public health contract.
 	Status string `json:"status"`
 	// Hostname is the v3 onion address when running.
 	Hostname string `json:"hostname"`
@@ -198,7 +231,9 @@ type I2PInfo struct {
 	Enabled bool `json:"enabled"`
 	// Running reports an active eepsite.
 	Running bool `json:"running"`
-	// Status is disabled, healthy, starting, or an error summary.
+	// State is the full lifecycle state used by operators.
+	State string `json:"state"`
+	// Status is the stable public health contract.
 	Status string `json:"status"`
 	// Hostname is the .b32.i2p address when running.
 	Hostname string `json:"hostname"`
@@ -209,6 +244,8 @@ type I2PInfo struct {
 // ChecksInfo reports per-component health. Every value is CheckOK or
 // CheckError, with no failure detail, because this document is public.
 type ChecksInfo struct {
+	// Registered contains cached project dependency checks in registration order.
+	Registered []RegisteredCheck `json:"-"`
 	// Database reports the primary datastore check.
 	Database string `json:"database"`
 	// Cache reports the cache backend check.
@@ -239,6 +276,8 @@ type ChecksInfo struct {
 // StatsInfo reports public-safe aggregate counters. Nothing here may
 // identify an individual client.
 type StatsInfo struct {
+	// Registered contains cached project counters in registration order.
+	Registered []RegisteredStat `json:"-"`
 	// RequestsTotal counts HTTP requests served since start.
 	RequestsTotal int64 `json:"requests_total"`
 	// Requests24h counts HTTP requests in the last 24 hours.
@@ -246,7 +285,7 @@ type StatsInfo struct {
 	// ActiveConns counts currently open connections.
 	ActiveConns int `json:"active_connections"`
 
-	// QueriesTotal counts DNS queries answered since start.
+	// QueriesTotal counts DNS queries processed since start.
 	QueriesTotal int64 `json:"queries_total"`
 	// Queries24h counts DNS queries in the last 24 hours.
 	Queries24h int64 `json:"queries_24h"`

@@ -2,7 +2,11 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/webappsgo/redxt/src/apierror"
 )
@@ -30,6 +34,14 @@ type AllowlistOptions struct {
 type BlocklistOptions struct {
 	// Enabled turns the stage on.
 	Enabled bool
+	// Action is reject (the default) or drop, which aborts the connection.
+	Action string
+	// RejectMessage overrides the standard FORBIDDEN message when non-empty.
+	RejectMessage string
+	// LogBlocked controls whether blocked client addresses are reported.
+	LogBlocked bool
+	// Logf receives the blocked client IP and request path.
+	Logf func(ip, path string)
 
 	// ClientIP resolves the trusted-proxy-aware client address. Nil falls
 	// back to the request's TCP peer.
@@ -37,6 +49,21 @@ type BlocklistOptions struct {
 
 	// Contains reports whether an IP is blocked. Nil matches nothing.
 	Contains func(ip string) bool
+	// MatchDomain reports whether a request target is covered by a domain source.
+	MatchDomain func(target string) bool
+	// OnBlocked records a rejected request for aggregate blocklist statistics.
+	OnBlocked func()
+	// CurrentSettings returns the current hot-reloaded policy when configured.
+	CurrentSettings func() BlocklistRuntimeSettings
+}
+
+// BlocklistRuntimeSettings contains the policy values that can be changed
+// without restarting the HTTP listeners.
+type BlocklistRuntimeSettings struct {
+	Enabled       bool
+	Action        string
+	RejectMessage string
+	LogBlocked    bool
 }
 
 // Allowlist returns the PART 12 allow-list middleware.
@@ -73,7 +100,7 @@ func Allowlist(opts AllowlistOptions) Middleware {
 // caught by a broad CIDR block, and before the rate limiter so a blocked
 // client costs no counter write.
 func Blocklist(opts BlocklistOptions) Middleware {
-	if !opts.Enabled || opts.Contains == nil {
+	if opts.CurrentSettings == nil && (!opts.Enabled || opts.Contains == nil && opts.MatchDomain == nil) {
 		return passthrough
 	}
 	clientIP := opts.ClientIP
@@ -83,13 +110,139 @@ func Blocklist(opts BlocklistOptions) Middleware {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if !IsAllowlisted(req.Context()) && opts.Contains(clientIP(req)) {
-				_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+			settings := BlocklistRuntimeSettings{
+				Enabled: opts.Enabled, Action: opts.Action,
+				RejectMessage: opts.RejectMessage, LogBlocked: opts.LogBlocked,
+			}
+			if opts.CurrentSettings != nil {
+				settings = opts.CurrentSettings()
+			}
+			if !settings.Enabled {
+				next.ServeHTTP(w, req)
+				return
+			}
+			ip := clientIP(req)
+			blockedIP := opts.Contains != nil && opts.Contains(ip)
+			blockedDomain := !IsAllowlisted(req.Context()) && opts.MatchDomain != nil && requestHasBlockedDomain(req, opts.MatchDomain)
+			if !IsAllowlisted(req.Context()) && (blockedIP || blockedDomain) {
+				if opts.OnBlocked != nil {
+					opts.OnBlocked()
+				}
+				if settings.LogBlocked && opts.Logf != nil {
+					opts.Logf(ip, req.URL.Path)
+				}
+				if settings.Action == "drop" {
+					dropConnection(w)
+					return
+				}
+				response := apierror.New(apierror.CodeForbidden)
+				if settings.RejectMessage != "" {
+					response.Message = settings.RejectMessage
+				}
+				_ = apierror.SendError(w, response)
 				return
 			}
 			next.ServeHTTP(w, req)
 		})
 	}
+}
+
+func requestHasBlockedDomain(req *http.Request, matches func(string) bool) bool {
+	if origin := req.Header.Get("Origin"); origin != "" {
+		if host := requestTargetHost(origin); host != "" && matches(host) {
+			return true
+		}
+	} else if referer := req.Header.Get("Referer"); referer != "" {
+		if host := requestTargetHost(referer); host != "" && matches(host) {
+			return true
+		}
+	}
+	for _, value := range req.URL.Query() {
+		for _, item := range value {
+			if blockedTargetValue(item, matches) {
+				return true
+			}
+		}
+	}
+	if req.Body == nil {
+		return false
+	}
+	body, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	req.Body = io.NopCloser(strings.NewReader(string(body)))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(strings.Split(req.Header.Get("Content-Type"), ";")[0])) {
+	case "application/x-www-form-urlencoded":
+		values, err := url.ParseQuery(string(body))
+		if err != nil {
+			return false
+		}
+		for _, items := range values {
+			for _, item := range items {
+				if blockedTargetValue(item, matches) {
+					return true
+				}
+			}
+		}
+	case "application/json":
+		var payload any
+		if json.Unmarshal(body, &payload) == nil && blockedJSONValue(payload, matches) {
+			return true
+		}
+	}
+	return false
+}
+
+func blockedJSONValue(value any, matches func(string) bool) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for _, item := range value {
+			if blockedJSONValue(item, matches) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if blockedJSONValue(item, matches) {
+				return true
+			}
+		}
+	case string:
+		return blockedTargetValue(value, matches)
+	}
+	return false
+}
+
+func blockedTargetValue(value string, matches func(string) bool) bool {
+	value = strings.TrimSpace(value)
+	if at := strings.LastIndexByte(value, '@'); at > 0 {
+		if matches(value[at+1:]) {
+			return true
+		}
+	}
+	if host := requestTargetHost(value); host != "" && matches(host) {
+		return true
+	}
+	return false
+}
+
+func requestTargetHost(value string) string {
+	parsed, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Host
+}
+
+func dropConnection(w http.ResponseWriter) {
+	connection, _, err := http.NewResponseController(w).Hijack()
+	if err == nil {
+		_ = connection.Close()
+		return
+	}
+	panic(http.ErrAbortHandler)
 }
 
 // IsAllowlisted reports whether the allow-list stage marked this request

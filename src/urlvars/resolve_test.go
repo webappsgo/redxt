@@ -387,6 +387,22 @@ func TestURLVarsNilRequest(t *testing.T) {
 	}
 }
 
+func TestStartupFQDNDoesNotInventALocalhostHost(t *testing.T) {
+	isolateEnv(t)
+	options := baseOptions()
+	options.Domain = ""
+	options.Hostname = ""
+	options.ShellHostname = ""
+	r := New(options)
+	if got := r.StartupFQDN(); got != "" {
+		t.Fatalf("StartupFQDN() = %q, want unresolved empty host", got)
+	}
+	proto, fqdn, port := r.URLVars(nil)
+	if proto != ProtoHTTP || fqdn != FallbackFQDN || port != "" {
+		t.Fatalf("request-facing fallback changed: URLVars(nil) = (%q, %q, %q)", proto, fqdn, port)
+	}
+}
+
 func TestBuildURL(t *testing.T) {
 	isolateEnv(t)
 

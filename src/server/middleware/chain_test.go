@@ -118,7 +118,6 @@ func TestNewRunsTheFullStackInPartTwelveOrder(t *testing.T) {
 	opts.Allowlist.Contains = func(string) bool { return false }
 	opts.Blocklist.Enabled = true
 	opts.Blocklist.Contains = func(string) bool { return false }
-	opts.RateLimit.Config.Enabled = true
 	opts.RateLimit.Store = store
 	opts.GeoIP.Lookup = func(string) (GeoResult, bool) { return GeoResult{Country: "US"}, true }
 

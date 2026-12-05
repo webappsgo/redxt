@@ -9,6 +9,21 @@ import (
 	"time"
 )
 
+// PermissionRepairOptions controls reporting and the audit-log mode
+// exception from AI.md PART 8 step 8d3.
+type PermissionRepairOptions struct {
+	AuditGroupEnabled bool
+	AuditFilename     string
+	OnRepair          func(path string, oldMode, newMode os.FileMode)
+	OnWarning         func(path string, mode os.FileMode, err error)
+}
+
+// RepairAllPermissions enforces the every-start modes from AI.md PART 8
+// over resolved application paths. Windows ACL enforcement is separate.
+func RepairAllPermissions(p Paths, options PermissionRepairOptions) error {
+	return repairAllPermissions(p, options)
+}
+
 // Directory and file permissions. Root-owned system directories are
 // world-readable; user-owned directories are private. See AI.md PART 8
 // "Directory Validation Rules".
@@ -150,8 +165,8 @@ func isWritable(path string) bool {
 	if err != nil {
 		return false
 	}
-	f.Close()
-	os.Remove(probe)
+	_ = f.Close()
+	_ = os.Remove(probe)
 	return true
 }
 
@@ -186,7 +201,7 @@ func EnsureDir(path string, perm os.FileMode) error {
 	if err := os.WriteFile(probe, nil, 0o600); err != nil {
 		return fmt.Errorf("paths: %s is not writable: %w", path, err)
 	}
-	os.Remove(probe)
+	_ = os.Remove(probe)
 	return nil
 }
 

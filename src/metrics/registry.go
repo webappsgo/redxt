@@ -34,16 +34,83 @@ type Registry struct {
 
 	activeMu sync.Mutex
 	active   float64
+
+	healthRequestMu      sync.Mutex
+	healthRequestsTotal  int64
+	healthRequestBuckets map[int64]int64
 }
 
 // New returns an empty Registry whose metric names are all prefixed
 // with prefix+"_", per AI.md PART 21's naming convention.
 func New(prefix string) *Registry {
 	return &Registry{
-		prefix:     prefix,
-		counters:   map[string]*family{},
-		gauges:     map[string]*family{},
-		histograms: map[string]*histogramFamily{},
+		prefix:               prefix,
+		counters:             map[string]*family{},
+		gauges:               map[string]*family{},
+		histograms:           map[string]*histogramFamily{},
+		healthRequestBuckets: map[int64]int64{},
+	}
+}
+
+// HealthRequestBucket is one UTC hour of completed HTTP requests counted by
+// the public health statistics.
+type HealthRequestBucket struct {
+	Hour     int64
+	Requests int64
+}
+
+// HealthRequestDelta is the unflushed request count held by this process.
+type HealthRequestDelta struct {
+	Total   int64
+	Buckets []HealthRequestBucket
+}
+
+// RecordHealthRequest adds one request to the process-local durable batch.
+func (r *Registry) RecordHealthRequest(at time.Time) {
+	hour := at.UTC().Truncate(time.Hour).Unix()
+	r.healthRequestMu.Lock()
+	r.healthRequestsTotal++
+	r.healthRequestBuckets[hour]++
+	cutoff := hour - int64(23*time.Hour/time.Second)
+	for bucketHour := range r.healthRequestBuckets {
+		if bucketHour < cutoff {
+			delete(r.healthRequestBuckets, bucketHour)
+		}
+	}
+	r.healthRequestMu.Unlock()
+}
+
+// PendingHealthRequests returns a stable copy of the counts awaiting a
+// database flush.
+func (r *Registry) PendingHealthRequests() HealthRequestDelta {
+	r.healthRequestMu.Lock()
+	defer r.healthRequestMu.Unlock()
+	delta := HealthRequestDelta{
+		Total:   r.healthRequestsTotal,
+		Buckets: make([]HealthRequestBucket, 0, len(r.healthRequestBuckets)),
+	}
+	for hour, requests := range r.healthRequestBuckets {
+		delta.Buckets = append(delta.Buckets, HealthRequestBucket{Hour: hour, Requests: requests})
+	}
+	sort.Slice(delta.Buckets, func(i, j int) bool { return delta.Buckets[i].Hour < delta.Buckets[j].Hour })
+	return delta
+}
+
+// AcknowledgeHealthRequests removes only the batch successfully committed.
+func (r *Registry) AcknowledgeHealthRequests(delta HealthRequestDelta) {
+	r.healthRequestMu.Lock()
+	defer r.healthRequestMu.Unlock()
+	r.healthRequestsTotal -= delta.Total
+	if r.healthRequestsTotal < 0 {
+		r.healthRequestsTotal = 0
+	}
+	for _, bucket := range delta.Buckets {
+		remaining := r.healthRequestBuckets[bucket.Hour] - bucket.Requests
+		if remaining > 0 {
+			r.healthRequestBuckets[bucket.Hour] = remaining
+		} else {
+			delete(r.healthRequestBuckets, bucket.Hour)
+		}
 	}
 }
 
@@ -148,6 +215,33 @@ func (r *Registry) Counter(name, help string, labelValues map[string]string, del
 	v.add(delta)
 }
 
+// CounterTotal returns the sum of every series in a counter family.
+func (r *Registry) CounterTotal(name string) float64 {
+	r.mu.Lock()
+	f := r.counters[name]
+	values := make([]*float64Value, 0)
+	if f != nil {
+		values = make([]*float64Value, 0, len(f.series))
+		for _, value := range f.series {
+			values = append(values, value)
+		}
+	}
+	r.mu.Unlock()
+
+	var total float64
+	for _, value := range values {
+		total += value.get()
+	}
+	return total
+}
+
+// ActiveRequests reports the current number of requests inside Middleware.
+func (r *Registry) ActiveRequests() int64 {
+	r.activeMu.Lock()
+	defer r.activeMu.Unlock()
+	return int64(r.active)
+}
+
 // Gauge registers name as a gauge family if needed, then sets the
 // series identified by labelValues to value.
 func (r *Registry) Gauge(name, help string, labelValues map[string]string, value float64) {
@@ -166,6 +260,21 @@ func (r *Registry) Gauge(name, help string, labelValues map[string]string, value
 	}
 	r.mu.Unlock()
 	v.set(value)
+}
+
+// GaugeValue returns the value for one gauge series, or zero if it is absent.
+func (r *Registry) GaugeValue(name string, labelValues map[string]string) float64 {
+	r.mu.Lock()
+	f := r.gauges[name]
+	var value *float64Value
+	if f != nil {
+		value = f.series[seriesKey(labelValues)]
+	}
+	r.mu.Unlock()
+	if value == nil {
+		return 0
+	}
+	return value.get()
 }
 
 type histogramFamily struct {

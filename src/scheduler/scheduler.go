@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/webappsgo/redxt/src/database"
@@ -20,6 +21,7 @@ const pollInterval = 5 * time.Second
 // avoids a dependency edge that isn't otherwise needed.
 type MetricsRecorder interface {
 	RecordTaskRun(task, status string, durationSeconds float64)
+	SetTaskRunning(task string, running bool)
 }
 
 // Logger is the subset of *logging.Logger the scheduler needs.
@@ -53,9 +55,13 @@ type Scheduler struct {
 	mu      sync.Mutex
 	entries map[string]*entry
 
-	stop  chan struct{}
-	wg    sync.WaitGroup
-	nowFn func() time.Time
+	stop         chan struct{}
+	wg           sync.WaitGroup
+	nowFn        func() time.Time
+	stopping     bool
+	running      atomic.Bool
+	heartbeat    atomic.Int64
+	healthMaxAge atomic.Int64
 }
 
 // New builds a Scheduler bound to db, identifying itself as nodeID in
@@ -89,8 +95,11 @@ func (s *Scheduler) Register(t Task) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.entries[t.Name] = &entry{task: t, sched: sched}
+	s.mu.Unlock()
+	if s.metrics != nil {
+		s.metrics.SetTaskRunning(t.Name, false)
+	}
 	return nil
 }
 
@@ -121,7 +130,14 @@ func (s *Scheduler) Start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-
+		persistedSchedule, err := ParseSchedule(row.schedule)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		e.task.Schedule = row.schedule
+		e.sched = persistedSchedule
+		s.mu.Unlock()
 		next, err := s.resumeNext(e, row, now)
 		if err != nil {
 			return err
@@ -138,6 +154,12 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	}
 
 	s.stop = make(chan struct{})
+	s.stopping = false
+	s.mu.Lock()
+	s.refreshHealthMaxAgeLocked(now)
+	s.mu.Unlock()
+	s.heartbeat.Store(now.UnixNano())
+	s.running.Store(true)
 	s.wg.Add(1)
 	go s.loop()
 	return nil
@@ -161,10 +183,18 @@ func (s *Scheduler) resumeNext(e *entry, row taskRow, now time.Time) (time.Time,
 // Stop signals the poll loop to exit and waits for any in-flight task
 // runs to finish, up to the caller's context deadline.
 func (s *Scheduler) Stop(ctx context.Context) error {
-	if s.stop == nil {
+	s.mu.Lock()
+	stop := s.stop
+	if stop == nil {
+		s.mu.Unlock()
 		return nil
 	}
-	close(s.stop)
+	if !s.stopping {
+		s.stopping = true
+		s.running.Store(false)
+		close(stop)
+	}
+	s.mu.Unlock()
 	waited := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -182,14 +212,59 @@ func (s *Scheduler) loop() {
 	defer s.wg.Done()
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	s.heartbeat.Store(s.nowFn().UnixNano())
 	for {
 		select {
 		case <-s.stop:
 			return
 		case <-ticker.C:
+			s.heartbeat.Store(s.nowFn().UnixNano())
 			s.tick()
 		}
 	}
+}
+
+// Healthy reports whether the scheduler loop is running and its heartbeat
+// is within twice the shortest enabled task interval.
+func (s *Scheduler) Healthy(now time.Time) bool {
+	if !s.running.Load() {
+		return false
+	}
+	maxAge := time.Duration(s.healthMaxAge.Load())
+	if maxAge <= 0 {
+		return false
+	}
+	beat := time.Unix(0, s.heartbeat.Load())
+	age := now.Sub(beat)
+	return age >= 0 && age <= maxAge
+}
+
+func (s *Scheduler) refreshHealthMaxAgeLocked(now time.Time) {
+	shortest := time.Duration(0)
+	for _, e := range s.entries {
+		if !e.task.Enabled || e.sched == nil {
+			continue
+		}
+		interval := e.sched.every
+		if interval <= 0 {
+			first, err := e.sched.Next(now, s.timezone)
+			if err != nil {
+				continue
+			}
+			second, err := e.sched.Next(first, s.timezone)
+			if err != nil {
+				continue
+			}
+			interval = second.Sub(first)
+		}
+		if interval > 0 && (shortest == 0 || interval < shortest) {
+			shortest = interval
+		}
+	}
+	if shortest <= 0 {
+		shortest = pollInterval
+	}
+	s.healthMaxAge.Store(int64(2 * shortest))
 }
 
 func (s *Scheduler) tick() {
@@ -217,14 +292,21 @@ func (s *Scheduler) tick() {
 func (s *Scheduler) runEntry(e *entry) {
 	ctx := context.Background()
 	now := s.nowFn()
+	if s.metrics != nil {
+		s.metrics.SetTaskRunning(e.task.Name, true)
+	}
 
 	defer func() {
+		if s.metrics != nil {
+			s.metrics.SetTaskRunning(e.task.Name, false)
+		}
 		s.mu.Lock()
 		e.running = false
-		next, err := e.sched.Next(now, s.timezone)
+		finished := s.nowFn()
+		next, err := e.sched.Next(finished, s.timezone)
 		if err == nil {
 			e.next = next
-			_ = setNextRun(ctx, s.db, e.task.Name, next, now)
+			_ = setNextRun(ctx, s.db, e.task.Name, next, finished)
 		}
 		s.mu.Unlock()
 	}()
@@ -262,7 +344,7 @@ func (s *Scheduler) execute(ctx context.Context, t Task) {
 	}
 
 	finished := s.nowFn()
-	status := "ok"
+	status := "success"
 	message := ""
 	if err != nil {
 		status = "failed"

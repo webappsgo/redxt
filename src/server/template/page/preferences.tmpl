@@ -1,0 +1,48 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.preferences"}}</h1></header>
+{{if eq .Data.PrivacySignal "sec_gpc"}}<p class="notice" role="status">Global Privacy Control was detected. Optional cookies and personalized preferences remain disabled for this request.</p>{{else if eq .Data.PrivacySignal "dnt"}}<p class="notice" role="status">Do Not Track was detected. Optional cookies and personalized preferences remain disabled for this request.</p>{{end}}
+<form class="section-card" method="post" action="{{.Base}}/server/preferences">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="consent_form" value="1">
+  <input type="hidden" name="redirect" value="{{.RequestPath}}#language">
+  <h2>{{t "public.pages.appearance"}}</h2>
+  <label for="theme">{{t "public.pages.theme"}}</label>
+  <select id="theme" name="theme">
+    <option value="dark" {{if eq .Theme "dark"}}selected{{end}}>{{t "theme.dark"}}</option>
+    <option value="light" {{if eq .Theme "light"}}selected{{end}}>{{t "theme.light"}}</option>
+    <option value="auto" {{if eq .Theme ""}}selected{{end}}>{{t "theme.auto"}}</option>
+  </select>
+  <h2 id="language">{{t "public.pages.language"}}</h2>
+  <label for="lang">{{t "public.pages.language"}}</label>
+  <select id="lang" name="lang">
+    <option value="auto" {{if not .LanguageExplicit}}selected{{end}}>{{t "public.pages.automatic"}}</option>
+    {{range .Languages}}<option value="{{.Code}}" {{if and $.LanguageExplicit (eq $.Language .Code)}}selected{{end}}>{{.NativeName}}</option>{{end}}
+  </select>
+  <section aria-labelledby="cookie-preferences">
+    <h2 id="cookie-preferences">Cookie preferences</h2>
+    <p>{{t "public.pages.essential_cookies"}}</p>
+    <label><input type="checkbox" name="consent_preferences" {{if .Data.ConsentPreferences}}checked{{end}}> {{t "public.pages.preferences_cookies"}}</label>
+    <label><input type="checkbox" name="consent_analytics" {{if .Data.ConsentAnalytics}}checked{{end}}> {{t "public.pages.analytics_cookies"}}</label>
+  </section>
+  {{if .Data.Privacy.Data.Sold}}<section aria-labelledby="ccpa-opt-out">
+    <h2 id="ccpa-opt-out">{{t "public.pages.ccpa_title"}}</h2>
+    <label><input type="checkbox" name="ccpa_opt_out" {{if .Data.CCPAOptedOut}}checked{{end}}> {{t "public.pages.ccpa_toggle"}}</label>
+  </section>{{end}}
+  <div class="preferences-actions">
+    <button type="submit" class="btn-primary">{{t "common.save"}}</button>
+    <a class="button btn-secondary" href="/server/preferences">{{t "common.cancel"}}</a>
+    <button type="button" class="btn-danger preferences-reset-trigger" popovertarget="preferences-reset">{{t "public.pages.reset"}}</button>
+  </div>
+  <div id="preferences-reset" popover>
+    <p>{{t "public.pages.reset_warning"}}</p>
+    <button type="submit" name="action" value="reset">{{t "public.pages.erase_everything"}}</button>
+    <button type="button" popovertarget="preferences-reset" popovertargetaction="hide">{{t "common.cancel"}}</button>
+  </div>
+</form>
+<section class="section-card" aria-labelledby="more-preferences">
+  <h2 id="more-preferences">{{t "public.pages.more_preferences"}}</h2>
+  <ul class="hub-list">
+    {{range .Data.MorePages}}<li class="hub-item"><a class="hub-link" href="{{.Path}}"><span class="hub-title">{{.Title}}</span><span class="hub-desc">{{.Description}}</span></a></li>{{end}}
+  </ul>
+</section>
+{{end}}

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -106,7 +107,7 @@ func (c *Client) listReleases(ctx context.Context) ([]Release, error) {
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		status = resp.StatusCode
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -134,59 +135,150 @@ func (c *Client) listReleases(ctx context.Context) ([]Release, error) {
 	return releases, nil
 }
 
-// matchesBranch implements the cumulative channel rule from AI.md PART 23
-// "Channel Semantics": stable considers full releases only, beta adds
-// pre-releases tagged "*-beta", daily adds the rolling "daily" tag too.
+var (
+	stableTagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	betaTagPattern   = regexp.MustCompile(`^[0-9]{14}-beta$`)
+)
+
+// matchesBranch implements the cumulative channel rule from AI.md PART 23.
 func matchesBranch(r Release, branch string) bool {
-	isDaily := r.TagName == "daily"
-	isBeta := strings.HasSuffix(r.TagName, "-beta")
-	isStable := !r.Prerelease && !isDaily && !isBeta
+	branch, _ = config.NormalizeUpdateBranch(branch)
+	isDevel := r.TagName == "devel" && r.Prerelease
+	isBeta := validBetaTag(r.TagName) && r.Prerelease
+	isStable := validStableTag(r.TagName) && !r.Prerelease
 	switch branch {
 	case "beta":
 		return isBeta || isStable
-	case "daily":
-		return isDaily || isBeta || isStable
+	case "devel":
+		return isDevel || isBeta || isStable
 	default:
 		return isStable
 	}
 }
 
-// selectLatest picks the newest release on branch that is actually newer
-// than the running version, per AI.md PART 23's CheckForUpdate algorithm.
-// The rolling "daily" tag never matches currentVersion, so its eligibility
-// is decided by comparing its publish time against this binary's own build
-// time instead of by tag/publish comparison against the current release.
+func validStableTag(tag string) bool {
+	return stableTagPattern.MatchString(tag)
+}
+
+func validBetaTag(tag string) bool {
+	if !betaTagPattern.MatchString(tag) {
+		return false
+	}
+	_, err := time.Parse("20060102150405-beta", tag)
+	return err == nil
+}
+
+func stableVersionParts(tag string) ([3]string, bool) {
+	match := stableTagPattern.FindStringSubmatch(tag)
+	if match == nil {
+		return [3]string{}, false
+	}
+	var parts [3]string
+	for i := range parts {
+		parts[i] = match[i+1]
+	}
+	return parts, true
+}
+
+func compareStableTags(a, b string) int {
+	left, leftOK := stableVersionParts(a)
+	right, rightOK := stableVersionParts(b)
+	if !leftOK || !rightOK {
+		return 0
+	}
+	for i := range left {
+		if len(left[i]) < len(right[i]) || (len(left[i]) == len(right[i]) && left[i] < right[i]) {
+			return -1
+		}
+		if len(left[i]) > len(right[i]) || (len(left[i]) == len(right[i]) && left[i] > right[i]) {
+			return 1
+		}
+	}
+	return 0
+}
+
+func betaTagTime(tag string) time.Time {
+	parsed, _ := time.Parse("20060102150405-beta", tag)
+	return parsed
+}
+
+func releaseIsNewer(candidate Release, currentVersion string, currentPublished time.Time, haveCurrent bool, buildEpoch int64) bool {
+	switch {
+	case validStableTag(candidate.TagName) && validStableTag(currentVersion):
+		return compareStableTags(candidate.TagName, currentVersion) > 0
+	case validBetaTag(candidate.TagName) && validBetaTag(currentVersion):
+		return betaTagTime(candidate.TagName).After(betaTagTime(currentVersion))
+	case candidate.TagName == "devel" && currentVersion == "devel":
+		if haveCurrent {
+			return candidate.PublishedAt.Sub(currentPublished) > time.Hour
+		}
+		return candidate.PublishedAt.Unix()-buildEpoch > int64(time.Hour/time.Second)
+	default:
+		base := time.Unix(buildEpoch, 0).UTC()
+		if haveCurrent {
+			base = currentPublished.UTC()
+		}
+		if candidate.TagName == "devel" {
+			return candidate.PublishedAt.Sub(base) > time.Hour
+		}
+		return candidate.PublishedAt.After(base)
+	}
+}
+
+// selectLatest follows PART 23 release ordering and cross-format freshness.
 func selectLatest(releases []Release, currentVersion, branch string, buildEpoch int64) *Release {
-	var newest *Release
 	var currentPublished time.Time
 	haveCurrent := false
-
 	for i := range releases {
-		r := &releases[i]
-		if r.TagName == currentVersion {
-			currentPublished = r.PublishedAt
+		if releases[i].TagName == currentVersion {
+			currentPublished = releases[i].PublishedAt.UTC()
 			haveCurrent = true
 		}
-		if matchesBranch(*r, branch) && (newest == nil || r.PublishedAt.After(newest.PublishedAt)) {
-			newest = r
+	}
+
+	var stable, beta, devel *Release
+	for i := range releases {
+		r := &releases[i]
+		if !matchesBranch(*r, branch) || !releaseIsNewer(*r, currentVersion, currentPublished, haveCurrent, buildEpoch) {
+			continue
+		}
+		switch {
+		case validStableTag(r.TagName):
+			if stable == nil || compareStableTags(r.TagName, stable.TagName) > 0 {
+				stable = r
+			}
+		case validBetaTag(r.TagName):
+			if beta == nil || betaTagTime(r.TagName).After(betaTagTime(beta.TagName)) {
+				beta = r
+			}
+		case r.TagName == "devel":
+			if devel == nil || r.PublishedAt.After(devel.PublishedAt) {
+				devel = r
+			}
 		}
 	}
-	if newest == nil {
-		return nil
-	}
-	if newest.TagName == "daily" {
-		if newest.PublishedAt.Unix() <= buildEpoch {
-			return nil
+
+	branch, _ = config.NormalizeUpdateBranch(branch)
+	switch branch {
+	case "stable":
+		return stable
+	case "beta":
+		if stable == nil {
+			return beta
+		}
+		if beta == nil || !beta.PublishedAt.After(stable.PublishedAt) {
+			return stable
+		}
+		return beta
+	default:
+		var newest *Release
+		for _, candidate := range []*Release{stable, beta, devel} {
+			if candidate != nil && (newest == nil || candidate.PublishedAt.After(newest.PublishedAt)) {
+				newest = candidate
+			}
 		}
 		return newest
 	}
-	if newest.TagName == currentVersion {
-		return nil
-	}
-	if haveCurrent && !newest.PublishedAt.After(currentPublished) {
-		return nil
-	}
-	return newest
 }
 
 // filterEligible drops releases that have not yet aged past deferDays as
@@ -199,6 +291,10 @@ func filterEligible(releases []Release, deferDays int, now time.Time) []Release 
 	threshold := time.Duration(deferDays) * 24 * time.Hour
 	eligible := make([]Release, 0, len(releases))
 	for _, r := range releases {
+		if r.TagName == "devel" {
+			eligible = append(eligible, r)
+			continue
+		}
 		if now.UTC().Sub(r.PublishedAt.UTC()) >= threshold {
 			eligible = append(eligible, r)
 		}
@@ -250,6 +346,9 @@ func getBinaryName() string {
 // output: "{hash}  {filename}" per line) and returns the hex digest for
 // the line matching assetName.
 func (c *Client) fetchChecksum(ctx context.Context, url, assetName string) (string, error) {
+	if !validReleaseAssetURL(c.apiBase(), url) {
+		return "", fmt.Errorf("update: checksum asset URL is not trusted")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
@@ -260,7 +359,10 @@ func (c *Client) fetchChecksum(ctx context.Context, url, assetName string) (stri
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
+	if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
+		return "", fmt.Errorf("update: checksum redirect is not trusted")
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("update: checksum download failed: %d", resp.StatusCode)
 	}
@@ -290,7 +392,7 @@ func verifyChecksum(filePath, expectedHash string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
@@ -326,29 +428,37 @@ func (c *Client) DoUpdate(ctx context.Context, release *Release, currentPath str
 	if checksumURL == "" {
 		return fmt.Errorf("update: no sha256.txt asset found in release %s - refusing unverified update", release.TagName)
 	}
+	if !validReleaseAssetURL(c.apiBase(), downloadURL) || !validReleaseAssetURL(c.apiBase(), checksumURL) {
+		return fmt.Errorf("update: release asset URL is not trusted")
+	}
 
 	tmpFile, err := os.CreateTemp("", paths.ProjectName()+"-update-*")
 	if err != nil {
 		return fmt.Errorf("update: create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
-		tmpFile.Close()
+		_ = tmpFile.Close()
 		return err
 	}
 	req.Header.Set("User-Agent", version.UserAgent())
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		tmpFile.Close()
+		_ = tmpFile.Close()
 		return err
 	}
+	if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
+		_ = resp.Body.Close()
+		_ = tmpFile.Close()
+		return fmt.Errorf("update: binary redirect is not trusted")
+	}
 	_, copyErr := io.Copy(tmpFile, resp.Body)
-	resp.Body.Close()
-	tmpFile.Close()
+	_ = resp.Body.Close()
+	_ = tmpFile.Close()
 	if copyErr != nil {
 		return fmt.Errorf("update: download: %w", copyErr)
 	}
@@ -375,12 +485,129 @@ func (c *Client) DoUpdate(ctx context.Context, release *Release, currentPath str
 	return replaceBinary(resolvedPath, tmpPath)
 }
 
+// StageUpdate downloads and verifies a release into the service-writable
+// update directory. The staged path is deliberately untrusted: elevated
+// startup must reopen it without following symlinks and independently fetch
+// the official checksum before it can be installed.
+func (c *Client) StageUpdate(ctx context.Context, release *Release, dataDir, currentPath string) error {
+	if release == nil || !validUpdateVersion(release.TagName) {
+		return fmt.Errorf("update: invalid release")
+	}
+	if _, err := os.Lstat(PendingUpdatePath(currentPath)); err == nil {
+		return fmt.Errorf("update: a previous update is still pending")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("update: inspect pending update: %w", err)
+	}
+	assetName := getBinaryName()
+	var downloadURL, checksumURL string
+	for _, asset := range release.Assets {
+		switch asset.Name {
+		case assetName:
+			downloadURL = asset.BrowserDownloadURL
+		case "sha256.txt":
+			checksumURL = asset.BrowserDownloadURL
+		}
+	}
+	if downloadURL == "" || checksumURL == "" {
+		return fmt.Errorf("update: release %s is missing its binary or checksum asset", release.TagName)
+	}
+	if !validReleaseAssetURL(c.apiBase(), downloadURL) || !validReleaseAssetURL(c.apiBase(), checksumURL) {
+		return fmt.Errorf("update: release asset URL is not trusted")
+	}
+	stageDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		return fmt.Errorf("update: create staging directory: %w", err)
+	}
+	stagedPath := filepath.Join(stageDir, paths.ProjectName()+".new")
+	checksumPath := stagedPath + ".sha256"
+	versionPath := stagedPath + ".version"
+	for _, path := range []string{stagedPath, checksumPath, versionPath} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("update: staged update already exists")
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("update: inspect staged update: %w", err)
+		}
+	}
+
+	tmp, err := os.CreateTemp(stageDir, ".update-*")
+	if err != nil {
+		return fmt.Errorf("update: create staged temporary file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("update: set staged file permissions: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	req.Header.Set("User-Agent", version.UserAgent())
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("update: download staged binary: %w", err)
+	}
+	if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
+		_ = resp.Body.Close()
+		_ = tmp.Close()
+		return fmt.Errorf("update: staged binary redirect is not trusted")
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		_ = tmp.Close()
+		return fmt.Errorf("update: binary download failed: %d", resp.StatusCode)
+	}
+	_, copyErr := io.Copy(tmp, resp.Body)
+	closeBodyErr := resp.Body.Close()
+	if copyErr == nil {
+		copyErr = closeBodyErr
+	}
+	if copyErr == nil {
+		copyErr = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		return fmt.Errorf("update: stage binary: %w", copyErr)
+	}
+	expectedHash, err := c.fetchChecksum(ctx, checksumURL, assetName)
+	if err != nil {
+		return fmt.Errorf("update: fetch staged checksum: %w", err)
+	}
+	if err := verifyChecksum(tmpPath, expectedHash); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, stagedPath); err != nil {
+		return fmt.Errorf("update: publish staged binary: %w", err)
+	}
+	if err := writePrivateAtomicBytes(checksumPath, []byte(expectedHash+"  "+assetName+"\n")); err != nil {
+		_ = os.Remove(stagedPath)
+		return fmt.Errorf("update: write informational staged checksum: %w", err)
+	}
+	if err := writePrivateAtomicBytes(versionPath, []byte(release.TagName+"\n")); err != nil {
+		_ = os.Remove(stagedPath)
+		_ = os.Remove(checksumPath)
+		return fmt.Errorf("update: write staged release version: %w", err)
+	}
+	return nil
+}
+
 // Update performs the full "--update yes" flow: it checks branch for the
 // true latest release (ignoring defer_days), and if newer than
 // currentVersion, downloads, verifies, installs it at binaryPath, and
 // restarts serviceName's service. A nil Release with a nil error means
 // the running version is already current.
 func (c *Client) Update(ctx context.Context, currentVersion, branch, binaryPath, serviceName string) (*Release, error) {
+	return c.UpdateWithDataDir(ctx, currentVersion, branch, paths.Resolve().Data, binaryPath, serviceName)
+}
+
+// UpdateWithDataDir runs the explicit manual update flow using the already
+// resolved data directory for one-shot attempt and readiness markers.
+func (c *Client) UpdateWithDataDir(ctx context.Context, currentVersion, branch, dataDir, binaryPath, serviceName string) (*Release, error) {
 	release, err := c.CheckLatest(ctx, currentVersion, branch)
 	if err != nil {
 		return nil, err
@@ -388,10 +615,13 @@ func (c *Client) Update(ctx context.Context, currentVersion, branch, binaryPath,
 	if release == nil {
 		return nil, nil
 	}
-	if err := c.DoUpdate(ctx, release, binaryPath); err != nil {
+	if err := c.prepareManualUpdate(ctx, release, currentVersion, dataDir, binaryPath); err != nil {
 		return nil, err
 	}
 	if err := restartService(serviceName); err != nil {
+		return release, err
+	}
+	if err := superviseManualUpdate(dataDir, binaryPath, release.TagName, serviceName); err != nil {
 		return release, err
 	}
 	return release, nil
@@ -400,15 +630,13 @@ func (c *Client) Update(ctx context.Context, currentVersion, branch, binaryPath,
 // SetBranch validates and persists update.branch to the config file, per
 // AI.md PART 23 "--update branch {name} writes update.branch to the
 // config file — the config is the single source of truth". branch is
-// matched case-insensitively against stable/beta/daily.
+// accepted case-insensitively; rolling aliases normalize to devel.
 func SetBranch(cfg *config.Config, branch string) error {
-	branch = strings.ToLower(branch)
-	switch branch {
-	case "stable", "beta", "daily":
-	default:
-		return fmt.Errorf("update: invalid branch %q: must be stable, beta, or daily", branch)
+	canonical, ok := config.NormalizeUpdateBranch(branch)
+	if !ok {
+		return fmt.Errorf("update: invalid branch %q: must be stable, beta, or devel", branch)
 	}
-	cfg.Server.Update.Branch = branch
+	cfg.Server.Update.Branch = canonical
 	return cfg.Save()
 }
 
@@ -420,9 +648,20 @@ func SetBranch(cfg *config.Config, branch string) error {
 // binaryPath, and restarts serviceName's service; when false it only
 // notifies, per "auto_install: false ... never touches the binary".
 func (c *Client) CheckForUpdate(ctx context.Context, currentVersion, branch string, deferDays int, autoInstall bool, binaryPath, serviceName string, notify func(*Release), logger Logger) error {
+	return c.CheckForUpdateWithResult(ctx, currentVersion, branch, deferDays, autoInstall, binaryPath, serviceName, notify, nil, logger)
+}
+
+// CheckForUpdateWithResult is CheckForUpdate with a callback after a
+// successful check, including checks where no newer release exists.
+func (c *Client) CheckForUpdateWithResult(ctx context.Context, currentVersion, branch string, deferDays int, autoInstall bool, binaryPath, serviceName string, notify func(*Release), record func(*Release) error, logger Logger) error {
 	release, err := c.CheckEligible(ctx, currentVersion, branch, deferDays, time.Now())
 	if err != nil {
 		return err
+	}
+	if record != nil {
+		if err := record(release); err != nil {
+			return fmt.Errorf("update: record successful check: %w", err)
+		}
 	}
 	if release == nil {
 		return nil

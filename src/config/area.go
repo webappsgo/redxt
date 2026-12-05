@@ -1,0 +1,379 @@
+package config
+
+import (
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// migrateLegacyConfigYAML applies the PART12 legacy renames before area moves.
+// Current canonical values win whenever both forms are present.
+func migrateLegacyConfigYAML(data []byte) ([]byte, bool, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return data, false, err
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return data, false, nil
+	}
+	root := document.Content[0]
+	server, _, hasServer := mappingValue(root, "server")
+	if hasServer && server.Kind != yaml.MappingNode {
+		return data, false, nil
+	}
+	var current *yaml.Node
+	if hasServer {
+		current, _, _ = mappingValue(server, "csrf")
+	}
+	var legacy *yaml.Node
+	changed := false
+	if hasServer {
+		if address, index, ok := mappingValue(server, "address"); ok {
+			removeMappingEntry(server, index)
+			changed = true
+			if _, _, hasListen := mappingValue(server, "listen"); !hasListen {
+				setMappingValue(server, "listen", cloneYAMLNode(address))
+			}
+		}
+		if httpsPort, index, ok := mappingValue(server, "https_port"); ok {
+			removeMappingEntry(server, index)
+			changed = true
+			if mainPort, _, hasPort := mappingValue(server, "port"); hasPort && mainPort.Kind == yaml.ScalarNode {
+				fields := strings.Split(mainPort.Value, ",")
+				if len(fields) == 1 {
+					portValue, portErr := strconv.Atoi(strings.TrimSpace(mainPort.Value))
+					sslValue, sslErr := strconv.Atoi(strings.TrimSpace(httpsPort.Value))
+					if portErr == nil && sslErr == nil && portValue >= 1 && portValue <= 65535 && sslValue >= 1 && sslValue <= 65535 {
+						mainPort.Value = strconv.Itoa(portValue) + "," + strconv.Itoa(sslValue)
+						mainPort.Tag = "!!str"
+						mainPort.Style = yaml.DoubleQuotedStyle
+					}
+				}
+			}
+		}
+		if port, _, ok := mappingValue(server, "port"); ok && port.Kind == yaml.ScalarNode && port.Tag == "!!str" {
+			fields := strings.Split(port.Value, ",")
+			if len(fields) == 2 {
+				httpPort, httpErr := strconv.Atoi(strings.TrimSpace(fields[0]))
+				httpsPort, httpsErr := strconv.Atoi(strings.TrimSpace(fields[1]))
+				if httpErr == nil && httpsErr == nil && httpPort >= 1 && httpPort <= 65535 && httpsPort >= 1 && httpsPort <= 65535 {
+					port.Value = strconv.Itoa(httpPort)
+					port.Tag = "!!int"
+					port.Style = 0
+					ssl := ensureYAMLMap(server, "ssl")
+					if _, _, hasSSLPort := mappingValue(ssl, "port"); !hasSSLPort {
+						setMappingValue(ssl, "port", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(httpsPort)})
+					}
+					changed = true
+				}
+			}
+		}
+	}
+	if hasServer {
+		if web, _, ok := mappingValue(server, "web"); ok && web.Kind == yaml.MappingNode {
+			if csrf, index, ok := mappingValue(web, "csrf"); ok {
+				if legacy == nil {
+					legacy = csrf
+				}
+				removeMappingEntry(web, index)
+				changed = true
+				if len(web.Content) == 0 {
+					_, index, _ := mappingValue(server, "web")
+					removeMappingEntry(server, index)
+				}
+			}
+		}
+		if security, _, ok := mappingValue(server, "security"); ok && security.Kind == yaml.MappingNode {
+			if csrf, index, ok := mappingValue(security, "csrf"); ok {
+				if legacy == nil {
+					legacy = csrf
+				}
+				removeMappingEntry(security, index)
+				changed = true
+			}
+		}
+	}
+	if web, _, ok := mappingValue(root, "web"); ok && web.Kind == yaml.MappingNode {
+		if csrf, index, ok := mappingValue(web, "csrf"); ok {
+			if legacy == nil {
+				legacy = csrf
+			}
+			removeMappingEntry(web, index)
+			changed = true
+		}
+		if hsts, _, ok := mappingValue(web, "hsts"); ok && hsts.Kind == yaml.MappingNode {
+			if normalizeLegacyHSTS(hsts) {
+				setMappingValue(web, "hsts", hsts)
+				changed = true
+			}
+		}
+	}
+	if hasServer {
+		if legacyWeb, index, ok := mappingValue(server, "web"); ok && legacyWeb.Kind == yaml.MappingNode {
+			removeMappingEntry(server, index)
+			if hsts, _, hasHSTS := mappingValue(legacyWeb, "hsts"); hasHSTS && hsts.Kind == yaml.MappingNode {
+				normalizeLegacyHSTS(hsts)
+			}
+			if currentWeb, _, currentOK := mappingValue(root, "web"); currentOK && currentWeb.Kind == yaml.MappingNode {
+				setMappingValue(root, "web", mergeYAMLMaps(legacyWeb, currentWeb))
+			} else {
+				setMappingValue(root, "web", cloneYAMLNode(legacyWeb))
+			}
+			changed = true
+		}
+		if security, _, ok := mappingValue(server, "security"); ok && security.Kind == yaml.MappingNode {
+			if hsts, index, hasHSTS := mappingValue(security, "hsts"); hasHSTS {
+				removeMappingEntry(security, index)
+				if hsts.Kind == yaml.MappingNode {
+					normalizeLegacyHSTS(hsts)
+					mergeWebHSTS(root, hsts)
+				}
+				changed = true
+			}
+		}
+		if securityHeaders, index, ok := mappingValue(server, "security_headers"); ok {
+			removeMappingEntry(server, index)
+			legacyHSTS := emptyYAMLMap()
+			if securityHeaders.Kind == yaml.MappingNode {
+				if enabled, _, hasEnabled := mappingValue(securityHeaders, "hsts"); hasEnabled {
+					setMappingValue(legacyHSTS, "enabled", cloneYAMLNode(enabled))
+				}
+				if maxAge, _, hasMaxAge := mappingValue(securityHeaders, "hsts_max_age"); hasMaxAge {
+					setMappingValue(legacyHSTS, "max_age_seconds", cloneYAMLNode(maxAge))
+				}
+			}
+			if len(legacyHSTS.Content) > 0 {
+				mergeWebHSTS(root, legacyHSTS)
+			}
+			changed = true
+		}
+		if admin, index, ok := mappingValue(server, "admin"); ok {
+			if admin.Kind == yaml.MappingNode {
+				if email, _, hasEmail := mappingValue(admin, "email"); hasEmail {
+					if _, exists := yamlPathValue(server, []string{"contact", "admin", "email"}); !exists {
+						setYAMLPath(server, []string{"contact", "admin", "email"}, cloneYAMLNode(email))
+					}
+				}
+				if adminPath, _, hasPath := mappingValue(admin, "path"); hasPath {
+					if _, _, exists := mappingValue(server, "admin_path"); !exists {
+						setMappingValue(server, "admin_path", cloneYAMLNode(adminPath))
+					}
+				}
+				for fieldIndex := 0; fieldIndex+1 < len(admin.Content); {
+					switch admin.Content[fieldIndex].Value {
+					case "email", "path", "password", "token", "username", "two_factor":
+						removeMappingEntry(admin, fieldIndex)
+					default:
+						fieldIndex += 2
+					}
+				}
+				if len(admin.Content) == 0 {
+					removeMappingEntry(server, index)
+				}
+			} else {
+				removeMappingEntry(server, index)
+			}
+			changed = true
+		}
+	}
+	if !hasServer {
+		if _, _, hasDatabase := mappingValue(root, "database"); hasDatabase {
+			server = emptyYAMLMap()
+			setMappingValue(root, "server", server)
+			hasServer = true
+		}
+	}
+	if hasServer {
+		if logging, index, ok := mappingValue(server, "logging"); ok {
+			removeMappingEntry(server, index)
+			legacyLogs := emptyYAMLMap()
+			if logging.Kind == yaml.MappingNode {
+				legacyLogs = cloneYAMLNode(logging)
+				if accessFormat, accessIndex, hasAccessFormat := mappingValue(legacyLogs, "access_format"); hasAccessFormat {
+					removeMappingEntry(legacyLogs, accessIndex)
+					logs, _, hasLogs := mappingValue(server, "logs")
+					if !hasLogs || logs.Kind != yaml.MappingNode {
+						logs = emptyYAMLMap()
+					}
+					if _, hasCanonical := yamlPathValue(logs, []string{"access", "format"}); !hasCanonical {
+						setYAMLPath(legacyLogs, []string{"access", "format"}, cloneYAMLNode(accessFormat))
+					}
+				}
+			}
+			logs, _, hasLogs := mappingValue(server, "logs")
+			if !hasLogs || logs.Kind != yaml.MappingNode {
+				logs = emptyYAMLMap()
+			}
+			setMappingValue(server, "logs", mergeYAMLMaps(legacyLogs, logs))
+			changed = true
+		}
+		if schedule, index, ok := mappingValue(server, "schedule"); ok {
+			removeMappingEntry(server, index)
+			if schedule.Kind == yaml.MappingNode {
+				legacyScheduler := cloneYAMLNode(schedule)
+				for taskIndex := 0; taskIndex+1 < len(legacyScheduler.Content); {
+					key := legacyScheduler.Content[taskIndex].Value
+					if key == "enabled" || (key != "timezone" && key != "catch_up_window" && legacyScheduler.Content[taskIndex+1].Kind != yaml.MappingNode) {
+						removeMappingEntry(legacyScheduler, taskIndex)
+						continue
+					}
+					taskIndex += 2
+				}
+				scheduler, _, hasScheduler := mappingValue(server, "scheduler")
+				if !hasScheduler || scheduler.Kind != yaml.MappingNode {
+					scheduler = emptyYAMLMap()
+				}
+				setMappingValue(server, "scheduler", mergeYAMLMaps(legacyScheduler, scheduler))
+			}
+			changed = true
+		}
+		if database, index, ok := mappingValue(root, "database"); ok && database.Kind == yaml.MappingNode {
+			removeMappingEntry(root, index)
+			legacyDB := normalizeLegacyDatabase(database)
+			serverDB, _, hasServerDB := mappingValue(server, "database")
+			if !hasServerDB || serverDB.Kind != yaml.MappingNode {
+				serverDB = emptyYAMLMap()
+			}
+			setMappingValue(server, "database", mergeYAMLMaps(legacyDB, serverDB))
+			changed = true
+		}
+		if serverDB, _, ok := mappingValue(server, "database"); ok && serverDB.Kind == yaml.MappingNode {
+			if legacyType, index, hasType := mappingValue(serverDB, "type"); hasType {
+				removeMappingEntry(serverDB, index)
+				if _, _, hasDriver := mappingValue(serverDB, "driver"); !hasDriver {
+					setMappingValue(serverDB, "driver", cloneYAMLNode(legacyType))
+				}
+				changed = true
+			}
+		}
+		if scheduler, _, ok := mappingValue(server, "scheduler"); ok && scheduler.Kind == yaml.MappingNode {
+			if sanitizeLegacyScheduler(scheduler) {
+				changed = true
+			}
+		}
+	}
+	for _, path := range [][]string{
+		{"web", "llms", "enabled"},
+		{"server", "privacy", "content"},
+		{"server", "mcp"},
+		{"server", "rate_limit", "enabled"},
+		{"server", "rate_limit", "requests"},
+		{"server", "rate_limit", "window"},
+		{"server", "scheduler", "enabled"},
+		{"server", "maintenance_mode"},
+		{"server", "i18n", "auto_detect"},
+		{"server", "i18n", "rtl_languages"},
+		{"server", "i18n", "show_selector"},
+		{"server", "i18n", "translations_dir"},
+		{"server", "geoip", "dir"},
+		{"server", "geoip", "databases"},
+		{"server", "geoip", "country_mode"},
+		{"server", "database", "sqlite"},
+		{"server", "metrics", "endpoint"},
+		{"server", "notifications", "email_enabled"},
+		{"server", "notifications", "webhook_enabled"},
+		{"server", "secret_key"},
+		{"web", "permissions_policy"},
+		{"web", "honor_dnt"},
+		{"web", "robots", "ai_bots"},
+	} {
+		if removeYAMLPath(root, path) {
+			changed = true
+		}
+	}
+	if !changed {
+		return data, false, nil
+	}
+	if hasServer && current == nil && legacy != nil {
+		server.Content = append(server.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "csrf"}, legacy)
+	} else if !hasServer && legacy != nil {
+		server = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		server.Content = append(server.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "csrf"}, legacy)
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "server"}, server)
+	}
+	migrated, err := yaml.Marshal(&document)
+	return migrated, true, err
+}
+
+func sanitizeLegacyScheduler(scheduler *yaml.Node) bool {
+	changed := false
+	if _, index, ok := mappingValue(scheduler, "enabled"); ok {
+		removeMappingEntry(scheduler, index)
+		changed = true
+	}
+	tasks, _, ok := mappingValue(scheduler, "tasks")
+	if !ok || tasks.Kind != yaml.MappingNode {
+		return changed
+	}
+	allowed := map[string]bool{"enabled": true, "schedule": true, "retry_on_fail": true, "retry_delay": true}
+	for taskIndex := 0; taskIndex+1 < len(tasks.Content); {
+		task := tasks.Content[taskIndex+1]
+		if task.Kind != yaml.MappingNode {
+			removeMappingEntry(tasks, taskIndex)
+			changed = true
+			continue
+		}
+		for keyIndex := 0; keyIndex+1 < len(task.Content); {
+			if !allowed[task.Content[keyIndex].Value] {
+				removeMappingEntry(task, keyIndex)
+				changed = true
+				continue
+			}
+			keyIndex += 2
+		}
+		taskIndex += 2
+	}
+	changed = pruneDefaultSchedulerTasks(scheduler) || changed
+	return changed
+}
+
+func normalizeLegacyDatabase(database *yaml.Node) *yaml.Node {
+	legacy := cloneYAMLNode(database)
+	if primary, index, ok := mappingValue(legacy, "primary"); ok && primary.Kind == yaml.MappingNode {
+		removeMappingEntry(legacy, index)
+		legacy = mergeYAMLMaps(primary, legacy)
+	}
+	if typeValue, index, ok := mappingValue(legacy, "type"); ok {
+		removeMappingEntry(legacy, index)
+		if _, _, hasDriver := mappingValue(legacy, "driver"); !hasDriver {
+			setMappingValue(legacy, "driver", cloneYAMLNode(typeValue))
+		}
+	}
+	return legacy
+}
+
+func yamlPathValue(root *yaml.Node, path []string) (*yaml.Node, bool) {
+	current := root
+	for _, part := range path {
+		if current == nil || current.Kind != yaml.MappingNode {
+			return nil, false
+		}
+		value, _, ok := mappingValue(current, part)
+		if !ok {
+			return nil, false
+		}
+		current = value
+	}
+	return current, true
+}
+
+func normalizeLegacyHSTS(hsts *yaml.Node) bool {
+	if legacyAge, index, ok := mappingValue(hsts, "max_age"); ok {
+		removeMappingEntry(hsts, index)
+		if _, _, hasCanonical := mappingValue(hsts, "max_age_seconds"); !hasCanonical {
+			setMappingValue(hsts, "max_age_seconds", cloneYAMLNode(legacyAge))
+		}
+		return true
+	}
+	return false
+}
+
+func mergeWebHSTS(root, incoming *yaml.Node) {
+	web := ensureYAMLMap(root, "web")
+	current, _, ok := mappingValue(web, "hsts")
+	if !ok || current.Kind != yaml.MappingNode {
+		current = emptyYAMLMap()
+	}
+	setMappingValue(web, "hsts", mergeYAMLMaps(incoming, current))
+}

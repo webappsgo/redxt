@@ -1,0 +1,2 @@
+{{define "content"}}
+<h1 id="report-received-title">{{t "public.security.report_received"}}</h1><p>{{t "public.security.report_received_body"}} <strong>{{.Data.TrackingID}}</strong>.</p>{{if .Data.AckSent}}<p>{{t "public.security.confirmation_email_sent"}}</p>{{end}}{{end}}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -14,7 +15,7 @@ import (
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/paths"
-	"github.com/webappsgo/redxt/src/service"
+	"github.com/webappsgo/redxt/src/svcmgr"
 )
 
 // adminRecoveryTimeout bounds the two credential-clearing statements and
@@ -33,7 +34,10 @@ func serviceCommand(opts *cli.Options, name string, streams IO) int {
 
 	args := append([]string{opts.Service}, opts.ServiceArgs...)
 	if err := manager.Dispatch(args, streams.Out); err != nil {
-		fmt.Fprintf(streams.Err, "service: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "service: %v\n", err)
+		if errors.Is(err, service.ErrSystemUserToolsUnavailable) {
+			return ExitUnavailable
+		}
 		if strings.HasPrefix(err.Error(), "service: unknown subcommand") {
 			return ExitUsage
 		}
@@ -66,7 +70,7 @@ func serviceContext(resolved paths.Paths, name string) service.Context {
 // confirm asks a yes/no question on the terminal and defaults to no, so
 // an unattended run never proceeds through a destructive prompt.
 func confirm(prompt string, streams IO) bool {
-	fmt.Fprintf(streams.Out, "%s [y/N] ", prompt)
+	_, _ = fmt.Fprintf(streams.Out, "%s [y/N] ", prompt)
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
 		return false
@@ -86,7 +90,7 @@ func maintenanceCommand(ctx context.Context, opts *cli.Options, name string, str
 
 	switch opts.Maintenance {
 	case "help", "--help", "-h":
-		fmt.Fprint(streams.Out, cli.MaintenanceHelp(name, resolved.Backup))
+		_, _ = fmt.Fprint(streams.Out, cli.MaintenanceHelp(name, resolved.Backup))
 		return ExitOK
 	case "update":
 		return maintenanceUpdate(ctx, opts, name, streams)
@@ -94,7 +98,7 @@ func maintenanceCommand(ctx context.Context, opts *cli.Options, name string, str
 
 	cfg, err := config.Load(resolved)
 	if err != nil {
-		fmt.Fprintf(streams.Err, "maintenance: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "maintenance: %v\n", err)
 		return ExitFailure
 	}
 
@@ -109,8 +113,8 @@ func maintenanceCommand(ctx context.Context, opts *cli.Options, name string, str
 		return maintenanceSetup(ctx, cfg, resolved, streams)
 	}
 
-	fmt.Fprintf(streams.Err, "maintenance: unknown command %q\n", opts.Maintenance)
-	fmt.Fprint(streams.Err, cli.MaintenanceHelp(name, resolved.Backup))
+	_, _ = fmt.Fprintf(streams.Err, "maintenance: unknown command %q\n", opts.Maintenance)
+	_, _ = fmt.Fprint(streams.Err, cli.MaintenanceHelp(name, resolved.Backup))
 	return ExitUsage
 }
 
@@ -131,7 +135,10 @@ func maintenanceUpdate(ctx context.Context, opts *cli.Options, name string, stre
 // maintenanceBackup implements `--maintenance backup [file]
 // [--password X]`.
 func maintenanceBackup(ctx context.Context, opts *cli.Options, cfg *config.Config, resolved paths.Paths, streams IO) int {
-	filename, password := splitMaintenanceArgs(opts.MaintenanceArgs)
+	if len(opts.MaintenanceArgs) > 0 && opts.MaintenanceArgs[0] == "test" {
+		return maintenanceBackupTest(ctx, opts.MaintenanceArgs[1:], cfg, resolved, streams)
+	}
+	filename, password, includeSSL, includeData := splitMaintenanceBackupArgs(opts.MaintenanceArgs)
 	if password == "" && (cfg.Server.Backup.Encryption.Enabled || cfg.Server.Backup.Compliance.Enabled) {
 		password = promptPassword("Enter backup password: ", streams)
 	}
@@ -140,40 +147,140 @@ func maintenanceBackup(ctx context.Context, opts *cli.Options, cfg *config.Confi
 	result, err := svc.CreateManual(backup.CreateOptions{
 		Filename:    filename,
 		Password:    password,
-		IncludeSSL:  true,
-		IncludeData: true,
+		IncludeSSL:  includeSSL,
+		IncludeData: includeData,
 		CreatedBy:   currentActor(),
 	})
 	if err != nil {
-		fmt.Fprintf(streams.Err, "backup: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "backup: %v\n", err)
 		return ExitFailure
 	}
-	fmt.Fprintf(streams.Out, "Backup created: %s (%d bytes)\n", result.Path, result.SizeBytes)
+	_, _ = fmt.Fprintf(streams.Out, "Backup created: %s (%d bytes)\n", result.Path, result.SizeBytes)
 	return ExitOK
+}
+
+func maintenanceBackupTest(ctx context.Context, args []string, cfg *config.Config, resolved paths.Paths, streams IO) int {
+	if len(args) > 1 {
+		_, _ = fmt.Fprintln(streams.Err, "backup test: at most one archive filename is allowed")
+		return ExitUsage
+	}
+	service := backupService(ctx, cfg, resolved, nil)
+	filename := ""
+	if len(args) == 1 {
+		filename = args[0]
+	}
+	encrypted := strings.HasSuffix(filename, ".enc")
+	if filename == "" {
+		files, err := service.DefaultTestFilenames()
+		if err != nil {
+			_, _ = fmt.Fprintf(streams.Err, "backup test: %v\n", err)
+			return ExitFailure
+		}
+		for _, name := range files {
+			encrypted = encrypted || strings.HasSuffix(name, ".enc")
+		}
+	}
+	password, ok := maintenanceBackupPassword("", encrypted, streams, "backup test")
+	if !ok {
+		return ExitFailure
+	}
+	var results []backup.BackupTestResult
+	if filename != "" {
+		report, err := service.Test(filename, password)
+		results = []backup.BackupTestResult{{Filename: filename, Report: report, Err: err}}
+	} else {
+		var err error
+		results, err = service.TestDefault(password)
+		if err != nil {
+			_, _ = fmt.Fprintf(streams.Err, "backup test: %v\n", err)
+			return ExitFailure
+		}
+	}
+	failed := false
+	for _, result := range results {
+		if result.Err != nil {
+			failed = true
+			_, _ = fmt.Fprintf(streams.Err, "Backup test failed: %s: %v\n", result.Filename, result.Err)
+			continue
+		}
+		_, _ = fmt.Fprintf(streams.Out, "Backup test passed: %s\n", result.Filename)
+	}
+	if failed {
+		return ExitFailure
+	}
+	return ExitOK
+}
+
+func maintenanceBackupPassword(password string, encrypted bool, streams IO, command string) (string, bool) {
+	if password == "" {
+		password = os.Getenv("REDXT_BACKUP_PASSWORD")
+	}
+	if !encrypted || password != "" {
+		return password, true
+	}
+	if !stdinIsTerminal() {
+		_, _ = fmt.Fprintf(streams.Err, "%s: an interactive terminal is required to enter the backup password\n", command)
+		return "", false
+	}
+	return promptPassword("Enter backup password: ", streams), true
+}
+
+func scheduledBackupPassword(encrypted bool, streams IO) (string, bool) {
+	if !encrypted {
+		return "", true
+	}
+	if password := os.Getenv("REDXT_BACKUP_PASSWORD_NEW"); password != "" {
+		return password, true
+	}
+	if !stdinIsTerminal() {
+		_, _ = fmt.Fprintln(streams.Err, "restore: an interactive terminal is required to set the scheduled-backup password")
+		return "", false
+	}
+	password := promptPassword("Enter new scheduled-backup password: ", streams)
+	confirmation := promptPassword("Confirm new scheduled-backup password: ", streams)
+	if password == "" || password != confirmation {
+		_, _ = fmt.Fprintln(streams.Err, "restore: scheduled-backup password confirmation did not match")
+		return "", false
+	}
+	return password, true
+}
+
+func stdinIsTerminal() bool {
+	info, err := os.Stdin.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // maintenanceRestore implements `--maintenance restore <file>
 // [--password X]`.
 func maintenanceRestore(ctx context.Context, opts *cli.Options, cfg *config.Config, resolved paths.Paths, streams IO) int {
 	file, password := splitMaintenanceArgs(opts.MaintenanceArgs)
+	if password == "" {
+		password = os.Getenv("REDXT_BACKUP_PASSWORD")
+	}
 	if file == "" {
-		fmt.Fprintln(streams.Err, "restore: a backup file is required")
+		_, _ = fmt.Fprintln(streams.Err, "restore: a backup file is required")
 		return ExitUsage
 	}
-	if password == "" && strings.HasSuffix(file, ".enc") {
-		password = promptPassword("Enter backup password: ", streams)
+	password, ok := maintenanceBackupPassword(password, strings.HasSuffix(file, ".enc"), streams, "restore")
+	if !ok {
+		return ExitFailure
+	}
+	scheduledPassword, ok := scheduledBackupPassword(strings.HasSuffix(file, ".enc"), streams)
+	if !ok {
+		return ExitFailure
 	}
 
 	empty, err := databaseIsEmpty(ctx, cfg, resolved)
 	if err != nil {
-		fmt.Fprintf(streams.Err, "restore: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "restore: %v\n", err)
 		return ExitFailure
 	}
 
 	svc := backupService(ctx, cfg, resolved, nil)
 	result, err := svc.Restore(backup.RestoreOptions{
-		BackupPath: file,
-		Password:   password,
+		BackupPath:              file,
+		Password:                password,
+		ScheduledBackupPassword: scheduledPassword,
 		Auth: backup.RestoreAuthContext{
 			DatabaseEmpty: empty,
 			IsRoot:        paths.IsPrivileged(),
@@ -181,12 +288,15 @@ func maintenanceRestore(ctx context.Context, opts *cli.Options, cfg *config.Conf
 		RestoredBy: currentActor(),
 	})
 	if err != nil {
-		fmt.Fprintf(streams.Err, "restore: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "restore: %v\n", err)
 		return ExitFailure
 	}
-	fmt.Fprintf(streams.Out, "Restored from %s (created %s)\n", file, result.Manifest.CreatedAt.Format(time.RFC3339))
+	_, _ = fmt.Fprintf(streams.Out, "Restored from %s (created %s)\n", file, result.Manifest.CreatedAt.Format(time.RFC3339))
+	if result.OperatorToken != "" {
+		_, _ = fmt.Fprintf(streams.Out, "Operator token: %s\n", result.OperatorToken)
+	}
 	if result.NewServer && result.SetupToken != "" {
-		fmt.Fprintf(streams.Out, "Primary Admin must be re-created. Setup token: %s\n", result.SetupToken)
+		_, _ = fmt.Fprintf(streams.Out, "Primary Admin must be re-created. Setup token: %s\n", result.SetupToken)
 	}
 	return ExitOK
 }
@@ -196,18 +306,18 @@ func maintenanceRestore(ctx context.Context, opts *cli.Options, cfg *config.Conf
 // rather than silently rewriting the file.
 func maintenanceMode(opts *cli.Options, cfg *config.Config, streams IO) int {
 	if len(opts.MaintenanceArgs) == 0 {
-		fmt.Fprintln(streams.Err, "mode: a mode is required (production or development)")
+		_, _ = fmt.Fprintln(streams.Err, "mode: a mode is required (production or development)")
 		return ExitUsage
 	}
 	if !paths.IsPrivileged() {
-		fmt.Fprintln(streams.Err, "mode: changing the application mode requires root")
+		_, _ = fmt.Fprintln(streams.Err, "mode: changing the application mode requires root")
 		return ExitFailure
 	}
 	if err := config.SetMode(cfg, opts.MaintenanceArgs[0]); err != nil {
-		fmt.Fprintf(streams.Err, "mode: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "mode: %v\n", err)
 		return ExitUsage
 	}
-	fmt.Fprintf(streams.Out, "Application mode set to %s\n", cfg.Server.Mode)
+	_, _ = fmt.Fprintf(streams.Out, "Application mode set to %s\n", cfg.Server.Mode)
 	return ExitOK
 }
 
@@ -217,19 +327,19 @@ func maintenanceMode(opts *cli.Options, cfg *config.Config, streams IO) int {
 func maintenanceSetup(ctx context.Context, cfg *config.Config, resolved paths.Paths, streams IO) int {
 	usersDB, err := database.OpenUsers(cfg.Server.Database, resolved.DB)
 	if err != nil {
-		fmt.Fprintf(streams.Err, "setup: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "setup: %v\n", err)
 		return ExitFailure
 	}
-	defer usersDB.Close()
+	defer func() { _ = usersDB.Close() }()
 
 	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
-		fmt.Fprintf(streams.Err, "setup: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "setup: %v\n", err)
 		return ExitFailure
 	}
 
 	empty, err := adminsTableEmpty(ctx, usersDB)
 	if err != nil {
-		fmt.Fprintf(streams.Err, "setup: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "setup: %v\n", err)
 		return ExitFailure
 	}
 
@@ -239,10 +349,10 @@ func maintenanceSetup(ctx context.Context, cfg *config.Config, resolved paths.Pa
 		IsRoot:        paths.IsPrivileged(),
 	}, currentActor())
 	if err != nil {
-		fmt.Fprintf(streams.Err, "setup: %v\n", err)
+		_, _ = fmt.Fprintf(streams.Err, "setup: %v\n", err)
 		return ExitFailure
 	}
-	fmt.Fprintf(streams.Out, "Server Admin credentials cleared. Setup token: %s\n", token)
+	_, _ = fmt.Fprintf(streams.Out, "Server Admin credentials cleared. Setup token: %s\n", token)
 	return ExitOK
 }
 
@@ -252,11 +362,15 @@ func maintenanceSetup(ctx context.Context, cfg *config.Config, resolved paths.Pa
 // the binary was invoked purely to make or restore a backup.
 func backupService(_ context.Context, cfg *config.Config, resolved paths.Paths, admin backup.AdminRecovery) *backup.Service {
 	return &backup.Service{
-		Project:   paths.ProjectName(),
-		Paths:     resolved,
-		Config:    cfg.Server.Backup,
-		Retention: cfg.Server.Scheduler.Tasks["backup_daily"].Retention,
-		Admin:     admin,
+		Project:        paths.ProjectName(),
+		Paths:          resolved,
+		Config:         cfg.Server.Backup,
+		DatabaseConfig: cfg.Server.Database,
+		Retention:      cfg.Server.Backup.Retention,
+		Admin:          admin,
+		AfterRestore: func(ctx context.Context) error {
+			return publishSecurityKey(ctx, resolved.Config, cfg.Web.Security.Keyservers)
+		},
 	}
 }
 
@@ -276,7 +390,7 @@ func (a *adminRecovery) ClearAdminCredentials() error {
 		return err
 	}
 	_, err := database.ExecContext(a.ctx, a.db, adminRecoveryTimeout,
-		`DELETE FROM api_tokens WHERE owner_type = 'admin'`)
+		`DELETE FROM tokens WHERE owner_type = 'admin'`)
 	return err
 }
 
@@ -300,7 +414,7 @@ func databaseIsEmpty(ctx context.Context, cfg *config.Config, resolved paths.Pat
 	if err != nil {
 		return false, err
 	}
-	defer usersDB.Close()
+	defer func() { _ = usersDB.Close() }()
 
 	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
 		return false, err
@@ -330,10 +444,36 @@ func splitMaintenanceArgs(args []string) (file, password string) {
 	return file, password
 }
 
+func splitMaintenanceBackupArgs(args []string) (file, password string, includeSSL, includeData bool) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--include-ssl":
+			includeSSL = true
+		case "--include-data":
+			includeData = true
+		case "--password", "-password":
+			if i+1 < len(args) {
+				password = args[i+1]
+				i++
+			}
+		default:
+			if strings.HasPrefix(arg, "--password=") {
+				password = strings.TrimPrefix(arg, "--password=")
+			} else if strings.HasPrefix(arg, "-password=") {
+				password = strings.TrimPrefix(arg, "-password=")
+			} else if file == "" && !strings.HasPrefix(arg, "-") {
+				file = arg
+			}
+		}
+	}
+	return file, password, includeSSL, includeData
+}
+
 // promptPassword reads a backup password from the terminal. The value is
 // never echoed back, logged, or written anywhere by this function.
 func promptPassword(prompt string, streams IO) string {
-	fmt.Fprint(streams.Out, prompt)
+	_, _ = fmt.Fprint(streams.Out, prompt)
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
 		return ""

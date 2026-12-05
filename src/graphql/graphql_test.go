@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -109,6 +110,50 @@ func TestHandlerAcceptsBareQueryDocument(t *testing.T) {
 	}
 }
 
+func TestHandlerExecutesGETQuery(t *testing.T) {
+	o := newTestOptions(t)
+	h, err := NewHandler(o)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	target := o.EndpointPath + "?query=" + url.QueryEscape(`query Widget($id: String!) { widgetGet(id: $id) { id } }`) + "&variables=" + url.QueryEscape(`{"id":"w-get"}`)
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if rec.Header().Get("Cache-Control") != "public" {
+		t.Errorf("GET Cache-Control = %q, want public", rec.Header().Get("Cache-Control"))
+	}
+	headRequest := httptest.NewRequest(http.MethodHead, target, nil)
+	headResponse := httptest.NewRecorder()
+	h.ServeHTTP(headResponse, headRequest)
+	if headResponse.Code != rec.Code || headResponse.Header().Get("Content-Type") != rec.Header().Get("Content-Type") || headResponse.Header().Get("Cache-Control") != rec.Header().Get("Cache-Control") || headResponse.Header().Get("Content-Length") != strconv.Itoa(rec.Body.Len()) || headResponse.Body.Len() != 0 {
+		t.Errorf("HEAD response status=%d content-type=%q cache-control=%q content-length=%q body=%q; GET status=%d content-type=%q cache-control=%q content-length=%d", headResponse.Code, headResponse.Header().Get("Content-Type"), headResponse.Header().Get("Cache-Control"), headResponse.Header().Get("Content-Length"), headResponse.Body.String(), rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Cache-Control"), rec.Body.Len())
+	}
+	var resp Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding GraphQL GET response: %v", err)
+	}
+	if len(resp.Errors) != 0 || resp.Data["widgetGet"].(map[string]any)["id"] != "w-get" {
+		t.Fatalf("GET result = %+v, want widget w-get", resp)
+	}
+}
+
+func TestHandlerGETWithoutQueryReturnsUsage(t *testing.T) {
+	o := newTestOptions(t)
+	h, err := NewHandler(o)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, o.EndpointPath, nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Supply a query parameter") {
+		t.Fatalf("GET without query = status %d, body %q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHandlerRejectsBadRequests(t *testing.T) {
 	o := newTestOptions(t)
 	h, err := NewHandler(o)
@@ -123,14 +168,18 @@ func TestHandlerRejectsBadRequests(t *testing.T) {
 		body        string
 		wantStatus  int
 	}{
-		{name: "GET", method: http.MethodGet, wantStatus: http.StatusMethodNotAllowed},
+		{name: "GET malformed variables", method: http.MethodGet, body: "?query=%7B%20_sdl%20%7D&variables=bad", wantStatus: http.StatusBadRequest},
 		{name: "malformed JSON", method: http.MethodPost, contentType: ContentTypeJSON, body: "{", wantStatus: http.StatusBadRequest},
 		{name: "empty query", method: http.MethodPost, contentType: ContentTypeJSON, body: `{"query":"   "}`, wantStatus: http.StatusBadRequest},
 		{name: "unsupported media type", method: http.MethodPost, contentType: "text/csv", body: "id", wantStatus: http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, o.EndpointPath, strings.NewReader(tc.body))
+			target := o.EndpointPath
+			if tc.method == http.MethodGet {
+				target += tc.body
+			}
+			req := httptest.NewRequest(tc.method, target, strings.NewReader(tc.body))
 			if tc.contentType != "" {
 				req.Header.Set("Content-Type", tc.contentType)
 			}
@@ -183,6 +232,8 @@ func TestHandlerReportsQueryErrorsWithStatusOK(t *testing.T) {
 
 func TestUIHandlerIsSelfContained(t *testing.T) {
 	o := newTestOptions(t)
+	o.URLPath = func(_ *http.Request, path string) string { return "/mounted" + path }
+	o.EndpointURL = func(_ *http.Request) string { return "https://docs.example/mounted" + o.EndpointPath }
 	h, err := NewUIHandler(o)
 	if err != nil {
 		t.Fatalf("NewUIHandler: %v", err)
@@ -198,15 +249,21 @@ func TestUIHandlerIsSelfContained(t *testing.T) {
 	}
 
 	page := rec.Body.String()
-	for _, forbidden := range []string{"http://", "https://", "//cdn", "<script", "src="} {
+	for _, forbidden := range []string{"src=\"http://", "src=\"https://", "//cdn", "<script", "src="} {
 		if strings.Contains(page, forbidden) {
 			t.Errorf("the page contains %q, which a strict CSP forbids", forbidden)
 		}
 	}
-	for _, want := range []string{"<style>", "--dark-bg", "prefers-color-scheme", o.EndpointPath, "widgetGet"} {
+	for _, want := range []string{"<style>", "--dark-bg", "prefers-color-scheme", "https://docs.example/mounted" + o.EndpointPath, "/mounted/server/docs/swagger", "widgetGet"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page is missing %q", want)
 		}
+	}
+	getLength := rec.Body.Len()
+	headResponse := httptest.NewRecorder()
+	h.ServeHTTP(headResponse, httptest.NewRequest(http.MethodHead, "/server/docs/graphql", nil))
+	if headResponse.Code != http.StatusOK || headResponse.Header().Get("Content-Length") != strconv.Itoa(getLength) || headResponse.Body.Len() != 0 {
+		t.Errorf("HEAD response status=%d content-length=%q body=%q; GET length=%d", headResponse.Code, headResponse.Header().Get("Content-Length"), headResponse.Body.String(), getLength)
 	}
 }
 
@@ -248,8 +305,8 @@ func TestUIHandlerRejectsOtherMethods(t *testing.T) {
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
 	}
-	if allow := rec.Header().Get("Allow"); allow != "GET, POST" {
-		t.Errorf("Allow header = %q, want %q", allow, "GET, POST")
+	if allow := rec.Header().Get("Allow"); allow != "GET, HEAD, POST" {
+		t.Errorf("Allow header = %q, want %q", allow, "GET, HEAD, POST")
 	}
 }
 

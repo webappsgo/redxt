@@ -67,7 +67,7 @@ func Status(ctx context.Context, o StatusOptions, out, errOut io.Writer) int {
 	url := statusURL(o)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		fmt.Fprintf(errOut, "status: %v\n", err)
+		_, _ = fmt.Fprintf(errOut, "status: %v\n", err)
 		return 1
 	}
 	req.Header.Set("User-Agent", version.UserAgent())
@@ -78,7 +78,7 @@ func Status(ctx context.Context, o StatusOptions, out, errOut io.Writer) int {
 	if err != nil {
 		// The error text carries the dial target only, which the caller
 		// already knows; no configuration detail is disclosed.
-		fmt.Fprintf(errOut, "status: server not responding on %s\n", url)
+		_, _ = fmt.Fprintf(errOut, "status: server not responding on %s\n", url)
 		return 1
 	}
 	defer func() {
@@ -90,17 +90,17 @@ func Status(ctx context.Context, o StatusOptions, out, errOut io.Writer) int {
 	// endpoint is reachable before authentication.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		fmt.Fprintf(errOut, "status: reading response: %v\n", err)
+		_, _ = fmt.Fprintf(errOut, "status: reading response: %v\n", err)
 		return 1
 	}
 
 	var parsed health.Response
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		fmt.Fprintf(errOut, "status: server returned an unreadable health response\n")
+		_, _ = fmt.Fprintf(errOut, "status: server returned an unreadable health response\n")
 		return 1
 	}
 
-	fmt.Fprint(out, parsed.Text())
+	_, _ = fmt.Fprint(out, parsed.Text())
 	return StatusExitCode(parsed.Status)
 }
 

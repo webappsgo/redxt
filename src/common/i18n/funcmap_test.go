@@ -18,7 +18,7 @@ func TestFuncMapT(t *testing.T) {
 }
 
 func TestFuncMapTf(t *testing.T) {
-	tpl := template.Must(template.New("x").Funcs(FuncMap("en")).Parse(`{{tf "items_count.other" "count" "9"}}`))
+	tpl := template.Must(template.New("x").Funcs(FuncMap("en")).Parse(`{{tf "plurals.items_count.other" "count" "9"}}`))
 	var buf bytes.Buffer
 	if err := tpl.Execute(&buf, nil); err != nil {
 		t.Fatalf("Execute() error = %v", err)

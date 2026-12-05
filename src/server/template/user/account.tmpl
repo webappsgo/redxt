@@ -1,0 +1,46 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "nav.profile"}}</h1></header>
+<form method="post" action="{{.Base}}/users">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.display_name"}}
+    <input type="text" name="display_name" value="{{.Data.User.DisplayName}}">
+  </label>
+  <label>{{t "public.pages.bio"}}
+    <textarea name="bio" rows="3">{{.Data.User.Bio}}</textarea>
+  </label>
+  <label>{{t "public.pages.location"}}
+    <input type="text" name="location" value="{{.Data.User.Location}}">
+  </label>
+  <label>{{t "public.pages.website"}}
+    <input type="url" name="website" value="{{.Data.User.Website}}">
+  </label>
+  <label>{{t "public.pages.timezone"}}
+    <input type="text" name="timezone" value="{{.Data.User.Timezone}}">
+  </label>
+  <label>{{t "public.pages.profile_visibility"}}
+    <select name="visibility">
+      <option value="public" {{if eq .Data.User.Visibility "public"}}selected{{end}}>{{t "public.pages.public"}}</option>
+      <option value="private" {{if eq .Data.User.Visibility "private"}}selected{{end}}>{{t "public.pages.private"}}</option>
+    </select>
+  </label>
+  <label><input type="checkbox" name="org_visibility" value="1" {{if .Data.User.OrgVisibility}}checked{{end}}> {{t "public.pages.org_visibility"}}</label>
+  <button type="submit">{{t "public.pages.save_profile"}}</button>
+</form>
+<section aria-labelledby="avatar-heading">
+  <h2 id="avatar-heading">Avatar</h2>
+  {{if .Data.User.AvatarURL}}<img src="{{.Data.User.AvatarURL}}" alt="Current avatar" width="128" height="128">{{end}}
+  <form method="post" action="{{.Base}}/users/avatar" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>Upload a PNG, JPEG, GIF, BMP, WebP, or ICO image (maximum 2 MB)
+      <input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/x-icon" required>
+    </label>
+    <button type="submit">Upload avatar</button>
+  </form>
+  <form method="post" action="{{.Base}}/users/avatar/type">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <button type="submit" name="type" value="gravatar">Use Gravatar</button>
+    {{if eq .Data.User.AvatarType "upload"}}<button type="submit" name="type" value="upload">Keep uploaded avatar</button>{{end}}
+  </form>
+</section>
+<p class="muted">{{t "public.pages.public_profile"}}: <a href="{{.Base}}/users/{{.Data.User.Username}}">{{.Base}}/users/{{.Data.User.Username}}</a></p>
+{{end}}

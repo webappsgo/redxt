@@ -1,0 +1,21 @@
+{{define "content"}}
+
+  <section class="review-card"><h1 id="review-title">{{t "public.security.review_title"}}</h1>
+    <p>{{t "public.security.email"}}: <strong>{{.Data.Form.Email}}</strong></p><p>{{t "public.security.type"}}: {{t "public.security.type_security"}}</p><p>{{t "public.security.subject"}}: {{.Data.Form.Summary}}</p>
+    <form method="post" action="{{.Base}}/server/contact">
+      <input type="hidden" name="security_id" value="{{.Data.Form.SecurityID}}"><input type="hidden" name="form_token" value="{{.Data.Form.FormToken}}">
+      <input type="hidden" name="review_token" value="{{.Data.ReviewToken}}"><input type="hidden" name="step" value="confirm">
+      <input type="hidden" name="name" value="{{.Data.Form.Name}}"><input type="hidden" name="email" value="{{.Data.Form.Email}}">
+      <input type="hidden" name="researcher_gpg" value="{{.Data.Form.ResearcherGPG}}"><input type="hidden" name="component" value="{{.Data.Form.Component}}">
+      <input type="hidden" name="endpoint" value="{{.Data.Form.Endpoint}}"><input type="hidden" name="severity" value="{{.Data.Form.Severity}}">
+      <input type="hidden" name="summary" value="{{.Data.Form.Summary}}"><input type="hidden" name="steps" value="{{.Data.Form.Steps}}">
+      <input type="hidden" name="impact" value="{{.Data.Form.Impact}}"><input type="hidden" name="suggested_fix" value="{{.Data.Form.SuggestedFix}}">
+      <input type="hidden" name="cve_requested" value="{{if .Data.Form.CVERequested}}on{{end}}"><input type="hidden" name="disclosure_days" value="{{.Data.Form.DisclosureDays}}">
+      <input type="hidden" name="credit_preference" value="{{.Data.Form.CreditPreference}}"><input type="hidden" name="credit_handle" value="{{.Data.Form.CreditHandle}}">
+      <input type="hidden" name="coordinated_disclosure" value="{{if .Data.Form.CoordinatedDisclosure}}on{{end}}"><input type="hidden" name="website" value="{{.Data.Form.Website}}">
+      <label><input type="checkbox" name="confirmed" required> {{t "public.security.confirm_genuine"}}</label>
+      <button type="submit">{{t "public.security.confirm_report"}}</button>
+    </form>
+    <form method="post" action="{{.Base}}/server/contact"><input type="hidden" name="security_id" value="{{.Data.Form.SecurityID}}"><input type="hidden" name="step" value="edit"><input type="hidden" name="name" value="{{.Data.Form.Name}}"><input type="hidden" name="email" value="{{.Data.Form.Email}}"><input type="hidden" name="researcher_gpg" value="{{.Data.Form.ResearcherGPG}}"><input type="hidden" name="component" value="{{.Data.Form.Component}}"><input type="hidden" name="endpoint" value="{{.Data.Form.Endpoint}}"><input type="hidden" name="severity" value="{{.Data.Form.Severity}}"><input type="hidden" name="summary" value="{{.Data.Form.Summary}}"><input type="hidden" name="steps" value="{{.Data.Form.Steps}}"><input type="hidden" name="impact" value="{{.Data.Form.Impact}}"><input type="hidden" name="suggested_fix" value="{{.Data.Form.SuggestedFix}}"><input type="hidden" name="cve_requested" value="{{if .Data.Form.CVERequested}}on{{end}}"><input type="hidden" name="disclosure_days" value="{{.Data.Form.DisclosureDays}}"><input type="hidden" name="credit_preference" value="{{.Data.Form.CreditPreference}}"><input type="hidden" name="credit_handle" value="{{.Data.Form.CreditHandle}}"><input type="hidden" name="coordinated_disclosure" value="{{if .Data.Form.CoordinatedDisclosure}}on{{end}}"><input type="hidden" name="website" value="{{.Data.Form.Website}}"><button type="submit">{{t "public.security.edit"}}</button></form>
+  </section>
+{{end}}

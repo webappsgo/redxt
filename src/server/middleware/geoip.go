@@ -44,6 +44,10 @@ type GeoIPOptions struct {
 	// behavior, and Blocked itself fails open on a missing/stale/errored
 	// database or a private address, per PART 20.
 	Blocked func(ip string) bool
+
+	// PolicyBlocked applies request-aware GeoIP rules that need the
+	// resolved country or the trusted request host (UNKNOWN/TOR).
+	PolicyBlocked func(*http.Request, string, GeoResult, bool) bool
 }
 
 // GeoIP returns the PART 12 GeoIP middleware.
@@ -79,7 +83,7 @@ type GeoIPOptions struct {
 // lookups, and before Auth so the credential check can already see the
 // annotation.
 func GeoIP(opts GeoIPOptions) Middleware {
-	if opts.Lookup == nil {
+	if opts.Lookup == nil && opts.Blocked == nil && opts.PolicyBlocked == nil {
 		return passthrough
 	}
 	clientIP := opts.ClientIP
@@ -90,12 +94,19 @@ func GeoIP(opts GeoIPOptions) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ip := clientIP(req)
-			if opts.Blocked != nil && !IsAllowlisted(req.Context()) && opts.Blocked(ip) {
+			var result GeoResult
+			var found bool
+			if opts.Lookup != nil {
+				result, found = opts.Lookup(ip)
+			}
+			if found {
+				req = withValue(req, geoKey, result)
+			}
+			if !IsAllowlisted(req.Context()) &&
+				((opts.Blocked != nil && opts.Blocked(ip)) ||
+					(opts.PolicyBlocked != nil && opts.PolicyBlocked(req, ip, result, found))) {
 				_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
 				return
-			}
-			if result, ok := opts.Lookup(ip); ok {
-				req = withValue(req, geoKey, result)
 			}
 			next.ServeHTTP(w, req)
 		})

@@ -26,7 +26,8 @@ administration.
 - Organization zone and record management, domain verification, and API
   tokens
 - Backup administration and installable PWA support
-- Companion `redxt-cli` and `redxt-agent` binaries
+- Companion `redxt-cli` and `redxt-agent` binaries; the CLI verifies server
+  candidates through autodiscovery and offers interactive first-run setup
 
 See the [documentation](https://webappsgo-redxt.readthedocs.io/) for
 installation, configuration, API, client, server pages, security, and

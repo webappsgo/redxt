@@ -12,7 +12,7 @@ func reset() {
 	version = "dev"
 	commit = "N/A"
 	buildEpoch = "0"
-	officialSite = "redxt.us"
+	officialSite = ""
 }
 
 func TestSet(t *testing.T) {
@@ -39,11 +39,11 @@ func TestSet(t *testing.T) {
 			wantSiteName: "https://redxt.us",
 		},
 		{
-			name:         "all empty keeps defaults",
+			name:         "all empty keeps unset site",
 			wantVersion:  "dev",
 			wantCommit:   "N/A",
 			wantEpoch:    0,
-			wantSiteName: "redxt.us",
+			wantSiteName: "",
 		},
 		{
 			name:         "partial values keep remaining defaults",
@@ -52,7 +52,7 @@ func TestSet(t *testing.T) {
 			wantVersion:  "2.0.0",
 			wantCommit:   "N/A",
 			wantEpoch:    42,
-			wantSiteName: "redxt.us",
+			wantSiteName: "",
 		},
 	}
 

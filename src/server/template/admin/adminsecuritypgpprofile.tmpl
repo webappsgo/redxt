@@ -1,0 +1,5 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Security notification key</h1></header>
+<p>Register your OpenPGP public key to receive vulnerability report notifications encrypted for you. Only a validated public key is stored; the private key must remain under your control.</p>
+<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/pgp" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-security-pgp">ASCII-armored public key</label><textarea id="admin-security-pgp" name="pgp_public_key" rows="16" maxlength="16384" autocomplete="off">{{.Data.PublicKey}}</textarea><button type="submit">Save public key</button></form>
+{{end}}

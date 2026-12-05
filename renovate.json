@@ -19,6 +19,33 @@
       "matchManagers": ["dockerfile", "docker-compose"],
       "pinDigests": true,
       "groupName": "Container images"
+    },
+    {
+      "matchManagers": ["gitlabci", "regex"],
+      "pinDigests": true,
+      "groupName": "CI container images"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Jenkinsfile$/"],
+      "matchStrings": [
+        "image\\s+['\\\"](?<depName>[^:'\\\"]+)(?::(?<currentValue>[^@'\\\"]+))?@(?<currentDigest>sha256:[a-f0-9]+)['\\\"]"
+      ],
+      "currentValueTemplate": "latest",
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "image '{{{depName}}}:{{{newValue}}}@{{{newDigest}}}'"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.gitlab-ci\\.yml$/"],
+      "matchStrings": [
+        "BUILD_IMAGE:\\s*(?<depName>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"
+      ],
+      "currentValueTemplate": "latest",
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "BUILD_IMAGE: {{{depName}}}@{{{newDigest}}}"
     }
   ]
 }

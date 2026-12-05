@@ -5,6 +5,33 @@ import (
 	"testing"
 )
 
+func TestDetectServiceManagerEnvironmentPrecedence(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "test-invocation")
+	t.Setenv("RC_SVCNAME", "test-service")
+	t.Setenv("SVDIR", "/run/runit")
+	t.Setenv("S6_LOGGING", "1")
+	t.Setenv("container", "docker")
+	if got := DetectServiceManager(); got != "systemd" {
+		t.Fatalf("DetectServiceManager() = %q, want systemd", got)
+	}
+	t.Setenv("INVOCATION_ID", "")
+	if got := DetectServiceManager(); got != "openrc" {
+		t.Fatalf("DetectServiceManager() = %q, want openrc", got)
+	}
+}
+
+func TestIsSelfWrapperIgnoresDaemonChild(t *testing.T) {
+	if isSelfWrapper("redxt", "redxt", false) != true {
+		t.Fatal("manual parent with the same executable name should count as a container wrapper")
+	}
+	if isSelfWrapper("redxt", "redxt", true) {
+		t.Fatal("daemon child must not be classified as a container wrapper")
+	}
+	if isSelfWrapper("tini", "redxt", false) {
+		t.Fatal("unrelated parent must not count as the project wrapper")
+	}
+}
+
 // TestFilterDaemonFlag verifies every recognized spelling of the daemon
 // flag is removed while unrelated arguments, including ones that merely
 // contain the substring "daemon", are preserved in order.

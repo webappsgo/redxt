@@ -34,20 +34,26 @@ func newTestRegistry(t *testing.T) *swagger.Registry {
 		Fields: []swagger.Field{
 			{Name: "id", Kind: swagger.KindString, Required: true, Description: "Identifier."},
 			{Name: "size", Kind: swagger.KindInt, Description: "Size in units."},
+			{Name: "created_at", Kind: swagger.KindTime, Description: "Creation time."},
+			{Name: "labels", AdditionalProperties: true, ValueKind: swagger.KindString, Required: true},
 		},
 	}); err != nil {
 		t.Fatalf("RegisterType: %v", err)
 	}
 	ops := []swagger.Operation{
 		{
-			ID:           "widget.get",
-			Method:       "GET",
-			Scope:        swagger.ScopeAPI,
-			Path:         "/widget/{id}",
-			Summary:      "Fetch a widget",
-			Tag:          "widget",
-			Auth:         swagger.AuthNone,
-			Params:       []swagger.Param{{Name: "id", In: swagger.ParamPath, Kind: swagger.KindString, Required: true, Description: "Identifier."}},
+			ID:      "widget.get",
+			Method:  "GET",
+			Scope:   swagger.ScopeAPI,
+			Path:    "/widget/{id}",
+			Summary: "Fetch a widget",
+			Tag:     "widget",
+			Auth:    swagger.AuthNone,
+			Params: []swagger.Param{
+				{Name: "id", In: swagger.ParamPath, Kind: swagger.KindString, Required: true, Description: "Identifier."},
+				{Name: "owner_id", In: swagger.ParamQuery, Kind: swagger.KindInt, Description: "Owning user."},
+				{Name: "x_trace", In: swagger.ParamHeader, Kind: swagger.KindString, Description: "Trace header."},
+			},
 			ResponseKind: swagger.KindObject,
 			ResponseType: "Widget",
 		},
@@ -58,7 +64,7 @@ func newTestRegistry(t *testing.T) *swagger.Registry {
 			Path:         "/widget",
 			Summary:      "Create a widget",
 			Tag:          "widget",
-			Auth:         swagger.AuthBearer,
+			Auth:         swagger.AuthNone,
 			RequestType:  "Widget",
 			ResponseKind: swagger.KindObject,
 			ResponseType: "Widget",
@@ -91,7 +97,13 @@ func TestBuildSchemaMirrorsEveryOperation(t *testing.T) {
 
 	want := []string{SDLFieldName}
 	for _, op := range reg.Operations() {
-		want = append(want, op.GraphQLName())
+		if !op.IsGraphQLRead() {
+			if _, ok := s.Lookup(OperationQuery, reg.GraphQLName(op.ID)); ok {
+				t.Errorf("non-public read operation %q must not be exposed through GraphQL", op.ID)
+			}
+			continue
+		}
+		want = append(want, reg.GraphQLName(op.ID))
 	}
 	sort.Strings(want)
 
@@ -106,20 +118,22 @@ func TestBuildSchemaMirrorsEveryOperation(t *testing.T) {
 	}
 }
 
-func TestBuildSchemaSplitsQueriesAndMutations(t *testing.T) {
+func TestBuildSchemaExposesOnlyPublicReads(t *testing.T) {
 	reg := newTestRegistry(t)
 	s, err := BuildSchema(reg, testAPIBase)
 	if err != nil {
 		t.Fatalf("BuildSchema: %v", err)
 	}
 	for _, op := range reg.Operations() {
-		root := OperationQuery
-		if op.IsMutation() {
-			root = OperationMutation
+		if !op.IsGraphQLRead() {
+			if _, ok := s.Lookup(OperationQuery, reg.GraphQLName(op.ID)); ok {
+				t.Errorf("non-public read operation %q must not be a GraphQL field", op.ID)
+			}
+			continue
 		}
-		field, ok := s.Lookup(root, op.GraphQLName())
+		field, ok := s.Lookup(OperationQuery, reg.GraphQLName(op.ID))
 		if !ok {
-			t.Fatalf("operation %q is missing from the %s root", op.ID, root)
+			t.Fatalf("operation %q is missing from the query root", op.ID)
 		}
 		if field.OperationID != op.ID {
 			t.Errorf("field %q mirrors %q, want %q", field.Name, field.OperationID, op.ID)
@@ -130,18 +144,10 @@ func TestBuildSchemaSplitsQueriesAndMutations(t *testing.T) {
 		if want := op.FullPath(testAPIBase); field.Path != want {
 			t.Errorf("field %q path = %q, want %q", field.Name, field.Path, want)
 		}
-		if _, wrongRoot := s.Lookup(otherRoot(root), op.GraphQLName()); wrongRoot {
-			t.Errorf("field %q also appears on the %s root", field.Name, otherRoot(root))
-		}
 	}
-}
-
-// otherRoot returns the root type a field must not appear on.
-func otherRoot(root string) string {
-	if root == OperationQuery {
-		return OperationMutation
+	if len(s.Mutations) != 0 {
+		t.Errorf("GraphQL exposes %d mutation fields, want none", len(s.Mutations))
 	}
-	return OperationQuery
 }
 
 func TestBuildSchemaArgumentsAndTypes(t *testing.T) {
@@ -151,39 +157,30 @@ func TestBuildSchemaArgumentsAndTypes(t *testing.T) {
 	if !ok {
 		t.Fatal("widgetGet is missing from the query root")
 	}
-	if len(get.Args) != 1 || get.Args[0].Name != "id" || !get.Args[0].Required {
-		t.Fatalf("widgetGet args = %+v, want a single required id", get.Args)
+	if len(get.Args) != 2 || get.Args[0].Name != "id" || !get.Args[0].Required || get.Args[1].Name != "ownerId" || get.Args[1].WireName != "owner_id" || get.Args[1].Required {
+		t.Fatalf("widgetGet args = %+v, want id and optional ownerId mapped from owner_id", get.Args)
 	}
 	if get.Type != "Widget!" {
 		t.Errorf("widgetGet type = %q, want %q", get.Type, "Widget!")
 	}
-
-	create, ok := s.Lookup(OperationMutation, "widgetCreate")
+	widget, ok := s.Type("Widget")
 	if !ok {
-		t.Fatal("widgetCreate is missing from the mutation root")
+		t.Fatal("the schema is missing the Widget type")
 	}
-	found := false
-	for _, arg := range create.Args {
-		if arg.Name == "input" {
-			found = true
-			if arg.Type != "Widget"+InputTypeSuffix+"!" {
-				t.Errorf("input arg type = %q, want %q", arg.Type, "Widget"+InputTypeSuffix+"!")
-			}
+	createdAtFound := false
+	for _, field := range widget.Fields {
+		if field.Name == "createdAt" && field.WireName == "created_at" {
+			createdAtFound = true
 		}
 	}
-	if !found {
-		t.Fatalf("widgetCreate args = %+v, want an input argument", create.Args)
+	if !createdAtFound {
+		t.Errorf("Widget fields = %+v, want createdAt mapped from created_at", widget.Fields)
 	}
-
-	if _, ok := s.Type("Widget"); !ok {
-		t.Error("the schema is missing the Widget type")
+	if _, ok := s.Lookup(OperationMutation, "widgetCreate"); ok {
+		t.Error("widgetCreate must not be exposed as a mutation")
 	}
-	input, ok := s.Type("Widget" + InputTypeSuffix)
-	if !ok {
-		t.Fatal("the schema is missing the Widget input type")
-	}
-	if !input.Input {
-		t.Error("the generated input type is not marked as an input")
+	if _, ok := s.Type("Widget" + InputTypeSuffix); ok {
+		t.Error("the schema exposes an input type for a write-only operation")
 	}
 }
 
@@ -212,15 +209,49 @@ func TestSchemaSDL(t *testing.T) {
 	for _, want := range []string{
 		"schema {",
 		"type Query {",
-		"type Mutation {",
+		"health: HealthStatus!",
 		"type Widget {",
-		"input Widget" + InputTypeSuffix + " {",
+		"type WidgetLabelsEntry {",
+		"labels: [WidgetLabelsEntry!]!",
+		"key: String!",
+		"value: String!",
 		SDLFieldName + ": String!",
-		"widgetGet(id: String!): Widget!",
+		"widgetGet(id: String!, ownerId: Int): Widget!",
 	} {
 		if !strings.Contains(sdl, want) {
 			t.Errorf("the SDL is missing %q", want)
 		}
+	}
+	if strings.Contains(sdl, "type Mutation") || strings.Contains(sdl, "widgetCreate") {
+		t.Error("the SDL exposes a mutation")
+	}
+	if strings.Contains(sdl, "serverHealthz") {
+		t.Error("the health endpoint must use the canonical health field")
+	}
+	if len(s.Scalars) != 0 {
+		t.Errorf("typed server read schema has custom scalars %v", s.Scalars)
+	}
+	checks, ok := s.Type("HealthStatusChecksEntry")
+	if !ok {
+		t.Fatal("schema is missing health check entry type")
+	}
+	checkFields := make(map[string]string, len(checks.Fields))
+	for _, field := range checks.Fields {
+		checkFields[field.Name] = field.Type
+	}
+	if checkFields["name"] != "String!" || checkFields["status"] != "String!" || checkFields["message"] != "String" {
+		t.Errorf("health check entry fields = %v, want name/status and optional message", checkFields)
+	}
+	stats, ok := s.Type("HealthStatusStatsEntry")
+	if !ok {
+		t.Fatal("schema is missing health stats entry type")
+	}
+	statFields := make(map[string]string, len(stats.Fields))
+	for _, field := range stats.Fields {
+		statFields[field.Name] = field.Type
+	}
+	if statFields["name"] != "String!" || statFields["value"] != "Float!" {
+		t.Errorf("health stat entry fields = %v, want name String! and value Float!", statFields)
 	}
 	if sdl != s.SDL() {
 		t.Error("rendering the same schema twice produced different SDL")

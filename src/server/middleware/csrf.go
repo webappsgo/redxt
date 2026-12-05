@@ -40,19 +40,18 @@ var csrfHeaderNames = []string{urlvars.HeaderCSRFToken, urlvars.HeaderXSRFToken}
 
 // CSRFOptions configures the PART 16 CSRF stage.
 type CSRFOptions struct {
-	// Enabled mirrors server.web.csrf.enabled. When false the stage is a
+	// Enabled mirrors server.csrf.enabled. When false the stage is a
 	// pass-through.
 	Enabled bool
 
-	// ExemptPaths lists path prefixes from server.web.csrf.exempt_paths
+	// ExemptPaths lists path prefixes from server.csrf.exempt_paths
 	// that skip the check — inbound webhooks, whose sender cannot know a
 	// per-session token, are the reason this list exists.
 	ExemptPaths []string
 
 	// SessionCookieNames names the cookies that constitute a browser
-	// session. The check applies only to a request authenticated by one
-	// of them: a request with no session cookie has no ambient authority
-	// for a third-party site to abuse.
+	// session. This allows the strict-cookie same-origin bypass while
+	// preserving token checks for guest forms.
 	SessionCookieNames []string
 
 	// SessionSameSiteStrict reports whether session cookies are issued
@@ -73,11 +72,6 @@ type CSRFOptions struct {
 	// DefaultCSRFField.
 	FieldName string
 
-	// IsPublicPath reports whether a path is a public endpoint, which is
-	// exempt because it is reachable without a session at all. Nil means
-	// no path is public.
-	IsPublicPath func(path string) bool
-
 	// SelfOrigin returns this server's own origin for the request, used
 	// to classify Origin and Referer as same-site. Nil derives it from
 	// the request scheme and Host.
@@ -86,20 +80,15 @@ type CSRFOptions struct {
 
 // CSRF returns the PART 16 CSRF middleware.
 //
-// The check is deliberately narrow. It runs only when all three of the
-// following hold, which is the exact shape of a cross-site request
-// forgery and nothing else:
+// The check applies to state-changing frontend requests. APIs and explicit
+// frontend exemptions bypass it; guest forms still use the double-submit
+// token because their browser request carries the CSRF cookie:
 //
-//  1. the method changes state — POST, PUT, PATCH or DELETE;
-//  2. the request is authenticated by a session cookie, so the browser
-//     is attaching ambient authority the attacker's page cannot read;
-//  3. the Origin or Referer is cross-site, or missing entirely.
-//
-// Everything else is bypassed: Bearer and X-API-Token credentials, which
-// an attacker's page cannot make the browser attach; public endpoints;
-// safe methods; same-origin requests under SameSite=Strict cookies;
-// WebSocket upgrades, which carry their own origin check in the
-// handshake; and any prefix in web.csrf.exempt_paths.
+//   - state-changing methods are POST, PUT, PATCH, and DELETE;
+//   - Bearer/API-token clients, safe methods, API routes, WebSocket
+//     upgrades, and configured frontend exemptions bypass validation;
+//   - same-origin session requests bypass only when their session cookie
+//     uses SameSite=Strict.
 //
 // Validation is the double-submit pattern: the token in the request must
 // equal the token in the CSRF cookie. An attacker's page can cause the
@@ -156,27 +145,42 @@ func CSRFRequired(opts CSRFOptions, req *http.Request) bool {
 	if isWebSocketUpgrade(req) {
 		return false
 	}
+	// CSRF is frontend-only. API routes are never checked, including public
+	// API operations; frontend forms remain protected even for guests.
+	if strings.HasPrefix(req.URL.Path, "/api/") {
+		return false
+	}
 	if matchesAnyPath(req.URL.Path, opts.ExemptPaths) {
 		return false
 	}
-	if opts.IsPublicPath != nil && opts.IsPublicPath(req.URL.Path) {
+	if !isFrontendPath(req.URL.Path) {
 		return false
 	}
 	if hasProgrammaticCredential(req) {
 		return false
 	}
-	if !hasSessionCookie(req, opts.SessionCookieNames) {
-		return false
-	}
 	// Under SameSite=Strict the browser withholds the session cookie from
-	// every cross-site request, so the cookie arriving with no Origin and
-	// no Referer is itself proof of a same-site request. Without that
-	// guarantee the same request is "unknown origin" and must present a
-	// token.
-	if opts.SessionSameSiteStrict && !hasOriginOrReferer(req) {
+	// every cross-site request, so a session cookie arriving without an
+	// Origin or Referer is itself proof of a same-site request. This
+	// exception applies only when a session cookie is present; guest forms
+	// still require their double-submit token.
+	hasSession := hasSessionCookie(req, opts.SessionCookieNames)
+	if opts.SessionSameSiteStrict && hasSession && !hasOriginOrReferer(req) {
 		return false
 	}
-	return !requestIsSameSite(opts, req)
+	if opts.SessionSameSiteStrict && hasSession && requestIsSameSite(opts, req) {
+		return false
+	}
+	return true
+}
+
+// isFrontendPath limits validation to the server-rendered form surface.
+// DNS, GraphQL, compatibility, and other backend protocols are outside
+// the browser-form CSRF boundary even when they use a state-changing verb.
+func isFrontendPath(path string) bool {
+	return path == "/users" || strings.HasPrefix(path, "/users/") ||
+		path == "/orgs" || strings.HasPrefix(path, "/orgs/") ||
+		path == "/server" || strings.HasPrefix(path, "/server/")
 }
 
 // hasOriginOrReferer reports whether the request declares where it came

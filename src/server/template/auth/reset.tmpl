@@ -1,0 +1,11 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.choose_password"}}</h1></header>
+<form method="post" action="{{.Base}}/server/auth/password/reset">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="token" value="{{.Data.Token}}">
+  <label>{{t "public.pages.new_password"}}
+    <input type="password" name="password" autocomplete="new-password" required>
+  </label>
+  <button type="submit">{{t "public.pages.set_password"}}</button>
+</form>
+{{end}}

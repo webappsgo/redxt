@@ -2,11 +2,14 @@ name: Docker Build
 
 on:
   push:
-    # ALL branches
-    branches: ['**']
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
     tags:
       - 'v*'
-      - '*.*.*'
+      - '*-beta'
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
@@ -24,7 +27,7 @@ env:
 jobs:
   build-standard:
     runs-on: docker
-    if: forgejo.event_name != 'schedule'
+    if: (forgejo.event_name == 'push' || forgejo.event_name == 'workflow_dispatch') && (forgejo.ref == 'refs/heads/main' || startsWith(forgejo.ref, 'refs/tags/v') || endsWith(forgejo.ref, '-beta'))
     permissions:
       contents: read
       packages: write
@@ -65,22 +68,34 @@ jobs:
           YYMM=$(date +"%y%m")
           echo "YYMM=$YYMM" >> "$GITHUB_ENV"
           echo "yymm=$YYMM" >> "$GITHUB_OUTPUT"
-          if [[ "${{ forgejo.ref }}" == refs/tags/* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/}"
-            VERSION="${VERSION#v}"
-            IS_TAG=true
-            echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-            echo "IS_TAG=$IS_TAG" >> "$GITHUB_ENV"
-            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-            echo "is_tag=$IS_TAG" >> "$GITHUB_OUTPUT"
+          if [[ "${FORGEJO_REF_TYPE}" == "tag" ]]; then
+            REF_TAG="${FORGEJO_REF_NAME}"
+            if [[ "$REF_TAG" == *-beta ]]; then
+              if [[ ! "$REF_TAG" =~ ^[0-9]{14}-beta$ ]]; then
+                echo "::error::Beta Docker tag '$REF_TAG' must use YYYYMMDDHHMMSS-beta."
+                exit 1
+              fi
+              VERSION="$REF_TAG"
+              TAG_TYPE=beta
+            elif [[ "$REF_TAG" == v* ]]; then
+              if [[ ! "$REF_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+                echo "::error::Stable Docker tag '$REF_TAG' must be a v-prefixed semantic version."
+                exit 1
+              fi
+              VERSION="${REF_TAG#v}"
+              TAG_TYPE=release
+            else
+              echo "::error::Unsupported Docker tag '$REF_TAG'" >&2
+              exit 1
+            fi
           else
             VERSION="$COMMIT_ID"
-            IS_TAG=false
-            echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-            echo "IS_TAG=$IS_TAG" >> "$GITHUB_ENV"
-            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-            echo "is_tag=$IS_TAG" >> "$GITHUB_OUTPUT"
+            TAG_TYPE=main
           fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAG_TYPE=$TAG_TYPE" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag_type=$TAG_TYPE" >> "$GITHUB_OUTPUT"
           BUILD_EPOCH=$(date -u +%s)
           BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITHUB_ENV"
@@ -93,15 +108,12 @@ jobs:
         run: |
           TAGS="$REGISTRY_HOST/${IMAGE_NAME}:${COMMIT_ID}"
 
-          if [[ "${IS_TAG}" == "true" ]]; then
+          if [[ "${TAG_TYPE}" == "release" ]]; then
             TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:${VERSION}"
             TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:latest"
             TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:${YYMM}"
-          else
-            TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:devel"
-            if [[ "${{ forgejo.ref }}" == refs/heads/beta ]]; then
-              TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:beta"
-            fi
+          elif [[ "${TAG_TYPE}" == "beta" ]]; then
+            TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:beta"
           fi
 
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
@@ -149,7 +161,7 @@ jobs:
 
   build-devel:
     runs-on: docker
-    if: forgejo.event_name == 'schedule' || (forgejo.event_name == 'push' && !startsWith(forgejo.ref, 'refs/tags/')) || (forgejo.event_name == 'workflow_dispatch' && !startsWith(forgejo.ref, 'refs/tags/'))
+    if: forgejo.event_name == 'schedule' || forgejo.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write

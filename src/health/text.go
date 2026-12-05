@@ -29,6 +29,16 @@ func (r *Response) Text() string {
 		line(&b, "pending_restart", "true")
 		line(&b, "restart_reason", strings.Join(r.RestartReason, ", "))
 	}
+	if r.Maintenance != nil {
+		line(&b, "maintenance.reason", r.Maintenance.Reason)
+		line(&b, "maintenance.message", r.Maintenance.Message)
+		line(&b, "maintenance.since", r.Maintenance.Since.UTC().Format(textTimeLayout))
+		line(&b, "maintenance.self_healing.enabled", boolText(r.Maintenance.SelfHealing.Enabled))
+		line(&b, "maintenance.self_healing.exhausted", boolText(r.Maintenance.SelfHealing.Exhausted))
+		line(&b, "maintenance.self_healing.attempts", strconv.Itoa(r.Maintenance.SelfHealing.Attempts))
+		line(&b, "maintenance.self_healing.last_attempt", nullableTime(r.Maintenance.SelfHealing.LastAttempt))
+		line(&b, "maintenance.self_healing.next_attempt", nullableTime(r.Maintenance.SelfHealing.NextAttempt))
+	}
 
 	b.WriteString("\n# 3. Version & Build\n")
 	line(&b, "version", r.Version)
@@ -50,32 +60,25 @@ func (r *Response) Text() string {
 	line(&b, "cluster.role", r.Cluster.Role)
 
 	b.WriteString("\n# 6. Features\n")
-	line(&b, "features.tor.enabled", boolText(r.Features.Tor.Enabled))
-	line(&b, "features.tor.running", boolText(r.Features.Tor.Running))
-	line(&b, "features.tor.status", r.Features.Tor.Status)
-	line(&b, "features.tor.hostname", r.Features.Tor.Hostname)
-	line(&b, "features.i2p.enabled", boolText(r.Features.I2P.Enabled))
-	line(&b, "features.i2p.running", boolText(r.Features.I2P.Running))
-	line(&b, "features.i2p.status", r.Features.I2P.Status)
-	line(&b, "features.i2p.hostname", r.Features.I2P.Hostname)
-	line(&b, "features.i2p.provider", r.Features.I2P.Provider)
-	line(&b, "features.geoip", boolText(r.Features.GeoIP))
-	line(&b, "features.multi_user", boolText(r.Features.MultiUser))
-	line(&b, "features.organizations", boolText(r.Features.Organizations))
-	line(&b, "features.custom_domains", boolText(r.Features.CustomDomains))
-	line(&b, "features.authoritative", boolText(r.Features.Authoritative))
-	line(&b, "features.recursion", boolText(r.Features.Recursion))
-	line(&b, "features.forwarding", boolText(r.Features.Forwarding))
-	line(&b, "features.dnssec", boolText(r.Features.DNSSEC))
-	line(&b, "features.dot", boolText(r.Features.DoT))
-	line(&b, "features.doh", boolText(r.Features.DoH))
-	line(&b, "features.doq", boolText(r.Features.DoQ))
-	line(&b, "features.dnscrypt", boolText(r.Features.DNSCrypt))
-	line(&b, "features.filtering", boolText(r.Features.Filtering))
-	line(&b, "features.ddns", boolText(r.Features.DDNS))
-	line(&b, "features.redirects", boolText(r.Features.Redirects))
-	line(&b, "features.data_zones", boolText(r.Features.DataZones))
-	line(&b, "features.rdap", boolText(r.Features.RDAP))
+	line(&b, "features.tor", featureStatus(r.Features.Tor.Enabled, r.Features.Tor.Status, r.Features.Tor.Hostname, ""))
+	line(&b, "features.i2p", featureStatus(r.Features.I2P.Enabled, r.Features.I2P.Status, r.Features.I2P.Hostname, "provider="+r.Features.I2P.Provider+" state="+r.Features.I2P.State))
+	line(&b, "features.geoip", r.Features.GeoIP)
+	line(&b, "features.multi_user", enabledText(r.Features.MultiUser))
+	line(&b, "features.organizations", enabledText(r.Features.Organizations))
+	line(&b, "features.custom_domains", enabledText(r.Features.CustomDomains))
+	line(&b, "features.authoritative", enabledText(r.Features.Authoritative))
+	line(&b, "features.recursion", enabledText(r.Features.Recursion))
+	line(&b, "features.forwarding", enabledText(r.Features.Forwarding))
+	line(&b, "features.dnssec", enabledText(r.Features.DNSSEC))
+	line(&b, "features.dot", enabledText(r.Features.DoT))
+	line(&b, "features.doh", enabledText(r.Features.DoH))
+	line(&b, "features.doq", enabledText(r.Features.DoQ))
+	line(&b, "features.dnscrypt", enabledText(r.Features.DNSCrypt))
+	line(&b, "features.filtering", enabledText(r.Features.Filtering))
+	line(&b, "features.ddns", enabledText(r.Features.DDNS))
+	line(&b, "features.redirects", enabledText(r.Features.Redirects))
+	line(&b, "features.data_zones", enabledText(r.Features.DataZones))
+	line(&b, "features.rdap", enabledText(r.Features.RDAP))
 
 	b.WriteString("\n# 7. Checks\n")
 	line(&b, "checks.database", r.Checks.Database)
@@ -89,6 +92,9 @@ func (r *Response) Text() string {
 	line(&b, "checks.zones", r.Checks.Zones)
 	optionalLine(&b, "checks.forwarders", r.Checks.Forwarders)
 	optionalLine(&b, "checks.blocklists", r.Checks.Blocklists)
+	for _, check := range r.Checks.Registered {
+		line(&b, "checks."+check.Key, check.Value)
+	}
 
 	b.WriteString("\n# 8. Stats\n")
 	line(&b, "stats.requests_total", strconv.FormatInt(r.Stats.RequestsTotal, 10))
@@ -100,8 +106,18 @@ func (r *Response) Text() string {
 	line(&b, "stats.zones_total", strconv.FormatInt(r.Stats.ZonesTotal, 10))
 	line(&b, "stats.records_total", strconv.FormatInt(r.Stats.RecordsTotal, 10))
 	line(&b, "stats.cache_hit_ratio", strconv.FormatFloat(r.Stats.CacheHitRatio, 'f', 4, 64))
+	for _, stat := range r.Stats.Registered {
+		line(&b, "stats."+stat.Key, strconv.FormatInt(stat.Value, 10))
+	}
 
 	return b.String()
+}
+
+func nullableTime(value *time.Time) string {
+	if value == nil {
+		return "null"
+	}
+	return value.UTC().Format(textTimeLayout)
 }
 
 // line writes one "key: value" pair, sanitizing the value so that a
@@ -129,6 +145,27 @@ func boolText(v bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+func enabledText(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "disabled"
+}
+
+func featureStatus(enabled bool, status, hostname, details string) string {
+	if !enabled {
+		return "disabled"
+	}
+	parts := []string{sanitizeValue(status)}
+	if hostname != "" {
+		parts = append(parts, sanitizeValue(hostname))
+	}
+	if details != "" {
+		parts = append(parts, sanitizeValue(details))
+	}
+	return strings.Join(parts, " ")
 }
 
 // sanitizeValue strips the control characters that could otherwise

@@ -105,11 +105,22 @@ func (s State) DebugEndpointsEnabled() bool {
 	return s.Debug
 }
 
-// Icon returns the console-output icon used when printing the running
-// mode banner (🔒 production, 🔧 development/debug).
+// GetAppModeString returns the operational mode with its debugging state inline.
+func (s State) GetAppModeString() string {
+	value := string(s.Mode)
+	if s.Debug {
+		value += " [debugging]"
+	}
+	return value
+}
+
+// Icon returns the console-output icon used by the server mode banner.
 func (s State) Icon() string {
 	if s.Mode == Production {
 		return "🔒"
+	}
+	if s.Mode == Debug {
+		return "🐛"
 	}
 	return "🔧"
 }

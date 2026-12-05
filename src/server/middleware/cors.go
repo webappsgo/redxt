@@ -102,7 +102,7 @@ const (
 
 // CORSOptions configures the PART 16 CORS stage.
 type CORSOptions struct {
-	// Configured is the raw server.web.cors value. "" disables CORS and
+	// Configured is the raw web.cors value. "" disables CORS and
 	// stops resolution; "*" is the shipped default and means "unset", so
 	// resolution continues past it; anything else is a comma-separated
 	// explicit origin list.

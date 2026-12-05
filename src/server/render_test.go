@@ -88,6 +88,14 @@ func TestWriteNegotiated(t *testing.T) {
 			if !strings.Contains(rec.Body.String(), tt.wantContain) {
 				t.Errorf("body does not contain %q:\n%s", tt.wantContain, rec.Body.String())
 			}
+			if strings.HasPrefix(tt.wantType, "text/html") {
+				body := rec.Body.String()
+				dock := strings.Index(body, `class="banner-dock"`)
+				main := strings.Index(body, `<main id="main-content" class="site-main">`)
+				if dock < 0 || main <= dock || !strings.Contains(body[dock:main], `data-update-available="An update is available."`) {
+					t.Errorf("HTML response omits the translated banner dock before main: dock=%d main=%d", dock, main)
+				}
+			}
 		})
 	}
 }
@@ -230,7 +238,8 @@ func TestHTMLDocument(t *testing.T) {
 		"<!DOCTYPE html>",
 		`<meta name="viewport" content="width=device-width, initial-scale=1">`,
 		"<title>Zones</title>",
-		"prefers-color-scheme: dark",
+		`<main id="main-content" class="site-main">`,
+		`<link rel="stylesheet" href="/static/css/app.css?v=`,
 		"<p>body</p>",
 	} {
 		if !strings.Contains(doc, want) {

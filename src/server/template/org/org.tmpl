@@ -1,0 +1,172 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Org.Name}}</h1></header>
+<p class="muted">{{t "public.pages.organization.your_role"}} {{t (printf "public.pages.organization.roles.%s" .Data.Role)}}</p>
+
+{{if .Data.CanSettings}}
+<h3>{{t "public.pages.organization.settings"}}</h3>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/settings">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.organization.name"}}
+    <input type="text" name="name" value="{{.Data.Org.Name}}">
+  </label>
+  <label>{{t "public.pages.organization.description"}}
+    <input type="text" name="description" value="{{.Data.Org.Description}}">
+  </label>
+  <label>{{t "public.pages.organization.website"}}
+    <input type="url" name="website" value="{{.Data.Org.Website}}">
+  </label>
+  <label>{{t "public.pages.organization.location"}}
+    <input type="text" name="location" value="{{.Data.Org.Location}}">
+  </label>
+  <label>{{t "public.pages.organization.visibility"}}
+    <select name="visibility">
+      <option value="public" {{if eq .Data.Org.Visibility "public"}}selected{{end}}>{{t "public.pages.public"}}</option>
+      <option value="private" {{if eq .Data.Org.Visibility "private"}}selected{{end}}>{{t "public.pages.private"}}</option>
+    </select>
+  </label>
+  <button type="submit">{{t "public.pages.save_settings"}}</button>
+</form>
+<h3>Organization avatar</h3>
+{{if .Data.Org.AvatarURL}}<img src="{{.Data.Org.AvatarURL}}" alt="Organization avatar" width="128" height="128">{{end}}
+<form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/avatar" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>Upload a PNG, JPEG, GIF, BMP, WebP, or ICO image (maximum 2 MB)
+    <input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/x-icon" required>
+  </label>
+  <button type="submit">Upload avatar</button>
+</form>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/avatar/type">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit" name="type" value="gravatar">Use Gravatar</button>
+  {{if eq .Data.Org.AvatarType "upload"}}<button type="submit" name="type" value="upload">Keep uploaded avatar</button>{{end}}
+</form>
+{{end}}
+
+<h3>{{t "public.pages.organization.members"}}</h3>
+<table>
+  <tr><th>{{t "public.pages.organization.user"}}</th><th>{{t "public.pages.organization.role"}}</th>{{if .Data.CanManageMembers}}<th></th>{{end}}</tr>
+  {{range .Data.Members}}
+  <tr>
+    <td>{{.Username}}</td>
+    <td>{{.Role}}</td>
+    {{if $.Data.CanManageMembers}}
+    <td>
+      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.UserID}}">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <select name="role">
+          <option value="viewer" {{if eq .Role "viewer"}}selected{{end}}>{{t "public.pages.organization.roles.viewer"}}</option>
+          <option value="editor" {{if eq .Role "editor"}}selected{{end}}>{{t "public.pages.organization.roles.editor"}}</option>
+          <option value="admin" {{if eq .Role "admin"}}selected{{end}}>{{t "public.pages.organization.roles.admin"}}</option>
+          <option value="owner" {{if eq .Role "owner"}}selected{{end}}>{{t "public.pages.organization.roles.owner"}}</option>
+        </select>
+        <button type="submit">{{t "public.pages.organization.set_role"}}</button>
+      </form>
+      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.UserID}}/remove">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <button type="submit">{{t "public.pages.organization.remove_member"}}</button>
+      </form>
+    </td>
+    {{end}}
+  </tr>
+  {{end}}
+</table>
+
+{{if .Data.CanManageMembers}}
+<h3>{{t "public.pages.organization.invitations"}}</h3>
+<table>
+  <tr><th>{{t "public.pages.email"}}</th><th>{{t "public.pages.organization.role"}}</th><th>{{t "public.pages.organization.uses"}}</th><th>{{t "public.pages.organization.expires"}}</th><th></th></tr>
+  {{range .Data.Invites}}
+  <tr>
+    <td>{{.Email}}</td>
+    <td>{{.Role}}</td>
+    <td>{{.UseCount}}/{{.MaxUses}}</td>
+    <td>{{.ExpiresAt}}</td>
+    <td>
+      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/invites/{{.ID}}/revoke">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <button type="submit">{{t "public.pages.organization.revoke_invite"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+</table>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/invites">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.email"}}
+    <input type="email" name="email">
+  </label>
+  <label>{{t "public.pages.organization.role"}}
+    <select name="role">
+      <option value="viewer">{{t "public.pages.organization.roles.viewer"}}</option>
+      <option value="editor">{{t "public.pages.organization.roles.editor"}}</option>
+      <option value="admin">{{t "public.pages.organization.roles.admin"}}</option>
+    </select>
+  </label>
+  <label>{{t "public.pages.organization.maximum_uses"}}
+    <input type="number" name="max_uses" value="1" min="0">
+  </label>
+  <button type="submit">{{t "public.pages.organization.invite"}}</button>
+</form>
+{{end}}
+
+<h3>{{t "public.pages.organization.dns_zones"}}</h3>
+<table>
+  <tr><th>{{t "public.pages.zone.zone"}}</th><th>{{t "public.pages.zone.kind"}}</th><th>{{t "public.pages.zone.status"}}</th><th></th></tr>
+  {{range .Data.Zones}}
+  <tr>
+    <td>{{.Name}}</td><td>{{.Kind}}</td><td>{{.Status}}</td>
+    <td><a href="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/zones/{{.ID}}">{{t "public.pages.details"}}</a></td>
+  </tr>
+  {{end}}
+</table>
+{{if .Data.CanManageZones}}
+<form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/zones">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.zone.name"}} <input type="text" name="name" required></label>
+  <label>{{t "public.pages.zone.kind"}}
+    <select name="kind">
+      <option value="primary">{{t "public.pages.zone.kinds.primary"}}</option>
+      <option value="secondary">{{t "public.pages.zone.kinds.secondary"}}</option>
+      <option value="forward">{{t "public.pages.zone.kinds.forward"}}</option>
+      <option value="stub">{{t "public.pages.zone.kinds.stub"}}</option>
+    </select>
+  </label>
+  <button type="submit">{{t "public.pages.zone.create"}}</button>
+</form>
+{{end}}
+
+<h3>{{t "public.pages.domain.custom_domains"}}</h3>
+<table>
+  <tr><th>{{t "public.pages.domain.domain"}}</th><th>{{t "public.pages.domain.purpose"}}</th><th>{{t "public.pages.domain.verification"}}</th><th>{{t "public.pages.domain.certificate"}}</th><th></th></tr>
+  {{range .Data.Domains}}
+  <tr>
+    <td>{{.Domain}}</td>
+    <td>{{.Purpose}}</td>
+    <td>{{.VerificationStatus}}</td>
+    <td>{{.SSLStatus}}</td>
+    <td>
+      <a href="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/domains/{{.ID}}">{{t "public.pages.details"}}</a>
+    </td>
+  </tr>
+  {{end}}
+</table>
+{{if .Data.CanSettings}}
+<form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/domains">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.domain.domain"}}
+    <input type="text" name="domain" required>
+  </label>
+  <label>{{t "public.pages.domain.purpose"}}
+    <select name="purpose">
+      <option value="ui">{{t "public.pages.domain.purposes.ui"}}</option>
+      <option value="ddns">{{t "public.pages.domain.purposes.ddns"}}</option>
+      <option value="redirect">{{t "public.pages.domain.purposes.redirect"}}</option>
+      <option value="parking">{{t "public.pages.domain.purposes.parking"}}</option>
+      <option value="gateway">{{t "public.pages.domain.purposes.gateway"}}</option>
+    </select>
+  </label>
+  <button type="submit">{{t "public.pages.domain.add"}}</button>
+</form>
+{{end}}
+<p><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}/audit">{{t "public.pages.audit.title"}}</a></p>
+{{end}}

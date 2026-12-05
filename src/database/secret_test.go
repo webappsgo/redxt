@@ -25,6 +25,31 @@ func TestGetSecretMissing(t *testing.T) {
 	}
 }
 
+func TestDNSValidatedAtCanBeSetAndCleared(t *testing.T) {
+	db := openServerDB(t)
+	ctx := context.Background()
+	if got, err := DNSValidatedAt(ctx, db); err != nil || !got.IsZero() {
+		t.Fatalf("DNSValidatedAt before validation = %v, %v; want zero time", got, err)
+	}
+	want := time.Date(2026, time.December, 3, 12, 34, 56, 0, time.UTC)
+	if err := SetDNSValidatedAt(ctx, db, want); err != nil {
+		t.Fatalf("SetDNSValidatedAt: %v", err)
+	}
+	if got, err := DNSValidatedAt(ctx, db); err != nil || !got.Equal(want) {
+		t.Fatalf("DNSValidatedAt = %v, %v; want %v", got, err, want)
+	}
+	if err := SetDNSValidatedAt(ctx, db, time.Time{}); err != nil {
+		t.Fatalf("clear DNS validation timestamp: %v", err)
+	}
+	if got, err := DNSValidatedAt(ctx, db); err != nil || !got.IsZero() {
+		t.Fatalf("DNSValidatedAt after clear = %v, %v; want zero time", got, err)
+	}
+	var rowCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name = ?`, "dns_validated_at").Scan(&rowCount); err != nil || rowCount != 1 {
+		t.Fatalf("DNS validation metadata rows = %d, %v; want one current row", rowCount, err)
+	}
+}
+
 func TestEnsureSecretGeneratesOnce(t *testing.T) {
 	db := openServerDB(t)
 	ctx := context.Background()

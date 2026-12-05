@@ -27,7 +27,7 @@ func writeTestSQLiteDB(t *testing.T, path string) {
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	if _, err := db.Exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"); err != nil {
 		t.Fatalf("create table in %s: %v", path, err)

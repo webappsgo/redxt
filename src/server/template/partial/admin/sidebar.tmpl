@@ -1,0 +1,25 @@
+{{define "admin/sidebar"}}<nav id="admin-navigation" class="admin-navigation" aria-label="{{t "nav.admin"}}">
+  {{if .AdminName}}
+    <a href="{{.Base}}/" {{if eq .AdminSection "dashboard"}}aria-current="page"{{end}}>{{t "nav.dashboard"}}</a>
+    <a href="{{.Base}}/settings" {{if eq .AdminSection "settings"}}aria-current="page"{{end}}>{{t "nav.settings"}}</a>
+    <a href="{{.Base}}/privacy" {{if eq .AdminSection "privacy"}}aria-current="page"{{end}}>Privacy</a>
+    <a href="{{.Base}}/network/geoip" {{if eq .AdminSection "geoip"}}aria-current="page"{{end}}>{{t "admin_geoip.title"}}</a>
+    <a href="{{.Base}}/network/blocklists" {{if eq .AdminSection "blocklists"}}aria-current="page"{{end}}>{{t "admin_blocklists.nav"}}</a>
+    <a href="{{.Base}}/tracking" {{if eq .AdminSection "tracking"}}aria-current="page"{{end}}>{{t "admin_tracking.nav"}}</a>
+    <a href="{{.Base}}/pages" {{if eq .AdminSection "pages"}}aria-current="page"{{end}}>{{t "admin_pages.nav"}}</a>
+    <a href="{{.Base}}/updates" {{if eq .AdminSection "updates"}}aria-current="page"{{end}}>{{t "admin_updates.nav"}}</a>
+    <a href="{{.Base}}/agents" {{if eq .AdminSection "agents"}}aria-current="page"{{end}}>{{t "admin_agents.nav"}}</a>
+    <a href="{{.Base}}/scheduler" {{if eq .AdminSection "scheduler"}}aria-current="page"{{end}}>{{t "admin_scheduler.nav"}}</a>
+    <a href="{{.Base}}/logs" {{if eq .AdminSection "logs"}}aria-current="page"{{end}}>{{t "admin_logs.nav"}}</a>
+    <a href="{{.Base}}/email" {{if eq .AdminSection "email"}}aria-current="page"{{end}}>{{t "admin_email.nav"}}</a>
+    <a href="{{.Base}}/security/reports" {{if eq .AdminSection "security"}}aria-current="page"{{end}}>Security reports</a>
+    <a href="{{.Base}}/security/locked-accounts" {{if eq .AdminSection "locked_accounts"}}aria-current="page"{{end}}>{{t "admin_security.locked_accounts"}}</a>
+    <a href="{{.Base}}/security/auth" {{if eq .AdminSection "auth_settings"}}aria-current="page"{{end}}>{{t "admin_security.auth_settings"}}</a>
+    <a href="{{.Base}}/security/tokens" {{if eq .AdminSection "tokens"}}aria-current="page"{{end}}>{{t "tokens.nav"}}</a>
+    <a href="{{.Base}}/ssl" {{if eq .AdminSection "ssl"}}aria-current="page"{{end}}>{{t "admin_ssl.nav"}}</a>
+    <a href="{{.Base}}/backup" {{if eq .AdminSection "backup"}}aria-current="page"{{end}}>{{t "admin_backup.nav"}}</a>
+    <a href="{{.Base}}/info" {{if eq .AdminSection "info"}}aria-current="page"{{end}}>{{t "admin_panel.server_information"}}</a>
+    <a href="{{.Base}}/{{.AdminName}}/preferences" {{if eq .AdminSection "preferences"}}aria-current="page"{{end}}>{{t "admin_preferences.nav"}}</a>
+    <a href="{{.Base}}/{{.AdminName}}/profile" {{if eq .AdminSection "profile"}}aria-current="page"{{end}}>Profile</a>
+  {{end}}
+</nav>{{end}}

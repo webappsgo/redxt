@@ -1,0 +1,89 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Zone.Name}}</h1></header>
+<p class="muted">{{t (printf "public.pages.zone.kinds.%s" .Data.Zone.Kind)}} {{t "public.pages.zone.zone"}} · {{t "public.pages.zone.status"}}: {{t (printf "public.pages.zone.statuses.%s" .Data.Zone.Status)}}</p>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/history">{{t "public.pages.zone.history"}}</a></p>
+{{if .Data.Verification.Value}}
+<p>{{t "public.pages.zone.publish_verify"}}</p>
+<table><tr><th>{{t "public.pages.zone.name"}}</th><td>{{.Data.Verification.Name}}</td></tr><tr><th>{{t "public.pages.zone.type"}}</th><td>{{.Data.Verification.Type}}</td></tr><tr><th>{{t "public.pages.zone.value"}}</th><td><code class="long-string">{{.Data.Verification.Value}}</code></td></tr></table>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/verification">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "public.pages.zone.check_verification"}}</button>
+</form>
+{{end}}
+{{if and (eq .Data.Zone.Status "pending") .Data.CanAdmin}}
+{{if not .Data.Verification.Value}}<p class="muted">{{t "public.pages.zone.no_challenge"}}</p>{{end}}
+{{end}}
+{{if .Data.CanAdmin}}
+<h2>{{t "public.pages.zone.settings"}}</h2>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.zone.kind"}}
+    <select name="kind">
+      <option value="primary" {{if eq .Data.Zone.Kind "primary"}}selected{{end}}>{{t "public.pages.zone.kinds.primary"}}</option>
+      <option value="secondary" {{if eq .Data.Zone.Kind "secondary"}}selected{{end}}>{{t "public.pages.zone.kinds.secondary"}}</option>
+      <option value="forward" {{if eq .Data.Zone.Kind "forward"}}selected{{end}}>{{t "public.pages.zone.kinds.forward"}}</option>
+      <option value="stub" {{if eq .Data.Zone.Kind "stub"}}selected{{end}}>{{t "public.pages.zone.kinds.stub"}}</option>
+    </select>
+  </label>
+  <label>{{t "public.pages.zone.view"}} <input type="text" name="view" value="{{.Data.Zone.View}}" required></label>
+  <label>{{t "public.pages.zone.serial_policy"}}
+    <select name="serial_policy">
+      <option value="date" {{if eq .Data.Zone.SerialPolicy "date"}}selected{{end}}>{{t "public.pages.zone.serial_policies.date"}}</option>
+      <option value="unixtime" {{if eq .Data.Zone.SerialPolicy "unixtime"}}selected{{end}}>{{t "public.pages.zone.serial_policies.unixtime"}}</option>
+      <option value="increment" {{if eq .Data.Zone.SerialPolicy "increment"}}selected{{end}}>{{t "public.pages.zone.serial_policies.increment"}}</option>
+    </select>
+  </label>
+  <label>{{t "public.pages.zone.soa_mname"}} <input type="text" name="soa_mname" value="{{.Data.Zone.MName}}"></label>
+  <label>{{t "public.pages.zone.soa_rname"}} <input type="text" name="soa_rname" value="{{.Data.Zone.RName}}"></label>
+  <label>{{t "public.pages.zone.refresh"}} <input type="number" name="refresh" min="1" value="{{.Data.Zone.Refresh}}"></label>
+  <label>{{t "public.pages.zone.retry"}} <input type="number" name="retry" min="1" value="{{.Data.Zone.Retry}}"></label>
+  <label>{{t "public.pages.zone.expire"}} <input type="number" name="expire" min="1" value="{{.Data.Zone.Expire}}"></label>
+  <label>{{t "public.pages.zone.minimum_ttl"}} <input type="number" name="minimum_ttl" min="1" value="{{.Data.Zone.MinimumTTL}}"></label>
+  <label>{{t "public.pages.zone.default_ttl"}} <input type="number" name="default_ttl" min="1" value="{{.Data.Zone.DefaultTTL}}"></label>
+  <button type="submit">{{t "public.pages.zone.save_settings"}}</button>
+</form>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/delete">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label><input type="checkbox" name="confirm" value="delete" required> {{t "public.pages.zone.confirm_delete"}}</label>
+  <button type="submit">{{t "public.pages.zone.delete"}}</button>
+</form>
+{{end}}
+<h2>{{t "public.pages.zone.records"}}</h2>
+<p>{{t "public.pages.zone.export_as"}} <a href="{{.APIBase}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/export">BIND</a>, <a href="{{.APIBase}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/export?format=json">JSON</a>, {{t "public.pages.or"}} <a href="{{.APIBase}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/export?format=csv">CSV</a>.</p>
+<table>
+  <tr><th>{{t "public.pages.zone.name"}}</th><th>{{t "public.pages.zone.type"}}</th><th>TTL</th><th>{{t "public.pages.zone.data"}}</th>{{if or .Data.CanEdit .Data.CanAdmin}}<th>{{t "public.pages.zone.actions"}}</th>{{end}}</tr>
+  {{range .Data.Records}}
+  <tr>
+    <td>{{.Name}}</td><td>{{.Type}}</td><td>{{.TTL}}</td><td><code class="long-string">{{.RData}}</code></td>
+    {{if or $.Data.CanEdit $.Data.CanAdmin}}<td>
+      {{if $.Data.CanEdit}}<details><summary>{{t "public.pages.zone.edit_record"}}</summary>
+      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/records/{{.ID}}">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <label>{{t "public.pages.zone.name"}} <input type="text" name="name" value="{{.Name}}" required></label>
+        <label>{{t "public.pages.zone.type"}} <input type="text" name="type" value="{{.Type}}" required></label>
+        <label>TTL <input type="number" name="ttl" min="1" value="{{.TTL}}" required></label>
+        <label>{{t "public.pages.zone.record_data"}} <input type="text" name="rdata" value="{{.RData}}" required></label>
+        <button type="submit">{{t "public.pages.zone.save_record"}}</button>
+      </form></details>{{end}}
+      {{if $.Data.CanAdmin}}<form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/records/{{.ID}}/remove"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">{{t "public.pages.zone.remove_record"}}</button></form>{{end}}
+    </td>{{end}}
+  </tr>
+  {{end}}
+</table>
+{{if .Data.CanEdit}}
+<h3>{{t "public.pages.zone.add_record"}}</h3>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/records">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.zone.name"}} <input type="text" name="name" placeholder="{{t "public.pages.zone.name_placeholder"}}"></label>
+  <label>{{t "public.pages.zone.type"}}
+    <select name="type">
+      <option>A</option><option>AAAA</option><option>CNAME</option><option>MX</option><option>NS</option><option>PTR</option><option>SRV</option><option>TXT</option><option>CAA</option>
+    </select>
+  </label>
+  <label>TTL <input type="number" name="ttl" min="1"></label>
+  <label>{{t "public.pages.zone.record_data"}} <input type="text" name="rdata" required></label>
+  <button type="submit">{{t "public.pages.zone.add_record"}}</button>
+</form>
+{{end}}
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}">{{t "public.pages.organization.back"}}</a></p>
+{{end}}

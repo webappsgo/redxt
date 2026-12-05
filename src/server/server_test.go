@@ -93,6 +93,25 @@ func TestNewRejectsAConfigWithNoListener(t *testing.T) {
 	}
 }
 
+func TestActiveConnectionsTracksConnectionLifecycle(t *testing.T) {
+	srv := &Server{}
+	srv.trackConnection(nil, http.StateNew)
+	srv.trackConnection(nil, http.StateActive)
+	srv.trackConnection(nil, http.StateIdle)
+	if got := srv.ActiveConnections(); got != 1 {
+		t.Fatalf("ActiveConnections() while idle = %d, want 1", got)
+	}
+	srv.trackConnection(nil, http.StateClosed)
+	if got := srv.ActiveConnections(); got != 0 {
+		t.Fatalf("ActiveConnections() after close = %d, want 0", got)
+	}
+	srv.trackConnection(nil, http.StateNew)
+	srv.trackConnection(nil, http.StateHijacked)
+	if got := srv.ActiveConnections(); got != 0 {
+		t.Fatalf("ActiveConnections() after hijack = %d, want 0", got)
+	}
+}
+
 func TestStartAndShutdownServeRequests(t *testing.T) {
 	o := testOptions(t)
 	// The same selector the first-run configuration uses picks a port
@@ -108,6 +127,9 @@ func TestStartAndShutdownServeRequests(t *testing.T) {
 	ctx := context.Background()
 	if err := srv.Start(ctx); err != nil {
 		t.Fatalf("Start() error = %v", err)
+	}
+	if err := srv.CheckReadiness(ctx); err != nil {
+		t.Fatalf("CheckReadiness() error = %v", err)
 	}
 
 	urls := srv.URLs()

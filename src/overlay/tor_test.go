@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,6 +104,7 @@ func baseTorConfig() *config.Tor {
 		MaxMonthlyBandwidth:  "unlimited",
 		VirtualPort:          80,
 		BootstrapTimeout:     60,
+		CircuitTimeout:       60,
 		MaxCircuits:          8,
 		NumIntroPoints:       3,
 		MaxStreamsPerCircuit: 10,
@@ -121,32 +123,50 @@ func TestGetTorConfigDirectives(t *testing.T) {
 			mutate: func(c *config.Tor) { c.UseNetwork, c.AllowUserPreference = false, false },
 			wantHas: []string{
 				"SocksPort 0",
+				"DataDirectory /data/tor",
 				"ControlPort 127.0.0.1:auto",
+				"ControlPortWriteToFile /data/tor/control_port",
+				"CookieAuthentication 1",
+				"DisableNetwork 1",
 				"SafeLogging 1",
 				"ExitRelay 0",
 				"ExitPolicy reject *:*",
 				"ORPort 0",
 				"DirPort 0",
+				"PublishServerDescriptor 0",
+				"SocksPolicy accept 127.0.0.1",
+				"MaxClientCircuitsPending 8",
+				"LearnCircuitBuildTimeout 0",
+				"CircuitBuildTimeout 60",
 				"HiddenServiceVersion 3",
+				"HiddenServiceNumIntroductionPoints 3",
+				"HiddenServiceMaxStreams 10",
+				"HiddenServiceMaxStreamsCloseCircuit 0",
 				"HiddenServiceExportCircuitID haproxy",
 			},
 		},
 		{
 			name:    "network enabled: SocksPort auto",
 			mutate:  func(c *config.Tor) { c.UseNetwork = true },
-			wantHas: []string{"SocksPort auto"},
+			wantHas: []string{"SocksPort 127.0.0.1:auto"},
 			wantNot: []string{"SocksPort 0"},
 		},
 		{
 			name:    "user preference alone also enables SocksPort auto",
 			mutate:  func(c *config.Tor) { c.AllowUserPreference = true },
-			wantHas: []string{"SocksPort auto"},
+			wantHas: []string{"SocksPort 127.0.0.1:auto"},
 		},
 		{
 			name:    "safe logging off",
 			mutate:  func(c *config.Tor) { c.SafeLogging = false },
 			wantHas: []string{"SafeLogging 0"},
 			wantNot: []string{"SafeLogging 1"},
+		},
+		{
+			name:    "close circuit when stream limit is reached",
+			mutate:  func(c *config.Tor) { c.CloseCircuitOnStreamLimit = true },
+			wantHas: []string{"HiddenServiceMaxStreamsCloseCircuit 1"},
+			wantNot: []string{"HiddenServiceMaxStreamsCloseCircuit 0"},
 		},
 		{
 			name:    "unlimited bandwidth: no accounting block",
@@ -164,7 +184,7 @@ func TestGetTorConfigDirectives(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := baseTorConfig()
 			tc.mutate(cfg)
-			got := getTorConfig(cfg, "/data/tor/site", 54321)
+			got := getTorConfig(cfg, "/data/tor", "/data/tor/site", 54321)
 			for _, want := range tc.wantHas {
 				if !strings.Contains(got, want) {
 					t.Errorf("torrc missing directive %q\n---\n%s", want, got)
@@ -217,7 +237,7 @@ func boolPtr(b bool) *bool { return &b }
 
 func TestEnsureTorDirsPermissions(t *testing.T) {
 	tmp := t.TempDir()
-	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
+	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data"), Logs: filepath.Join(tmp, "logs")}
 
 	if err := ensureTorDirs(p); err != nil {
 		t.Fatalf("ensureTorDirs: %v", err)
@@ -269,6 +289,65 @@ func TestUpdateTorrcPermissions(t *testing.T) {
 	}
 }
 
+func TestWaitControlPortWaitsForCompleteLoopbackPort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "control_port")
+	if err := os.WriteFile(path, []byte("PORT=0.0.0.0:9051\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	go func() {
+		time.Sleep(5 * time.Second)
+		_ = os.WriteFile(path, nil, 0o600)
+		time.Sleep(250 * time.Millisecond)
+		_ = os.WriteFile(path, []byte("PORT=127.0.0.1:"), 0o600)
+		time.Sleep(300 * time.Millisecond)
+		_ = os.WriteFile(path, []byte("PORT=0.0.0.0:50001\n"), 0o600)
+		time.Sleep(300 * time.Millisecond)
+		_ = os.WriteFile(path, []byte("PORT=127.0.0.1:50001\n"), 0o600)
+	}()
+
+	address, err := waitControlPort(ctx, &exec.Cmd{}, done, path, 7*time.Second, &torStderr{})
+	if err != nil {
+		t.Fatalf("waitControlPort: %v", err)
+	}
+	if address != "127.0.0.1:50001" {
+		t.Fatalf("got %q, want 127.0.0.1:50001", address)
+	}
+}
+
+func TestWaitControlPortFailsWhenChildExits(t *testing.T) {
+	done := make(chan struct{})
+	close(done)
+	_, err := waitControlPort(context.Background(), &exec.Cmd{}, done, filepath.Join(t.TempDir(), "missing"), time.Second, &torStderr{})
+	if err == nil || !strings.Contains(err.Error(), "tor exited") {
+		t.Fatalf("got %v, want child-exit error", err)
+	}
+}
+
+func TestWaitHostnameRequiresValidV3Address(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hostname")
+	if err := os.WriteFile(path, []byte("partial.onion\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onion := strings.Repeat("a", 56) + ".onion"
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		_ = os.WriteFile(path, []byte(onion+"\n"), 0o600)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	got, err := waitHostname(ctx, path)
+	if err != nil {
+		t.Fatalf("waitHostname: %v", err)
+	}
+	if got != onion {
+		t.Fatalf("got %q, want %q", got, onion)
+	}
+}
+
 // fakeTorProcess is a scripted torProcess used to drive startDedicatedTor
 // and the monitor loop without spawning a real tor binary.
 type fakeTorProcess struct {
@@ -294,7 +373,7 @@ func (f *fakeTorProcess) Close() error {
 func TestStartDedicatedTorNoBinary(t *testing.T) {
 	withFakeBinaryFS(t, map[string]bool{}, "")
 	tmp := t.TempDir()
-	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
+	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data"), Logs: filepath.Join(tmp, "logs")}
 	cfg := baseTorConfig()
 
 	_, err := startDedicatedTor(context.Background(), cfg, p, nil, false)
@@ -306,22 +385,23 @@ func TestStartDedicatedTorNoBinary(t *testing.T) {
 func TestStartDedicatedTorSuccess(t *testing.T) {
 	withFakeBinaryFS(t, map[string]bool{"/usr/bin/tor": true}, "")
 	tmp := t.TempDir()
-	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
+	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data"), Logs: filepath.Join(tmp, "logs")}
 	cfg := baseTorConfig()
 
 	hsDir := filepath.Join(p.Data, "tor", "site")
 	if err := os.MkdirAll(hsDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(hsDir, "hostname"), []byte("abcdefg.onion\n"), 0o600); err != nil {
+	onion := strings.Repeat("a", 56) + ".onion"
+	if err := os.WriteFile(filepath.Join(hsDir, "hostname"), []byte(onion+"\n"), 0o600); err != nil {
 		t.Fatalf("write hostname: %v", err)
 	}
 
 	fake := &fakeTorProcess{}
 	origStart := startTorProcess
-	startTorProcess = func(ctx context.Context, conf *tor.StartConf) (torProcess, error) {
-		if conf.ExePath != "/usr/bin/tor" {
-			t.Errorf("unexpected ExePath %q", conf.ExePath)
+	startTorProcess = func(ctx context.Context, conf *torProcessConfig) (torProcess, error) {
+		if conf.binary != "/usr/bin/tor" {
+			t.Errorf("unexpected binary %q", conf.binary)
 		}
 		return fake, nil
 	}
@@ -331,7 +411,7 @@ func TestStartDedicatedTorSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startDedicatedTor: %v", err)
 	}
-	if svc.OnionAddress() != "abcdefg.onion" {
+	if svc.OnionAddress() != onion {
 		t.Errorf("got onion %q", svc.OnionAddress())
 	}
 	if svc.BackendPort() == 0 {
@@ -358,13 +438,13 @@ func TestStartDedicatedTorSuccess(t *testing.T) {
 func TestStartDedicatedTorBootstrapFailure(t *testing.T) {
 	withFakeBinaryFS(t, map[string]bool{"/usr/bin/tor": true}, "")
 	tmp := t.TempDir()
-	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
+	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data"), Logs: filepath.Join(tmp, "logs")}
 	cfg := baseTorConfig()
 	cfg.BootstrapTimeout = 1
 
 	fake := &fakeTorProcess{enableErr: errors.New("bootstrap timed out")}
 	origStart := startTorProcess
-	startTorProcess = func(context.Context, *tor.StartConf) (torProcess, error) { return fake, nil }
+	startTorProcess = func(context.Context, *torProcessConfig) (torProcess, error) { return fake, nil }
 	t.Cleanup(func() { startTorProcess = origStart })
 
 	_, err := startDedicatedTor(context.Background(), cfg, p, nil, false)
@@ -379,14 +459,14 @@ func TestStartDedicatedTorBootstrapFailure(t *testing.T) {
 func TestTorManagerMonitorRestartsUnhealthyProcess(t *testing.T) {
 	withFakeBinaryFS(t, map[string]bool{"/usr/bin/tor": true}, "")
 	tmp := t.TempDir()
-	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
+	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data"), Logs: filepath.Join(tmp, "logs")}
 	cfg := baseTorConfig()
 
 	hsDir := filepath.Join(p.Data, "tor", "site")
 	if err := os.MkdirAll(hsDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(hsDir, "hostname"), []byte("abcdefg.onion\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(hsDir, "hostname"), []byte(strings.Repeat("a", 56)+".onion\n"), 0o600); err != nil {
 		t.Fatalf("write hostname: %v", err)
 	}
 
@@ -394,7 +474,7 @@ func TestTorManagerMonitorRestartsUnhealthyProcess(t *testing.T) {
 	second := &fakeTorProcess{}
 	calls := 0
 	origStart := startTorProcess
-	startTorProcess = func(context.Context, *tor.StartConf) (torProcess, error) {
+	startTorProcess = func(context.Context, *torProcessConfig) (torProcess, error) {
 		calls++
 		if calls == 1 {
 			return first, nil

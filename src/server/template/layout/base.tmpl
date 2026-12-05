@@ -1,0 +1,12 @@
+{{define "base"}}
+{{template "partial/head" .}}
+{{block "skip_links" .}}{{template "partial/skip_links" .}}{{end}}
+{{block "banner_dock" .}}{{template "partial/banner_dock" .}}{{end}}
+{{block "nav_toggle" .}}{{end}}
+{{block "body" .}}{{end}}
+{{block "nav_drawer" .}}{{end}}
+{{template "partial/toast" .}}
+{{template "partial/confirm_dialog" .}}
+{{.TrackingNoscript}}
+{{block "scripts" .}}{{template "partial/scripts" .}}{{end}}
+{{end}}

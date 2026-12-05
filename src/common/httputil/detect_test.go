@@ -44,7 +44,7 @@ func TestClientDetection(t *testing.T) {
 		{agent: "Go-http-client/2.0", httpTool: true, nonInteractive: true, reason: "go http client"},
 		{agent: "axios/1.6.2", httpTool: true, nonInteractive: true, reason: "axios"},
 		{agent: "node-fetch/3.3.2", httpTool: true, nonInteractive: true, reason: "node-fetch"},
-		{agent: "", httpTool: true, nonInteractive: true, reason: "empty user-agent is an http tool"},
+		{agent: "", reason: "empty user-agent is not enough to identify an http tool"},
 		{agent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/121.0", browser: true, reason: "graphical browser"},
 		{agent: "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36", browser: true, reason: "graphical browser"},
 		{agent: "SomeUnknownAgent/1.0", reason: "unknown agent matches nothing"},
@@ -107,11 +107,11 @@ func TestDetectionWithNilRequest(t *testing.T) {
 	if IsTextBrowser(nil) {
 		t.Error("IsTextBrowser(nil) must be false")
 	}
-	if !IsHTTPTool(nil) {
-		t.Error("IsHTTPTool(nil) must be true, an absent user-agent is a tool")
+	if IsHTTPTool(nil) {
+		t.Error("IsHTTPTool(nil) must be false because the client cannot be identified")
 	}
-	if !IsNonInteractiveClient(nil) {
-		t.Error("IsNonInteractiveClient(nil) must be true")
+	if IsNonInteractiveClient(nil) {
+		t.Error("IsNonInteractiveClient(nil) must be false because the client cannot be identified")
 	}
 	if IsBrowser(nil) {
 		t.Error("IsBrowser(nil) must be false")

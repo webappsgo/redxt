@@ -14,7 +14,7 @@ import (
 func TestRunHealthHealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health.Response{
+		_ = json.NewEncoder(w).Encode(health.Response{
 			Project: health.ProjectInfo{Name: "redxt"},
 			Status:  health.StatusHealthy,
 			Version: "1.0.0",
@@ -34,10 +34,32 @@ func TestRunHealthHealthy(t *testing.T) {
 	}
 }
 
+func TestRunHealthJSONFormat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(health.Response{
+			Project: health.ProjectInfo{Name: "redxt"},
+			Status:  health.StatusHealthy,
+		})
+	}))
+	defer srv.Close()
+	var out, errOut bytes.Buffer
+	if code := RunHealthWithFormat(NewHTTPClient(srv.URL, ""), &out, &errOut, "json"); code != 0 {
+		t.Fatalf("RunHealthWithFormat() = %d, stderr: %s", code, errOut.String())
+	}
+	var got health.Response
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("health output is not JSON: %q (%v)", out.String(), err)
+	}
+	if got.Status != health.StatusHealthy || got.Project.Name != "redxt" {
+		t.Fatalf("JSON health response = %+v", got)
+	}
+}
+
 func TestRunHealthUnhealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(health.Response{Status: health.StatusUnhealthy})
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusUnhealthy})
 	}))
 	defer srv.Close()
 
@@ -52,7 +74,7 @@ func TestRunHealthTokenRevokedExitsWithAuthError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(apierror.Response{OK: false, Error: apierror.CodeTokenRevoked})
+		_ = json.NewEncoder(w).Encode(apierror.Response{OK: false, Error: apierror.CodeTokenRevoked})
 	}))
 	defer srv.Close()
 
@@ -72,7 +94,7 @@ func TestRunHealthTokenExpiredExitsWithAuthError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(apierror.Response{OK: false, Error: apierror.CodeTokenExpired})
+		_ = json.NewEncoder(w).Encode(apierror.Response{OK: false, Error: apierror.CodeTokenExpired})
 	}))
 	defer srv.Close()
 

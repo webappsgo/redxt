@@ -112,6 +112,31 @@ func (r *Resolver) WildcardDomain() string {
 	return "*." + base
 }
 
+// LearnedHosts returns the distinct trusted-proxy hosts observed in the
+// current learning window, in stable lexical order.
+func (r *Resolver) LearnedHosts() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.pruneLocked(r.now())
+	seen := make(map[string]struct{}, len(r.samples))
+	hosts := make([]string, 0, len(r.samples))
+	for _, sample := range r.samples {
+		host := strings.TrimSpace(sample.host)
+		if host == "" {
+			continue
+		}
+		key := strings.ToLower(host)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+	return hosts
+}
+
 // dominantBaseLocked returns the most-observed base domain within the
 // sample window and how many distinct hosts contributed to it. The
 // caller must hold at least the read lock.

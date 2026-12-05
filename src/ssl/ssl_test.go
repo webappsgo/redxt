@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/webappsgo/redxt/src/config"
@@ -75,6 +77,49 @@ func TestParseMinVersion(t *testing.T) {
 				t.Errorf("ParseMinVersion(%q) = %d, want %d (%s)", tc.input, got, tc.want, tc.reason)
 			}
 		})
+	}
+}
+
+func TestNewDNSProviderRestoresProcessEnvironment(t *testing.T) {
+	const variable = "REDXT_LEGO_TEST_CREDENTIAL"
+	t.Setenv(variable, "preexisting")
+	if _, err := NewDNSProvider("redxt-unknown-provider", map[string]string{variable: "temporary"}); err == nil {
+		t.Fatal("NewDNSProvider() unexpectedly accepted an unknown provider")
+	}
+	if got := os.Getenv(variable); got != "preexisting" {
+		t.Fatalf("process environment value = %q, want prior value", got)
+	}
+
+	if _, err := NewDNSProvider("redxt-unknown-provider", map[string]string{"REDXT_LEGO_TEST_NEW_CREDENTIAL": "temporary"}); err == nil {
+		t.Fatal("NewDNSProvider() unexpectedly accepted an unknown provider")
+	}
+	if _, ok := os.LookupEnv("REDXT_LEGO_TEST_NEW_CREDENTIAL"); ok {
+		t.Fatal("temporary credential remained in the process environment")
+	}
+}
+
+func TestNewDNSProviderErrorReportsVariableNamesWithoutValues(t *testing.T) {
+	provider, err := NewDNSProvider("cloudflare", map[string]string{
+		"CLOUDFLARE_EMAIL":          "",
+		"CLOUDFLARE_API_KEY":        "",
+		"CLOUDFLARE_DNS_API_TOKEN":  "",
+		"CLOUDFLARE_ZONE_API_TOKEN": "sensitive-provider-token",
+	})
+	if err == nil {
+		t.Fatal("NewDNSProvider() unexpectedly accepted incomplete Cloudflare credentials")
+	}
+	if provider != nil {
+		t.Fatal("NewDNSProvider() returned a provider with incomplete credentials")
+	}
+	if !strings.Contains(err.Error(), "CLOUDFLARE_DNS_API_TOKEN") {
+		t.Errorf("provider error does not name the missing variable: %v", err)
+	}
+	variables := DNSProviderVariableNames(err)
+	if len(variables) == 0 || !slices.Contains(variables, "CLOUDFLARE_DNS_API_TOKEN") {
+		t.Errorf("DNSProviderVariableNames(%v) = %v, want the missing variable", err, variables)
+	}
+	if strings.Contains(err.Error(), "sensitive-provider-token") {
+		t.Fatal("provider error exposed a credential value")
 	}
 }
 
@@ -465,28 +510,6 @@ func TestPickChallenge(t *testing.T) {
 			}
 			if got.Token != tc.wantToken {
 				t.Errorf("token = %q, want %q", got.Token, tc.wantToken)
-			}
-		})
-	}
-}
-
-func TestDNS01RecordName(t *testing.T) {
-	tests := []struct {
-		domain string
-		want   string
-		reason string
-	}{
-		{domain: "example.com", want: "_acme-challenge.example.com", reason: "base domain"},
-		{domain: "api.example.com", want: "_acme-challenge.api.example.com", reason: "subdomain"},
-		{domain: "*.example.com", want: "_acme-challenge.example.com", reason: "wildcard validates on its base"},
-		{domain: "API.Example.COM.", want: "_acme-challenge.api.example.com", reason: "case and root dot are normalised"},
-		{domain: "", want: "", reason: "no domain"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.domain+"/"+tc.reason, func(t *testing.T) {
-			if got := DNS01RecordName(tc.domain); got != tc.want {
-				t.Errorf("DNS01RecordName(%q) = %q, want %q", tc.domain, got, tc.want)
 			}
 		})
 	}

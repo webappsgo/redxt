@@ -124,6 +124,15 @@ func TestParse(t *testing.T) {
 			},
 		},
 		{
+			name: "explicit I2P false",
+			args: []string{"--i2p=false"},
+			check: func(t *testing.T, o *Options) {
+				if !o.I2PSet || o.I2P {
+					t.Fatalf("I2P options = value:%v set:%v, want explicit false", o.I2P, o.I2PSet)
+				}
+			},
+		},
+		{
 			name: "lang and color",
 			args: []string{"--lang", "es", "--color", "no"},
 			check: func(t *testing.T, o *Options) {

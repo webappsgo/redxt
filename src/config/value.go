@@ -14,6 +14,49 @@ import (
 // they are expanded here before handing off to time.ParseDuration.
 type Duration time.Duration
 
+// ClusterPruneDuration parses the cluster-specific duration syntax where a bare number means hours.
+type ClusterPruneDuration time.Duration
+
+func (d ClusterPruneDuration) Duration() time.Duration {
+	return time.Duration(d)
+}
+
+func (d ClusterPruneDuration) MarshalYAML() (any, error) {
+	return time.Duration(d).String(), nil
+}
+
+func (d *ClusterPruneDuration) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw any
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	var value string
+	switch v := raw.(type) {
+	case int:
+		value = strconv.Itoa(v)
+	case int64:
+		value = strconv.FormatInt(v, 10)
+	case float64:
+		value = strconv.FormatFloat(v, 'f', -1, 64)
+	case string:
+		value = strings.TrimSpace(v)
+	default:
+		*d = ClusterPruneDuration(-1)
+		return nil
+	}
+	if hours, err := strconv.ParseFloat(value, 64); err == nil {
+		*d = ClusterPruneDuration(time.Duration(hours * float64(time.Hour)))
+		return nil
+	}
+	parsed, err := ParseDuration(value)
+	if err != nil {
+		*d = ClusterPruneDuration(-1)
+		return nil
+	}
+	*d = ClusterPruneDuration(parsed)
+	return nil
+}
+
 // Duration returns the underlying time.Duration.
 func (d Duration) Duration() time.Duration {
 	return time.Duration(d)

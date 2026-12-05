@@ -1,0 +1,38 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_updates.title"}}</h1><p>{{t "admin_updates.lead"}}</p></header>
+<section class="admin-panel" aria-labelledby="updates-settings-heading">
+  <h2 id="updates-settings-heading">{{t "admin_updates.title"}}</h2>
+  <form method="post" action="{{.Base}}/updates/save" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label for="updates-branch">{{t "admin_updates.branch"}}
+      <select id="updates-branch" name="branch" required>
+        <option value="stable" {{if eq .Data.Branch "stable"}}selected{{end}}>stable</option>
+        <option value="beta" {{if eq .Data.Branch "beta"}}selected{{end}}>beta</option>
+        <option value="devel" {{if eq .Data.Branch "devel"}}selected{{end}}>devel</option>
+      </select>
+    </label>
+    <label for="updates-defer-days">{{t "admin_updates.defer_days"}}
+      <input id="updates-defer-days" type="number" name="defer_days" min="0" max="365" value="{{.Data.DeferDays}}" required>
+    </label>
+    <label for="updates-cli-min">{{t "admin_updates.cli_min_version"}}
+      <input id="updates-cli-min" type="text" name="cli_min_version" value="{{.Data.CLIMinVersion}}" maxlength="100">
+    </label>
+    <label for="updates-agent-min">{{t "admin_updates.agent_min_version"}}
+      <input id="updates-agent-min" type="text" name="agent_min_version" value="{{.Data.AgentMinVersion}}" maxlength="100">
+    </label>
+    <label><input type="checkbox" name="auto_install" value="1" {{if .Data.AutoInstall}}checked{{end}}> {{t "admin_updates.auto_install"}}</label>
+    <button type="submit">{{t "common.save"}}</button>
+  </form>
+</section>
+<section class="admin-panel" aria-labelledby="updates-status-heading">
+  <h2 id="updates-status-heading">{{t "admin_updates.status"}}</h2>
+  <p>{{t "admin_updates.current_version"}}: <code>{{.Data.CurrentVersion}}</code></p>
+  {{if .Data.Checked}}{{if .Data.NoUpdate}}<p role="status">{{t "admin_updates.no_update"}}</p>{{else if .Data.LatestVersion}}<p role="status">{{t "pwa.update.available"}} <code>{{.Data.LatestVersion}}</code></p>{{end}}{{end}}
+  <form method="post" action="{{.Base}}/updates/check" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_updates.check"}}</button></form>
+  <form method="post" action="{{.Base}}/updates/install" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label><input type="checkbox" name="confirm" value="1" required> {{t "admin_updates.confirm_install"}}</label>
+    <button type="submit">{{t "admin_updates.install"}}</button>
+  </form>
+</section>
+{{end}}

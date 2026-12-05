@@ -124,11 +124,12 @@ func ParseMinVersion(name string) (uint16, error) {
 // tls.Config it serves with, ACME issuance, and renewal. It is safe for
 // concurrent use.
 type Manager struct {
-	cfg        config.SSL
-	locator    *Locator
-	fqdn       string
-	challenge  ChallengeType
-	minVersion uint16
+	cfg                    config.SSL
+	locator                *Locator
+	fqdn                   string
+	challenge              ChallengeType
+	minVersion             uint16
+	onDNSCredentialSuccess func(time.Time)
 
 	mu      sync.RWMutex
 	current *Certificate
@@ -136,6 +137,12 @@ type Manager struct {
 	challengeMu sync.RWMutex
 	httpTokens  map[string]string
 	alpnCerts   map[string]*tls.Certificate
+}
+
+// SetDNSCredentialSuccessHandler registers the callback used after a DNS-01
+// certificate issuance succeeds. Startup sets it before the manager is served.
+func (m *Manager) SetDNSCredentialSuccessHandler(handler func(time.Time)) {
+	m.onDNSCredentialSuccess = handler
 }
 
 // New builds a Manager for fqdn, searching sslRoot (paths.Paths.SSL) for

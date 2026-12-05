@@ -9,23 +9,82 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // fileEntry is one file this package writes into or reads out of a backup
 // archive: a name relative to the archive root, plus its content.
 type fileEntry struct {
-	Name string
-	Data []byte
-	Mode int64
+	Name    string
+	Data    []byte
+	Mode    int64
+	ModTime time.Time
 }
 
 // manifestName is the fixed path manifest.json occupies inside every
 // archive this package writes.
 const manifestName = "manifest.json"
+
+// RestoreLimits bound an archive before and while it is extracted.
+type RestoreLimits struct {
+	MaxArchiveSize  int64
+	MaxExpandedSize int64
+	MaxFiles        int
+	MaxPathLength   int
+}
+
+// DefaultRestoreLimits are the PART 22 archive extraction defaults.
+func DefaultRestoreLimits() RestoreLimits {
+	return RestoreLimits{MaxArchiveSize: 20 << 30, MaxExpandedSize: 50 << 30, MaxFiles: 1000000, MaxPathLength: 4096}
+}
+
+func (l RestoreLimits) withDefaults() RestoreLimits {
+	d := DefaultRestoreLimits()
+	if l.MaxArchiveSize <= 0 {
+		l.MaxArchiveSize = d.MaxArchiveSize
+	}
+	if l.MaxExpandedSize <= 0 {
+		l.MaxExpandedSize = d.MaxExpandedSize
+	}
+	if l.MaxFiles <= 0 {
+		l.MaxFiles = d.MaxFiles
+	}
+	if l.MaxPathLength <= 0 {
+		l.MaxPathLength = d.MaxPathLength
+	}
+	return l
+}
+
+func archiveEntriesSize(entries []fileEntry) int64 {
+	var total int64
+	for _, entry := range entries {
+		size := int64(len(entry.Data))
+		if size > math.MaxInt64-total {
+			return math.MaxInt64
+		}
+		total += size
+	}
+	return total
+}
+
+func enforceCombinedRestoreLimits(expandedSize int64, fileCount int, archiveSize int64, limits RestoreLimits) error {
+	limits = limits.withDefaults()
+	if archiveSize > limits.MaxArchiveSize {
+		return fmt.Errorf("backup: combined archives exceed the %d byte archive limit", limits.MaxArchiveSize)
+	}
+	if expandedSize > limits.MaxExpandedSize {
+		return fmt.Errorf("backup: combined archives exceed the %d byte expanded-size limit", limits.MaxExpandedSize)
+	}
+	if fileCount > limits.MaxFiles {
+		return fmt.Errorf("backup: combined archives exceed the %d file limit", limits.MaxFiles)
+	}
+	return nil
+}
 
 // buildArchive tars and gzips entries plus manifest.json (built from
 // manifestJSON) into a single in-memory ".tar.gz" payload. Nothing is
@@ -46,10 +105,15 @@ func buildArchive(entries []fileEntry, manifestJSON []byte) ([]byte, error) {
 		if mode == 0 {
 			mode = 0o640
 		}
+		modTime := time.Time{}
+		if !e.ModTime.IsZero() {
+			modTime = time.Unix(e.ModTime.Unix(), 0).UTC()
+		}
 		hdr := &tar.Header{
-			Name: e.Name,
-			Mode: mode,
-			Size: int64(len(e.Data)),
+			Name:    e.Name,
+			Mode:    mode,
+			Size:    int64(len(e.Data)),
+			ModTime: modTime,
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return nil, fmt.Errorf("backup: write tar header %s: %w", e.Name, err)
@@ -73,13 +137,23 @@ func buildArchive(entries []fileEntry, manifestJSON []byte) ([]byte, error) {
 // entries, since verification needs to parse it apart from the checksum
 // computation.
 func extractArchive(archive []byte, destDir string) (manifestJSON []byte, entries []fileEntry, err error) {
+	return extractArchiveWithLimits(archive, destDir, DefaultRestoreLimits())
+}
+
+func extractArchiveWithLimits(archive []byte, destDir string, limits RestoreLimits) (manifestJSON []byte, entries []fileEntry, err error) {
+	limits = limits.withDefaults()
+	if int64(len(archive)) > limits.MaxArchiveSize {
+		return nil, nil, fmt.Errorf("backup: archive exceeds the %d byte limit", limits.MaxArchiveSize)
+	}
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return nil, nil, fmt.Errorf("backup: open gzip reader: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
+	var expanded int64
+	files := 0
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -89,16 +163,29 @@ func extractArchive(archive []byte, destDir string) (manifestJSON []byte, entrie
 			return nil, nil, fmt.Errorf("backup: read tar entry: %w", err)
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			continue
+			return nil, nil, fmt.Errorf("backup: unsupported archive entry type %d for %q", hdr.Typeflag, hdr.Name)
+		}
+		files++
+		if files > limits.MaxFiles {
+			return nil, nil, fmt.Errorf("backup: archive exceeds the %d file limit", limits.MaxFiles)
+		}
+		if len(hdr.Name) > limits.MaxPathLength {
+			return nil, nil, fmt.Errorf("backup: archive path exceeds the %d byte limit", limits.MaxPathLength)
 		}
 		cleaned, err := safeJoin(destDir, hdr.Name)
 		if err != nil {
 			return nil, nil, err
 		}
-		data, err := readEntry(tr, hdr.Name)
+		limit := limits.MaxExpandedSize - expanded
+		data, err := readEntryLimit(tr, hdr.Name, limit)
 		if err != nil {
 			return nil, nil, err
 		}
+		size := int64(len(data))
+		if size > limit {
+			return nil, nil, fmt.Errorf("backup: archive exceeds the %d byte expanded-size limit", limits.MaxExpandedSize)
+		}
+		expanded += size
 		if err := os.MkdirAll(filepath.Dir(cleaned), 0o750); err != nil {
 			return nil, nil, fmt.Errorf("backup: create extract dir: %w", err)
 		}
@@ -109,29 +196,22 @@ func extractArchive(archive []byte, destDir string) (manifestJSON []byte, entrie
 			manifestJSON = data
 			continue
 		}
-		entries = append(entries, fileEntry{Name: hdr.Name, Data: data})
+		entries = append(entries, fileEntry{Name: hdr.Name, Data: data, Mode: hdr.Mode, ModTime: hdr.ModTime})
 	}
 	return manifestJSON, entries, nil
 }
 
-// maxEntryBytes caps how much a single archive member may expand to on
-// extraction. A gzip stream declares no honest uncompressed size, so an
-// unbounded io.ReadAll on a crafted "tar bomb" would let a restore upload
-// exhaust the process's memory. 512 MiB is far above any real backup
-// member (the largest is the SQLite database) and far below a size that
-// could take the server down.
-const maxEntryBytes = 512 << 20
-
-// readEntry reads one tar member, refusing to buffer more than
-// maxEntryBytes. It reads one byte past the cap so an oversized member is
-// reported as an error rather than silently truncated.
-func readEntry(tr io.Reader, name string) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(tr, maxEntryBytes+1))
+func readEntryLimit(tr io.Reader, name string, maxBytes int64) ([]byte, error) {
+	if maxBytes < 0 {
+		return nil, fmt.Errorf("backup: archive exceeds the configured extraction limit")
+	}
+	readLimit := maxBytes
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	data, err := io.ReadAll(io.LimitReader(tr, readLimit))
 	if err != nil {
 		return nil, fmt.Errorf("backup: read tar content %s: %w", name, err)
-	}
-	if len(data) > maxEntryBytes {
-		return nil, fmt.Errorf("backup: tar entry %s exceeds the %d byte extraction limit", name, maxEntryBytes)
 	}
 	return data, nil
 }
@@ -140,10 +220,18 @@ func readEntry(tr io.Reader, name string) ([]byte, error) {
 // via ".." or an absolute path — a defense against a crafted archive
 // performing path traversal on extraction.
 func safeJoin(base, name string) (string, error) {
-	if filepath.IsAbs(name) || strings.Contains(name, "..") {
+	for _, component := range strings.Split(name, "/") {
+		if component == "" || component == ".." {
+			return "", fmt.Errorf("backup: unsafe archive entry path %q", name)
+		}
+	}
+	clean := filepath.Clean(filepath.FromSlash(name))
+	volume := filepath.VolumeName(clean)
+	driveLetter := len(name) >= 2 && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) && name[1] == ':'
+	if name == "" || strings.Contains(name, "\\") || driveLetter || filepath.IsAbs(name) || volume != "" || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("backup: unsafe archive entry path %q", name)
 	}
-	joined := filepath.Join(base, filepath.FromSlash(name))
+	joined := filepath.Join(base, clean)
 	rel, err := filepath.Rel(base, joined)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return "", fmt.Errorf("backup: unsafe archive entry path %q", name)
@@ -196,15 +284,37 @@ func collectDir(dir, prefix string) ([]fileEntry, error) {
 		if d.IsDir() {
 			return nil
 		}
+		readPath := path
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			readPath, err = filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			relativeTarget, err := filepath.Rel(dir, readPath)
+			if err != nil || relativeTarget == ".." || strings.HasPrefix(relativeTarget, ".."+string(os.PathSeparator)) || filepath.IsAbs(relativeTarget) {
+				return fmt.Errorf("backup: refusing to follow symlink outside %s", dir)
+			}
+			info, err = os.Stat(readPath)
+			if err != nil {
+				return err
+			}
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(readPath)
 		if err != nil {
 			return err
 		}
-		entries = append(entries, fileEntry{Name: prefix + filepath.ToSlash(rel), Data: data})
+		entries = append(entries, fileEntry{Name: prefix + filepath.ToSlash(rel), Data: data, Mode: int64(info.Mode().Perm()), ModTime: info.ModTime()})
 		return nil
 	})
 	if walkErr != nil {

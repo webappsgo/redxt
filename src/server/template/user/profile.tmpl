@@ -1,0 +1,12 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{if .Data.DisplayName}}{{.Data.DisplayName}}{{else}}{{.Data.Username}}{{end}}</h1></header>
+<p class="muted">{{.Data.Username}}</p>
+{{if .Data.Bio}}<p>{{.Data.Bio}}</p>{{end}}
+{{if .Data.Location}}<p>{{.Data.Location}}</p>{{end}}
+{{if .Data.Website}}<p><a href="{{.Data.Website}}" rel="nofollow noopener">{{.Data.Website}}</a></p>{{end}}
+{{if .Data.Email}}<p>{{.Data.Email}}</p>{{end}}
+{{if .Data.Orgs}}
+<h3>{{t "public.pages.organizations"}}</h3>
+<ul>{{range .Data.Orgs}}<li><a href="{{$.Base}}/orgs/{{.Slug}}">{{.Name}}</a></li>{{end}}</ul>
+{{end}}
+{{end}}

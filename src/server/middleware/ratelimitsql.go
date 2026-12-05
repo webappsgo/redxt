@@ -21,15 +21,23 @@ const (
 	// insertRateWindow opens a new window counter at one request.
 	insertRateWindow = `INSERT INTO rate_limits (identifier, bucket, window_start, count, updated_at)
 		VALUES (?, ?, ?, 1, ?)`
+	// updateRateSnapshot replaces one durable snapshot row.
+	updateRateSnapshot = `UPDATE rate_limits SET count = ?, updated_at = ?
+		WHERE identifier = ? AND bucket = ? AND window_start = ?`
+	// insertRateSnapshot writes a new durable snapshot row.
+	insertRateSnapshot = `INSERT INTO rate_limits (identifier, bucket, window_start, count, updated_at)
+		VALUES (?, ?, ?, ?, ?)`
+	// selectRateSnapshots loads counters still relevant to the active windows.
+	selectRateSnapshots = `SELECT identifier, bucket, window_start, count, updated_at
+		FROM rate_limits WHERE window_start >= ? ORDER BY identifier, bucket, window_start`
 	// purgeRateWindows deletes counters for windows that can no longer
 	// influence any verdict.
 	purgeRateWindows = `DELETE FROM rate_limits WHERE window_start < ?`
 )
 
-// SQLStore is the cluster-wide rate-limit store. It keeps the sliding
-// windows in the rate_limits table of server.db, so every node in a
-// PART 10 cluster enforces one shared budget per client rather than one
-// budget each.
+// SQLStore persists periodic snapshots of the in-process sliding
+// windows to the rate_limits table in server.db and restores them at
+// startup.
 //
 // It is a weighted sliding-window counter, not a request log: each
 // window holds a single count, and the previous window contributes in
@@ -114,8 +122,6 @@ func (s *SQLStore) Allow(identifier, bucket string, limit int, window time.Durat
 }
 
 // Purge deletes every counter for a window that started before cutoff.
-// The PART 19 scheduler runs it so the table tracks active clients
-// rather than growing without bound.
 func (s *SQLStore) Purge(cutoff time.Time) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -125,6 +131,74 @@ func (s *SQLStore) Purge(cutoff time.Time) error {
 
 	_, err := s.db.ExecContext(ctx, purgeRateWindows, cutoff.UTC())
 	return err
+}
+
+// LoadCounters returns durable counters that may still affect a live window.
+func (s *SQLStore) LoadCounters(cutoff time.Time) ([]RateLimitCounter, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	defer cancel()
+
+	rows, err := s.db.QueryContext(ctx, selectRateSnapshots, cutoff.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	counters := make([]RateLimitCounter, 0)
+	for rows.Next() {
+		var counter RateLimitCounter
+		if err := rows.Scan(&counter.Identifier, &counter.Bucket, &counter.WindowStart, &counter.Count, &counter.UpdatedAt); err != nil {
+			return nil, err
+		}
+		counters = append(counters, counter)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return counters, nil
+}
+
+// FlushCounters persists a complete in-process snapshot in one transaction.
+func (s *SQLStore) FlushCounters(counters []RateLimitCounter, cutoff time.Time) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	defer cancel()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, counter := range counters {
+		if counter.Count <= 0 {
+			continue
+		}
+		result, err := tx.ExecContext(ctx, updateRateSnapshot,
+			counter.Count, counter.UpdatedAt.UTC(), counter.Identifier, counter.Bucket, counter.WindowStart.UTC())
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			if _, err := tx.ExecContext(ctx, insertRateSnapshot,
+				counter.Identifier, counter.Bucket, counter.WindowStart.UTC(), counter.Count, counter.UpdatedAt.UTC()); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, purgeRateWindows, cutoff.UTC()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // readWindows returns the counts recorded for the current and previous

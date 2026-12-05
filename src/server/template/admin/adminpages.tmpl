@@ -1,0 +1,10 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_pages.title"}}</h1><p>{{t "admin_pages.lead"}}</p></header>
+<form method="post" action="{{.Base}}/pages/help" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label for="admin-mcp-help">{{t "admin_pages.mcp_label"}}</label>
+  <textarea id="admin-mcp-help" name="mcp" rows="18" maxlength="65536" required>{{.Data.MCP}}</textarea>
+  <p class="admin-muted">{{t "admin_pages.mcp_help"}}</p>
+  <button type="submit">{{t "admin_panel.save_settings"}}</button>
+</form>
+{{end}}

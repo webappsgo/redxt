@@ -4,11 +4,9 @@
 // PART 14 forbids a hand-written schema and requires that GraphQL never
 // drifts from REST or from Swagger. This file therefore derives the
 // whole schema from the annotation registry in src/swagger, the same
-// registry the OpenAPI document is generated from: every registered
-// operation becomes a query field when it is safe and a mutation field
-// when it changes state, and every registered object type becomes a
-// GraphQL type. A route cannot appear in one surface and be missing
-// from the other, because neither surface has a source of its own.
+// registry the OpenAPI document is generated from: each public, non-binary
+// read becomes one query field, and its response types are derived from the
+// same declarations. Writes and protected reads remain REST-only.
 package graphql
 
 import (
@@ -42,6 +40,8 @@ const InputTypeSuffix = "Input"
 type ArgDef struct {
 	// Name is the argument name.
 	Name string
+	// WireName is the original OpenAPI parameter name passed to its resolver.
+	WireName string
 	// Type is the rendered GraphQL type, including any non-null marker.
 	Type string
 	// Description documents the argument.
@@ -75,10 +75,17 @@ type FieldDef struct {
 type TypeField struct {
 	// Name is the field name.
 	Name string
+	// WireName is the JSON property name returned by the REST operation.
+	WireName string
 	// Type is the rendered GraphQL type.
 	Type string
 	// Description documents the field.
 	Description string
+	// AdditionalProperties marks a field that resolves from a map into
+	// sorted {key, value} entries.
+	AdditionalProperties bool
+	// GraphQLMapShape names a domain-specific map projection.
+	GraphQLMapShape swagger.GraphQLMapShape
 }
 
 // TypeDef is one object or input type of the schema.
@@ -124,49 +131,89 @@ func BuildSchema(reg *swagger.Registry, apiBasePath string) (*Schema, error) {
 	s := &Schema{}
 	usesJSON := false
 
-	inputNeeded := make(map[string]bool)
+	types := reg.Types()
+	neededTypes := make(map[string]bool)
+	generatedTypeNames := make(map[string]bool, len(types))
+	for _, t := range types {
+		generatedTypeNames[t.Name] = true
+	}
 	for _, op := range reg.Operations() {
-		if op.RequestType != "" {
-			inputNeeded[op.RequestType] = true
+		if op.IsGraphQLRead() && op.ResponseKind == swagger.KindObject {
+			neededTypes[op.ResponseType] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, t := range types {
+			if !neededTypes[t.Name] {
+				continue
+			}
+			for _, field := range t.Fields {
+				if field.Kind == swagger.KindObject && field.GraphQLMapShape == "" && !neededTypes[field.Ref] {
+					neededTypes[field.Ref] = true
+					changed = true
+				}
+				if field.AdditionalProperties && field.ValueKind == swagger.KindObject && !neededTypes[field.ValueRef] {
+					neededTypes[field.ValueRef] = true
+					changed = true
+				}
+			}
 		}
 	}
 
-	for _, t := range reg.Types() {
+	for _, t := range types {
+		if !neededTypes[t.Name] {
+			continue
+		}
 		def := TypeDef{Name: t.Name, Description: t.Description}
 		for _, f := range t.Fields {
+			fieldType := renderType(f.Kind, f.Ref, f.List, f.Required)
+			if f.GraphQLMapShape != "" {
+				entryName := mapEntryTypeName(t.Name, f.Name)
+				if generatedTypeNames[entryName] {
+					return nil, fmt.Errorf("graphql: generated map entry type %q conflicts with a registered or generated type", entryName)
+				}
+				generatedTypeNames[entryName] = true
+				fieldType = renderType(swagger.KindObject, entryName, true, f.Required)
+				s.Types = append(s.Types, mapEntryType(entryName, f.GraphQLMapShape))
+			} else if f.AdditionalProperties {
+				entryName := mapEntryTypeName(t.Name, f.Name)
+				if generatedTypeNames[entryName] {
+					return nil, fmt.Errorf("graphql: generated map entry type %q conflicts with a registered or generated type", entryName)
+				}
+				generatedTypeNames[entryName] = true
+				fieldType = renderType(swagger.KindObject, entryName, true, f.Required)
+				s.Types = append(s.Types, TypeDef{
+					Name: entryName,
+					Fields: []TypeField{
+						{Name: "key", WireName: "key", Type: "String!", Description: "Map key."},
+						{Name: "value", WireName: "value", Type: renderType(f.ValueKind, f.ValueRef, f.ValueList, true), Description: "Map value."},
+					},
+				})
+			}
 			if f.Kind == swagger.KindJSON {
 				usesJSON = true
 			}
 			def.Fields = append(def.Fields, TypeField{
-				Name:        f.Name,
-				Type:        renderType(f.Kind, f.Ref, f.List, f.Required),
-				Description: f.Description,
+				Name:                 swagger.GraphQLFieldName(f.Name),
+				WireName:             f.Name,
+				Type:                 fieldType,
+				Description:          f.Description,
+				AdditionalProperties: f.AdditionalProperties,
+				GraphQLMapShape:      f.GraphQLMapShape,
 			})
 		}
 		sort.Slice(def.Fields, func(i, j int) bool { return def.Fields[i].Name < def.Fields[j].Name })
 		s.Types = append(s.Types, def)
 
-		if !inputNeeded[t.Name] {
-			continue
-		}
-		in := TypeDef{
-			Name:        t.Name + InputTypeSuffix,
-			Description: t.Description,
-			Input:       true,
-		}
-		for _, f := range def.Fields {
-			in.Fields = append(in.Fields, TypeField{
-				Name:        f.Name,
-				Type:        inputTypeName(f.Type, inputNeeded),
-				Description: f.Description,
-			})
-		}
-		s.Types = append(s.Types, in)
 	}
 
 	for _, op := range reg.Operations() {
+		if !op.IsGraphQLRead() {
+			continue
+		}
 		field := FieldDef{
-			Name:        op.GraphQLName(),
+			Name:        reg.GraphQLName(op.ID),
 			Description: fieldDescription(op),
 			Type:        responseType(op),
 			OperationID: op.ID,
@@ -178,29 +225,21 @@ func BuildSchema(reg *swagger.Registry, apiBasePath string) (*Schema, error) {
 			usesJSON = true
 		}
 		for _, p := range op.Params {
+			if p.In != swagger.ParamPath && p.In != swagger.ParamQuery {
+				continue
+			}
 			required := p.Required || p.In == swagger.ParamPath
 			field.Args = append(field.Args, ArgDef{
-				Name:        p.Name,
+				Name:        swagger.GraphQLFieldName(p.Name),
+				WireName:    p.Name,
 				Type:        renderType(p.Kind, "", false, required),
 				Description: p.Description,
 				Required:    required,
 			})
 		}
-		if op.RequestType != "" {
-			field.Args = append(field.Args, ArgDef{
-				Name:        "input",
-				Type:        op.RequestType + InputTypeSuffix + "!",
-				Description: "Request payload.",
-				Required:    true,
-			})
-		}
 		sort.Slice(field.Args, func(i, j int) bool { return field.Args[i].Name < field.Args[j].Name })
 
-		if field.Mutation {
-			s.Mutations = append(s.Mutations, field)
-		} else {
-			s.Queries = append(s.Queries, field)
-		}
+		s.Queries = append(s.Queries, field)
 	}
 
 	s.Queries = append(s.Queries, FieldDef{
@@ -217,6 +256,32 @@ func BuildSchema(reg *swagger.Registry, apiBasePath string) (*Schema, error) {
 		s.Scalars = append(s.Scalars, swagger.ScalarJSON)
 	}
 	return s, nil
+}
+
+func mapEntryType(name string, shape swagger.GraphQLMapShape) TypeDef {
+	entry := TypeDef{Name: name}
+	switch shape {
+	case swagger.GraphQLMapHealthCheck:
+		entry.Fields = []TypeField{
+			{Name: "name", WireName: "name", Type: "String!", Description: "Health check key."},
+			{Name: "status", WireName: "status", Type: "String!", Description: "Public check state."},
+			{Name: "message", WireName: "message", Type: "String", Description: "Optional public-safe check message."},
+		}
+	case swagger.GraphQLMapHealthStat:
+		entry.Fields = []TypeField{
+			{Name: "name", WireName: "name", Type: "String!", Description: "Statistic key."},
+			{Name: "value", WireName: "value", Type: "Float!", Description: "Public-safe statistic value."},
+		}
+	}
+	return entry
+}
+
+func mapEntryTypeName(typeName, fieldName string) string {
+	fieldName = swagger.GraphQLFieldName(fieldName)
+	if fieldName != "" {
+		fieldName = strings.ToUpper(fieldName[:1]) + fieldName[1:]
+	}
+	return typeName + fieldName + "Entry"
 }
 
 // fieldDescription builds the field documentation, always naming the
@@ -251,29 +316,6 @@ func renderType(kind swagger.Kind, ref string, list, required bool) string {
 		out = "[" + base + "!]"
 	}
 	if required {
-		out += "!"
-	}
-	return out
-}
-
-// inputTypeName rewrites an output type reference into its input
-// counterpart when the referenced type also exists as an input type.
-func inputTypeName(rendered string, inputNeeded map[string]bool) string {
-	trimmed := strings.TrimSuffix(rendered, "!")
-	listed := false
-	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		listed = true
-		trimmed = strings.TrimSuffix(strings.TrimPrefix(trimmed, "["), "]")
-		trimmed = strings.TrimSuffix(trimmed, "!")
-	}
-	if !inputNeeded[trimmed] {
-		return rendered
-	}
-	out := trimmed + InputTypeSuffix
-	if listed {
-		out = "[" + out + "!]"
-	}
-	if strings.HasSuffix(rendered, "!") {
 		out += "!"
 	}
 	return out

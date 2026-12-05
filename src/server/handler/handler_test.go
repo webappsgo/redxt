@@ -3,9 +3,11 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,9 +15,10 @@ import (
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/middleware"
-	"github.com/webappsgo/redxt/src/server/service"
+	"github.com/webappsgo/redxt/src/server/model"
 	"github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/server/template"
+	"github.com/webappsgo/redxt/src/service"
 )
 
 // testServer is a handler mounted the way the router mounts it, with the
@@ -25,6 +28,7 @@ import (
 type testServer struct {
 	handler *Handler
 	svc     *service.Service
+	db      *database.DB
 	mux     http.Handler
 	base    string
 }
@@ -60,7 +64,7 @@ func newTestServer(t *testing.T) *testServer {
 	cfg.Server.Orgs.Enabled = true
 	cfg.Server.Orgs.Creation.Mode = "open"
 
-	svc, err := service.New(service.Options{Store: store.New(db), Config: cfg, Cipher: cipher})
+	svc, err := service.New(service.Options{Store: store.New(db), Config: cfg, Cipher: cipher, DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("service.New: %v", err)
 	}
@@ -68,7 +72,10 @@ func newTestServer(t *testing.T) *testServer {
 	if err != nil {
 		t.Fatalf("template.New: %v", err)
 	}
-	h, err := New(Options{Service: svc, Config: cfg, Templates: pages})
+	h, err := New(Options{
+		Service: svc, Config: cfg, Templates: pages,
+		ResolveOrigin: func(*http.Request) (string, string) { return "https", "https://example.test" },
+	})
 	if err != nil {
 		t.Fatalf("handler.New: %v", err)
 	}
@@ -80,6 +87,20 @@ func newTestServer(t *testing.T) *testServer {
 	for _, prefix := range h.APIPrefixes() {
 		mux.Handle(prefix, h.API())
 	}
+	mux.Handle(h.apiBase()+"/server/mcp", h.MCP())
+	mux.Handle("/api/mcp", h.MCP())
+	mux.Handle("/mcp", h.MCP())
+	apiClient := mux
+	var testMux http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, cfg.APIBasePath()+"/") && r.Header.Get("Accept") == "" &&
+			!strings.HasSuffix(r.URL.Path, ".txt") && !strings.Contains(strings.ToLower(r.UserAgent()), "curl/") &&
+			!strings.Contains(strings.ToLower(r.UserAgent()), "wget/") && !strings.Contains(strings.ToLower(r.UserAgent()), "httpie/") {
+			request := r.Clone(r.Context())
+			request.Header.Set("Accept", "application/json")
+			r = request
+		}
+		apiClient.ServeHTTP(w, r)
+	})
 
 	auth := middleware.Auth(middleware.AuthOptions{
 		Verifier:           NewVerifier(svc, h.SessionCookieName()),
@@ -87,7 +108,7 @@ func newTestServer(t *testing.T) *testServer {
 		IsPublicPath:       h.IsPublicPath,
 	})
 
-	return &testServer{handler: h, svc: svc, mux: auth(mux), base: cfg.APIBasePath()}
+	return &testServer{handler: h, svc: svc, db: db, mux: auth(testMux), base: cfg.APIBasePath()}
 }
 
 // do performs one request against the mounted tree.
@@ -100,6 +121,9 @@ func (ts *testServer) do(t *testing.T, method, path string, form url.Values, coo
 	} else {
 		req = httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if path != ts.base && !strings.HasPrefix(path, ts.base+"/") {
+		req.Header.Set("Accept", "text/html")
 	}
 	for _, c := range cookies {
 		req.AddCookie(c)
@@ -179,10 +203,52 @@ func TestWebPagesAreReachableWithoutCredentials(t *testing.T) {
 			if !strings.Contains(body, tt.want) {
 				t.Errorf("body does not contain %q", tt.want)
 			}
-			if strings.Contains(body, "<script") {
-				t.Errorf("page contains a script, which the no-JS rule forbids")
+			if strings.Count(body, "<script") != 1 || !strings.Contains(body, `<script src="/static/js/app.js?v=`) {
+				t.Errorf("page must load only the external optional PWA enhancement script")
 			}
 		})
+	}
+}
+
+func TestUserNotificationCenterAndAPIStayOwnerScoped(t *testing.T) {
+	ts := newTestServer(t)
+	firstSession := ts.account(t, "notifyfirst")
+	secondSession := ts.account(t, "notifysecond")
+	accounts := store.New(ts.db)
+	first, err := accounts.UserByUsername(context.Background(), "notifyfirst")
+	if err != nil {
+		t.Fatalf("load first account: %v", err)
+	}
+	second, err := accounts.UserByUsername(context.Background(), "notifysecond")
+	if err != nil {
+		t.Fatalf("load second account: %v", err)
+	}
+	firstItem, err := ts.svc.NotifyUser(context.Background(), first.ID, model.Notification{
+		Level: "warning", Title: "First owner only", Body: "Certificate expires soon", Link: "/users/security",
+	})
+	if err != nil {
+		t.Fatalf("NotifyUser: %v", err)
+	}
+	if _, err := ts.svc.NotifyUser(context.Background(), second.ID, model.Notification{
+		Level: "info", Title: "Second owner only", Body: "Profile updated", Link: "/users/settings",
+	}); err != nil {
+		t.Fatalf("NotifyUser for second owner: %v", err)
+	}
+	page := ts.do(t, http.MethodGet, "/users/notifications", nil, firstSession)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "First owner only") || !strings.Contains(page.Body.String(), "clear-notifications-dialog") {
+		t.Fatalf("notification center response = %d: %s", page.Code, page.Body.String())
+	}
+	api := ts.do(t, http.MethodGet, ts.base+"/users/notifications", nil, firstSession)
+	if api.Code != http.StatusOK || !strings.Contains(api.Body.String(), firstItem.ID) || strings.Contains(api.Body.String(), "Second owner only") {
+		t.Fatalf("owner notification API response = %d: %s", api.Code, api.Body.String())
+	}
+	read := ts.do(t, http.MethodPost, ts.base+"/users/notifications/"+firstItem.ID+"/read", nil, firstSession)
+	if read.Code != http.StatusOK {
+		t.Fatalf("mark notification read status = %d: %s", read.Code, read.Body.String())
+	}
+	wrongOwner := ts.do(t, http.MethodPost, ts.base+"/users/notifications/"+firstItem.ID+"/read", nil, secondSession)
+	if wrongOwner.Code != http.StatusNotFound {
+		t.Fatalf("cross-owner mark read status = %d, want %d (%s)", wrongOwner.Code, http.StatusNotFound, wrongOwner.Body.String())
 	}
 }
 
@@ -197,8 +263,8 @@ func TestCSRFCookieIsMintedOnAGetForm(t *testing.T) {
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == middleware.DefaultCSRFCookie {
 			token = c.Value
-			if !c.HttpOnly {
-				t.Error("csrf cookie is readable by script")
+			if c.HttpOnly {
+				t.Error("csrf cookie is not readable by the form client")
 			}
 			if c.SameSite != http.SameSiteStrictMode {
 				t.Error("csrf cookie is not SameSite=Strict")
@@ -213,12 +279,42 @@ func TestCSRFCookieIsMintedOnAGetForm(t *testing.T) {
 	}
 }
 
+func TestCSRFCookieSecureFollowsServerCSRFPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		setting string
+		https   bool
+		want    bool
+	}{
+		{name: "auto on trusted HTTPS", setting: "auto", https: true, want: true},
+		{name: "auto on HTTP", setting: "auto", https: false, want: false},
+		{name: "forced secure", setting: "true", https: false, want: true},
+		{name: "forced insecure", setting: "false", https: true, want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ts := newTestServer(t)
+			ts.handler.config.Server.CSRF.Secure = test.setting
+			ts.handler.isHTTPS = func(*http.Request) bool { return test.https }
+			rec := ts.do(t, http.MethodGet, "/server/auth/login", nil)
+			for _, cookie := range rec.Result().Cookies() {
+				if cookie.Name == middleware.DefaultCSRFCookie {
+					if cookie.Secure != test.want {
+						t.Fatalf("CSRF cookie Secure = %v, want %v", cookie.Secure, test.want)
+					}
+					return
+				}
+			}
+			t.Fatal("no CSRF cookie issued")
+		})
+	}
+}
+
 // TestSignedOutUserIsSentToTheSignInPage covers the web surface's
 // treatment of a missing credential: a redirect, not an API error.
 func TestSignedOutUserIsSentToTheSignInPage(t *testing.T) {
 	ts := newTestServer(t)
 
-	for _, path := range []string{"/users/account", "/users/settings", "/users/security", "/orgs"} {
+	for _, path := range []string{"/users", "/users/account", "/users/settings", "/users/security", "/users/tokens", "/orgs"} {
 		t.Run(path, func(t *testing.T) {
 			rec := ts.do(t, http.MethodGet, path, nil)
 			if rec.Code != http.StatusSeeOther {
@@ -236,12 +332,140 @@ func TestRegisterAndSignIn(t *testing.T) {
 	ts := newTestServer(t)
 	cookie := ts.account(t, "ada")
 
-	rec := ts.do(t, http.MethodGet, "/users/account", nil, cookie)
+	rec := ts.do(t, http.MethodGet, "/users", nil, cookie)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("account page status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	if !strings.Contains(rec.Body.String(), "ada") {
 		t.Error("account page does not name the signed-in user")
+	}
+	if !strings.Contains(rec.Body.String(), `action="/users"`) {
+		t.Error("profile form does not submit to the canonical /users route")
+	}
+
+	tokens := ts.do(t, http.MethodGet, "/users/tokens", nil, cookie)
+	if tokens.Code != http.StatusOK || !strings.Contains(tokens.Body.String(), "Create a token") {
+		t.Errorf("token page = %d, want 200 with token controls", tokens.Code)
+	}
+}
+
+func TestUserTokensPageManagesTokensAndMatchesJSONAPI(t *testing.T) {
+	ts := newTestServer(t)
+	session := ts.account(t, "tokenowner")
+
+	createdOrg := ts.do(t, http.MethodPost, "/orgs", url.Values{
+		"slug": {"token-team"},
+		"name": {"Token Team"},
+	}, session)
+	if createdOrg.Code != http.StatusSeeOther {
+		t.Fatalf("create organization status = %d, want %d (%s)", createdOrg.Code, http.StatusSeeOther, createdOrg.Body.String())
+	}
+
+	page := ts.do(t, http.MethodGet, "/users/tokens", nil, session)
+	if page.Code != http.StatusOK {
+		t.Fatalf("token page status = %d, want %d (%s)", page.Code, http.StatusOK, page.Body.String())
+	}
+	body := page.Body.String()
+	for _, want := range []string{`<h1 class="page-title">API tokens</h1>`, `action="/users/tokens"`, `name="csrf_token"`, `name="scope"`, `name="expires_in_days"`, `name="custom_expiry_days"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("token page does not contain %q", want)
+		}
+	}
+	if strings.Contains(body, "Two-factor authentication") || strings.Contains(body, "Sessions") {
+		t.Error("token page renders unrelated security settings")
+	}
+	preferences := ts.do(t, http.MethodGet, "/server/preferences", nil)
+	for _, want := range []string{`href="/server/preferences/tokens"`, `href="/server/preferences/sync"`, `class="hub-desc"`} {
+		if !strings.Contains(preferences.Body.String(), want) {
+			t.Errorf("preferences hub is missing registry entry markup %q", want)
+		}
+	}
+	canonicalPage := ts.do(t, http.MethodGet, "/server/preferences/tokens", nil, session)
+	if canonicalPage.Code != http.StatusOK || !strings.Contains(canonicalPage.Body.String(), `href="/server/preferences">`) {
+		t.Fatalf("canonical preferences token page = %d, body=%s", canonicalPage.Code, canonicalPage.Body.String())
+	}
+
+	var csrf *http.Cookie
+	for _, candidate := range page.Result().Cookies() {
+		if candidate.Name == middleware.DefaultCSRFCookie {
+			csrf = candidate
+			break
+		}
+	}
+	if csrf == nil || csrf.Value == "" {
+		t.Fatal("token page did not issue the CSRF cookie required by its forms")
+	}
+
+	issued := ts.do(t, http.MethodPost, "/users/tokens", url.Values{
+		"csrf_token": {csrf.Value},
+		"name":       {"build-tool"},
+		"org":        {"token-team"},
+		"role":       {"viewer"},
+	}, session, csrf)
+	if issued.Code != http.StatusOK || !strings.Contains(issued.Body.String(), "API token") {
+		t.Fatalf("issue token response = %d, want one-time token page (%s)", issued.Code, issued.Body.String())
+	}
+	if strings.Contains(issued.Body.String(), `data-copy="`) || !strings.Contains(issued.Body.String(), `class="copy-value api-token long-string"`) || !strings.Contains(issued.Body.String(), `data-js-copy`) {
+		t.Fatal("one-time token copy control must read the visible credential without placing it in an attribute")
+	}
+	listed := ts.do(t, http.MethodGet, "/users/tokens", nil, session)
+	if !strings.Contains(listed.Body.String(), "build-tool") || !strings.Contains(listed.Body.String(), `action="/users/tokens/`) {
+		t.Fatalf("token page does not list the created token with its revoke form: %s", listed.Body.String())
+	}
+
+	webJSONRequest := httptest.NewRequest(http.MethodGet, "/users/tokens", nil)
+	webJSONRequest.Header.Set("Accept", "application/json")
+	webJSONRequest.AddCookie(session)
+	webJSON := httptest.NewRecorder()
+	ts.mux.ServeHTTP(webJSON, webJSONRequest)
+
+	apiRequest := httptest.NewRequest(http.MethodGet, ts.base+"/users/tokens", nil)
+	apiRequest.AddCookie(session)
+	apiJSON := httptest.NewRecorder()
+	ts.mux.ServeHTTP(apiJSON, apiRequest)
+	if webJSON.Code != http.StatusOK || apiJSON.Code != http.StatusOK {
+		t.Fatalf("token JSON statuses = web %d, API %d; both want %d", webJSON.Code, apiJSON.Code, http.StatusOK)
+	}
+	if webJSON.Body.String() != apiJSON.Body.String() {
+		t.Errorf("web token JSON differs from token API:\nweb: %s\napi: %s", webJSON.Body.String(), apiJSON.Body.String())
+	}
+	canonicalAPI := ts.do(t, http.MethodGet, ts.base+"/server/preferences/tokens", nil, session)
+	if canonicalAPI.Code != http.StatusOK || canonicalAPI.Body.String() != apiJSON.Body.String() {
+		t.Errorf("canonical token API = %d, body=%s, want the same token list as /users/tokens", canonicalAPI.Code, canonicalAPI.Body.String())
+	}
+	var listedTokens struct {
+		Data []struct {
+			ID    int64  `json:"id"`
+			Last4 string `json:"last4"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(webJSON.Body.Bytes(), &listedTokens); err != nil {
+		t.Fatalf("decode token collection: %v", err)
+	}
+	if len(listedTokens.Data) != 1 {
+		t.Fatalf("listed token count = %d, want 1", len(listedTokens.Data))
+	}
+	if len(listedTokens.Data[0].Last4) != 4 {
+		t.Fatalf("listed token last4 = %q, want four display characters", listedTokens.Data[0].Last4)
+	}
+	rotatePath := "/users/tokens/" + strconv.FormatInt(listedTokens.Data[0].ID, 10) + "/rotate"
+	rotated := ts.do(t, http.MethodPost, rotatePath, url.Values{"csrf_token": {csrf.Value}}, session, csrf)
+	if rotated.Code != http.StatusOK || !strings.Contains(rotated.Body.String(), "usr_") {
+		t.Fatalf("rotate response = %d, want one-time replacement secret (%s)", rotated.Code, rotated.Body.String())
+	}
+	tokenDetail := ts.do(t, http.MethodGet, ts.base+"/users/tokens/"+strconv.FormatInt(listedTokens.Data[0].ID, 10), nil, session)
+	if tokenDetail.Code != http.StatusOK || !strings.Contains(tokenDetail.Body.String(), `"prefix"`) || !strings.Contains(tokenDetail.Body.String(), `"last4"`) || strings.Contains(tokenDetail.Body.String(), `"secret"`) {
+		t.Fatalf("token detail status/body = %d/%s", tokenDetail.Code, tokenDetail.Body.String())
+	}
+	revoked := ts.do(t, http.MethodPost, "/users/tokens/"+strconv.FormatInt(listedTokens.Data[0].ID, 10)+"/revoke", url.Values{
+		"csrf_token": {csrf.Value},
+	}, session, csrf)
+	if revoked.Code != http.StatusSeeOther || revoked.Header().Get("Location") != "/users/tokens" {
+		t.Fatalf("revoke response = %d, location %q; want redirect to token page", revoked.Code, revoked.Header().Get("Location"))
+	}
+	revokedPage := ts.do(t, http.MethodGet, "/users/tokens", nil, session)
+	if !strings.Contains(revokedPage.Body.String(), "Revoked") || strings.Contains(revokedPage.Body.String(), `action="/users/tokens/`+strconv.FormatInt(listedTokens.Data[0].ID, 10)+`/revoke"`) {
+		t.Error("revoked token remains actionable on the token page")
 	}
 }
 
@@ -274,6 +498,11 @@ func TestRegistrationRejectsInvalidInput(t *testing.T) {
 		{
 			name:  "username already taken",
 			form:  url.Values{"username": {"taken"}, "email": {"other@example.test"}, "password": {"Correct-Horse9-Battery"}},
+			wants: http.StatusConflict,
+		},
+		{
+			name:  "reserved username",
+			form:  url.Values{"username": {"admin"}, "email": {"other@example.test"}, "password": {"Correct-Horse9-Battery"}},
 			wants: http.StatusConflict,
 		},
 	}
@@ -323,6 +552,29 @@ func TestWrongPasswordAndUnknownAccountAnswerIdentically(t *testing.T) {
 		if c.Name == ts.handler.SessionCookieName() && c.Value != "" {
 			t.Error("a failed sign-in issued a session")
 		}
+	}
+}
+
+func TestLoginAPIReportsRemainingAccountLockoutTime(t *testing.T) {
+	ts := newTestServer(t)
+	ts.register(t, "ada", "ada@example.test", "Correct-Horse9-Battery")
+	for attempt := 1; attempt <= 5; attempt++ {
+		_, err := ts.svc.Login(context.Background(), service.LoginInput{Identifier: "ada", Password: "wrong password"})
+		if !errors.Is(err, service.ErrInvalidCredentials) {
+			t.Fatalf("failed login %d: %v", attempt, err)
+		}
+	}
+	request := httptest.NewRequest(http.MethodPost, ts.base+"/server/auth/login", strings.NewReader(`{"identifier":"ada","password":"Correct-Horse9-Battery"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	ts.mux.ServeHTTP(response, request)
+	retryAfter, err := strconv.Atoi(response.Header().Get("Retry-After"))
+	if err != nil || retryAfter < 1 || retryAfter > 900 {
+		t.Fatalf("Retry-After = %q, want 1..900 seconds", response.Header().Get("Retry-After"))
+	}
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"error": "ACCOUNT_LOCKED"`) || strings.Contains(response.Body.String(), "retry_after_seconds") {
+		t.Fatalf("locked login API response = %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -625,7 +877,12 @@ func TestIsPublicPathDrawsTheLineAtTheAPI(t *testing.T) {
 		{name: "the security page", path: "/users/security", want: true},
 		{name: "an organization page", path: "/orgs/acme/members", want: true},
 		{name: "the api profile route", path: ts.base + "/users/ada", want: true},
+		{name: "the public API text route", path: ts.base + "/server/about.txt", want: true},
+		{name: "the public profile text route", path: ts.base + "/users/ada.txt", want: true},
+		{name: "the MCP help API", path: ts.base + "/server/help/mcp", want: true},
+		{name: "the DPO API", path: ts.base + "/server/dpo", want: true},
 		{name: "the api account route", path: ts.base + "/users", want: false},
+		{name: "the protected account text route", path: ts.base + "/users.txt", want: false},
 		{name: "the api security route", path: ts.base + "/users/security", want: false},
 		{name: "an api organization route", path: ts.base + "/orgs/acme/members", want: false},
 	}

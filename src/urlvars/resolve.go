@@ -393,6 +393,19 @@ func (r *Resolver) proxyHost(req *http.Request) (host, port string, ok bool) {
 // os.Hostname(), $HOSTNAME, the first public IPv6, the first public
 // IPv4, then localhost.
 func (r *Resolver) staticFQDN() string {
+	if fqdn := r.staticFQDNOrEmpty(); fqdn != "" {
+		return fqdn
+	}
+	return FallbackFQDN
+}
+
+// StartupFQDN resolves the non-header host sources without substituting the
+// request-facing localhost fallback when none of them produced a host.
+func (r *Resolver) StartupFQDN() string {
+	return r.staticFQDNOrEmpty()
+}
+
+func (r *Resolver) staticFQDNOrEmpty() string {
 	dev := r.devMode()
 	for _, d := range r.domains {
 		if IsValidHost(d, dev, r.projectName) {
@@ -411,7 +424,7 @@ func (r *Resolver) staticFQDN() string {
 	if r.publicIPv4 != "" {
 		return r.publicIPv4
 	}
-	return FallbackFQDN
+	return ""
 }
 
 // resolvePort implements the {port} priority table: forwarded port

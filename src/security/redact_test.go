@@ -89,7 +89,7 @@ func TestRedactMap(t *testing.T) {
 			name: "slice of maps",
 			in: map[string]any{
 				"agents": []any{
-					map[string]any{"name": "edge-1", "token": "adm_agt_value"},
+					map[string]any{"name": "edge-1", "token": "adm_0123456789abcdefghijklmnopqrstuv"},
 					map[string]any{"name": "edge-2", "password": "hunter2"},
 				},
 			},
@@ -208,7 +208,7 @@ func TestMaskToken(t *testing.T) {
 		want  string
 	}{
 		{name: "admin token", token: PrefixAdmin + fixedRandom, want: "adm_a1b2..."},
-		{name: "agent token", token: PrefixAdminAgent + fixedRandom, want: "adm_agt_..."},
+		{name: "agent-scoped token", token: PrefixAdmin + fixedRandom, want: "adm_a1b2..."},
 		{name: "short value", token: "adm_", want: "adm_..."},
 		{name: "empty", token: "", want: "..."},
 	}

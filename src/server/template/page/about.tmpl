@@ -1,0 +1,25 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.AppName}}</h1></header>
+<p>{{.Data.Tagline}}</p>
+<section class="section-card" aria-labelledby="about-description">
+  <h2 id="about-description">{{t "public.about.description_title"}}</h2>
+  <p>{{.Data.Description}}</p>
+</section>
+<section class="section-card" aria-labelledby="about-features">
+  <h2 id="about-features">{{t "public.about.features"}}</h2>
+  <ul>{{range .Data.Features}}<li>{{.}}</li>{{end}}</ul>
+</section>
+<section class="section-card" aria-labelledby="about-version">
+  <h2 id="about-version">{{t "public.about.version"}}</h2>
+  <p>{{.Data.Version}}</p>
+</section>
+<section class="section-card" aria-labelledby="about-links">
+  <h2 id="about-links">{{t "public.about.links"}}</h2>
+  <ul>{{range .Data.Links}}<li><a href="{{.URL}}" rel="noopener">{{.Title}}</a></li>{{end}}</ul>
+</section>
+<section class="section-card" aria-labelledby="about-attribution">
+  <h2 id="about-attribution">{{t "public.about.attribution"}}</h2>
+  <p><a href="https://db-ip.com/">IP Geolocation by DB-IP</a></p>
+</section>
+{{operatorHTML "about"}}
+{{end}}

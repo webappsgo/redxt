@@ -50,8 +50,9 @@ func Dashboard(prefix, title string) ([]byte, error) {
 			"sum(rate(" + prefix + "_cache_misses_total[5m]))",
 		}},
 		{"Scheduler", "graph", []string{
-			"sum(rate(" + prefix + "_scheduler_task_runs_total[5m])) by (task, status)",
-			"sum(rate(" + prefix + "_scheduler_task_failures_total[5m])) by (task)",
+			"sum(rate(" + prefix + "_scheduler_tasks_total[5m])) by (task, status)",
+			"sum(" + prefix + "_scheduler_tasks_running) by (task)",
+			prefix + "_scheduler_last_run_timestamp",
 		}},
 		{"System", "graph", []string{
 			prefix + "_system_cpu_usage_ratio",

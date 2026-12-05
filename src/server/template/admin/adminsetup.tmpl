@@ -1,0 +1,32 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{if .Data.Reauth}}{{t "admin_panel.restore_reauth_title"}}{{else}}{{t "admin_panel.setup_title"}}{{end}}</h1></header>
+{{if .Data.Reauth}}
+<p>{{t "admin_panel.restore_reauth_lead"}}</p>
+<form method="post" action="{{.Base}}/setup" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="restore_reauth" value="1">
+  <label>{{t "admin_panel.setup_token"}}
+    <input type="text" name="token" autocomplete="one-time-code" required>
+  </label>
+  <button type="submit">{{t "admin_panel.restore_reauth_action"}}</button>
+</form>
+{{else}}
+<p>{{t "admin_panel.setup_lead"}}</p>
+<form method="post" action="{{.Base}}/setup" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "admin_panel.setup_token"}}
+    <input type="text" name="token" value="{{.Data.Token}}" autocomplete="one-time-code" required>
+  </label>
+  <label>{{t "admin_panel.username"}}
+    <input type="text" name="username" value="{{.Data.Username}}" autocomplete="username" required>
+  </label>
+  <label>{{t "admin_panel.email"}}
+    <input type="email" name="email" autocomplete="email" required>
+  </label>
+  <label>{{t "admin_panel.password"}}
+    <input type="password" name="password" autocomplete="new-password" required>
+  </label>
+  <button type="submit">{{t "admin_panel.create_primary"}}</button>
+</form>
+{{end}}
+{{end}}

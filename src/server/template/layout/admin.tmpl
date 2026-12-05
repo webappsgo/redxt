@@ -1,0 +1,13 @@
+{{define "skip_links"}}{{template "admin/skip_links" .}}{{end}}
+{{define "banner_dock"}}{{template "admin/banner_dock" .}}{{end}}
+{{define "scripts"}}{{template "admin/scripts" .}}{{end}}
+{{define "body"}}{{template "admin/header" .}}
+<div class="admin-layout">
+  {{template "admin/sidebar" .}}
+  <main id="main-content" class="admin-main site-main" tabindex="-1">
+    {{if .Notice}}<p class="admin-notice" role="status" aria-live="polite">{{.Notice}}</p>{{end}}
+    {{if .Error}}<p class="admin-error" role="alert" aria-live="assertive">{{.Error}}</p>{{end}}
+    <div class="container container-md">{{block "content" .}}{{end}}</div>
+  </main>
+</div>
+{{template "admin/footer" .}}{{end}}

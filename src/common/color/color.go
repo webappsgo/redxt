@@ -37,41 +37,95 @@ const (
 // forceColor is the resolved CLI flag or config value and wins over
 // everything else; otherwise NO_COLOR, then auto-detection, decide.
 func ColorEnabled(forceColor *bool) bool {
-	if forceColor != nil {
-		return *forceColor
-	}
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	return display.CanUseANSI(display.DetectDisplayEnv())
+	return ColorEnabledWithConfig(forceColor, nil)
+}
+
+// ColorEnabledWithConfig resolves CLI and configured color preferences while
+// always keeping ANSI output disabled when stdout is not a TTY.
+func ColorEnabledWithConfig(forceColor, configured *bool) bool {
+	env := display.DetectDisplayEnv()
+	return resolveColor(forceColor, configured, env.IsTerminal, env.TerminalType, os.Getenv("NO_COLOR"))
 }
 
 // EmojiEnabled resolves whether emojis should be emitted. A non-nil
 // forceEmoji is the `output.emoji` config override, which keeps emojis on
 // even when NO_COLOR is set; otherwise the color rules apply unchanged.
 func EmojiEnabled(forceEmoji *bool) bool {
-	if forceEmoji != nil {
-		return *forceEmoji
-	}
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	return display.CanUseANSI(display.DetectDisplayEnv())
+	env := display.DetectDisplayEnv()
+	return resolveEmoji(forceEmoji, env.IsTerminal, env.TerminalType, os.Getenv("NO_COLOR"))
 }
 
-// ParseColorFlag maps a --color {auto|yes|no} flag value to an override
+func resolveColor(forceCLI, configured *bool, stdoutTTY bool, term, noColor string) bool {
+	if !stdoutTTY || noColor != "" {
+		return false
+	}
+	if forceCLI != nil {
+		return *forceCLI
+	}
+	if term == "dumb" {
+		return false
+	}
+	if configured != nil {
+		return *configured
+	}
+	return true
+}
+
+func resolveEmoji(configured *bool, stdoutTTY bool, term, noColor string) bool {
+	if !stdoutTTY || term == "dumb" || noColor != "" {
+		return false
+	}
+	if configured != nil {
+		return *configured
+	}
+	return true
+}
+
+// ParseOutputColor returns the explicit boolean preference in an output.color
+// setting. Auto and an unset value leave terminal detection in control.
+func ParseOutputColor(value string) (*bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "auto":
+		return nil, nil
+	}
+	enabled, ok := parseBoolean(value)
+	if !ok {
+		return nil, fmt.Errorf("invalid output.color %q (want auto or a truthy/falsey value)", value)
+	}
+	return &enabled, nil
+}
+
+// ParseColorFlag maps a --color {auto|on|off} flag value to an override
 // pointer. "auto" and the empty value yield nil, meaning "decide later".
 func ParseColorFlag(v string) (*bool, error) {
-	yes, no := true, false
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "", "auto":
 		return nil, nil
-	case "yes", "true", "always", "on", "1":
-		return &yes, nil
-	case "no", "false", "never", "off", "0":
-		return &no, nil
 	}
-	return nil, fmt.Errorf("invalid --color value %q (want auto, yes, or no)", v)
+	enabled, ok := parseBoolean(v)
+	if !ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "always":
+			enabled, ok = true, true
+		case "never":
+			enabled, ok = false, true
+		}
+	}
+	if !ok {
+		return nil, fmt.Errorf("invalid --color value %q (want auto, on, off, or another truthy/falsey value)", v)
+	}
+	return &enabled, nil
+}
+
+func parseBoolean(value string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "yes", "on", "1", "enable", "enabled":
+		return true, true
+	case "false", "no", "off", "0", "disable", "disabled", "none":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 // StatusOK returns the success prefix, falling back to plain text when emojis are off.
@@ -104,6 +158,27 @@ func StatusInfo(emoji bool) string {
 		return "ℹ️"
 	}
 	return "[INFO]"
+}
+
+// StatusLabel styles a health status and appends its plain-text emoji fallback
+// label when emojis are enabled.
+func StatusLabel(status string, colorEnabled, emojiEnabled bool) string {
+	label := strings.ToLower(strings.TrimSpace(status))
+	code := CodeRed
+	icon := StatusError(emojiEnabled)
+	switch label {
+	case "healthy", "restart_required":
+		code = CodeGreen
+		icon = StatusOK(emojiEnabled)
+	case "degraded", "starting":
+		code = CodeYellow
+		icon = StatusWarn(emojiEnabled)
+	}
+	styled := Colorize(colorEnabled, code, status)
+	if emojiEnabled {
+		return icon + " " + styled
+	}
+	return styled
 }
 
 // Colorize wraps s in an ANSI SGR sequence when enabled, otherwise returns s unchanged.

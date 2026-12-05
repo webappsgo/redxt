@@ -1,0 +1,142 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "public.pages.security"}}</h1></header>
+<p>{{t "public.pages.email"}}: {{.Data.Email}}{{if not .Data.EmailVerified}} <span class="muted">({{t "public.pages.unverified"}})</span>{{end}}</p>
+
+<h3>{{t "auth.password"}}</h3>
+<form method="post" action="{{.Base}}/users/security/password">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.current_password"}}
+    <input type="password" name="current_password" autocomplete="current-password" required>
+  </label>
+  <label>{{t "public.pages.new_password"}}
+    <input type="password" name="new_password" autocomplete="new-password" required>
+  </label>
+  <button type="submit">{{t "public.pages.change_password"}}</button>
+</form>
+
+<h3>{{t "public.pages.two_factor_auth"}}</h3>
+{{if .Data.TwoFactorEnabled}}
+<form method="post" action="{{.Base}}/users/security/recovery/regenerate">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.current_password"}}
+    <input type="password" name="current_password" autocomplete="current-password" required>
+  </label>
+  <label>{{t "public.pages.authentication_code"}}
+    <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" required>
+  </label>
+  <button type="submit">{{t "public.pages.recovery_keys"}}</button>
+</form>
+<form method="post" action="{{.Base}}/users/security/2fa/disable">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "auth.password"}}
+    <input type="password" name="password" autocomplete="current-password" required>
+  </label>
+  <button type="submit">{{t "public.pages.disable_two_factor"}}</button>
+</form>
+{{else}}
+<form method="post" action="{{.Base}}/users/security/2fa/start">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.current_password"}}
+    <input type="password" name="current_password" autocomplete="current-password" required>
+  </label>
+  <button type="submit">{{t "public.pages.setup_two_factor"}}</button>
+</form>
+{{end}}
+
+<h3>{{t "public.pages.passkeys"}}</h3>
+<form id="passkey-registration" method="post" action="{{.Base}}/users/security/passkeys/registration/start" data-complete="{{.Base}}/users/security/passkeys/registration/complete" data-ack="{{.Base}}/users/security/recovery-keys/ack" data-error="{{t "public.pages.passkey_error"}}" data-unsupported="{{t "public.pages.passkey_browser_unsupported"}}" data-recovery-notice="{{t "public.pages.passkey_recovery_notice"}}" data-recovery-saved="{{t "public.pages.recovery_keys_saved"}}" data-continue="{{t "public.pages.save_recovery_keys"}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "public.pages.passkey_name"}}
+    <input type="text" name="name" minlength="1" maxlength="64" required autocomplete="off">
+  </label>
+  <label>{{t "public.pages.current_password"}}
+    <input type="password" name="current_password" autocomplete="current-password" required>
+  </label>
+  <button type="submit">{{t "public.pages.add_passkey"}}</button>
+</form>
+<noscript><p>{{t "public.pages.passkey_browser_unsupported"}}</p></noscript>
+<div id="passkey-registration-result" role="status" aria-live="polite"></div>
+{{if .Data.Passkeys}}
+<table>
+  <tr><th>{{t "tokens.name_column"}}</th><th>{{t "tokens.created_column"}}</th><th>{{t "tokens.last_used_column"}}</th><th></th></tr>
+  {{range .Data.Passkeys}}
+  <tr>
+    <td>{{.Name}}</td>
+    <td>{{.CreatedAt}}</td>
+    <td>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}{{t "tokens.never"}}{{end}}</td>
+    <td>
+      <form method="post" action="{{$.Base}}/users/security/passkeys/{{.ID}}/revoke">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <label>{{t "public.pages.current_password"}}
+          <input type="password" name="current_password" autocomplete="current-password" required>
+        </label>
+        <button type="submit">{{t "tokens.revoke"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+</table>
+{{else}}
+<p>{{t "public.pages.passkeys_empty"}}</p>
+{{end}}
+<script src="{{.Base}}/users/passkeys.js" defer></script>
+
+<h3>{{t "public.pages.sessions"}}</h3>
+<table>
+  <tr><th>{{t "public.pages.address"}}</th><th>{{t "public.pages.client"}}</th><th>{{t "public.pages.last_active"}}</th><th></th></tr>
+  {{range .Data.Sessions}}
+  <tr>
+    <td>{{.IP}}</td>
+    <td>{{.UserAgent}}</td>
+    <td>{{.LastActive}}</td>
+    <td>
+      <form method="post" action="{{$.Base}}/users/sessions/{{.ID}}/revoke">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <button type="submit">{{t "tokens.revoke"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+</table>
+
+<h3>{{t "tokens.title"}}</h3>
+<table>
+  <tr><th>{{t "tokens.name_column"}}</th><th>{{t "tokens.prefix_column"}}</th><th>{{t "tokens.scope_column"}}</th><th>{{t "tokens.role_column"}}</th><th></th></tr>
+  {{range .Data.Tokens}}
+  <tr>
+    <td>{{.Name}}</td>
+    <td>{{.Masked}}</td>
+    <td>{{.Scope}}</td>
+    <td>{{.Role}}</td>
+    <td>
+      <form method="post" action="{{$.Base}}/users/tokens/{{.ID}}/revoke">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <button type="submit">{{t "tokens.revoke"}}</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+</table>
+<form method="post" action="{{.Base}}/users/tokens">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "tokens.name"}}
+    <input type="text" name="name" required>
+  </label>
+  <label>{{t "tokens.organization"}}
+    <select name="org">
+      {{range .Data.Orgs}}<option value="{{.Slug}}">{{.Name}}</option>{{end}}
+    </select>
+  </label>
+  <label>{{t "tokens.role"}}
+    <select name="role">
+      <option value="viewer">{{t "tokens.viewer"}}</option>
+      <option value="editor">{{t "tokens.editor"}}</option>
+      <option value="admin">{{t "tokens.admin"}}</option>
+    </select>
+  </label>
+  <label>{{t "tokens.capability"}}
+    <input type="text" name="capability" placeholder="records:write">
+  </label>
+  <button type="submit">{{t "tokens.create_button"}}</button>
+</form>
+{{end}}

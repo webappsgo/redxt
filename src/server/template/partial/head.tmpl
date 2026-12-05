@@ -1,0 +1,36 @@
+{{define "partial/head"}}<!DOCTYPE html>
+<html lang="{{.Language}}" dir="{{.Direction}}"{{if .Theme}} data-theme="{{.Theme}}"{{end}}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#282a36">
+  <meta name="build-stamp" content="{{.BuildStamp}}">
+  {{if .OfflineVariant}}<meta name="offline-variant" content="{{.OfflineVariant}}">{{end}}
+  {{if or .Maintenance (eq .RequestPath "/server/contact")}}<meta name="robots" content="noindex,nofollow">{{end}}
+  <meta name="pwa-offline-title" content="{{t "pwa.offline.title"}}">
+  <meta name="pwa-offline-heading" content="{{t "pwa.offline.heading"}}">
+  <meta name="pwa-offline-message" content="{{t "pwa.offline.message"}}">
+  <meta name="pwa-offline-indicator" content="{{t "pwa.offline.indicator"}}">
+  <meta name="pwa-reconnecting" content="{{t "pwa.offline.reconnecting"}}">
+  <meta name="pwa-install" content="{{t "pwa.install.button"}}">
+  <meta name="pwa-install-ios" content="{{t "pwa.install.ios"}}">
+  <meta name="pwa-reload" content="{{t "pwa.update.reload"}}">
+  <title>{{.Title}} - {{.AppName}}</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="{{asset "/static/icons/icon-180.png"}}">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="{{.AppName}}">
+  <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
+  <link rel="stylesheet" href="{{.ToastRuntimeURL}}">
+  <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
+  {{if .Maintenance}}
+  <link rel="stylesheet" href="{{asset "/static/css/maintenance.css"}}">
+  {{else if .Admin}}
+  <link rel="stylesheet" href="{{asset "/static/css/admin.css"}}">
+  {{else}}
+  <link rel="stylesheet" href="{{asset "/static/css/app.css"}}">
+  {{end}}
+  {{.TrackingHead}}
+</head>
+<body>{{end}}

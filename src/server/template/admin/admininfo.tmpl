@@ -1,0 +1,11 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_panel.info_title"}}</h1></header>
+<dl class="admin-info-list">
+  <dt>{{t "admin_panel.application"}}</dt><dd>{{.Data.ApplicationName}}</dd>
+  <dt>{{t "admin_panel.mode"}}</dt><dd>{{.Data.Mode}}</dd>
+  <dt>{{t "admin_panel.listen_address"}}</dt><dd><code class="long-string">{{.Data.Listen}}:{{.Data.Port}}</code></dd>
+  <dt>{{t "admin_panel.admin_path"}}</dt><dd><code class="long-string">{{.Base}}</code></dd>
+  <dt>{{t "admin_panel.api_version"}}</dt><dd>{{.Data.APIVersion}}</dd>
+  <dt>{{t "admin_panel.configuration_file"}}</dt><dd><code class="long-string">{{.Data.ConfigPath}}</code></dd>
+</dl>
+{{end}}

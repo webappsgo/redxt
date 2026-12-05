@@ -15,7 +15,7 @@ func TestGeoIPLookupSeam(t *testing.T) {
 		t.Fatalf("geoIPLookup() = non-nil with no GeoIP service")
 	}
 
-	s := &Server{GeoIP: geoip.New(config.GeoIP{Enabled: true}, t.TempDir(), nil)}
+	s := &Server{GeoIP: geoip.New(config.GeoIP{}, t.TempDir(), nil)}
 	lookup := s.geoIPLookup()
 	if lookup == nil {
 		t.Fatalf("geoIPLookup() = nil with a GeoIP service")
@@ -42,7 +42,7 @@ func TestGeoIPLookupSeam(t *testing.T) {
 }
 
 // TestRefreshGeoIPWithoutAService confirms the scheduler handler is a
-// no-op when GeoIP is disabled, so the task can be registered safely.
+// no-op before the always-on GeoIP service is initialized.
 func TestRefreshGeoIPWithoutAService(t *testing.T) {
 	if err := (&Server{}).refreshGeoIP(t.Context()); err != nil {
 		t.Fatalf("refreshGeoIP() error = %v", err)
@@ -59,7 +59,7 @@ func TestGeoIPBlockedSeam(t *testing.T) {
 		t.Fatalf("geoIPBlocked() = non-nil with no GeoIP service")
 	}
 
-	s := &Server{GeoIP: geoip.New(config.GeoIP{Enabled: true}, t.TempDir(), nil)}
+	s := &Server{GeoIP: geoip.New(config.GeoIP{}, t.TempDir(), nil)}
 	blocked := s.geoIPBlocked()
 	if blocked == nil {
 		t.Fatalf("geoIPBlocked() = nil with a GeoIP service")

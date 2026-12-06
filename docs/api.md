@@ -127,6 +127,7 @@ password or contact an administrator for a permanent lock.
 
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/url` | Bearer operator or Server Admin token; PATCH requires global scope | Read or update `server.public_origin` and URL-detection settings; GET also reports detected domains and the inferred wildcard. Invalid fields return `422` with the setting key. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl` | Bearer operator token or stored Server Admin token | Read or update SSL/TLS and ACME settings. DNS credential values are write-only. |
 | POST | `/api/{api_version}/server/{admin_path}/ssl/renew` | Global-scope Bearer operator or Server Admin token | Force renewal of managed ACME certificates. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | Bearer Server Admin token; PATCH requires global scope and `current_password` | Read credential names and set status, or update encrypted values. PATCH returns lego-reported missing or invalid variable names in `warnings`; values are never returned. |

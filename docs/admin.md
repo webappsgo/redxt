@@ -11,8 +11,18 @@ hyphens. Server routes such as `api`, `health`, `about`, `privacy`,
 `security`, and `preferences` are reserved; invalid configuration falls back
 to `administration`.
 
-On first run, redxt serves a setup wizard at `/server/{admin_path}/setup`
-and prints a one-time setup token to the console. It also creates the
+On first run, redxt prints a one-time setup token to the console and serves
+the six-step, server-rendered setup wizard at
+`/server/{admin_path}/setup`. The wizard works without JavaScript, resumes
+from durable progress, and creates the Primary Admin only when setup finishes.
+Its API calls use
+`/api/{api_version}/server/{admin_path}/setup` and send the setup token only
+as a Bearer credential. The API supports status and verification, pending
+admin creation, one-time API-token disclosure, server configuration,
+backup-password and optional TOTP enrollment, optional services, and setup
+completion. TOTP recovery keys are disclosed once and must be acknowledged
+before setup can finish. Setup completion activates the admin and API token.
+The server also creates the
 operator API token (`server.token`) and prints that credential once. The
 operator token is stored in `secrets.yml`, never in `server.yml` or the
 database. Completing the wizard creates the **Primary Admin** account, which
@@ -31,8 +41,8 @@ lifetime, matching the server admin session policy in AI.md PART 17.
 
 ## Available pages
 
-The current admin panel provides the first-run setup wizard, dashboard,
-application name and tagline settings, editable SSL/TLS and ACME settings at
+The current admin panel provides the dashboard, application name and tagline
+settings, editable SSL/TLS and ACME settings at
 `/server/{admin_path}/ssl`, Server Admin API token management at
 `/server/{admin_path}/security/tokens`, server information, theme choice, per-admin
 appearance preferences, scheduler controls, log viewer, email delivery

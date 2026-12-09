@@ -111,6 +111,8 @@ Markdown text.
 | POST | `/api/{api_version}/server/auth/register` | Public | Register when registration is enabled. |
 | POST | `/api/{api_version}/server/auth/invite/user/{code}` | Public | Register from an invitation. |
 | POST | `/api/{api_version}/server/auth/login` | Public | Create a session or begin a second-factor challenge. |
+| POST | `/api/{api_version}/server/auth/passkey/primary/challenge` | Public | Start a discoverable Server Admin passkey sign-in. |
+| POST | `/api/{api_version}/server/auth/passkey/primary/verify` | Public | Verify the one-use assertion and issue an admin API token. |
 | POST | `/api/{api_version}/server/auth/2fa` | Public challenge | Complete a pending second-factor challenge. |
 | POST | `/api/{api_version}/server/auth/logout` | Session | End the current session. |
 | POST | `/api/{api_version}/server/auth/password/forgot` | Public | Request a password reset. |
@@ -127,7 +129,7 @@ password or contact an administrator for a permanent lock.
 
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
-| GET, PATCH | `/api/{api_version}/server/{admin_path}/url` | Bearer operator or Server Admin token; PATCH requires global scope | Read or update `server.public_origin` and URL-detection settings; GET also reports detected domains and the inferred wildcard. Invalid fields return `422` with the setting key. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/url/settings` | Bearer operator or Server Admin token; PATCH requires global scope | Read or update `server.public_origin` and URL-detection settings. GET returns writable values under `settings` and reports detected domains and the inferred wildcard. Invalid fields return `422` with the setting key. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl` | Bearer operator token or stored Server Admin token | Read or update SSL/TLS and ACME settings. DNS credential values are write-only. |
 | POST | `/api/{api_version}/server/{admin_path}/ssl/renew` | Global-scope Bearer operator or Server Admin token | Force renewal of managed ACME certificates. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | Bearer Server Admin token; PATCH requires global scope and `current_password` | Read credential names and set status, or update encrypted values. PATCH returns lego-reported missing or invalid variable names in `warnings`; values are never returned. |
@@ -146,9 +148,10 @@ password or contact an administrator for a permanent lock.
 | DELETE | `/api/{api_version}/server/{admin_path}/pages/{page}` | Global-scope Bearer operator or Server Admin token | Remove an About, Privacy, or Terms override, or reset Help to its default project guide. |
 | POST | `/api/{api_version}/server/{admin_path}/pages/{page}/preview` | Bearer operator or Server Admin token | Sanitize and render submitted page content without saving it; accepts `format` and `body`, returns rendered `html`. |
 | GET, POST | `/api/{api_version}/server/{admin_path}/agents` | Bearer operator or stored Server Admin token | List admin-scoped agents or create a registration token. POST accepts `name` and optional `tags`; the new `adm_` token is shown once and expires after 24 hours until registration. |
-| POST | `/api/{api_version}/server/{admin_path}/agents/register` | Admin agent token (`adm_`, scope `agent`) | Register the pending agent once with hostname, OS, architecture, version, tags, and optional display name. |
+| POST | `/api/{api_version}/server/{admin_path}/agents/register` | Admin agent token (`adm_`, scope `agent`) | Register the pending agent once with hostname, OS, architecture, version, tags, and optional display name. Returns the Ed25519 public key and its key ID for the agent to pin in `agent.yml`. |
 | POST | `/api/{api_version}/server/{admin_path}/agents/heartbeat` | Registered admin agent token | Update liveness, IP address, uptime, version, and update availability. |
 | POST | `/api/{api_version}/server/{admin_path}/agents/report` | Registered admin agent token | Store up to 100 oldest-first metric samples. |
+| GET | `/api/{api_version}/server/{admin_path}/agents/policy?after_seq={n}` | Registered admin agent token | Poll signed instructions after sequence `n`; IDEA.md currently defines no project-specific types, while the server supports its built-in key rollover and revocation instructions. Returns the active signing key ID and public key in `X-Redxt-Agent-Signing-Key-ID` and `X-Redxt-Agent-Signing-Public-Key`. The agent verifies Ed25519 envelopes and validity/replay fields, then persists accepted key state. |
 | GET, PATCH, DELETE | `/api/{api_version}/server/{admin_path}/agents/{name}` | Bearer operator or stored Server Admin token | Read details, update the name/tags, or remove the agent and its metric history. |
 | POST | `/api/{api_version}/server/{admin_path}/agents/{name}/token` | Bearer operator or stored Server Admin token | Regenerate the agent credential and return it once with `Cache-Control: no-store`. |
 | GET | `/api/{api_version}/server/{admin_path}/agents/{name}/metrics` | Bearer operator or stored Server Admin token | Read up to 1,000 most recent metric samples (`limit` defaults to 100). |
@@ -173,8 +176,9 @@ with a file it verifies that archive and its required base. The response lists
 the result and failed check for each tested archive without exposing paths.
 
 Agent management currently covers CRUD, one-time credential creation,
-registration, heartbeat, metrics reporting, and metric-history queries for the
-admin scope. User- and organization-scoped agent routes are not available yet.
+registration, heartbeat, empty-catalogue policy polling, metrics reporting,
+and metric-history queries for the admin scope. Signed instruction delivery
+and user- and organization-scoped agent routes are not available yet.
 
 #### Users and credentials
 
@@ -221,7 +225,7 @@ flow.
 | GET | `/api/{api_version}/orgs/{slug}/audit` | Organization member | Read the organization audit history. |
 | GET | `/api/{api_version}/orgs/{slug}/tokens` | Organization member | List organization token metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | Organization admin or owner | Revoke an organization token. |
-| GET, POST | `/api/{api_version}/orgs/{slug}/zones` | Organization member for GET; admin or owner for POST | List or create DNS zones. Creation returns a pending zone and a one-time `_verify.<zone>` TXT challenge. |
+| GET, POST | `/api/{api_version}/orgs/{slug}/zones` | Organization member for GET; admin or owner for POST | List or create DNS zones. Creation returns a pending zone and a one-time `_verify.<zone>` TXT challenge. POST may include an organization-owned `template_id` and declared `variables` map; the template's records are validated and inserted atomically with the zone. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Organization member | Read a DNS zone. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec` | Organization member | Read DNSSEC zone settings, public signing-key metadata, and SHA-256 DS records. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys` | Organization member | List public signing-key metadata. |

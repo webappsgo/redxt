@@ -4,7 +4,7 @@
 
 - Docker (all builds and tests run in `casjaysdev/go:latest` — never
   build or test on the bare host)
-- Optionally Incus, for full-OS/systemd integration testing
+- Optionally Incus, for full-OS systemd and OpenRC integration testing
 
 ## Build
 

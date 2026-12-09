@@ -330,8 +330,10 @@ Native management routes use the versioned REST API. Organization routes require
 
 | Method | Path | Authentication; purpose; request and response |
 |---|---|---|
+| GET | `/api/{api_version}/orgs/{slug}/security/sessions` | Org Owner/Admin; list active member sessions with pagination. |
+| DELETE | `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | Org Owner/Admin; revoke a member session; an Admin cannot revoke the owner's session. |
 | GET | `/api/{api_version}/orgs/{slug}/zones` | Org member; list zones; no body, returns zone summaries. |
-| POST | `/api/{api_version}/orgs/{slug}/zones` | Org Admin/Owner; create a zone; accepts zone name and role settings, returns the new zone. |
+| POST | `/api/{api_version}/orgs/{slug}/zones` | Org Admin/Owner; create a zone; accepts zone name and role settings plus optional `template_id` and `variables` (a map of declared template variable names to values), applies the org-owned template's records using supplied values or declared defaults, and returns the new zone and ownership challenge. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org member; read a zone; returns zone details. |
 | PATCH | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org Admin/Owner; update zone settings; accepts changed fields, returns the updated zone. |
 | DELETE | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org Admin/Owner; delete a zone; returns a deletion result. |
@@ -380,11 +382,11 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org member; read agent status; returns assigned zones, policies, and health. |
 | PATCH | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; change agent assignments; accepts changed scope and policy assignments, returns agent metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; revoke agent enrollment; returns a revocation result. |
-| GET | `/api/{api_version}/orgs/{slug}/zone-templates` | Org member; list reusable zone templates; returns template summaries. |
-| POST | `/api/{api_version}/orgs/{slug}/zone-templates` | Org Admin/Owner; create a reusable zone template; accepts template fields and records, returns the template. |
-| GET | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org member; read a template; returns template details. |
-| PATCH | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org Admin/Owner; update a template; accepts changed fields, returns the template. |
-| DELETE | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org Admin/Owner; delete a template; returns a deletion result. |
+| GET | `/api/{api_version}/orgs/{slug}/zone-templates` | Org member; list reusable zone templates; returns template summaries with declared variables and record blueprints. |
+| POST | `/api/{api_version}/orgs/{slug}/zone-templates` | Org Admin/Owner; create a reusable zone template; accepts `name`, `description`, `variables` (`[{name, default?, description?}]`) and `records` (`[{name, type, ttl, rdata}]`), returns the template. |
+| GET | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org member; read a template; returns its fields, variables, and record blueprints. |
+| PATCH | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org Admin/Owner; update a template; accepts any subset of `name`, `description`, `variables` and `records`, returns the template. |
+| DELETE | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org Admin/Owner; delete a template; returns `{ "deleted": true }`. |
 | GET | `/api/{api_version}/orgs/{slug}/blocklists` | Org member; list blocklist feeds; returns feed status and policy scope. |
 | POST | `/api/{api_version}/orgs/{slug}/blocklists` | Org Admin/Owner; subscribe to a blocklist feed; accepts feed URL, format, and policy scope, returns feed status. |
 | GET | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Org member; read feed status and counts; returns feed metadata. |
@@ -403,7 +405,7 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers` | Org member; inspect transfer status and history; returns transfer summaries. |
 | POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers/notify` | Org Admin/Owner; send a zone-change notification; returns notification status. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/query-log` | Org member; read query events for the zone; accepts filters and paging, returns org-scoped query summaries. |
-| GET | `/api/{api_version}/orgs/{slug}/analytics` | Org member; read zone analytics; accepts a time range, returns aggregated counts and latency data. |
+| GET | `/api/{api_version}/orgs/{slug}/analytics` | Org member; read zone analytics; accepts optional inclusive `since` and exclusive `until` RFC3339 bounds, returns retained query count and average latency in microseconds. |
 | GET | `/api/{api_version}/data/{dataset}/search` | Public; search a published dataset; accepts query and paging parameters, returns matching entries. |
 | GET | `/api/{api_version}/data/{dataset}/{key}` | Public; read a published dataset entry; returns the public representation. |
 | GET | `/search` on the cve host | Public; search the CVE dataset; accepts query and paging parameters, returns matching CVE summaries. |
@@ -415,6 +417,26 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/rdap/domain/{domain}` on the `rdap` host | Public; look up domain registration data; returns an RFC 9082 domain object. |
 | GET | `/rdap/nameserver/{nameserver}` on the `rdap` host | Public; look up nameserver data; returns an RFC 9082 nameserver object. |
 | GET | `/data/{dataset}/{key}` on the `data` host | Public; read a published data-zone item; returns the dataset's public representation. |
+
+### Page routes
+
+The organization page is a template route. The following DNS zone pages and form actions extend it. Actions use an authenticated organization session and CSRF protection; form fields omit the shared `csrf_token` field.
+
+| Path | Method | Description |
+|---|---|---|
+| `/orgs/{slug}/zones/{zone_id}` | GET | Zone detail and record page. Org member; shows zone status and records. |
+| `/orgs/{slug}/zones/{zone_id}/history` | GET | Zone history page. Org member; lists saved versions. |
+| `/orgs/{slug}/zones/{zone_id}/history/{version_id}` | GET | Zone version page. Org member; shows the historical data and diff. |
+| `/orgs/{slug}/zones` | POST | Create a zone from the organization page. Org Admin/Owner; fields: `name`, `kind`, optional `template_id`, and optional `variables_json` (a JSON object of declared template values); paired API: `POST /api/{api_version}/orgs/{slug}/zones` (`variables`). |
+| `/orgs/{slug}/zones/{zone_id}` | POST | Save zone settings. Org Admin/Owner; fields: `kind`, `view`, `serial_policy`, `soa_mname`, `soa_rname`, `refresh`, `retry`, `expire`, `minimum_ttl`, `default_ttl`; paired API: `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}`. |
+| `/orgs/{slug}/zones/{zone_id}/delete` | POST | Delete a zone. Org Admin/Owner; field: `confirm=delete`; paired API: `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}`. |
+| `/orgs/{slug}/zones/{zone_id}/verification` | POST | Check the zone ownership TXT record. Org Admin/Owner; no form fields; paired API: `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/verification`. |
+| `/orgs/{slug}/zones/{zone_id}/records` | POST | Add a record. Org Editor/Admin/Owner; fields: `name`, `type`, `ttl`, `rdata`; paired API: `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/records`. |
+| `/orgs/{slug}/zones/{zone_id}/records/{record_id}` | POST | Update a record. Org Editor/Admin/Owner; fields: `name`, `type`, `ttl`, `rdata`; paired API: `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}`. |
+| `/orgs/{slug}/zones/{zone_id}/records/{record_id}/remove` | POST | Delete a record. Org Admin/Owner; no form fields; paired API: `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}`. |
+| `/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` | POST | Restore a saved zone version. Org Admin/Owner; field: `confirm=restore`; paired API: `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore`. |
+| `/orgs/{slug}/security/sessions` | GET | Organization sessions page. Owner or Admin; lists active sessions held by organization members. |
+| `/orgs/{slug}/security/sessions/{session_id}/revoke` | POST | End one member session. Owner or Admin; CSRF, no form fields; an Admin cannot end the owner's session; paired API: `DELETE /api/{api_version}/orgs/{slug}/security/sessions/{session_id}`. |
 
 ### Homepage
 

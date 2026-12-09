@@ -11,7 +11,11 @@ hyphens. Server routes such as `api`, `health`, `about`, `privacy`,
 `security`, and `preferences` are reserved; invalid configuration falls back
 to `administration`.
 
-On first run, redxt prints a one-time setup token to the console and serves
+On first run, redxt prints a one-time setup token to an interactive operator
+terminal and stores only its SHA-256 hash in the owner-only
+`{config_dir}/setup_token.txt` file. If no terminal is available, root can
+rotate the pending token with `redxt --maintenance setup-token` from an
+interactive terminal. The file is removed after setup completes. Redxt serves
 the six-step, server-rendered setup wizard at
 `/server/{admin_path}/setup`. The wizard works without JavaScript, resumes
 from durable progress, and creates the Primary Admin only when setup finishes.
@@ -38,6 +42,9 @@ Sign-in for admins and regular users happens through the server-rendered
 login form at `/server/auth/login` (`GET` renders the form, `POST`
 authenticates and starts a session). Admin sessions have a 30-day absolute
 lifetime, matching the server admin session policy in AI.md PART 17.
+Admins can also use a registered passkey for primary sign-in from this shared
+page; the browser completes a discoverable WebAuthn assertion and receives a
+normal admin session.
 
 ## Available pages
 
@@ -204,6 +211,16 @@ The inventory returns metadata only; rotation preserves the token's current
 scope and expiry, invalidates its prior secret, and returns the replacement
 once with `Cache-Control: no-store`.
 
+The disclosure policy is stored at `web.security.policy`. The admin page at
+`/server/{admin_path}/security/policy` supports Save and Reset to default; the
+reset action is a CSRF-protected `POST` to
+`/server/{admin_path}/security/policy/reset`. The bearer API at
+`/api/{api_version}/server/{admin_path}/security/policy` supports `GET`, `PUT`
+with `{"policy":"…"}`, and `DELETE` to reset. Writes require a global-scope
+admin token. Responses return Markdown source and `is_default`; `{app_name}`
+and `{fqdn}` are substituted, and audit events record only the setting key and
+byte count.
+
 Guest appearance and language preferences are separate from the admin
 panel and live at `/server/preferences`. This path is reserved and cannot
 be configured as the admin path.
@@ -221,8 +238,25 @@ creation, metadata lookup, verification, deletion, and download. `POST
 /api/{api_version}/server/{admin_path}/backup/restore` accepts `backup_file` and
 an optional `password`; it requires a global-scope token and requests the same
 graceful restart after the restore completes. Backup policy editing remains
-unavailable in the panel/API. The wider settings, audit, and cluster surfaces
-remain incomplete. The browser UI is server-rendered
+unavailable in the panel/API. The authenticated `POST
+/api/{api_version}/server/{admin_path}/nodes/tokens` route creates a
+hostname-bound, 15-minute cluster join token and returns its plaintext once;
+the database stores only its SHA-256 hash. Token creation requires a configured
+shared PostgreSQL cluster and otherwise returns `cluster_not_ready`. The
+cluster identity endpoint at `/api/{api_version}/server/cluster/identity` accepts
+only the cluster API key and returns the process ID, cluster role, and primary
+routes without caching the response. The join endpoint also accepts the global
+cluster key as a bearer credential with the `token` field omitted; the response
+is encrypted with that key and has no one-time token ID. Node list/detail pages
+and bootstrap application on the joining node remain incomplete. The
+authenticated `GET
+/api/{api_version}/server/{admin_path}/nodes` returns the
+registered node IDs, display names, validated public URLs, hostnames, versions,
+commit hashes, derived heartbeat status, last heartbeat, and join time; it never
+returns internal addresses. `GET` and `PATCH
+/api/{api_version}/server/{admin_path}/nodes/settings` read and update the
+local node ID, display name, and public URL; the ID is immutable after joining,
+and a public URL must pass DNS, TLS, and local health checks. The browser UI is server-rendered
 and its forms work without JavaScript; clipboard support for one-time tokens is
 an optional enhancement.
 

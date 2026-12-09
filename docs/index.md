@@ -20,8 +20,9 @@ docker run --name "redxt-$(od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]')" -p
 ```
 
 On first run redxt selects a random port in the 64000-64999 range
-(persisted to `server.yml`), prints a one-time setup token to the
-console, creates the operator API credential in `secrets.yml` and prints it
+(persisted to `server.yml`), prints a one-time setup token to an interactive
+operator terminal and stores only its hash in the owner-only
+`{config_dir}/setup_token.txt` file. It creates the operator API credential in `secrets.yml` and prints it
 once, then serves the setup wizard until the Primary Admin account is
 created. These are separate credentials: the setup token completes the
 wizard, while the operator token is the built-in `adm_` API credential.

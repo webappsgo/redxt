@@ -157,6 +157,20 @@ history are not enforced yet.
 `server.security.password` configures the shared password length and composition
 requirements. Its default is 8 characters with no extra composition classes.
 
+### Audit log permissions
+
+`server.logs.audit.group` is an optional existing Unix group for system-mode
+service installs. redxt never creates this group. A valid group makes the log
+directory group-traversable (`2750`) and gives the audit log and its rotated
+files group-read access (`0640`). When the group is unset or unknown, the audit
+log and its rotated files are private (`0600`). User-mode installs ignore a
+configured group and keep the audit log private with a `0700` log directory.
+Without a valid group, a system-mode log directory remains `0755`.
+
+`server.logs.audit.filename` must be a plain filename of 1–64 ASCII letters,
+digits, dots, underscores, or hyphens, beginning with a letter or digit. An
+invalid value falls back to `audit.log`.
+
 ## Maintenance Recovery
 
 `server.maintenance` is stored in `yaml.d/maintenance.yml`.
@@ -215,6 +229,11 @@ settings migrate into root `web.*` settings.
 non-essential cookies and personalization for that request and records the
 signal in the compliance audit. It does not create a CCPA sale/sharing opt-out;
 only `Sec-GPC: 1` does that.
+
+`web.security.policy` stores the operator's disclosure-policy Markdown. It is
+empty by default, which selects the built-in policy. The admin page and its
+GET/PUT/DELETE API edit or reset it; both public and admin API responses return
+the Markdown source with `{app_name}` and `{fqdn}` substituted.
 
 ## API Token Lifetimes
 

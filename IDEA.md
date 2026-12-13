@@ -243,6 +243,7 @@ Instance admins, cluster nodes, and anonymous resolver clients have the distinct
 | Git sync credentials (deploy keys/tokens) | **High** | Encrypted at rest; push-only scope recommended in docs |
 | Zone data & records | Medium | Public by DNS nature; enumeration still resisted (NSEC3, ACL'd transfers) |
 | Config, ACLs, policies, templates, blocklist subscriptions | Medium | Versioned with diff/rollback; append-only changelog |
+| Admin allowlist entries | Medium | YAML entries remain in server configuration; API/UI entries live in server.db with the administrator and creation time so source metadata survives restarts |
 | Metrics | Low | Aggregated; no per-client identifiers in Prometheus output by default |
 
 ### Trust boundaries & external services

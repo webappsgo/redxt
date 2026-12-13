@@ -10,6 +10,10 @@ The product plan in IDEA.md explicitly selects these optional capabilities; impl
 
 ## Zone history contract
 
+## Restore reauthentication state
+
+- The one-time restore reauthentication marker is server-owned state in `restore_reauth_state` (`srv_restore_reauth_state` in a shared remote database), keyed by `id = 1`. `pending` is `1` until the preserved Primary Admin completes reauthentication, then becomes `0`; `updated_at` records each transition. The proof token remains in the versioned `app_secrets` table and is never stored in this row.
+
 - A zone version is an append-only snapshot of the canonical BIND master file for one zone. The snapshot contains `$ORIGIN`, `$TTL`, the SOA record, and the zone's records in deterministic order. The existing `zone_versions.content` column stores this file; `serial` stores the SOA serial represented by it.
 - Create and import establish the first version. A successful zone-content mutation appends a version in the same database transaction as the mutation. A no-op that leaves the canonical master file unchanged does not append a duplicate version.
 - Each version's `diff` is a deterministic unified line diff from the immediately preceding snapshot. The first version's diff marks every line as added. Versions are never edited or removed while their zone exists; zone deletion follows the existing cascading foreign-key behavior.

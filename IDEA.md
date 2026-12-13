@@ -320,7 +320,7 @@ Inbound DNS queries, DNS UPDATE messages, provider-API calls, encrypted-transpor
 - **Purpose**: `redxt-agent` is a service-providing DNS node. It serves its assigned zones and policies over Do53, DoT, and DoQ; DoH is optional and disabled by default. Host metrics are supplementary and do not require permanent root privileges.
 - **Privileges**: `agent_privileges: service-user`. The agent may start elevated to prepare protected paths and bind privileged DNS sockets, then drops to `{internal_name}:{internal_name}` before opening its database or serving requests. It never remains root for host metrics alone.
 - **Placement**: service agent. It may run directly on a host or in a container, following the server's container and listener requirements. It is not a host-monitoring agent whose purpose is to inspect or control the host itself.
-- **Management surface**: no management UI or management API. It enrolls with a scoped agent token and receives zone, policy, blocklist, forwarder, and listener assignments from the server.
+- **Management surface**: the agent binary has no management UI or management API. Server Admins, Regular Users, and organization members manage their scoped agents through the server's REST API; an agent token is limited to its own registration, heartbeat, report, signed-policy polling, and binary download. A Regular User's agents are personal resources; DNS zone and policy assignments are validated against that user's personal organization.
 
 ---
 
@@ -382,6 +382,18 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org member; read agent status; returns assigned zones, policies, and health. |
 | PATCH | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; change agent assignments; accepts changed scope and policy assignments, returns agent metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; revoke agent enrollment; returns a revocation result. |
+| GET | `/api/{api_version}/users/agents` | Regular User; list personal agents; returns agent status and assignments. |
+| POST | `/api/{api_version}/users/agents` | Regular User; enroll a personal agent; accepts name, tags, personal-zone and policy assignments, and registration expiry; returns metadata and a one-time credential/connection command. |
+| GET | `/api/{api_version}/users/agents/{agent_id}` | Owning Regular User; read personal agent details, health, and assignments. |
+| PATCH | `/api/{api_version}/users/agents/{agent_id}` | Owning Regular User; change agent name, tags, and personal-zone/policy assignments. |
+| DELETE | `/api/{api_version}/users/agents/{agent_id}` | Owning Regular User; revoke and remove the personal agent and its reported metrics. |
+| POST | `/api/{api_version}/users/agents/{agent_id}/token` | Owning Regular User; rotate the agent credential; returns the replacement once. |
+| GET | `/api/{api_version}/users/agents/{agent_id}/metrics` | Owning Regular User; read bounded metric history. |
+| POST | `/api/{api_version}/users/agents/register` | User-owned agent token; perform one-time registration and receive the server signing key metadata. |
+| POST | `/api/{api_version}/users/agents/heartbeat` | User-owned agent token; report liveness and version state for that agent. |
+| POST | `/api/{api_version}/users/agents/report` | User-owned agent token; submit up to 1,000 metric samples for that agent. |
+| GET | `/api/{api_version}/users/agents/policy` | User-owned agent token; poll that agent's signed instructions after `after_seq`, oldest first. |
+| GET | `/api/{api_version}/users/agents/agent/binaries/{filename}` | User-owned agent token; download the verified agent release binary for self-update. |
 | GET | `/api/{api_version}/orgs/{slug}/zone-templates` | Org member; list reusable zone templates; returns template summaries with declared variables and record blueprints. |
 | POST | `/api/{api_version}/orgs/{slug}/zone-templates` | Org Admin/Owner; create a reusable zone template; accepts `name`, `description`, `variables` (`[{name, default?, description?}]`) and `records` (`[{name, type, ttl, rdata}]`), returns the template. |
 | GET | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org member; read a template; returns its fields, variables, and record blueprints. |
@@ -420,23 +432,27 @@ Native management routes use the versioned REST API. Organization routes require
 
 ### Page routes
 
-The organization page is a template route. The following DNS zone pages and form actions extend it. Actions use an authenticated organization session and CSRF protection; form fields omit the shared `csrf_token` field.
-
-| Path | Method | Description |
-|---|---|---|
-| `/orgs/{slug}/zones/{zone_id}` | GET | Zone detail and record page. Org member; shows zone status and records. |
-| `/orgs/{slug}/zones/{zone_id}/history` | GET | Zone history page. Org member; lists saved versions. |
-| `/orgs/{slug}/zones/{zone_id}/history/{version_id}` | GET | Zone version page. Org member; shows the historical data and diff. |
-| `/orgs/{slug}/zones` | POST | Create a zone from the organization page. Org Admin/Owner; fields: `name`, `kind`, optional `template_id`, and optional `variables_json` (a JSON object of declared template values); paired API: `POST /api/{api_version}/orgs/{slug}/zones` (`variables`). |
-| `/orgs/{slug}/zones/{zone_id}` | POST | Save zone settings. Org Admin/Owner; fields: `kind`, `view`, `serial_policy`, `soa_mname`, `soa_rname`, `refresh`, `retry`, `expire`, `minimum_ttl`, `default_ttl`; paired API: `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}`. |
-| `/orgs/{slug}/zones/{zone_id}/delete` | POST | Delete a zone. Org Admin/Owner; field: `confirm=delete`; paired API: `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}`. |
-| `/orgs/{slug}/zones/{zone_id}/verification` | POST | Check the zone ownership TXT record. Org Admin/Owner; no form fields; paired API: `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/verification`. |
-| `/orgs/{slug}/zones/{zone_id}/records` | POST | Add a record. Org Editor/Admin/Owner; fields: `name`, `type`, `ttl`, `rdata`; paired API: `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/records`. |
-| `/orgs/{slug}/zones/{zone_id}/records/{record_id}` | POST | Update a record. Org Editor/Admin/Owner; fields: `name`, `type`, `ttl`, `rdata`; paired API: `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}`. |
-| `/orgs/{slug}/zones/{zone_id}/records/{record_id}/remove` | POST | Delete a record. Org Admin/Owner; no form fields; paired API: `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}`. |
-| `/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` | POST | Restore a saved zone version. Org Admin/Owner; field: `confirm=restore`; paired API: `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore`. |
-| `/orgs/{slug}/security/sessions` | GET | Organization sessions page. Owner or Admin; lists active sessions held by organization members. |
-| `/orgs/{slug}/security/sessions/{session_id}/revoke` | POST | End one member session. Owner or Admin; CSRF, no form fields; an Admin cannot end the owner's session; paired API: `DELETE /api/{api_version}/orgs/{slug}/security/sessions/{session_id}`. |
+| Method | Path | Page or action | Auth | Purpose | Form fields | Paired API route |
+|---|---|---|---|---|---|---|
+| GET | `/orgs/{slug}/zones/{zone_id}` | Zone detail | Org member | View zone status and records. | N/A | N/A |
+| GET | `/orgs/{slug}/zones/{zone_id}/history` | Zone history | Org member | View saved zone versions. | N/A | N/A |
+| GET | `/orgs/{slug}/zones/{zone_id}/history/{version_id}` | Zone version | Org member | View a saved zone version and its changes. | N/A | N/A |
+| POST | `/orgs/{slug}/zones` | Create zone | Org Admin/Owner | Create a zone from the organization page. | `name`, `kind`, optional `template_id`, optional `variables_json` | `POST /api/{api_version}/orgs/{slug}/zones` |
+| POST | `/orgs/{slug}/zones/{zone_id}` | Save zone settings | Org Admin/Owner | Change zone settings. | `kind`, `view`, `serial_policy`, `soa_mname`, `soa_rname`, `refresh`, `retry`, `expire`, `minimum_ttl`, `default_ttl` | `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}` |
+| POST | `/orgs/{slug}/zones/{zone_id}/delete` | Delete zone | Org Admin/Owner | Delete a zone. | `confirm=delete` | `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}` |
+| POST | `/orgs/{slug}/zones/{zone_id}/verification` | Verify zone | Org Admin/Owner | Check zone ownership. | No form fields | `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/verification` |
+| POST | `/orgs/{slug}/zones/{zone_id}/records` | Add record | Org Editor/Admin/Owner | Add a DNS record. | `name`, `type`, `ttl`, `rdata` | `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/records` |
+| POST | `/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Update record | Org Editor/Admin/Owner | Change a DNS record. | `name`, `type`, `ttl`, `rdata` | `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` |
+| POST | `/orgs/{slug}/zones/{zone_id}/records/{record_id}/remove` | Delete record | Org Admin/Owner | Delete a DNS record. | No form fields | `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` |
+| POST | `/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` | Restore zone version | Org Admin/Owner | Restore a saved zone version. | `confirm=restore` | `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` |
+| GET | `/orgs/{slug}/security/sessions` | Organization sessions | Org Owner/Admin | View active sessions held by organization members. | N/A | N/A |
+| POST | `/orgs/{slug}/security/sessions/{session_id}/revoke` | End member session | Org Owner/Admin | End a member session; an Admin cannot end the Owner's session. | No form fields | `DELETE /api/{api_version}/orgs/{slug}/security/sessions/{session_id}` |
+| GET | `/users/agents` | Personal agents | Regular User | View and manage agents for personal resources. | N/A | N/A |
+| POST | `/users/agents` | Enroll personal agent | Regular User | Enroll an agent for personal resources. | `name`, comma-separated `tags`, `zone_scope`, repeated `zone_ids`, repeated `policy_ids`, `registration_window` | `POST /api/{api_version}/users/agents` |
+| GET | `/users/agents/{agent_id}` | Personal agent detail | Owning Regular User | View an agent's status, assignments, and recent metrics. | N/A | N/A |
+| POST | `/users/agents/{agent_id}` | Update personal agent | Owning Regular User | Change an agent's name, tags, and assignments. | `name`, comma-separated `tags`, `zone_scope`, repeated `zone_ids`, repeated `policy_ids` | `PATCH /api/{api_version}/users/agents/{agent_id}` |
+| POST | `/users/agents/{agent_id}/token` | Rotate personal agent token | Owning Regular User | Replace an agent's credential. | No form fields | `POST /api/{api_version}/users/agents/{agent_id}/token` |
+| POST | `/users/agents/{agent_id}/delete` | Remove personal agent | Owning Regular User | Remove an agent and its reported metrics. | `confirm=1` | `DELETE /api/{api_version}/users/agents/{agent_id}` |
 
 ### Homepage
 

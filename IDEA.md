@@ -173,7 +173,7 @@ Subdomains offered on the instance domain (redxt.us reference):
 | `cve` | cvedex redirector, JSON gateway, and full-text search |
 | `data` | Generic data-zones gateway (cvedex is dataset #1; future datasets appear here) |
 | `rdap` | RDAP service; WHOIS stays on port 43 and web WHOIS lookup is a UI tool |
-| `whoami` | Diagnostics echo: client IP, transport, ECS, resolver path |
+| `whoami` | Public JSON diagnostics echo with `client_ip`, HTTP `transport` (`http` or `https`), `ecs: null`, and `resolver_path: null`; DNS-only fields remain null because the endpoint handles HTTP requests, not DNS queries |
 | `ns1`/`ns2` | DNS-only hosts; HTTP redirects to apex |
 | `*` (wildcard) | Unclaimed → 404/landing; claimed DDNS hostnames are DNS records only (or their parking page if parked) |
 
@@ -413,7 +413,7 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/dns-query` on the apex or `dns` host | Public DNS query; accepts a DNS message using the DoH GET encoding, returns a DNS message. |
 | POST | `/dns-query` on the apex or `dns` host | Public DNS query; accepts a DNS message body, returns a DNS message. |
 | GET | `/{dataset}/{key}` on the data host | Public; read a published dataset entry; returns its public representation. |
-| GET | `/` on the `whoami` host | Public; report the request's client address and DNS transport diagnostics. |
+| GET | `/` on the `whoami` host | Public; returns JSON `{client_ip, transport, ecs, resolver_path}`. `client_ip` honors only configured trusted-proxy headers; `transport` is the effective HTTP scheme (`http` or `https`); `ecs` and `resolver_path` are `null` because this HTTP request contains no DNS query metadata. |
 | GET | `/rdap/domain/{domain}` on the `rdap` host | Public; look up domain registration data; returns an RFC 9082 domain object. |
 | GET | `/rdap/nameserver/{nameserver}` on the `rdap` host | Public; look up nameserver data; returns an RFC 9082 nameserver object. |
 | GET | `/data/{dataset}/{key}` on the `data` host | Public; read a published data-zone item; returns the dataset's public representation. |

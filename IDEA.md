@@ -1,11 +1,11 @@
 
 ## Project description
 
-**redxt** is a fully RFC-compliant DNS platform that replaces BIND/named, Unbound, Pi-hole, Technitium, AdGuard Home, acme-dns, and hosted services like DuckDNS, No-IP, DynDNS, FreeDNS, and redirect.center with one self-hosted application. Its server provides authoritative DNS, recursive resolution, forwarding, DNS firewall, hosted dynamic DNS, HTTP redirects, and DNS-distributed data. Companion CLI and data-plane agent binaries provide operator access and distributed DNS service. The former **cvedex** project is fully absorbed into redxt as the flagship dataset of its data-zones engine; cvedex no longer exists as a separate application.
+**redxt** is a fully standards-compliant DNS, DHCP, PXE/network-boot, and TFTP platform that replaces BIND/named, Unbound, Pi-hole, Technitium, AdGuard Home, acme-dns, ISC DHCP, iVentoy, Pixiecore, netboot services, standalone TFTP servers, and hosted services like DuckDNS, No-IP, DynDNS, FreeDNS, and redirect.center with one self-hosted application. Its server provides authoritative DNS, recursive resolution, forwarding, DNS firewall, hosted dynamic DNS, complete RFC 2136 DNS UPDATE service and client support, DHCPv4/v6 address assignment, PXE boot catalogs, TFTP and HTTP(S) image delivery, HTTP redirects, and DNS-distributed data. Companion CLI and data-plane agent binaries provide operator access and distributed network services. The former **cvedex** project is fully absorbed into redxt as the flagship dataset of its data-zones engine; cvedex no longer exists as a separate application.
 
 It targets self-hosters, SMBs, and enterprises who want one DNS daemon for everything, deployable by users with low assumed technical knowledge, with sane defaults and full customizability. ISC BIND formats (named.conf, master zone files) are the canonical interchange standard: a working named deployment migrates with zero hand-editing.
 
-All DNS roles are available without requiring an external DNS service.
+All DNS, DHCP, and TFTP roles are available without requiring an external service. The product serves homelabs through enterprise networks with built-in HA and clustering.
 
 **Reference deployment**: the official site and flagship public instance run at **redxt.us** (serving `redxt.us` and `*.redxt.us`); **ns1.redxt.us** and **ns2.redxt.us** are cluster nodes. The public DDNS provider, redirect engine, and data zones (including cvedex) operate under this domain.
 
@@ -28,9 +28,9 @@ maintainer_email: git-admin@casjaysdev.pro
 
 ### Product scope & non-goals
 
-**Scope: DNS only.** The product provides authoritative DNS (primary/secondary), recursive resolution, forwarding, hybrid/split-horizon views, DNS firewall/blocking, hosted dynamic DNS, HTTP redirects, RDAP/WHOIS, and published data zones, plus the clustering, agents, security, and management features those roles need. A Terraform provider is a first-class deliverable from v1.
+**Scope: integrated DNS, DHCP, and TFTP network services.** The product provides authoritative DNS (primary/secondary), recursive resolution, forwarding, hybrid/split-horizon views, DNS firewall/blocking, hosted dynamic DNS, DHCPv4/v6 address assignment, TFTP network boot, HTTP redirects, RDAP/WHOIS, and published data zones, plus the HA, clustering, agents, security, and management features those roles need. A Terraform provider is a first-class deliverable from v1.
 
-DNS protocol behavior must comply with all relevant RFCs. The supported protocol scope includes:
+Every shipped protocol implements all normative requirements in every applicable RFC, update, and current erratum; support is never declared for only a convenient subset of a protocol. The table is a starting inventory, not a limit on applicable specifications:
 
 | Area | RFCs |
 |---|---|
@@ -44,12 +44,15 @@ DNS protocol behavior must comply with all relevant RFCs. The supported protocol
 | Privacy | 7830/8467 (padding), 9076 |
 | Special-use | 6761, 7686 (.onion) |
 | RDAP | 7480, 7481, 9082, 9083 |
+| DHCPv4 | 2131, 2132, 3046, 3074, 3396, 4361, 4578 (PXE client architecture), 4701–4703 (DHCP/DNS interaction), 6842; all applicable DHCPv4 option and relay specifications |
+| DHCPv6 | 3646 (DNS options), 4704 (client FQDN), 5970 (boot parameters), 6939 (client link-layer address), 8156 (failover), 8415; all applicable DHCPv6 option and relay specifications |
+| Dynamic update and DHCP/DNS integration | 2136 (complete DNS UPDATE protocol), 2845/8945 (TSIG), 3007 (secure dynamic update), 4701–4704; all applicable authentication, prerequisite, response, and error semantics |
+| TFTP and network boot | 1350, 2347 (option extension), 2348 (block size), 2349 (timeout and transfer size), 7440 (window size), 4578 (PXE architecture negotiation), 5970 (DHCPv6 boot parameters); applicable current updates and errata |
 
 BIND-style Response Rate Limiting (RRL) and per-client/per-zone throttles are also in scope.
 
 **Non-goals (explicit):**
 
-- **Not a DHCP server** — a separate future casapps DHCP project integrates through documented hooks (see Trust boundaries).
 - **Not an mDNS/LLMNR reflector** — local discovery is out of scope.
 - **Not an NTP server, registrar, CDN, reverse proxy, mail server, or packet firewall** — redxt hosts the records (MX, SPF, DKIM, DMARC, TLSA, CAA) and filters DNS answers, nothing else. HTTP serving is limited to the public service hosts listed below.
 - **Not a downstream DNS load balancer (dnsdist)** — balancing across upstreams is the forwarder policy engine; balancing across redxt instances is clustering/agents; fronting third-party DNS pools is explicitly rejected. The supported pattern for legacy servers is migration (AXFR them in, retire them).
@@ -66,24 +69,29 @@ Each zone and listener can use its own role and policy settings.
 - **Authoritative** — primary/secondary hosting for any number of zones with full transfer, NOTIFY, and dynamic-update support.
 - **Recursive resolver** — full iterative resolution from root hints with DNSSEC validation, QNAME minimization, aggressive negative caching (RFC 8198), serve-stale (RFC 8767), **cache prefetch** of popular expiring entries, **DNS64** (RFC 6147), and **hyperlocal root** (RFC 8806) serving the root zone locally.
 - **Forwarder** — see "Forwarders & upstream policy".
+- **DHCP server** — first-party DHCPv4 and DHCPv6 service manages network address pools, reservations, leases, relay operation, client options, and PXE/UEFI boot selection. Lease lifecycle integrates with authoritative DNS A/AAAA/PTR records using the applicable DHCP/DNS standards. DHCP clients and relay agents are untrusted; relay identity, client identifiers, and scope boundaries are validated. DHCPv4 reservation identifiers use `cid:` followed by lowercase hexadecimal bytes of RFC 2132 option 61, or `hw:` followed by the two-digit lowercase hexadecimal BOOTP hardware type, a colon, and the lowercase hexadecimal client hardware address when option 61 is absent. DHCPv6 reservation identifiers use `duid:` followed by the lowercase hexadecimal bytes of the opaque RFC 8415 DUID, then `:iaid:` and the IA_NA IAID as eight lowercase hexadecimal digits. These canonical forms preserve binary identities and make database, API, and packet matching deterministic.
+- **TFTP and PXE server** — first-party, read-only TFTP serves configured boot assets to authorized network clients. A Server Admin-managed source CIDR allowlist controls TFTP requests only. Its default permits RFC 1918 IPv4 ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and IPv6 unique-local addresses (`fc00::/7`); operators may replace this with one or more valid IPv4/IPv6 CIDRs or the `all` alias (`0.0.0.0/0` plus `::/0`). Server Admins manage assets through the Admin UI by upload or importing an operator-provided download URL; the catalog supports architecture-specific boot profiles for x86/AMD, x86_64/AMD64, ARM, and ARM64/AArch64, including Windows installation media through supported PXE boot workflows. TFTP is suitable for firmware loaders and small boot files; large images and installer content can be delivered over HTTP(S) from redxt when the boot workflow supports it. HTTP(S) downloads follow boot-profile access controls and are not affected by the TFTP CIDR allowlist. Network clients cannot upload or modify served assets.
+- **HA and clustering** — DNS, DHCP, TFTP, PXE catalogs, and HTTP(S) boot assets operate as one managed platform across eligible nodes; configuration and asset revisions are coordinated, and lease ownership/failover prevents competing nodes from assigning the same address.
 - **Hybrid / split-horizon with views** — per-client-ACL zone sets and per-zone view answers; local zones authoritative, the rest recursed or forwarded.
 - **Redirect engine** — supports redirect.center-compatible CNAME-encoded targets and txtdirect-compatible TXT directives. CNAME targets can specify a destination, protocol, path, query, and status code. TXT directives can specify a destination, status code, path behavior, `go-import` discovery metadata, Docker registry redirects, custom headers, and reusable shared rules. Both modes support parking pages and DNS answer rewrites; reverse-proxying is out of scope.
   - **Shared behavior across modes**: self-redirect loop detection, a configurable path/host blocklist (redirect.center's "guardian" pattern generalized into the existing filtering/policy engine and per-org reserved-name rules), fallback-on-parse-error to a configured default rather than a hard error, and DNS-level answer rewrites (NXDOMAIN rewrites, answer overrides) as a third, non-HTTP redirect primitive.
   - **Parking**: per-hostname customizable parking pages for DDNS hosts (No-IP offline-mode equivalent), independent of which redirect mode created the record.
   - **Precedence**: CNAME-encoded mode wins when a name has both, reflecting redirect.center as the primary replacement target (BIND + redirect.center is the stated primary use case); the TXT directive is only consulted when no CNAME-encoded target resolves.
-- **Data zones** — serves curated datasets as DNS zones, with DNSSEC signing, HTTP redirects, a JSON gateway, and full-text search. **cvedex is the flagship dataset**: CVE IDs use `YYYY-NNNNN.<zone>` labels (default zone `cve.`); future datasets may include MAC vendors, ASN, and TLD metadata.
+- **Data zones** — serves curated datasets as DNS zones, with DNSSEC signing, HTTP redirects, a JSON gateway, and full-text search. Public content rules register immutable record types: `cve` uses the canonical CVE identifier and `dataset` uses the organization dataset record's immutable database ID, never its mutable key or URL. **cvedex is the flagship dataset**: CVE IDs use `YYYY-NNNNN.<zone>` labels (default zone `cve.`); future datasets may include MAC vendors, ASN, and TLD metadata.
 - **Tor** — `.onion` resolution (and `.exit` handling) per RFC 7686, optional resolution egress through Tor, optional exposure of the server (DNS + UI) as a hidden service; a special case of the generalized outbound proxy support (SOCKS5/HTTP).
 
 #### Records & zone features
 
 - **Record types**: all standard types plus **ALIAS/ANAME** (apex CNAME flattening as a first-class type), generic RFC 3597 unknown-type handling, SVCB/HTTPS (RFC 9460), TLSA/SSHFP/CAA/CERT/SMIMEA.
 - **Wildcard records**: standard DNS wildcard hostnames (e.g. `*.example.com`) are a required, first-class capability — not an add-on.
-- **Health-checked failover records**: answer sets resolve only to monitored-healthy targets (TCP/HTTP/ICMP probes), with **weighted round-robin** and **geo-aware** answer selection (GeoIP optional).
+- **Health-checked failover records**: answer sets resolve only to monitored-healthy targets (TCP/HTTP/ICMP probes), with **weighted round-robin** and **geo-aware** answer selection using the always-on GeoIP service when location data is available.
 - **Zone templates**: create zones from blueprints with variables (SOA conventions, NS/mail/SPF/DKIM/DMARC/CAA blocks, etc.); templates are org-scoped with instance-level defaults.
 - **Automatic PTR management**: reverse zones and PTR records created/maintained from forward records, including **classless reverse delegation (RFC 2317)** for sub-/24 allocations.
 - **Local quick records**: Pi-hole-style host→IP and local-CNAME entries without creating a full zone.
 - **Scheduled record changes**: queue changes for a maintenance window with optional auto-revert after a set duration.
 - **SOA serial policy** per zone: date-based `YYYYMMDDnn` (default), unixtime, or plain increment — always auto-managed.
+- **Secondary zone masters**: each secondary zone stores one or more canonical master endpoints. The Admin UI and zone API accept a hostname, IP address, or `host:port` per entry; omitted ports default to 53. Empty or invalid master lists are rejected for secondary zones. This configuration supplies the source relationship for authenticated NOTIFY and AXFR/IXFR synchronization; it does not infer master addresses from the zone's SOA record.
+- **SOA TTLs**: store and serve the SOA RR TTL separately from the SOA MINIMUM field used for negative caching; BIND import/export and RFC 2136 updates preserve both values.
 - **IDN**: Unicode names throughout UI/API, punycode on the wire.
 - **Zone versioning**: full history with diff and rollback; optional git synchronization publishes zone changes in BIND format.
 
@@ -92,6 +100,8 @@ Each zone and listener can use its own role and policy settings.
 - **Zone files**: full RFC 1035 master-file syntax — `$ORIGIN`, `$TTL`, `$INCLUDE`, `$GENERATE`, multi-line parentheses, multi-string TXT, comments preserved on round-trip, wildcards, RFC 3597 generic syntax. Import and export.
 - **Root hints** (RFC 8109 priming): recursive service starts with a usable root-hints set and refreshes it monthly. A failed refresh leaves the last usable set available.
 - **named.conf and zone files**: support BIND keys, ACLs, options, logging categories, controls, and zone declarations, with a migration report for anything unmappable. Operators may keep these files synchronized with managed settings and zone data; conflicting concurrent changes are shown for review instead of silently overwritten.
+- **Production primary/secondary migration**: import must preserve each zone's primary or secondary role, its configured master relationship, transfer authorization, update-key scope, NOTIFY behavior, and secondary update forwarding. Secondary zone data remains sourced from its configured primary; importing a secondary must not silently turn it into a writable primary. The migration report calls out any role, ACL, key, transfer, or update behavior that cannot map safely.
+- **Production record coverage**: the compatibility profile includes public and internal/split-horizon zones, wildcard owners, and the A, AAAA, CNAME, MX, TXT, SRV, and CAA records used for host addressing, mail authentication, service discovery, and certificate authorization. Preserve these records through import/export. Permissive global recursion, update, or transfer settings are surfaced for explicit operator review and are never silently enabled.
 - **One-command migration wizard**: point redxt at a live named server — it AXFRs every zone, parses named.conf, recreates keys/ACLs/policies, and produces the report. The same wizard handles the other importers.
 - **Other importers**: dnsmasq, Unbound local-zone/local-data, Pi-hole Teleporter, Technitium, PowerDNS, Knot/NSD, tinydns/djbdns, Windows DNS, hosted-provider BIND exports (Cloudflare, Route 53, ...). Exports: BIND master files, JSON, CSV.
 - **rndc protocol**: existing `rndc` clients and configuration work with redxt for reload, freeze/thaw, retransfer, notify, flush, key management, and statistics. These operations are also available through redxt's management interface. Operators may import existing `rndc` credentials during migration.
@@ -105,10 +115,11 @@ Each zone and listener can use its own role and policy settings.
 
 #### Dynamic DNS
 
-- **ISC-style (RFC 2136/3007)**: full DNS UPDATE with TSIG/GSS-TSIG auth, prerequisites, per-zone/per-key `update-policy` grants, and update forwarding from secondaries to the primary. Works out of the box with nsupdate, ISC dhcpd, Kea, and certbot `dns-rfc2136`.
+- **ISC-style (RFC 2136/3007)**: complete RFC 2136 DNS UPDATE protocol behavior, including all update sections, prerequisites, record-set operations, response codes, and UDP/TCP transport behavior, secured with TSIG/GSS-TSIG and per-zone/per-key `update-policy` grants. Secondary updates are forwarded to the primary over authenticated channels. Existing clients such as `nsupdate`, ISC dhcpd, Kea, certbot `dns-rfc2136`, routers, and compatible operating-system clients work without a redxt-specific agent. `redxt-cli` can also act as a standards-compliant RFC 2136 client using scoped credentials.
 - **Provider mode (DuckDNS / No-IP / DynDNS / FreeDNS replacement)**:
   - **Self-service subdomains** under operator-designated parent zones, governed by the instance registration mode (invite default) plus per-user quotas and reserved names.
   - **Update API compatibility**: DynDNS2, No-IP, DuckDNS, FreeDNS, and a native JSON endpoint — existing routers, ddclient, inadyn, and DuckDNS containers migrate by changing URL and token. The DuckDNS-compatible endpoint accepts domain, token, address, optional TXT, and clear parameters.
+- **Client compatibility**: DDNS updates work from compatible existing clients regardless of whether they use a standard RFC 2136 DNS UPDATE client, a provider-compatible HTTP client, or `redxt-cli`; no client is required to use the redxt web UI.
   - **Records**: A/AAAA with auto-detected client IP (dual v4+v6), TXT for ACME DNS-01 on dynamic hosts, optional MX/CNAME per host.
   - **Parking**: per-hostname customizable offline/parking page via the redirect engine.
   - **Lifecycle**: per-token scoping, update history, stale-host expiry with warnings, rotation/revocation.
@@ -121,11 +132,11 @@ Each zone and listener can use its own role and policy settings.
 
 #### Transports & modern DNS
 
-- **Listeners**: Do53 UDP/TCP, DoT (RFC 7858), DoH on HTTP/2 + HTTP/3 (RFC 8484), DoQ (RFC 9250), **DNSCrypt**. Encrypted listeners on by default with automatic certificates.
+- **Listeners**: Do53 UDP/TCP, DoT (RFC 7858), DoH on HTTP/2 + HTTP/3 (RFC 8484), DoQ (RFC 9250), **DNSCrypt**, DHCPv4/v6, and TFTP. Encrypted DNS listeners on by default with automatic certificates.
 - **Bind addresses**: DNS listeners default to the server's configured listen address; an operator may configure a dedicated DNS address for a separate data-plane interface. DoH shares the existing HTTP(S) listener. DNS remains on its standard protocol ports.
-- **Discovery**: DDR (RFC 9462) and SVCB/HTTPS (RFC 9460/9461) published automatically; DNR-ready (RFC 9463) for the DHCP companion.
+- **Discovery**: DDR (RFC 9462), SVCB/HTTPS (RFC 9460/9461), and DNR-ready (RFC 9463) integrate with the built-in DHCP services.
 - **Upstream**: forwarders and transfers over TLS (XoT, RFC 9103); upstream transports include Do53, DoT, DoH, DoQ, DNSCrypt; egress optionally via SOCKS5/HTTP proxy or Tor.
-- **ECS (RFC 7871)**: inbound honored for geo-aware authoritative answers (only when GeoIP enabled); **outbound to forwarders off by default** (scope-0/stripped), admin-enableable with prefix anonymization (/24 v4, /56 v6).
+- **ECS (RFC 7871)**: inbound honored for geo-aware authoritative answers when location data is available; **outbound to forwarders off by default** (scope-0/stripped), admin-enableable with prefix anonymization (/24 v4, /56 v6).
 
 #### Forwarders & upstream policy
 
@@ -172,12 +183,13 @@ Subdomains offered on the instance domain (redxt.us reference):
 | `ddns` | Provider update APIs (DuckDNS/DynDNS2/No-IP/FreeDNS-compatible + native JSON) |
 | `cve` | cvedex redirector, JSON gateway, and full-text search |
 | `data` | Generic data-zones gateway (cvedex is dataset #1; future datasets appear here) |
+| `pxe` (optional) | PXE setup guide at `/`; `/pxeboot` and `/pxeboot/*` are in-process aliases, never redirects, for setup and boot delivery |
 | `rdap` | RDAP service; WHOIS stays on port 43 and web WHOIS lookup is a UI tool |
 | `whoami` | Public JSON diagnostics echo with `client_ip`, HTTP `transport` (`http` or `https`), `ecs: null`, and `resolver_path: null`; DNS-only fields remain null because the endpoint handles HTTP requests, not DNS queries |
 | `ns1`/`ns2` | DNS-only hosts; HTTP redirects to apex |
 | `*` (wildcard) | Unclaimed → 404/landing; claimed DDNS hostnames are DNS records only (or their parking page if parked) |
 
-Custom domains (PART 36) let orgs serve their DDNS signup, redirector, parking, and data gateways under their own verified domains with automatic certificates; branding follows the spec's white-label rules (cosmetic only).
+Custom domains (PART 36) let orgs serve their DDNS signup, redirector, parking, and data gateways under their own verified domains with automatic certificates; branding follows the spec's white-label rules (cosmetic only). A `gateway`-purpose domain publishes only enabled `org_data_zones` owned by its `org_id`: `GET /{dataset}/{key}` and `GET /data/{dataset}/{key}` read one public key/value entry, while the versioned data search route returns matching key/value entries with pagination. Unknown, disabled, or other-organization datasets and missing keys return 404; responses do not expose owner IDs, source URLs, or source settings.
 
 #### Reserved subdomains
 
@@ -203,11 +215,16 @@ In both `redxt-cli` and the web UI: dig/doggo-inspired query tool, deliberately 
 #### Integration & IaC
 
 - **Terraform provider — first-class deliverable from v1**: full resource coverage (zones, records, templates, keys, policies, DDNS hosts, agents' assignments) through the REST API with org-scoped tokens.
-- **DHCP hook** for the future casapps DHCP server: RFC 2136+TSIG (identical to ISC dhcpd/Kea) plus a lease-event API; leases become A/AAAA/PTR with automatic expiry cleanup.
+- **Integrated DHCP**: DHCPv4/v6 scopes, reservations, relay settings, boot selection, and leases are managed in redxt; authorized leases create and expire corresponding DNS records under configured update policy. In cluster mode, all eligible responders use the shared database as the lease authority: an atomic scope-row write serializes claims across nodes, while client lease identity and address persist across responder failover. A node may answer only for its exact configured direct assignment or an authenticated relay assignment; a public-IP comparison never grants or selects DHCP scope ownership. Each scope's `client_options` is an object mapping canonical decimal option codes to standard-Base64 strings containing the option's raw wire bytes; duplicate keys and option codes owned by DHCP framing, identifiers, lease state, or relay processing (including DHCPv4 Option 82) are rejected. Configured options are appended to DHCPv4 Offer, ACK and INFORM responses and DHCPv6 Advertise, Request/Renew/Rebind Reply, and Information-request Reply messages.
+- **DHCP lease DNS update policy**: each scope has a closed `dns_update_policy` object: `enabled` (boolean, default `false`), `forward_zone_id` (required positive organization-owned primary-zone ID when enabled), `reverse_zone_id` (optional positive organization-owned primary-zone ID), `domain_suffix` (optional absolute DNS suffix, default the forward zone apex), `ttl` (integer 60–86400, default 300), `update_forward` (boolean, default `true`), `update_reverse` (boolean, default `true` when a reverse zone is configured), and `remove_on_release` (boolean, default `true`). Unknown keys and invalid zone ownership or types are rejected. A client FQDN already inside the configured forward zone is used as-is; a single-label client name is appended to `domain_suffix`; names outside the zone are refused. Enabled policy updates only the lease address family's A or AAAA record, the matching PTR when configured, and an RFC 4701 DHCID record. DHCID identity uses the DHCPv6 DUID (type 2), DHCPv4 client-identifier option data (type 1), or DHCPv4 hardware type plus client hardware address (type 0) when option 61 is absent. Updates require DHCID ownership prerequisites and never replace records owned by another identity or manually created records. Lease state, ownership metadata, and DNS record changes are committed atomically in `users.db`. The update applies RFC 2136 prerequisite semantics in the same transaction: only a matching DHCID permits replacement or deletion, and an unmet prerequisite rolls back the lease and DNS changes. DHCP success replies follow transaction commit. Release, expiry, decline, or address/name change removes only records whose DHCID still matches that lease identity when `remove_on_release` is true. A conflict leaves DNS unchanged and is surfaced as a lease update error.
+- **PXE architecture negotiation**: DHCPv4 RFC 4578 option 93 and DHCPv6 RFC 5970 option 61 preserve the client's ordered architecture preferences. A scope's enabled boot profile is selected only when its architecture and firmware match a recognized client preference: 0 is x86 BIOS, 6 is x86 UEFI, 9 is AMD64 UEFI, 11 is ARM UEFI, and 12 is ARM64 UEFI. A boot profile may omit `boot_selection.path` until assigned to a DHCP scope; assigned profiles require a safe relative file path, and profile writes reject malformed or unsafe configured paths. DHCPv4 Offer/ACK replies set `siaddr` to the explicitly assigned family server address and option 67 to `profiles/{profile_id}/{boot_selection.path}`; DHCPv6 Advertise/Reply carries option 59 as a `tftp://` URL using that same profile-scoped path and the explicitly assigned IPv6 address. TFTP resolves the profile ID, requires an exact path match and an enabled profile, and opens only its published, verified immutable asset. An absent or unsupported architecture, mismatched profile, or unavailable server address does not produce PXE boot data.
+- **Integrated PXE/TFTP and HTTP(S) boot**: Server Admins upload or import boot assets into a managed catalog, then authorized network operators select architecture-specific profiles for DHCP scopes. Clients receive read-only TFTP boot files and may fetch large images over HTTP(S); Windows installation media is supported through its compatible PXE boot workflow.
+- **PXE catalog ownership and storage**: instance-wide asset metadata and append-only asset audit events live in `server.db`; immutable content objects live beneath `{data_dir}/boot/assets/` under opaque generated keys. Organization-owned boot profiles live in `users.db` and reference published instance assets by logical ID because the databases cannot enforce cross-file foreign keys. A profile identifies its architecture and firmware match, boot selection, and HTTP(S) access policy: `{}` permits all HTTP(S) sources, `{"cidrs":[...]}` permits only the listed source addresses/prefixes, and `{"cidrs":[]}` denies HTTP(S) delivery. This policy is independent of the TFTP source allowlist. API and public responses expose names, provenance host, size, checksum, and state, never storage keys or complete import URLs. Asset deletion is refused while an organization profile references it.
+- **PXE upload and import limits**: `server.pxe.max_upload_bytes` is configurable in the Server Admin boot-assets settings and defaults to `8GB`; it bounds direct uploads. HTTP(S) imports require an operator-supplied `max_size` and are additionally bounded by 90% of currently available free space on `{data_dir}`'s filesystem, reserving the other 10% of free space.
 - **Webhooks out**: zone/record changes, security events, policy hits.
 - **Git zone sync**: push-on-change with per-org remotes and credentials.
 - **Backup/restore**: scheduled encrypted snapshots to local path or S3-compatible storage; one-command restore.
-- **GeoIP** (optional): location-aware records and analytics; off by default.
+- **GeoIP**: always active; location-aware records and analytics use available data, and missing, stale, or failed lookups fail open. Country and content restrictions remain empty unless an operator configures them.
 
 ### Roles & permissions
 
@@ -224,7 +241,7 @@ Every zone, policy, key, and DDNS host belongs to an organization; every user ge
 
 | Credential | Scope |
 |---|---|
-| **API token** (spec PART 11/14 formats) | Scoped to one org or narrower (one zone, one capability — `records:write`, `acme-challenge`, `metrics:read`); never exceeds the issuer's role; consumed by UI, CLI, agents, and the Terraform provider |
+| **API token** (spec PART 11/14 formats) | Scoped to one org or narrower (one zone, one capability — `records:write`, `acme-challenge`, `metrics:read`, `dhcp:leases:read`); never exceeds the issuer's role; consumed by UI, CLI, agents, and the Terraform provider |
 | **TSIG key** | Belongs to an org; per-key per-zone grants (update, transfer, notify) with BIND `update-policy` grant semantics; ACME-scoped keys restricted to `_acme-challenge` names |
 | **GSS-TSIG identity** (RFC 3645) | Maps an AD machine/service identity to scoped update grants, for secure dynamic updates from domain-joined Windows clients |
 | **DDNS host token** | Belongs to a user within an org; updates only its own host(s) |
@@ -245,6 +262,8 @@ Instance admins, cluster nodes, and anonymous resolver clients have the distinct
 | Config, ACLs, policies, templates, blocklist subscriptions | Medium | Versioned with diff/rollback; append-only changelog |
 | Admin allowlist entries | Medium | YAML entries remain in server configuration; API/UI entries live in server.db with the administrator and creation time so source metadata survives restarts |
 | Metrics | Low | Aggregated; no per-client identifiers in Prometheus output by default |
+| DHCP leases and client identifiers | **High (PII/network inventory)** | Scoped to the network/org; retention follows lease lifecycle and configured audit policy |
+| DHCP scopes, reservations, and PXE/TFTP boot assets | Medium to High | Managed by authorized Server Admins and network operators; image provenance, checksum, access, replacement, and deletion history are audited |
 
 ### Trust boundaries & external services
 
@@ -263,9 +282,12 @@ All external dependencies are optional, fail safe, and have stated trust assumpt
 | RDAP registries (domain-expiry monitoring) | Informational only | Lookup failure → monitoring gap notification, no serving impact |
 | S3-compatible backup targets | Untrusted storage; client-side encryption before upload | Backup failure → notify; serving unaffected |
 | Webhooks/notification channels | Receive-only sinks | Retry with backoff, then log |
-| Future casapps DHCP server | Authenticated peer via RFC 2136+TSIG and/or lease-event API with scoped token; leases become A/AAAA/PTR with expiry cleanup | DHCP down → records age out per policy |
+| DHCP clients and relay agents | Untrusted network peers; relay identity and client messages are validated and rate-limited | Invalid, unauthorized, or exhausted requests fail without creating DNS records or exposing other scopes |
+| RFC 2136 DNS UPDATE clients | Untrusted until authenticated and authorized by TSIG/GSS-TSIG update policy | Invalid credentials, failed prerequisites, or out-of-scope updates are rejected and audited |
+| TFTP and HTTP(S) boot clients | Untrusted network peers; TFTP requests are source-filtered by the Server Admin CIDR allowlist and both transports are restricted to published boot assets | Clients cannot upload, enumerate private assets, escape asset roots, or modify images; the TFTP allowlist does not govern HTTP(S) boot downloads; unavailable boot delivery does not alter DNS/DHCP state |
+| Imported boot media URLs | Untrusted operator-supplied destinations and content | Imports are size-bounded, validated against SSRF and unsafe redirect targets, and can be checked against operator-supplied digests before publication |
 | AD/Kerberos infrastructure (GSS-TSIG) | Trusted only for the identities it asserts on update messages | KDC unreachable → GSS-TSIG updates fail closed; everything else unaffected |
-| GeoIP data (optional) | Informational | Missing → geo features disabled |
+| GeoIP data | Informational, always-on enrichment | Missing or stale → location-dependent policy fails open and the matching health check reports degraded |
 | Peer cluster nodes / agents | Authenticated members with scoped data access | Membership or quorum failures stop management writes; query serving continues where local data is available |
 | Terraform provider | A privileged API client; trusts redxt's API, authenticated by scoped org tokens | API errors surface as Terraform failures; no special server-side trust |
 
@@ -273,7 +295,7 @@ Inbound DNS queries, DNS UPDATE messages, provider-API calls, encrypted-transpor
 
 ### Threat model & abuse cases
 
-**Primary assets**: DNSSEC private keys; TSIG/API/DDNS/agent secrets; zone integrity (the answers users receive); query-log privacy; service availability; and the host's reputation (not becoming abuse infrastructure on a public instance like redxt.us).
+**Primary assets**: DNSSEC private keys; TSIG/API/DDNS/agent secrets; zone integrity (the answers users receive); DHCP lease and network inventory data; configured TFTP boot files; query-log privacy; service availability; and the host's reputation (not becoming abuse infrastructure on a public instance like redxt.us).
 
 **Attacker goals**: poison or forge answers, use the server for DDoS reflection, enumerate or steal zones, hijack dynamic hosts, cross org boundaries, exfiltrate query logs, take over the management plane, tunnel data through the resolver, or abuse self-service DDNS/redirects for phishing and C2.
 
@@ -295,6 +317,11 @@ Inbound DNS queries, DNS UPDATE messages, provider-API calls, encrypted-transpor
 | Rogue cluster join / agent impersonation | Spec PART 10/33/34 join flow, token types, heartbeat revocation, removed-node cleanup rules |
 | Cache snooping | Cache answered only for clients allowed recursion |
 | Resource exhaustion | Per-zone/global limits, streaming zone parsing, bounded cache, transfer backpressure, registration rate limits per spec |
+| DHCP lease exhaustion or rogue offers | Authenticated operator control of scopes and reservations, client/relay validation, allocation rate limits, audit history, and coordinated cluster lease state |
+| TFTP path traversal or unauthorized boot-media access | TFTP is read-only, applies the configured source CIDR allowlist, and serves only assets published to the requesting network/profile; path traversal, directory listing, and cross-scope retrieval are rejected and audited |
+| Malicious, oversized, or corrupted boot images | Imports are bounded, validated, checksum-verifiable, replaceable/revocable, and served only to explicitly authorized boot profiles |
+| RFC 2136 update abuse | Complete RFC 2136 parsing is paired with TSIG/GSS-TSIG authentication, narrowly scoped update policy, prerequisites, rate limits, and audit history |
+| DHCP/TFTP failover split-brain | Cluster membership and lease ownership prevent competing nodes from assigning the same address or serving stale boot configuration |
 | SSRF via admin-supplied URLs (feeds, webhooks, git remotes, backups) | Outbound restricted to admin-entered destinations, no redirects into link-local/metadata ranges, scheme allowlist |
 
 **Explicit non-goal threats**: a fully compromised host OS, malicious instance admins, and registrar/registry-level hijacks (CDS/CDNSKEY tooling and expiry monitoring reduce exposure; the registrar relationship belongs to the operator).
@@ -318,10 +345,16 @@ Inbound DNS queries, DNS UPDATE messages, provider-API calls, encrypted-transpor
 
 ### Agent
 
-- **Purpose**: `redxt-agent` is a service-providing DNS node. It serves its assigned zones and policies over Do53, DoT, and DoQ; DoH is optional and disabled by default. Host metrics are supplementary and do not require permanent root privileges.
-- **Privileges**: `agent_privileges: service-user`. The agent may start elevated to prepare protected paths and bind privileged DNS sockets, then drops to `{internal_name}:{internal_name}` before opening its database or serving requests. It never remains root for host metrics alone.
-- **Placement**: service agent. It may run directly on a host or in a container, following the server's container and listener requirements. It is not a host-monitoring agent whose purpose is to inspect or control the host itself.
-- **Management surface**: the agent binary has no management UI or management API. Server Admins, Regular Users, and organization members manage their scoped agents through the server's REST API; an agent token is limited to its own registration, heartbeat, report, signed-policy polling, and binary download. A Regular User's agents are personal resources; DNS zone and policy assignments are validated against that user's personal organization.
+- **Purpose**: `redxt-agent` is a lightweight, server-managed network service node that does not require the full `redxt` server. It can serve assigned secondary authoritative DNS zones and policies over Do53, DoT, and DoQ; DoH is optional and disabled by default. It can also relay DHCPv4 and DHCPv6 traffic for assigned networks to the primary server. Machine metrics are supplementary and do not require permanent root privileges.
+- **Privileges**: `agent_privileges: service-user`. The agent may start elevated to prepare protected paths and bind privileged DNS and DHCP sockets, then drops to `{internal_name}:{internal_name}` before opening its database or serving requests. It never remains root for machine metrics alone.
+- **Placement and topology**: service agent. It may run directly on a host or in a container, following the server's container and listener requirements. It is not a cluster node: it never joins the shared server database or cluster membership and receives no server application secrets. Full server nodes share cluster state; agents provide scoped network services and may follow the server cluster for control-plane failover.
+- **DNS service**: an agent serves only zones and policies assigned by its owning server. Secondary-zone synchronization uses DNS NOTIFY and authenticated AXFR/IXFR under the zone's configured transfer policy. Zone ownership, transfer credentials, and updates remain controlled by the server; the agent cannot create or edit zones.
+- **DHCP relay and direct bindings**: an agent relays only DHCPv4/v6 scopes explicitly assigned by its owning server, bound to the configured site and local interface. Each scope's `relay.assignments` is an array of closed objects with exactly `agent_id`, `site_id`, and `interface_name`; `site_id` is an operator-defined stable identity for the actual network, and `interface_name` must name an interface on that agent. An assignment is valid only when the agent and scope share the same owner (organization agent with that organization's scope, or user agent with that user's personal-organization scope). The scope's canonical `subnet` is the client CIDR contributed by that assignment. Multiple assignments may carry identical CIDRs when site or interface identity differs; CIDR equality never joins or merges network identity. Each relayed packet carries its exact authorized scope ID together with agent, site, and interface identity, so multiple scopes on one interface and reused prefixes remain distinguishable at the primary. Relay configuration is delivered as a closed-schema signed declarative instruction; the agent does not allocate leases or become an independent DHCP authority. Before dropping privileges, the agent binds local UDP/67 and UDP/547 sockets. It resolves the currently selected `server.primary` URL host separately for IPv4 and IPv6 and relays to that host on the corresponding standard server port; relay assignments activate only when the matching local socket and primary address are available.
+
+  Direct primary-server handling is also explicit. Each scope's `server_assignments` is an array of closed objects with exactly `node_id`, `site_id`, `interface_name`, and `server_address`. `node_id` is the stable configured cluster node ID, `site_id` is the operator-defined identity of the actual client network, and `interface_name` must exist on that server node. `server_address` must be a canonical, usable unicast address inside the scope subnet and assigned to that interface; it is used as the DHCPv4 Server Identifier and as the PXE TFTP server address for that family. DHCPv6 retains the configured server DUID. A direct request is accepted only when the local node ID, receiving interface, destination address, and scope assignment all match. For direct DHCPv4, source `0.0.0.0` is allowed before address assignment; every other source address must be inside the selected scope subnet, while off-subnet clients use the explicitly assigned DHCP relay. A scope cannot be selected by subnet-prefix similarity, public-address comparison, or an inferred route. These bindings allow identical client CIDRs at separate sites without merging their scope or lease identity. For relayed scopes, `dhcpv4.advertise_address` and `dhcpv6.advertise_address` provide the primary's explicitly assigned family addresses for relay replies and PXE/TFTP options; they are never inferred from public-IP reporting, interface enumeration, CIDR equality, or wildcard listener binds. DHCPv4 relay replies are dropped when `dhcpv4.advertise_address` is unset or invalid. Clients retrieve boot files from the primary's read-only TFTP service.
+- **Address reporting and TFTP policy**: the agent reports every assigned non-loopback IPv4/IPv6 interface address and discovers its public IPv4/IPv6 addresses using the ordered public-IP fallback services (`ifcfg.us`, `ifconfig.co`, `ifconfig.me`, `api.ipify.org`, `icanhazip.com`, `checkip.amazonaws.com`, then `ipconfig.me`), refreshing on startup and every 12 hours. The server records the authenticated heartbeat's observed source IP separately as the agent's egress address; the server's own public addresses use the same discovery behavior. Server Admin and owning Regular User agent detail pages expose the server's public addresses and the agent's reported interface/public addresses separately from the observed egress address. When both sides report a public address for the same family and those addresses differ, the detail page flags that the nodes are less likely to share a network; this is a topology hint, never proof that their local interfaces do or do not share a subnet or link. The server validates and canonicalizes these reports and the CIDRs of DHCP client networks assigned to active relay agents, keeping each source and site/interface association separate from operator-configured TFTP CIDRs. The effective TFTP source policy includes agent interface addresses, observed agent egress addresses, and assigned client-network CIDRs for active relay agents; revocation or stale/offline status removes those contributions. Identical client CIDRs remain distinct by agent/site assignment. This derived policy applies to TFTP only and never changes HTTP(S) boot-download access.
+- **Signed instruction types**: the closed project-specific instruction catalogue consists of `dns.zone_assignment` and `dhcp.relay`; each body contains only server-authorized zone or scope identifiers and the bounded service configuration needed to apply that assignment. `dhcp.relay` has exactly one top-level `assignments` array (maximum 256 entries, maximum body size 64 KiB); each entry has exactly `scope_id` (positive integer), `family` (`ipv4` or `ipv6`), canonical masked `subnet` CIDR, `site_id`, and `interface_name`. An empty array removes all relay assignments. Duplicate scope/site/interface identities are rejected while identical CIDRs with distinct site/interface identity remain separate. Neither type accepts scripts, shell commands, arbitrary paths, or generic jobs. The built-in `key_rollover` and `key_revoke` instructions remain governed by AI.md PART 33.
+- **Management surface**: the agent binary has no management UI or management API. Server Admins, Regular Users, and organization members manage their scoped agents through the server's REST API; an agent token is limited to its own registration, heartbeat, report, signed-policy polling, and binary download. A Regular User's agents are personal resources; DNS zone, policy, DHCP scope, and relay assignments are validated against that user's personal organization.
 
 ---
 
@@ -331,12 +364,37 @@ Native management routes use the versioned REST API. Organization routes require
 
 | Method | Path | Authentication; purpose; request and response |
 |---|---|---|
+| GET | `/api/{api_version}/users/domains` | Authenticated user; list only personal domains; accepts `page` and `per_page`, returns domains with pagination metadata. |
+| POST | `/api/{api_version}/users/domains` | Authenticated user; claim a personal domain; accepts `domain`, returns a pending claim and DNS verification/routing instructions. |
+| GET | `/api/{api_version}/users/domains/{domain}` | Owning user; read domain details and status. |
+| DELETE | `/api/{api_version}/users/domains/{domain}` | Owning user; release the domain and return a removal result. |
+| POST | `/api/{api_version}/users/domains/{domain}/verify` | Owning user; trigger TXT ownership verification and return the updated domain. |
+| GET | `/api/{api_version}/users/domains/{domain}/dns` | Owning user; read TXT verification and routing instructions. |
+| GET | `/api/{api_version}/users/domains/{domain}/ssl` | Owning user; read certificate status without credentials or private keys. |
+| POST | `/api/{api_version}/users/domains/{domain}/ssl` | Owning user; configure ACME challenge and optional DNS provider credentials; returns certificate status. |
+| POST | `/api/{api_version}/users/domains/{domain}/ssl/renew` | Owning user; force renewal of an enabled certificate; returns certificate status. |
+| GET | `/api/{api_version}/orgs/{slug}/domains` | Organization Owner/Admin; list only that organization's domains; accepts `page` and `per_page`, returns domains with pagination metadata. |
+| POST | `/api/{api_version}/orgs/{slug}/domains` | Organization Owner/Admin; claim a domain; accepts the user-domain create request and returns a pending claim with DNS instructions. |
+| GET | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Organization Owner/Admin; read a domain owned by that organization. |
+| PATCH | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Organization Owner/Admin; change the domain's serving purpose; accepts `purpose` and returns the updated purpose. |
+| DELETE | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Organization Owner/Admin; release that organization's domain and return a removal result. |
+| POST | `/api/{api_version}/orgs/{slug}/domains/{domain}/verify` | Organization Owner/Admin; trigger TXT ownership verification and return the updated domain. |
+| GET | `/api/{api_version}/orgs/{slug}/domains/{domain}/dns` | Organization Owner/Admin; read TXT verification and routing instructions. |
+| GET | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | Organization Owner/Admin; read certificate status without credentials or private keys. |
+| POST | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | Organization Owner/Admin; configure ACME challenge and optional DNS provider credentials; returns certificate status. |
+| POST | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl/renew` | Organization Owner/Admin; force renewal of an enabled certificate; returns certificate status. |
+| GET | `/api/{api_version}/server/{admin_path}/domains` | Global Server Admin; list all domains with bounded `limit`/`offset` pagination and safe metadata. |
+| GET | `/api/{api_version}/server/{admin_path}/domains/{domain}` | Global Server Admin; read safe domain details and recent audit history. |
+| DELETE | `/api/{api_version}/server/{admin_path}/domains/{domain}` | Global Server Admin; force-delete after exact typed-name confirmation; retain the audit snapshot. |
+| POST | `/api/{api_version}/server/{admin_path}/domains/{domain}/suspend` | Global Server Admin; suspend a domain; accepts an optional reason and returns the action result. |
+| POST | `/api/{api_version}/server/{admin_path}/domains/{domain}/unsuspend` | Global Server Admin; restore a verified domain and return the action result. |
+| POST | `/api/{api_version}/server/{admin_path}/domains/{domain}/ssl/renew` | Global Server Admin; force certificate renewal and return safe domain metadata. |
 | GET | `/api/{api_version}/orgs/{slug}/security/sessions` | Org Owner/Admin; list active member sessions with pagination. |
 | DELETE | `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | Org Owner/Admin; revoke a member session; an Admin cannot revoke the owner's session. |
 | GET | `/api/{api_version}/orgs/{slug}/zones` | Org member; list zones; no body, returns zone summaries. |
-| POST | `/api/{api_version}/orgs/{slug}/zones` | Org Admin/Owner; create a zone; accepts zone name and role settings plus optional `template_id` and `variables` (a map of declared template variable names to values), applies the org-owned template's records using supplied values or declared defaults, and returns the new zone and ownership challenge. |
+| POST | `/api/{api_version}/orgs/{slug}/zones` | Org Admin/Owner; create a zone; accepts zone name and role settings, including `primaries` (one or more hostname, IP, or `host:port` master endpoints for secondary zones; default port 53), plus optional `template_id` and `variables` (a map of declared template variable names to values), applies the org-owned template's records using supplied values or declared defaults, and returns the new zone and ownership challenge. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org member; read a zone; returns zone details. |
-| PATCH | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org Admin/Owner; update zone settings; accepts changed fields, returns the updated zone. |
+| PATCH | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org Admin/Owner; update zone settings, including `primaries`; a secondary zone must retain at least one valid master endpoint; returns the updated zone. |
 | DELETE | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org Admin/Owner; delete a zone; returns a deletion result. |
 | POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/verification` | Org Admin/Owner; verify the one-time `_verify.<zone>` TXT ownership challenge and activate the zone. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/export` | Org member; export a zone; accepts a BIND, JSON, or CSV format, returns a downloadable file. |
@@ -362,6 +420,29 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Org member; read a DNS policy; returns policy details. |
 | PATCH | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Org Admin/Owner; update a DNS policy; accepts changed fields, returns the policy. |
 | DELETE | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Org Admin/Owner; delete a DNS policy; returns a deletion result. |
+| GET | `/api/{api_version}/orgs/{slug}/dhcp/scopes` | Org member; list authorized DHCPv4/v6 scopes and status; returns paginated summaries. |
+| POST | `/api/{api_version}/orgs/{slug}/dhcp/scopes` | Org Admin/Owner; create a scope; accepts family, subnet/pool, explicit `server_assignments`, explicit `relay.assignments`, client options, DNS-update policy, and optional boot-profile settings. |
+| GET | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Org member; read a scope and its effective client and boot options. |
+| PATCH | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Org Admin/Owner; change pool, direct server assignments, relay assignments, options, DNS-update, or boot-profile settings. |
+| DELETE | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Org Admin/Owner; disable and remove a scope subject to active-lease safeguards. |
+| GET | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Org member; list reservations with client match criteria and reserved addresses. |
+| POST | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Org Admin/Owner; create a reservation from a validated client identifier, address, and optional settings. |
+| PATCH | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Org Admin/Owner; update a reservation. |
+| DELETE | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Org Admin/Owner; remove a reservation. |
+| GET | `/api/{api_version}/orgs/{slug}/dhcp/leases` | Org member with lease-read scope; bearer tokens must be narrowed to `dhcp:leases:read`; list only that organization's leases with bounded filters and pagination. |
+| POST | `/api/{api_version}/orgs/{slug}/dhcp/leases/{lease_id}/release` | Org Admin/Owner; release a lease and apply configured DNS cleanup behavior. |
+| GET | `/api/{api_version}/orgs/{slug}/boot-profiles` | Org member; list boot profiles available to the organization. |
+| POST | `/api/{api_version}/orgs/{slug}/boot-profiles` | Org Admin/Owner; create a profile from instance-published assets; accepts architecture/firmware matches and boot selections. |
+| GET | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Org member; read an authorized boot profile. |
+| PATCH | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Org Admin/Owner; update profile selections and scope. |
+| DELETE | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Org Admin/Owner; remove an unused profile. |
+| GET | `/api/{api_version}/server/{admin_path}/boot-assets` | Global Server Admin; list instance boot assets and safe provenance/checksum metadata. |
+| POST | `/api/{api_version}/server/{admin_path}/boot-assets` | Global Server Admin; upload a bounded multipart boot asset with optional integrity metadata. |
+| POST | `/api/{api_version}/server/{admin_path}/boot-assets/import` | Global Server Admin; import an operator-provided HTTP(S) URL with size limit and optional digest. |
+| GET | `/api/{api_version}/server/{admin_path}/boot-assets/{asset_id}` | Global Server Admin; read asset metadata and import/verification status, never filesystem paths. |
+| DELETE | `/api/{api_version}/server/{admin_path}/boot-assets/{asset_id}` | Global Server Admin; revoke/remove an asset after checking profile references. |
+| GET | `/api/{api_version}/server/{admin_path}/tftp/access` | Global Server Admin; return `{ "mode": "private", "cidrs": [] }`, `{ "mode": "all", "cidrs": [] }`, or `{ "mode": "custom", "cidrs": ["..."] }` in the standard API envelope. Custom CIDRs are canonicalized, deduplicated, and sorted. |
+| PATCH | `/api/{api_version}/server/{admin_path}/tftp/access` | Global Server Admin; accept exactly one of `{ "mode": "all" }`, `{ "mode": "private" }`, or `{ "cidrs": ["192.168.4.0/24", "2001:db8::/64"] }`. The CIDR array must be non-empty and contain only valid IPv4/IPv6 addresses or prefixes; bare addresses are normalized to `/32` or `/128`. Unknown fields answer `400`, invalid modes or prefixes answer `422`; success persists and immediately applies the effective policy, returning the same mode/CIDRs object as GET. This setting does not change HTTP(S) boot-download access. |
 | GET | `/api/{api_version}/orgs/{slug}/ddns/hosts` | Org member; list dynamic-DNS hosts; returns host metadata. |
 | POST | `/api/{api_version}/orgs/{slug}/ddns/hosts` | Org Editor/Admin/Owner; create a dynamic-DNS host; accepts hostname and record options, returns host metadata and its update credential once. |
 | GET | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Org member; read host status and history; returns host metadata and update history. |
@@ -383,6 +464,7 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org member; read agent status; returns assigned zones, policies, and health. |
 | PATCH | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; change agent assignments; accepts changed scope and policy assignments, returns agent metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; revoke agent enrollment; returns a revocation result. |
+| GET | `/api/{api_version}/orgs/{slug}/agents/agent/binaries/{filename}` | Org-owned agent token scoped to `{slug}`; download the verified agent release binary for self-update. |
 | GET | `/api/{api_version}/users/agents` | Regular User; list personal agents; returns agent status and assignments. |
 | POST | `/api/{api_version}/users/agents` | Regular User; enroll a personal agent; accepts name, tags, personal-zone and policy assignments, and registration expiry; returns metadata and a one-time credential/connection command. |
 | GET | `/api/{api_version}/users/agents/{agent_id}` | Owning Regular User; read personal agent details, health, and assignments. |
@@ -426,6 +508,7 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/dns-query` on the apex or `dns` host | Public DNS query; accepts a DNS message using the DoH GET encoding, returns a DNS message. |
 | POST | `/dns-query` on the apex or `dns` host | Public DNS query; accepts a DNS message body, returns a DNS message. |
 | GET | `/{dataset}/{key}` on the data host | Public; read a published dataset entry; returns its public representation. |
+| GET | `/pxeboot/{profile_id}/{asset_path}` on the apex or optional `pxe` host | PXE client; read only an asset selected by its published boot profile; no directory listing or write operation. The `pxe` host's `/pxeboot/*` path is an in-process alias, never a redirect. |
 | GET | `/` on the `whoami` host | Public; returns JSON `{client_ip, transport, ecs, resolver_path}`. `client_ip` honors only configured trusted-proxy headers; `transport` is the effective HTTP scheme (`http` or `https`); `ecs` and `resolver_path` are `null` because this HTTP request contains no DNS query metadata. |
 | GET | `/rdap/domain/{domain}` on the `rdap` host | Public; look up domain registration data; returns an RFC 9082 domain object. |
 | GET | `/rdap/nameserver/{nameserver}` on the `rdap` host | Public; look up nameserver data; returns an RFC 9082 nameserver object. |
@@ -435,16 +518,66 @@ Native management routes use the versioned REST API. Organization routes require
 
 | Method | Path | Page or action | Auth | Purpose | Form fields | Paired API route |
 |---|---|---|---|---|---|---|
+| GET | `/` | PXE setup guide | Public | On the optional `pxe` host, explain the redxt PXE service and give setup instructions. | N/A | N/A |
+| GET | `/pxeboot` | PXE setup guide alias | Public | On the apex or optional `pxe` host, serve the same setup instructions directly; this is an in-process alias, never an HTTP redirect. Without the `pxe` host, the apex path is the setup page. | N/A | N/A |
+| GET | `/pxeboot/{profile_id}/{asset_path...}` | PXE boot asset | Public | Serve a published asset selected by the boot profile, with profile CIDR policy and filesystem confinement; read only, no directory listing or write operation. | N/A | N/A |
+| GET | `/users/domains` | Personal domains | Regular User | List the signed-in user's custom domains. | N/A | N/A |
+| GET | `/users/domains/add` | Add personal domain | Regular User | Show the domain claim form. | N/A | N/A |
+| POST | `/users/domains/add` | Claim personal domain | Regular User | Create a pending personal domain claim. | `domain` | `POST /api/{api_version}/users/domains` |
+| GET | `/users/domains/{domain}` | Personal domain detail | Owning Regular User | View status and management actions for the owned domain. | N/A | N/A |
+| GET | `/users/domains/{domain}/dns` | Custom domain DNS instructions | Owning Regular User | View ownership verification and routing records. | N/A | N/A |
+| GET | `/users/domains/{domain}/ssl` | Personal domain SSL | Owning Regular User | View certificate status and renewal options. | N/A | N/A |
+| POST | `/users/domains/{domain}/ssl` | Configure personal domain SSL | Owning Regular User | Configure ACME challenge and optional DNS credentials. | `challenge`, optional `provider`, optional `credentials` | `POST /api/{api_version}/users/domains/{domain}/ssl` |
+| POST | `/users/domains/{domain}/ssl/renew` | Renew personal domain SSL | Owning Regular User | Force renewal of the owned certificate. | No form fields | `POST /api/{api_version}/users/domains/{domain}/ssl/renew` |
+| POST | `/users/domains/{domain}/verify` | Verify personal domain | Owning Regular User | Verify published TXT ownership record. | No form fields | `POST /api/{api_version}/users/domains/{domain}/verify` |
+| GET | `/users/domains/{domain}/delete` | Personal domain delete confirmation | Owning Regular User | Confirm release of the personal domain. | N/A | N/A |
+| POST | `/users/domains/{domain}/delete` | Release personal domain | Owning Regular User | Release the domain after exact typed-name confirmation. | `confirm` | `DELETE /api/{api_version}/users/domains/{domain}` |
+| GET | `/orgs/{slug}/domains` | Organization domains | Org Owner/Admin | List the organization's custom domains. | N/A | N/A |
+| GET | `/orgs/{slug}/domains/add` | Add organization domain | Org Owner/Admin | Show the organization domain claim form. | N/A | N/A |
+| POST | `/orgs/{slug}/domains/add` | Claim organization domain | Org Owner/Admin | Create a pending organization domain claim. | `domain` | `POST /api/{api_version}/orgs/{slug}/domains` |
+| GET | `/orgs/{slug}/domains/{domain}` | Organization domain detail | Org Owner/Admin | View status and management actions for the organization domain. | N/A | N/A |
+| GET | `/orgs/{slug}/domains/{domain}/dns` | Organization domain DNS instructions | Org Owner/Admin | View ownership verification and routing records. | N/A | N/A |
+| GET | `/orgs/{slug}/domains/{domain}/ssl` | Organization domain SSL | Org Owner/Admin | View certificate status and renewal options. | N/A | N/A |
+| POST | `/orgs/{slug}/domains/{domain}/ssl` | Configure organization domain SSL | Org Owner/Admin | Configure ACME challenge and optional DNS credentials. | `challenge`, optional `provider`, optional `credentials` | `POST /api/{api_version}/orgs/{slug}/domains/{domain}/ssl` |
+| POST | `/orgs/{slug}/domains/{domain}/ssl/renew` | Renew organization domain SSL | Org Owner/Admin | Force renewal of the organization's certificate. | No form fields | `POST /api/{api_version}/orgs/{slug}/domains/{domain}/ssl/renew` |
+| POST | `/orgs/{slug}/domains/{domain}/verify` | Verify organization domain | Org Owner/Admin | Verify the published TXT ownership record. | No form fields | `POST /api/{api_version}/orgs/{slug}/domains/{domain}/verify` |
+| GET | `/orgs/{slug}/domains/{domain}/delete` | Organization domain delete confirmation | Org Owner/Admin | Confirm release of the organization domain. | N/A | N/A |
+| POST | `/orgs/{slug}/domains/{domain}/delete` | Release organization domain | Org Owner/Admin | Release the domain after exact typed-name confirmation. | `confirm` | `DELETE /api/{api_version}/orgs/{slug}/domains/{domain}` |
+| POST | `/orgs/{slug}/domains/{domain}` | Change domain purpose | Org Owner/Admin | Select which supported surface the verified domain serves. | `purpose` | `PATCH /api/{api_version}/orgs/{slug}/domains/{domain}` |
+| GET | `/server/{admin_path}/domains` | All custom domains | Global Server Admin | Review every user- and organization-owned custom domain. | N/A | N/A |
+| GET | `/server/{admin_path}/domains/{domain}` | Custom domain detail | Global Server Admin | Review domain ownership, verification, SSL, status, and audit history. | N/A | N/A |
+| POST | `/server/{admin_path}/domains/{domain}/suspend` | Suspend custom domain | Global Server Admin | Stop serving a domain while preserving its claim and verification. | `reason` | `POST /api/{api_version}/server/{admin_path}/domains/{domain}/suspend` |
+| POST | `/server/{admin_path}/domains/{domain}/unsuspend` | Unsuspend custom domain | Global Server Admin | Restore a previously suspended verified domain. | No form fields | `POST /api/{api_version}/server/{admin_path}/domains/{domain}/unsuspend` |
+| POST | `/server/{admin_path}/domains/{domain}/delete` | Force delete custom domain | Global Server Admin | Release any claim after exact typed-name confirmation. | `confirm` | `DELETE /api/{api_version}/server/{admin_path}/domains/{domain}` |
 | GET | `/orgs/{slug}/zones/{zone_id}` | Zone detail | Org member | View zone status and records. | N/A | N/A |
 | GET | `/orgs/{slug}/zones/{zone_id}/history` | Zone history | Org member | View saved zone versions. | N/A | N/A |
 | GET | `/orgs/{slug}/zones/{zone_id}/history/{version_id}` | Zone version | Org member | View a saved zone version and its changes. | N/A | N/A |
 | POST | `/orgs/{slug}/zones` | Create zone | Org Admin/Owner | Create a zone from the organization page. | `name`, `kind`, optional `template_id`, optional `variables_json` | `POST /api/{api_version}/orgs/{slug}/zones` |
-| POST | `/orgs/{slug}/zones/{zone_id}` | Save zone settings | Org Admin/Owner | Change zone settings. | `kind`, `view`, `serial_policy`, `soa_mname`, `soa_rname`, `refresh`, `retry`, `expire`, `minimum_ttl`, `default_ttl` | `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}` |
+| POST | `/orgs/{slug}/zones/{zone_id}` | Save zone settings | Org Admin/Owner | Change zone settings. | `kind`, `view`, `serial_policy`, `soa_mname`, `soa_rname`, `refresh`, `retry`, `expire`, `minimum_ttl`, `soa_ttl`, `default_ttl` | `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}` |
 | POST | `/orgs/{slug}/zones/{zone_id}/delete` | Delete zone | Org Admin/Owner | Delete a zone. | `confirm=delete` | `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}` |
 | POST | `/orgs/{slug}/zones/{zone_id}/verification` | Verify zone | Org Admin/Owner | Check zone ownership. | No form fields | `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/verification` |
 | POST | `/orgs/{slug}/zones/{zone_id}/records` | Add record | Org Editor/Admin/Owner | Add a DNS record. | `name`, `type`, `ttl`, `rdata` | `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/records` |
 | POST | `/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Update record | Org Editor/Admin/Owner | Change a DNS record. | `name`, `type`, `ttl`, `rdata` | `PATCH /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` |
 | POST | `/orgs/{slug}/zones/{zone_id}/records/{record_id}/remove` | Delete record | Org Admin/Owner | Delete a DNS record. | No form fields | `DELETE /api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` |
+| GET | `/orgs/{slug}/dhcp` | DHCP scopes | Org member | View authorized DHCPv4/v6 scopes and status. | N/A | N/A |
+| GET | `/orgs/{slug}/dhcp/scopes/add` | Add DHCP scope | Org Admin/Owner | Show a DHCPv4/v6 scope form. | N/A | N/A |
+| POST | `/orgs/{slug}/dhcp/scopes/add` | Create DHCP scope | Org Admin/Owner | Create a validated scope and its options. | `family`, `subnet`, `pool_start`, `pool_end`, `server_assignments`, relay and option fields, optional `boot_profile_id` | `POST /api/{api_version}/orgs/{slug}/dhcp/scopes` |
+| GET | `/orgs/{slug}/dhcp/scopes/{scope_id}` | DHCP scope detail | Org member | View pool, reservations, lease status, relay, and boot selection. | N/A | N/A |
+| POST | `/orgs/{slug}/dhcp/scopes/{scope_id}` | Save DHCP scope | Org Admin/Owner | Update scope and boot options. | Scope fields from the create form | `PATCH /api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` |
+| GET | `/orgs/{slug}/dhcp/leases` | DHCP leases | Org member with lease-read scope | Review leases in the organization with bounded filters. | N/A | N/A |
+| POST | `/orgs/{slug}/dhcp/leases/{lease_id}/release` | Release DHCP lease | Org Admin/Owner | Release a selected lease and apply configured DNS cleanup. | `confirm=release` | `POST /api/{api_version}/orgs/{slug}/dhcp/leases/{lease_id}/release` |
+| GET | `/orgs/{slug}/boot-profiles` | Boot profiles | Org member | View profiles available to the organization. | N/A | N/A |
+| GET | `/orgs/{slug}/boot-profiles/add` | Add boot profile | Org Admin/Owner | Choose published media and compatible architecture/firmware selections. | N/A | N/A |
+| POST | `/orgs/{slug}/boot-profiles/add` | Create boot profile | Org Admin/Owner | Publish a profile for assignment to authorized DHCP scopes. | `name`, `asset_id`, architecture/firmware match fields, boot selection | `POST /api/{api_version}/orgs/{slug}/boot-profiles` |
+| GET | `/orgs/{slug}/boot-profiles/{profile_id}` | Boot profile detail | Org member | Review profile media, architecture matches, and scope assignments. | N/A | N/A |
+| POST | `/orgs/{slug}/boot-profiles/{profile_id}` | Save boot profile | Org Admin/Owner | Change profile boot selections and authorized scope assignments. | `name`, `asset_id`, architecture/firmware match fields, boot selection | `PATCH /api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` |
+| GET | `/server/{admin_path}/boot-assets` | Boot asset library | Global Server Admin | Review published and pending imported boot assets, provenance, checksums, and references. | N/A | N/A |
+| GET | `/server/{admin_path}/boot-assets/add` | Add boot asset | Global Server Admin | Show upload and HTTP(S) import options. | N/A | N/A |
+| POST | `/server/{admin_path}/boot-assets/add` | Upload boot asset | Global Server Admin | Upload and validate an image or boot file into the managed catalog. | `file`, optional `name`, optional `expected_digest` | `POST /api/{api_version}/server/{admin_path}/boot-assets` |
+| POST | `/server/{admin_path}/boot-assets/import` | Import boot asset | Global Server Admin | Fetch an operator-provided HTTP(S) download link into the managed catalog. | `url`, `max_size`, optional `expected_digest` | `POST /api/{api_version}/server/{admin_path}/boot-assets/import` |
+| POST | `/server/{admin_path}/boot-assets/{asset_id}/delete` | Remove boot asset | Global Server Admin | Revoke an asset after exact-name confirmation and reference checks. | `confirm` | `DELETE /api/{api_version}/server/{admin_path}/boot-assets/{asset_id}` |
+| GET | `/server/{admin_path}/tftp/access` | TFTP access policy | Global Server Admin | Review the default private-range policy or the active TFTP client CIDRs. | N/A | N/A |
+| POST | `/server/{admin_path}/tftp/access` | Save TFTP access policy | Global Server Admin | Set `all`, restore `private`, or replace the TFTP client CIDR allowlist; HTTP(S) boot access is unchanged. The form works without JavaScript. | `mode` (`all`, `private`, or `custom`), newline-separated `cidrs` when custom | `PATCH /api/{api_version}/server/{admin_path}/tftp/access` |
 | POST | `/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` | Restore zone version | Org Admin/Owner | Restore a saved zone version. | `confirm=restore` | `POST /api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` |
 | GET | `/orgs/{slug}/security/sessions` | Organization sessions | Org Owner/Admin | View active sessions held by organization members. | N/A | N/A |
 | POST | `/orgs/{slug}/security/sessions/{session_id}/revoke` | End member session | Org Owner/Admin | End a member session; an Admin cannot end the Owner's session. | No form fields | `DELETE /api/{api_version}/orgs/{slug}/security/sessions/{session_id}` |
@@ -458,7 +591,7 @@ Native management routes use the versioned REST API. Organization routes require
 ### Homepage
 
 title: redxt
-description: A self-hosted, fully RFC-compliant DNS platform.
+description: A self-hosted, standards-compliant DNS, DHCP, PXE/network-boot, and TFTP platform.
 actions:
   - id: login
     label: Log in

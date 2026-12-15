@@ -19,11 +19,12 @@
 | Where is server config? | `{config_dir}/server.yml` | PART 5 |
 | Where are secrets? | Private `secrets.yml` | PART 12 |
 | How are development values selected? | Runtime detection | PART 6 |
+| How are DHCP listeners configured? | `dhcpv4` and `dhcpv6` each have `enabled`, bind `address`, and `port`, plus an explicitly configured `advertise_address` for relay replies and PXE/TFTP options; DHCPv6 also accepts a canonical hex `server_duid`, generated from the persistent node identity and saved when omitted; early startup reads bind settings before privileged binds and supports `DHCPV4_PORT`/`DHCPV6_PORT` overrides | PART 8 |
 
 ## TERMINOLOGY
 | Term | Meaning |
 |------|---------|
-| Config drop-in | A sorted YAML file under `yaml.d/` merged over `server.yml` |
+| Config drop-in | A sorted YAML file under `server.d/` merged over `server.yml`; legacy `yaml.d/` is migrated per AI.md PART 12 |
 | Secret | Credential material kept outside public configuration |
 
 ## QUICK REFERENCE

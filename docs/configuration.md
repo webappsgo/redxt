@@ -24,6 +24,17 @@ Settings resolve in priority order: CLI flag > environment variable >
 built-in default. Maps merge by key; a later scalar or list replaces the
 earlier value.
 
+## DNS migration network access
+
+The live BIND AXFR preview accepts public unicast destinations by default.
+An operator can enable internal migration sources with
+`dns.migration.allow_private_targets: true` in `server.yml`, a `yaml.d/`
+drop-in, or the Server settings page. The default is `false`. When enabled,
+RFC 1918 IPv4 and IPv6 unique-local sources are allowed; loopback, link-local,
+carrier-grade NAT, multicast, unspecified, and cloud metadata destinations
+remain blocked. The migration client resolves a host once, validates every
+answer, rejects mixed public/private results, and connects to a validated IP.
+
 `secrets.yml` is an optional private `0600` file merged last. It stores the
 operator token, encryption key, generated metrics credentials, SMTP/cache/
 database passwords and tokens, credential-bearing cache/database URLs, backup

@@ -31,3 +31,9 @@ The product plan in IDEA.md explicitly selects these optional capabilities; impl
 - Create, grant/realm changes, disable, and re-enable are committed with organization audit events in the same transaction. Audit details may include the principal, realm, and enabled state, but never credentials, tickets, update contents, or DNS record data.
 - The DNS acceptor uses the `DNS/{server FQDN}` service principal and external system keytab credentials (`KRB5_KTNAME`, defaulting to `/etc/krb5.keytab`). GSS TKEY negotiation is limited to 10 rounds and 1,024 in-memory contexts; incomplete negotiations expire after five minutes and established contexts expire with their Kerberos ticket. GSS-API tokens are binary on the wire and must be converted at the DNS library boundary.
 - The identity API configures authorization only. RFC 3645 TKEY negotiation and per-context GSS security are available only when interoperable UDP and TCP UPDATE flows pass protocol tests, including real-KDC integration coverage.
+
+## BIND migration network access
+
+- `dns.migration.allow_private_targets` is an operator setting and defaults to `false`. When false, live BIND migration AXFR may connect only to validated public unicast destinations. When true, RFC 1918 IPv4 and IPv6 unique-local targets are permitted so an operator can migrate an internal named server. Loopback, link-local, multicast, unspecified, carrier-grade NAT, and cloud metadata destinations remain refused.
+- Resolve a migration hostname once, validate every returned address against the selected policy, reject mixed public/private answer sets, and connect directly to one of those validated addresses. Do not resolve the hostname again while connecting.
+- The migration preview route requires organization `zones:manage` permission. TSIG credentials are request-only, never stored or returned, and never included in logs or errors. Transfers use TCP with bounded time, record count, and response size.

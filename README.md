@@ -27,6 +27,8 @@ administration.
   pages, with forms that work without JavaScript
 - Organization zone and record management, domain verification, and API
   tokens
+- BIND configuration analysis, zone-file imports, and bounded live AXFR
+  previews with explicit private-network opt-in
 - Backup administration and installable PWA support
 - Companion `redxt-cli` and `redxt-agent` binaries; the CLI verifies server
   candidates through autodiscovery and offers interactive first-run setup

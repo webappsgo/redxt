@@ -143,21 +143,6 @@ warning. Archive, combined expansion, entry-count, and path-length limits are
 checked before live files are changed; expanded bytes are bounded while
 streaming from the tar reader.
 
-`server.import` separately bounds user uploaded archives. These limits follow
-the PART 16 archive extraction rules and do not change the disaster recovery
-limits above:
-
-| Setting | Default | Purpose |
-|---|---:|---|
-| `max_archive_size` | `1G` | Maximum compressed archive size |
-| `max_expanded_size` | `4G` | Maximum total expanded size |
-| `max_files` | `10000` | Maximum file count |
-| `max_file_size` | `512M` | Maximum expanded size of one file |
-| `max_ratio` | `100` | Maximum expanded-to-compressed ratio |
-
-Invalid non-positive values fall back to these defaults with a configuration
-warning.
-
 `server.compliance` lists enabled regulatory standards. All are disabled by
 default. Enabling HIPAA, SOC 2, or PCI-DSS raises the effective shared password
 policy to at least 12 characters, uppercase, number, special character, 90 day

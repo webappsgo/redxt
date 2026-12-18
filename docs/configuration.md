@@ -20,7 +20,7 @@ file, atomically replace `server.yml`, and sync the directory where the
 operating system supports directory syncing.
 
 Settings resolve in priority order: CLI flag > environment variable >
-`secrets.yml` > `yaml.d/` area files in filename order > `server.yml` >
+`secrets.yml` > `server.d/` area files in filename order > `server.yml` >
 built-in default. Maps merge by key; a later scalar or list replaces the
 earlier value.
 
@@ -28,7 +28,7 @@ earlier value.
 
 The live BIND AXFR preview accepts public unicast destinations by default.
 An operator can enable internal migration sources with
-`dns.migration.allow_private_targets: true` in `server.yml`, a `yaml.d/`
+`dns.migration.allow_private_targets: true` in `server.yml`, a `server.d/`
 drop-in, or the Server settings page. The default is `false`. When enabled,
 RFC 1918 IPv4 and IPv6 unique-local sources are allowed; loopback, link-local,
 carrier-grade NAT, multicast, unspecified, and cloud metadata destinations
@@ -41,7 +41,7 @@ database passwords and tokens, credential-bearing cache/database URLs, backup
 encryption password, CAPTCHA and CVE API secrets, contact webhook URLs and
 signing secrets, LDAP bind passwords, and OIDC client secrets. LDAP and OIDC
 provider credentials merge with providers by `name`. Supported credentials found in `server.yml` or a
-`yaml.d/` drop-in are written to `secrets.yml` before their source file is
+`server.d/` drop-in are written to `secrets.yml` before their source file is
 rewritten without those values. DNS-01 credentials use the flat
 `server.ssl.letsencrypt.dns_credentials` map keyed by lego environment variable
 name; plaintext values are encrypted into `secrets.yml` after the server
@@ -63,8 +63,8 @@ is printed once to the startup console. Metrics tokens remain in the private
 file and authorize only their metrics service.
 
 Drop-in files are regular `*.yml` and `*.yaml` files directly under
-`yaml.d/`; hidden files and nested directories are ignored. Symlinks are
-accepted only when their target remains inside `yaml.d/`. The directory is
+`server.d/`; hidden files and nested directories are ignored. Symlinks are
+accepted only when their target remains inside `server.d/`. The directory is
 restricted to mode `0700` and loaded files to `0600`. An unparseable file
 is ignored with a warning; malformed `server.yml` uses built-in defaults
 and is left in place for repair. Invalid individual values, explicit nulls,
@@ -89,7 +89,7 @@ for their section:
 
 `server.pages.help.mcp` stores the Markdown expansion shown in the public MCP
 help page. Server Admins can edit it in Pages → Help; saving writes the
-canonical `yaml.d/pages.yml` area file.
+canonical `server.d/pages.yml` area file.
 | `tor.yml` | `server.tor` and legacy top-level `tor` |
 | `i2p.yml` | `server.i2p` |
 | `maintenance.yml` | `server.maintenance`, `server.scheduler`, `server.update`, `server.auto_update`, `server.backup`, `server.restore`, top-level `cli` |
@@ -169,7 +169,7 @@ invalid value falls back to `audit.log`.
 
 ## Maintenance Recovery
 
-`server.maintenance` is stored in `yaml.d/maintenance.yml`.
+`server.maintenance` is stored in `server.d/maintenance.yml`.
 
 | Setting | Default | Purpose |
 |---|---:|---|
@@ -186,7 +186,7 @@ defaults and recorded as configuration warnings.
 CLI and agent releases are operator-provisioned in `{data_dir}/cli/`. The
 directory contains the platform binaries, `version.txt`, and `sha256.txt`;
 the server publishes and streams only binaries whose checksum matches. The
-`cli.binary_download.dir` setting in `yaml.d/maintenance.yml` overrides this
+`cli.binary_download.dir` setting in `server.d/maintenance.yml` overrides this
 directory, and `cli.binary_download.require_auth` defaults to `false` for CLI
 downloads. Agent binary downloads always require an agent-scoped Bearer token.
 
@@ -211,7 +211,7 @@ protocol routes are outside CSRF validation.
 
 ## Web Policy
 
-`web.cors` is stored in `yaml.d/web.yml`. Its default `"*"` allows the CORS
+`web.cors` is stored in `server.d/web.yml`. Its default `"*"` allows the CORS
 resolution order to use `DOMAIN` and trusted-proxy-learned origins; an explicit
 comma-separated origin list takes precedence, while an empty value disables
 CORS. Credentials are not allowed with the wildcard fallback.
@@ -378,7 +378,7 @@ Regular User username blocklist. Values are trimmed, lowercased, and
 Unicode NFKC-normalized at load time. The list only adds restrictions; it
 does not replace built-in entries or affect organization slugs, Server
 Admin usernames, or the shared reserved-name rules.
-It can be set in `server.yml` or `yaml.d/accounts.yml`; the later file
+It can be set in `server.yml` or `server.d/accounts.yml`; the later file
 replaces the whole configured list.
 
 ```yaml

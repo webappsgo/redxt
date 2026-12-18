@@ -1,57 +1,132 @@
 # Integrations
 
-## Identity providers
+## Identity and account security
 
-The server currently authenticates Server Admins and Regular Users with local
-accounts. Passwords use Argon2id; optional TOTP second-factor authentication
-is supported. External OIDC, LDAP, SAML, and passkey providers are not
-available in this release.
+Server Admins and Regular Users authenticate as separate account types. Local
+passwords use Argon2id. Accounts can enroll TOTP and WebAuthn passkeys, with
+recovery keys for second-factor recovery. Server Admins can manage OIDC, LDAP,
+and SAML provider settings through the admin API and no-JavaScript admin
+pages. External-provider login callbacks, live connection tests, SAML
+metadata, and certificate lifecycle are not available yet.
 
-## DNS protocols
+## DNS protocols and clients
 
-- Authoritative DNS is available over UDP and TCP on the configured DNS
-  listener.
-- DNS-over-HTTPS uses `/dns-query` over HTTPS and accepts RFC 8484 GET and
-  POST requests.
-- DNS-over-TLS and DNS-over-QUIC use separate configured listeners and
-  require a usable server certificate.
-- BIND master files can be imported for zone provisioning. Zones can be
-  exported as BIND master files, JSON, or CSV.
+- Authoritative primary and secondary zones are served over DNS UDP/TCP.
+- DNS-over-HTTPS implements RFC 8484 at `/dns-query` on HTTPS. DNS-over-TLS
+  and DNS-over-QUIC use separate listeners when a usable certificate is
+  configured.
+- DNSSEC validation and authoritative signing are available for configured
+  zones. Operators can manage signing keys and inspect DS material in the
+  organization zone pages and API.
+- RFC 2136 DNS UPDATE is supported over DNS transports. Updates can be
+  authenticated with TSIG or registered SIG(0) public keys; GSS-TSIG is also
+  available when Kerberos is configured. `redxt-cli dns update` accepts
+  update scripts and signs requests with TSIG or SIG(0). See the
+  [CLI reference](cli.md#dns-update) and the [API reference](api.md#dns-management-and-dynamic-updates).
+- Primary and secondary zone transfers use AXFR/IXFR and authenticated
+  transfer keys. NOTIFY is supported for configured secondary masters.
+- Conditional forwarding routes matching subnet, domain, TLD, or regular
+  expression policies to configured upstream pairs. Client groups can select
+  their own upstream pair. This is policy-scoped forwarding, not an open
+  recursive resolver for arbitrary third-party names.
 
-Recursive resolution, DNSCrypt, and encrypted upstream transports are not
-available. See [DNS API details](api.md#dns-over-https) and the
-[configuration reference](configuration.md) for listener settings.
+DNSCrypt and encrypted upstream transports are not currently available.
+Transport settings are documented in the
+[configuration reference](configuration.md).
 
-## Client and agent discovery
+### Dynamic DNS
 
-`GET /api/autodiscover` and `GET /api/v1/` return the same public discovery
-document. It describes the API version, public origins, and minimum supported
-client and agent versions. Overlay addresses are included only when their
-exposure settings are enabled. The document does not expose configuration or
-an API schema.
+Organization and personal DDNS hosts can be updated with a host-scoped
+credential. The native JSON endpoint is `POST /api/{api_version}/ddns/update`.
+The `ddns` host also provides DuckDNS-compatible `GET /update`, DynDNS2/No-IP
+compatible `GET /nic/update`, FreeDNS-compatible `GET /update.php`, and
+ACME-DNS-compatible `POST /register` and `POST /update` endpoints. Each
+credential is restricted to its assigned host; update history is retained
+without exposing the raw credential. See
+[DDNS management](api.md#dns-management-and-dynamic-updates) for request formats.
 
-The server provides a Streamable HTTP MCP endpoint at `/api/v1/server/mcp`,
-with `/api/mcp` and `/mcp` aliases. It uses bearer-token authentication and
-filters tools by token scope. The public guide at `/server/help/mcp` lists the
-active endpoint, connection examples, and available tools.
+## DHCP and network boot
 
-Managed agents register with a one-use token created by a Server Admin and
-report heartbeats and host metrics. Agent tokens are read from private files,
-standard input, or the installer environment; `redxt-agent` has no `--token`
-argument. Agents discover cluster peers from the versioned health response,
-persist the peer list, and fail over after retrying configured node attempts.
-This is separate from clustering between redxt server instances; cluster
-membership and synchronization are not available. See the [CLI guide](cli.md#redxt-agent)
-and [Admin Panel guide](admin.md#available-pages) for details.
+The server manages organization-scoped DHCPv4/v6 scopes, reservations, and
+leases. Scope policy can relay through an enrolled `redxt-agent` when the
+server is not on the client network. Relay assignments are tied to an
+interface, site, and scope; agents report non-loopback interface addresses
+and public-address diagnostics to help administrators distinguish overlapping
+private networks. Public-address comparison is diagnostic and does not grant
+DHCP scope access.
+
+Scopes can optionally update DNS when leases are created, renewed, released,
+or expire. The configured policy uses RFC 2136 prerequisites and DHCID
+ownership so a lease cannot replace manually managed or another client's
+records. PXE profiles select boot assets by client architecture and firmware.
+The server supplies DHCP boot options only when the profile and an explicit
+server address match.
+
+TFTP serves published boot assets read-only over UDP. Its default access
+policy allows private address ranges; Server Admins can choose that policy,
+allow all sources, or configure CIDRs. Assets are added by an authenticated
+Server Admin upload or safe HTTP(S) import, not by TFTP write requests. Large
+images may be delivered over HTTP(S) through the profile-scoped
+`/pxeboot/{profile_id}/...` routes. On an optional `pxe` host, `/` shows setup
+instructions and `/pxeboot` plus `/pxeboot/*` are in-process aliases, not
+redirects. Windows profiles can chain iPXE to a separately published ISO.
+For Docker deployments, use `docker/all-in-one-network.yml` on Linux when
+serving DHCP broadcasts or direct DNS/TFTP traffic; the bridge-mode AIO file
+publishes only the web listener. See the
+[installation guide](installation.md#docker-recommended), the [admin guide](admin.md#dhcp-and-pxe), and
+[API reference](api.md#dhcp-and-pxe).
+
+## Client, agent, and cluster connections
+
+`GET /api/autodiscover` and `GET /api/{api_version}/` return the same public
+discovery document. It describes the API version, public origins, and
+operator-provisioned CLI and agent binaries. Onion and I2P addresses appear
+only when their exposure settings are enabled. Discovery does not publish
+configuration values or credentials.
+
+`redxt-agent` has no web UI or general management API. It can serve assigned
+secondary zones over DNS UDP/TCP and optional DoT/DoQ listeners, accept signed
+zone and DHCP relay assignments from the server, and report interface and
+public-address diagnostics. The server UI and scoped REST APIs manage admin,
+organization, and personal agents. Agent credentials are limited to that
+agent's enrollment, heartbeat, reports, signed-policy polling, and verified
+binary download. See the [CLI reference](cli.md#redxt-agent) and
+[admin guide](admin.md#available-pages).
+
+Server-to-server clustering has initial identity, key, and join-token APIs.
+Automated join bootstrap, shared configuration and secrets, and complete
+failover/election behavior are still in progress; the join endpoints do not
+by themselves make a deployment highly available. Review the
+[cluster administration notes](admin.md#cluster-nodes) before configuring
+multiple server instances.
+
+The server provides a Streamable HTTP MCP endpoint at
+`/api/{api_version}/server/mcp`, with `/api/mcp` and `/mcp` aliases. It uses
+Bearer-token authentication and filters tools by token scope. The public
+guide at `/server/help/mcp` describes the active endpoint and available
+tools.
+
+## Security reporting and well-known resources
+
+- `/.well-known/security.txt` publishes the configured RFC 9116 reporting
+  contact and expiry. `/.well-known/pgp-key.asc` is available when a project
+  key is configured.
+- `/.well-known/llms.txt` and `/llms.txt` provide public machine-readable
+  documentation discovery.
+- `/api/autodiscover` is the public client and binary discovery endpoint.
+
+The [security guide](security.md) documents the security-report lifecycle,
+key handling, and public status page.
 
 ## Other integrations
 
 - Tor hidden-service support activates when Tor is detected. Address
   publication is controlled by the Tor exposure setting.
-- I2P support is controlled by the resolved I2P configuration; address
-  publication is separately opt-in.
-- The Terraform provider is not currently distributed.
-- No webhook, federation, or external identity-provider integration is
-  enabled by this release.
+- I2P support follows the resolved I2P configuration; address publication is
+  separately opt-in.
+- Webhook notification channels can be configured with the notification
+  system. A Terraform provider is not currently distributed.
+- Generic federation and external identity-provider sign-in are not
+  currently enabled.
 
 Neither Tor nor I2P enables relay, exit, or proxy traffic through redxt.

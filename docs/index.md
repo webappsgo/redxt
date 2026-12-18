@@ -33,13 +33,23 @@ wizard, while the operator token is the built-in `adm_` API credential.
 - RFC 8484 DNS-over-HTTPS at `/dns-query` on HTTPS
 - DNS-over-TLS and DNS-over-QUIC on configured listeners when a certificate
   is available
+- DNSSEC validation and signed zones, RFC 2136 updates, and primary/secondary
+  transfers
+- Conditional DNS forwarding with policy and client-group routing
+- Organization-managed DHCPv4/v6 scopes, reservations, leases, and DNS updates
+- Read-only TFTP and profile-scoped HTTP(S) PXE delivery, including Windows
+  iPXE chaining
+- Host-scoped dynamic DNS with common provider-compatible update endpoints
 - Server-rendered public, account, organization, setup, and administration
   pages, with forms that work without JavaScript
 - Public landing page at `/` with configured project content
 - Organization zone and DNS record management, including domain verification
 - Custom-domain verification, API token management, and backup administration
 - Installable PWA with offline handling for eligible public pages
-- Companion `redxt-cli` and `redxt-agent` binaries
+- Companion `redxt-cli` and `redxt-agent` binaries; agents can serve assigned
+  secondary zones and relay DHCP for managed sites
+- Cluster identity and enrollment APIs; automated join bootstrap and full
+  multi-node failover remain in progress
 
 See the guides below for the current browser, administration, configuration,
 and API behavior.

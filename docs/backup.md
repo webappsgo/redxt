@@ -17,7 +17,7 @@ as `enc:v1:` AES-256-GCM ciphertext under the server encryption key and is
 decrypted only in memory when a scheduled backup runs.
 
 The archive includes `server.yml`, local `server.db` and `users.db` files,
-`app_secrets.json`, `secrets.yml`, `yaml.d/`, `assets/`, and configured template and theme files
+`app_secrets.json`, `secrets.yml`, `server.d/`, `assets/`, and configured template and theme files
 when present. The copy of `server.token` is blanked. Database files are
 snapshotted with SQLite `VACUUM INTO`; `app_secrets.json` is exported from the
 same server database snapshot and restores the allowlisted cryptographic keys,
@@ -76,7 +76,7 @@ settings intact, and cannot be reused.
 ## Retention
 
 The policy lives at `server.backup.retention` in the merged configuration
-(stored in `yaml.d/maintenance.yml` after area migration):
+(stored in `server.d/maintenance.yml` after area migration):
 
 ```yaml
 server:

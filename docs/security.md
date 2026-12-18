@@ -6,14 +6,23 @@
 - Server Admins and Regular Users remain separate identities and database records.
 - Credentials and cryptographic secrets are not returned by APIs or written to logs.
 
-## Public Security Endpoints
+## Public health and discovery
+
+`GET /server/healthz` and its API aliases return the configured health
+representation. A `503` response means a required service is unavailable or
+the application is in maintenance; overlay failures are reported without
+bringing down the clearnet server. `GET /api/autodiscover` publishes client
+and binary discovery metadata, not secrets or configuration values. See the
+[API reference](api.md#health-and-discovery) for negotiated formats.
+
+## Security reporting
 
 - `GET /.well-known/security.txt` serves the RFC 9116 reporting contacts and expiry.
 - `GET /server/security` shows the configured reporting channels and disclosure resources.
 - `GET /server/security/policy` publishes the coordinated-disclosure policy.
 - `GET /server/security/thanks` lists researchers whose disclosures were published.
 - `GET /api/v1/server/security`, `/policy`, and `/thanks` provide JSON mirrors.
-- `GET /.well-known/pgp-key.asc` is available when a project keypair is configured.
+- `GET /.well-known/pgp-key.asc` serves the project public key when a keypair is configured.
 - `GET /.well-known/security.txt` adds the key fingerprint comment and `Encryption` URL while that keypair is active; the key is also published to configured keyservers with durable retry state.
 - `GET /server/security/report/{tracking_id}?token=…` returns only the researcher's status, comment, and expected disclosure date; the token is limited to one use per UTC day.
 
@@ -35,6 +44,17 @@ when enabled. The optional security email is a secondary contact and is read
 from the live `server.contact.security.email` configuration; the admin email
 is never published. Security form links use a deterministic HMAC identifier
 that rotates every 48 hours and accepts the preceding window during transition.
+
+## Well-Known namespace
+
+| Path | Availability | Purpose |
+|---|---|---|
+| `/.well-known/security.txt` | Always, with configured contacts | RFC 9116 vulnerability-reporting contact and policy expiry. |
+| `/.well-known/pgp-key.asc` | When the project OpenPGP keypair is configured | Public key used for encrypted vulnerability reports. |
+| `/.well-known/llms.txt` | Always | Public machine-readable project and endpoint discovery. |
+
+The application does not currently publish WebFinger or native mobile app
+association files. Unknown well-known paths do not enable an integration.
 
 ## Transport Security
 

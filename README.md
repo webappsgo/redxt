@@ -21,6 +21,15 @@ administration.
 
 - Authoritative DNS over UDP and TCP, plus RFC 8484 DNS-over-HTTPS
 - DNS-over-TLS and DNS-over-QUIC listeners with configured certificates
+- DNSSEC validation and signed authoritative zones; RFC 2136 updates with
+  TSIG, SIG(0), and configured GSS-TSIG identities
+- Primary and secondary zone transfers, including AXFR/IXFR and NOTIFY
+- Integrated DHCPv4/v6 scopes, reservations, leases, relay, and lease-owned
+  DNS updates
+- Read-only TFTP and profile-scoped HTTP(S) PXE boot assets for supported
+  client architectures, including Windows iPXE chaining
+- Host-scoped DDNS updates with DuckDNS, DynDNS2/No-IP, FreeDNS, and ACME-DNS
+  compatibility endpoints
 - SQLite, libSQL/Turso, and PostgreSQL storage; the AIO image bundles
   PostgreSQL
 - Server-rendered public, account, organization, setup, and administration
@@ -29,9 +38,11 @@ administration.
   tokens
 - BIND configuration analysis, zone-file imports, and bounded live AXFR
   previews with explicit private-network opt-in
-- Backup administration and installable PWA support
-- Companion `redxt-cli` and `redxt-agent` binaries; the CLI verifies server
-  candidates through autodiscovery and offers interactive first-run setup
+- Backup administration, DNS query diagnostics, and installable PWA support
+- Companion `redxt-cli` and `redxt-agent` binaries; agents can serve assigned
+  secondary zones and relay DHCP for managed network sites
+- Cluster identity and enrollment APIs; automated multi-node bootstrap and
+  full failover/election behavior remain in progress
 
 See the [documentation](https://webappsgo-redxt.readthedocs.io/) for
 installation, configuration, API, client, server pages, security, and
@@ -43,7 +54,9 @@ Build binaries with the project Docker toolchain or use the Docker image.
 See the [installation guide](docs/installation.md) for Docker, binary, and
 service setup instructions. Read the
 [configuration reference](docs/configuration.md) before exposing an
-instance to a network.
+instance to a network. Linux Docker deployments that serve DHCP broadcasts or
+direct DNS/TFTP traffic can use `docker/all-in-one-network.yml` for host
+networking.
 
 ## Languages
 

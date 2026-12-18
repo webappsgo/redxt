@@ -4,7 +4,7 @@
 
 The admin panel is isolated under `/server/{admin_path}` — the path
 segment defaults to `administration` but is fully configurable in
-`yaml.d/accounts.yml` (or a merged configuration drop-in).
+`server.d/accounts.yml` (or a merged configuration drop-in).
 
 The path segment must be 2–32 lowercase letters, numbers, or interior
 hyphens. Server routes such as `api`, `health`, `about`, `privacy`,
@@ -59,7 +59,7 @@ Privacy, Terms, and footer branding. Each editor supports save, sanitized
 preview, and reset to built-in content; footer content accepts strictly
 sanitized HTML. The Pages → Help editor at
 `/server/{admin_path}/pages/help` updates the public MCP project guide stored
-in `server.pages.help.mcp` under `yaml.d/pages.yml`. The Bearer API provides
+in `server.pages.help.mcp` under `server.d/pages.yml`. The Bearer API provides
 page GET/PATCH operations, reset, and sanitizer preview; CAPTCHA secrets are
 omitted from every response. See [the API reference](api.md) for methods and
 access scopes.
@@ -161,8 +161,42 @@ shown once. Selecting an agent opens its details page. Admins can edit an
 agent's name and tags, remove it (revoking its active token and deleting its
 metrics), regenerate its token, and read recent metrics through the bearer
 API. Registration, heartbeat, and metrics reports use an `adm_` token with
-scope `agent`. User- and organization-scoped agent management is not
-implemented yet.
+scope `agent`. The page also supports signing-key rotation and revocation.
+Regular Users manage personal agents under `/users/agents`; organization
+members manage organization-scoped agents on the organization pages. These
+management surfaces issue scoped enrollment credentials and configure signed
+DNS zone and DHCP relay assignments. Agents have no web UI of their own.
+
+## DHCP and PXE
+
+Organization DHCP pages manage IPv4 and IPv6 scopes, address pools,
+reservations, relay assignments, client options, leases, and boot profiles.
+Lease-to-DNS updates are opt-in per scope and use DHCID ownership checks so
+release or expiry removes only records still owned by that client identity.
+Agents can relay DHCP requests for their assigned site/interface and scope;
+the server validates the relay identity against the assignment before
+answering.
+
+The global Server Admin **Boot assets** page at
+`/server/{admin_path}/boot-assets` accepts bounded uploads and HTTP(S) imports,
+shows asset provenance, size, digest, and state, and prevents removal while a
+profile references an asset. The default upload cap is 8 GB and can be changed
+in the settings page. HTTP(S) imports are also bounded by available disk space
+while reserving 10% for other data. The **TFTP access** page at
+`/server/{admin_path}/tftp/access` sets a private-range default, unrestricted
+access, or explicit IPv4/IPv6 CIDRs. This CIDR policy applies only to TFTP;
+HTTP(S) PXE delivery follows the independent access policy on each boot
+profile.
+
+Organization boot profiles select a published asset and supported client
+architecture/firmware. DHCP advertises a boot path only when both the profile
+and an explicitly configured server address match. TFTP is read-only; network
+clients cannot upload or overwrite boot files. Large images are delivered
+over the profile-scoped HTTP(S) path. The optional `pxe` host shows setup
+instructions at `/`; `/pxeboot` and `/pxeboot/*` are direct in-process aliases.
+Windows profiles may chain iPXE to a separately published Windows ISO.
+See the [integrations guide](integrations.md#dhcp-and-network-boot) and
+[API reference](api.md#dhcp-and-pxe).
 
 ## Database maintenance dashboard
 
@@ -238,7 +272,11 @@ creation, metadata lookup, verification, deletion, and download. `POST
 /api/{api_version}/server/{admin_path}/backup/restore` accepts `backup_file` and
 an optional `password`; it requires a global-scope token and requests the same
 graceful restart after the restore completes. Backup policy editing remains
-unavailable in the panel/API. The authenticated `POST
+unavailable in the panel/API.
+
+### Cluster nodes
+
+The authenticated `POST
 /api/{api_version}/server/{admin_path}/nodes/tokens` route creates a
 hostname-bound, 15-minute cluster join token and returns its plaintext once;
 the database stores only its SHA-256 hash. Token creation requires a configured
@@ -247,9 +285,12 @@ cluster identity endpoint at `/api/{api_version}/server/cluster/identity` accept
 only the cluster API key and returns the process ID, cluster role, and primary
 routes without caching the response. The join endpoint also accepts the global
 cluster key as a bearer credential with the `token` field omitted; the response
-is encrypted with that key and has no one-time token ID. Node list/detail pages
-and bootstrap application on the joining node remain incomplete. The
-authenticated `GET
+is encrypted with that key and has no one-time token ID. Server Admins can
+list and inspect registered nodes at `/server/{admin_path}/nodes`; node
+settings allow the local node name and validated public URL to be edited.
+Automated bootstrap application on a joining node, shared configuration and
+secret synchronization, and complete cluster failover/election remain
+incomplete. The authenticated `GET
 /api/{api_version}/server/{admin_path}/nodes` returns the
 registered node IDs, display names, validated public URLs, hostnames, versions,
 commit hashes, derived heartbeat status, last heartbeat, and join time; it never

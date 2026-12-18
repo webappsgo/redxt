@@ -87,7 +87,7 @@ always redirect with `303` and no response body. API save returns
 session, CSRF, and other credential cookies are never exported or imported.
 
 MCP help is also available as HTML at `GET /server/help/mcp`. Its project
-expansion is configured at `server.pages.help.mcp` in `yaml.d/pages.yml`.
+expansion is configured at `server.pages.help.mcp` in `server.d/pages.yml`.
 
 MCP accepts only `POST` and requires `Authorization: Bearer ...` on every
 request. It has no session state or `initialize` handshake. Each request
@@ -98,7 +98,7 @@ supplies `MCP-Protocol-Version`, `Mcp-Method`, and the matching JSON-RPC
 the request's own public origin or an explicit CORS origin; a wildcard CORS
 default does not authorize MCP origins.
 
-The privacy response is derived from `yaml.d/privacy.yml` (the effective
+The privacy response is derived from `server.d/privacy.yml` (the effective
 `server.privacy` configuration). The `ccpa` object is present only when
 `data.sold` is true and reports the current request's `ccpa_opt_out` cookie.
 The `content.data_usage` field switches between the built-in sold and not-sold
@@ -175,10 +175,14 @@ newest full archive plus available daily/hourly incrementals and their bases;
 with a file it verifies that archive and its required base. The response lists
 the result and failed check for each tested archive without exposing paths.
 
-Agent management currently covers CRUD, one-time credential creation,
-registration, heartbeat, empty-catalogue policy polling, metrics reporting,
-and metric-history queries for the admin scope. Signed instruction delivery
-and user- and organization-scoped agent routes are not available yet.
+Agent management is available at Server Admin, organization, and personal-user
+scopes. Each agent receives a scoped, one-time enrollment credential; its token
+is limited to registration, heartbeat, reporting, signed-policy polling, and
+verified agent-binary download. Organization and personal agent routes use
+the `/orgs/{slug}/agents` and `/users/agents` prefixes. Signed instructions
+are closed-schema assignments such as DNS secondary zones and DHCP relay
+links; they cannot carry arbitrary commands or scripts. See the
+[integrations guide](integrations.md#client-agent-and-cluster-connections).
 
 #### Users and credentials
 
@@ -241,10 +245,10 @@ flow.
 | POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/grants` | Organization admin or owner | Grant a member access to a zone. |
 | DELETE | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/grants/{member_id}` | Organization admin or owner | Revoke a member's zone grant. |
 
-DNSSEC key management currently stores encrypted private signing keys and
-returns public DNSKEY metadata. It does not yet sign authoritative DNS
-responses, publish DNSKEY/DS records, or automate rollovers; those operations
-must not be treated as complete DNSSEC service.
+DNSSEC-enabled zones are signed by the authoritative service. The zone pages
+and API expose public DNSKEY and DS information; private signing keys remain
+encrypted at rest. Key generation, rollover state, denial proofs, and
+integrity checks are handled by the DNSSEC service and scheduler.
 | GET, POST | `/api/{api_version}/orgs/{slug}/domains` | Organization member for GET; elevated role for POST | List or add custom domains. |
 | PATCH, DELETE | `/api/{api_version}/orgs/{slug}/domains/{domain_id}` | Organization admin or owner | Update or remove a custom domain. |
 | GET | `/api/{api_version}/orgs/{slug}/domains/{domain_id}/verification` | Organization member | Read domain verification instructions. |
@@ -285,8 +289,63 @@ priority over client detection; `Accept: text/plain`, detected HTTP tools, and
 the `.txt` suffix select the API's plain-text serializer. A declared binary
 route keeps its bytes and media type for every `Accept` value, and its `.txt`
 form is `404`. Health, GraphQL, Swagger, autodiscovery, and MCP retain their
-endpoint-specific response contracts; the remaining API negotiation coverage
-is tracked in `TODO.AI.md`.
+endpoint-specific response contracts.
+
+## DNS management and dynamic updates
+
+Organization DNS routes are scoped to the requested organization and enforced
+against the caller's role and token capabilities. In addition to zone and
+record CRUD, the API provides DNS key and DDNS management:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET, POST | `/api/{api_version}/orgs/{slug}/keys/tsig` | List TSIG key metadata or create a key; the secret is returned once. |
+| GET, PATCH, DELETE | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Read, change grants/lifecycle, or revoke a TSIG key. |
+| GET, POST | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | List or register a Kerberos principal with update-only zone grants. |
+| GET, PATCH, DELETE | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Read, change, or disable a GSS-TSIG identity. |
+| GET, POST | `/api/{api_version}/orgs/{slug}/keys/sig0` | List or register a public SIG(0) KEY identity with update grants. |
+| GET, PATCH, DELETE | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Read, change, or revoke a SIG(0) identity. |
+| GET, POST | `/api/{api_version}/orgs/{slug}/ddns/hosts` | List DDNS hosts or create one and disclose its host credential once. |
+| GET, PATCH, DELETE | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Read host history, change settings, or remove the host. |
+| POST | `/api/{api_version}/ddns/update` | Update the caller's host using its host-scoped credential. |
+| GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers` | Read transfer state and history. |
+| POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers/notify` | Notify configured secondary servers about a zone change. |
+
+DNS UPDATE requests use the DNS wire protocol over the configured DNS
+transports, not a REST request. They require an enabled zone and a valid
+TSIG, SIG(0), or configured GSS-TSIG identity with a matching update grant.
+The CLI command `redxt-cli dns update` accepts BIND-style update scripts and
+can sign requests with TSIG or SIG(0). The `ddns` host also exposes
+DuckDNS-compatible `/update`, DynDNS2/No-IP-compatible `/nic/update`,
+FreeDNS-compatible `/update.php`, and ACME-DNS-compatible `/register` and
+`/update` compatibility paths. See the
+[integrations guide](integrations.md#dynamic-dns).
+
+## DHCP and PXE
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET, POST | `/api/{api_version}/orgs/{slug}/dhcp/scopes` | List or create DHCPv4/v6 scopes. |
+| GET, PATCH, DELETE | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Read, update, or remove a scope. |
+| GET, POST | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | List or add reservations. |
+| PATCH, DELETE | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Update or remove a reservation. |
+| GET | `/api/{api_version}/orgs/{slug}/dhcp/leases` | List the organization's leases; API tokens require the `dhcp:leases:read` capability. |
+| POST | `/api/{api_version}/orgs/{slug}/dhcp/leases/{lease_id}/release` | Release a lease and apply its configured DNS cleanup policy. |
+| GET, POST | `/api/{api_version}/orgs/{slug}/boot-profiles` | List or create organization boot profiles from published assets. |
+| GET, PATCH, DELETE | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Read, update, or remove a boot profile. |
+| GET, POST | `/api/{api_version}/server/{admin_path}/boot-assets` | List or upload instance boot assets (Server Admin). |
+| POST | `/api/{api_version}/server/{admin_path}/boot-assets/import` | Import an asset from a validated HTTP(S) URL (Server Admin). |
+| GET, DELETE | `/api/{api_version}/server/{admin_path}/boot-assets/{asset_id}` | Read or revoke an asset (Server Admin). |
+| PATCH | `/api/{api_version}/server/{admin_path}/tftp/access` | Set the read-only TFTP source policy to private ranges, all sources, or explicit CIDRs. |
+
+DHCP scopes carry explicit server or relay assignments, client options,
+optional RFC 2136 lease-to-DNS policy, and an optional architecture-matched
+PXE profile. DHCP lease updates use DHCID ownership checks so they do not
+replace unrelated DNS records. TFTP is read-only; boot assets are uploaded or
+imported through the authenticated Server Admin routes. Profile-scoped HTTP(S)
+boot files are served at `/pxeboot/{profile_id}/{asset_path}` and are governed
+by the boot profile's own access policy, independent of the TFTP CIDR policy.
+See the [integrations guide](integrations.md#dhcp-and-network-boot).
 
 ## DNS-over-HTTPS
 
@@ -304,8 +363,9 @@ trusted-proxy configuration.
 
 Successful DNS exchanges return `application/dns-message`; a DNS-level error
 such as REFUSED is carried in the DNS response rather than converted to an
-HTTP error. Recursive resolution, DNSCrypt, and encrypted upstream transports
-are not implemented yet.
+HTTP error. Conditional forwarding is available for configured policies and
+client groups; redxt is not an open resolver for arbitrary third-party names.
+DNSCrypt and encrypted upstream transports are not currently available.
 
 ## Swagger UI
 

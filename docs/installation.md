@@ -22,25 +22,41 @@ isolated runtime directory before running it. `docker/docker-compose.test.yml`
 is reserved for automated tests. See AI.md PART 27 for the temporary-directory
 workflow used for local/test deployments. For a throwaway development run,
 copy the Compose file into a temporary directory under
-`${TMPDIR:-/tmp}/webappsgo/redxt-*`, create its `volumes/config` and
-`volumes/data` directories there, and run Compose from that directory. Stop
+`${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt-XXXXXX`, create its
+`volumes/config` and `volumes/data` directories there, and run Compose from
+that directory. Stop
 the stack and remove only that generated temporary directory when finished.
+
+The standard Compose file publishes the web listener and DNS UDP/TCP. The
+bridge-mode all-in-one Compose file publishes only the web listener. For a
+Linux Docker host that will serve DHCP, TFTP, or DNS directly on its network
+interfaces, use `docker/all-in-one-network.yml`; it uses host networking so
+DHCP broadcasts can reach the server and protocol listeners use their standard
+ports. Configure the host firewall and service-specific listener settings
+before enabling network clients. The web listener uses port `64580` in this
+variant. The host must have those ports available, including DNS `53/tcp` and
+`53/udp`, HTTPS `443/tcp`, DoT `853/tcp`, DoQ `853/udp`, TFTP `69/udp`, DHCPv4
+`67/udp`, and DHCPv6 `547/udp`. On Docker hosts without Linux host networking,
+use a DHCP relay or a bare-host installation for broadcast DHCP. Do not expose
+a listener through a firewall or container mapping unless its matching
+service is enabled and configured.
 
 ## Binary
 
-Stable release binaries are not published yet; the GitHub project currently
-has only devel and daily pre-releases. Release builds cover all 8 target
-platforms (linux/darwin/windows/freebsd × amd64/arm64). Build local and
-cross-platform binaries with `make build`; use the local binary from
-`binaries/` for a systemd installation.
+Check the project's [GitHub releases](https://github.com/webappsgo/redxt/releases)
+for available binary channels and artifacts. Release builds target all 8
+platforms (linux/darwin/windows/freebsd × amd64/arm64). A source build uses
+the Docker Go toolchain and places binaries in the project-scoped temporary
+directory, not in the checkout:
 
 ```bash
 make build
-binaries/redxt --config /etc/redxt
+PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+"$PROJECT_TMP_DIR/go/bin/redxt" --config /etc/redxt
 ```
 
-The server binary is designed to run without external runtime
-dependencies once a release is available.
+The server binary is self-contained and does not require a Go installation
+on the deployment host.
 
 ## Systemd Service
 
@@ -49,7 +65,8 @@ required only once, to install the service and bind privileged ports:
 
 ```bash
 make build
-sudo ./binaries/redxt --config /etc/redxt --service --install
+PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+sudo "$PROJECT_TMP_DIR/go/bin/redxt" --config /etc/redxt --service --install
 sudo systemctl start redxt
 sudo systemctl status redxt
 ```

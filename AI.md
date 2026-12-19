@@ -15098,7 +15098,7 @@ CREATE TABLE IF NOT EXISTS recovery_acknowledgements (
 -- Acknowledgement: one transaction marks the row used, sets the credential active (totp_secrets.state or passkeys.state),
 -- sets its key set active and deletes the account's previous set; an invalid, expired, used or mismatched ID (or a set whose digest no longer matches) changes nothing
 -- An upgraded table gains set_digest with ADD COLUMN (default ''); a row with an empty digest never verifies and is purged by token_cleanup, so an enrollment pending at upgrade time is simply started again
--- token_cleanup deletes expired or used rows of webauthn_challenges, reauth_proofs and recovery_acknowledgements, expired pending totp_secrets and passkeys, and pending_ack recovery_keys sets older than 15 minutes
+-- token_cleanup deletes expired or used rows of webauthn_challenges, reauth_proofs, partial_sessions and recovery_acknowledgements, expired pending totp_secrets and passkeys, and pending_ack recovery_keys sets older than 15 minutes
 
 -- ----------------------------------------------------------------------------
 -- Trusted Devices (skip 2FA for remembered devices)
@@ -70061,7 +70061,7 @@ mysql://[username[:password]@]host[:port]/database[?params]
 ```yaml
 # All tables go in same database with prefixes:
 # - srv_* tables (config, admin_sessions, rate_limits, audit_log, scheduler_*, backups)
-# - usr_* tables (admins, users, tokens, password_resets, password_history, email_verifications, totp_secrets, passkeys, webauthn_users, webauthn_challenges, reauth_proofs, partial_sessions, recovery_keys, recovery_acknowledgements, trusted_devices, user_sessions)
+# - usr_* tables (admins, users, tokens, invites, password_resets, password_history, email_verifications, totp_secrets, passkeys, webauthn_users, webauthn_challenges, reauth_proofs, partial_sessions, recovery_keys, recovery_acknowledgements, trusted_devices, user_sessions)
 ```
 
 ### Table Prefixes in Shared Database
@@ -70069,7 +70069,7 @@ mysql://[username[:password]@]host[:port]/database[?params]
 | Prefix | Tables |
 |--------|--------|
 | `srv_` | `srv_config`, `srv_config_meta`, `srv_admin_sessions`, `srv_rate_limits`, `srv_audit_log`, `srv_scheduler_tasks`, `srv_scheduler_history`, `srv_backups`, `srv_cluster_state` |
-| `usr_` | `usr_admins`, `usr_users`, `usr_tokens`, `usr_password_resets`, `usr_password_history`, `usr_email_verifications`, `usr_totp_secrets`, `usr_passkeys`, `usr_webauthn_users`, `usr_webauthn_challenges`, `usr_reauth_proofs`, `usr_partial_sessions`, `usr_recovery_keys`, `usr_recovery_acknowledgements`, `usr_trusted_devices`, `usr_user_sessions` |
+| `usr_` | `usr_admins`, `usr_users`, `usr_tokens`, `usr_invites`, `usr_password_resets`, `usr_password_history`, `usr_email_verifications`, `usr_totp_secrets`, `usr_passkeys`, `usr_webauthn_users`, `usr_webauthn_challenges`, `usr_reauth_proofs`, `usr_partial_sessions`, `usr_recovery_keys`, `usr_recovery_acknowledgements`, `usr_trusted_devices`, `usr_user_sessions` |
 
 ### Cluster Requirements
 

@@ -350,6 +350,9 @@ persisted. DNS-over-HTTPS is available at `/dns-query` on the HTTPS listener
 (GET and POST using
 `application/dns-message`); requests must arrive over TLS or through a trusted
 proxy that reports HTTPS. DNSCrypt is not available yet.
+Authoritative and recursive QUERY responses are recorded in the local users
+database with IPv4 `/24` and IPv6 `/56` client-prefix anonymization. Set
+`dns.query_log_retention_days` to 1–3650 days; the default is 30 days.
 
 Tor settings live under `server.tor`; the active onion address is runtime
 state and is never written to `server.yml`. The I2P eepsite settings live

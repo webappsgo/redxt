@@ -641,9 +641,6 @@ actions:
   - id: login
     label: Log in
     url: /server/auth/login
-  - id: documentation
-    label: Documentation
-    url: https://webappsgo-redxt.readthedocs.io
 sections:
   - id: getting-started
     title: Getting started

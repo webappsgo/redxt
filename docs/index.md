@@ -1,23 +1,20 @@
 # redxt
 
-**redxt** is a self-hosted DNS platform. Its server provides authoritative
-answers for configured primary and secondary zones over DNS UDP/TCP and
-DNS-over-HTTPS, with optional DNS-over-TLS and DNS-over-QUIC listeners when a
-usable certificate is available. The server also provides a web interface for
-setup, administration, regular-user accounts, organizations, DNS zones and
-records, custom-domain verification, and API tokens. The repository also
-ships the companion `redxt-cli` and `redxt-agent` binaries; their available
-commands and configuration are documented in the [CLI reference](cli.md).
+**redxt** is a self-hosted DNS, DHCP, PXE, and TFTP platform for home labs
+through enterprise networks. It combines authoritative and recursive DNS,
+dynamic DNS, DHCPv4/v6, network boot, HTTP redirects, and clustered operation.
+The server also provides setup, administration, regular-user accounts,
+organizations, DNS zones and records, custom-domain verification, and API
+tokens. The repository ships the companion `redxt-cli` and `redxt-agent`
+binaries; their available commands and configuration are documented in the
+[CLI reference](cli.md).
 
 ## Quick Start
 
-```bash
-# Docker
-docker run --name "redxt-$(od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]')" -p 172.17.0.1:64580:80 -p 53:53/tcp -p 53:53/udp ghcr.io/webappsgo/redxt:latest
-
-# Local development binary
-./redxt-linux-amd64 --config server.yml
-```
+Start with the [installation guide](installation.md), which covers Compose,
+release binaries, and systemd. The all-in-one network Compose configuration
+requires Linux host networking to receive DHCP broadcasts and serve direct
+DNS, TFTP, and DHCP traffic. Keep runtime volumes outside the source checkout.
 
 On first run redxt selects a random port in the 64000-64999 range
 (persisted to `server.yml`), prints a one-time setup token to an interactive

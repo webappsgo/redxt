@@ -28,7 +28,7 @@ func TestResolveDNSForwarderEndpoint(t *testing.T) {
 		{name: "custom DNSCrypt rejects DoH stamp", forwarder: DNSForwarder{Profile: "custom", Transport: "dnscrypt", Endpoint: "sdns://AgMAAAAAAAAAETk0LjE0MC4xNC4xNDo1NDQzINErR_JS3PLCu_iZEIbq95zkSV2LFsigxDIuUso_OQhzIjIuZG5zY3J5cHQuZGVmYXVsdC5uczEuYWRndWFyZC5jb20"}, wantError: true},
 		{name: "unsupported catalog transport", forwarder: DNSForwarder{Profile: "opendns-standard", Transport: "https"}, wantError: true},
 		{name: "custom scheme mismatch", forwarder: DNSForwarder{Profile: "custom", Transport: "tls", Endpoint: "udp://192.168.4.53:53"}, wantError: true},
-		{name: "custom credentials", forwarder: DNSForwarder{Profile: "custom", Transport: "https", Endpoint: "https://user:password@dns.example/dns-query"}, wantError: true},
+		{name: "custom credentials", forwarder: DNSForwarder{Profile: "custom", Transport: "https", Endpoint: "https://user:password@dns.example/dns-query"}, wantError: true}, // trufflehog:ignore
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

@@ -68,7 +68,7 @@ func TestGitSyncRemoteAndBranchValidation(t *testing.T) {
 	}{
 		{name: "https token", url: "https://git.example.test/org/zones.git", auth: "token", valid: true},
 		{name: "ssh", url: "ssh://git@git.example.test/org/zones.git", auth: "ssh", valid: true},
-		{name: "embedded credential", url: "https://user:secret@git.example.test/org/zones.git", auth: "token"},
+		{name: "embedded credential", url: "https://user:secret@git.example.test/org/zones.git", auth: "token"}, // trufflehog:ignore
 		{name: "file transport", url: "file:///tmp/zones.git", auth: "token"},
 		{name: "git protocol", url: "git://git.example.test/org/zones.git", auth: "token"},
 		{name: "literal address", url: "https://127.0.0.1/org/zones.git", auth: "token"},

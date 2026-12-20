@@ -65,7 +65,7 @@ func TestEncryptClusterBootstrapEncryptsSensitiveFieldsIndividually(t *testing.T
 func TestEncryptClusterBootstrapURLReplacesSeparateConnectionFields(t *testing.T) {
 	input := ClusterBootstrapInput{
 		ClusterID: "cluster_abc123", ClusterName: "redxt", TokenID: "token-id", EncryptionKey: "key",
-		Database: ClusterBootstrapDatabase{Driver: "postgres", URL: "postgres://user:secret@db.example.test/redxt", Host: "ignored.example.test", Password: "ignored"},
+		Database: ClusterBootstrapDatabase{Driver: "postgres", URL: "postgres://user:secret@db.example.test/redxt", Host: "ignored.example.test", Password: "ignored"}, // trufflehog:ignore
 		Cache:    ClusterBootstrapCache{Type: "valkey", URL: "valkey://:secret@cache.example.test", Host: "ignored.example.test", Password: "ignored"},
 	}
 	payload, err := EncryptClusterBootstrap("token", "node2.example.test", input)
@@ -140,7 +140,7 @@ func TestDecryptClusterBootstrapRoundTripsAndBindsHostname(t *testing.T) {
 func TestDecryptClusterBootstrapURLConnections(t *testing.T) {
 	input := ClusterBootstrapInput{
 		ClusterID: "cluster_abc123", ClusterName: "redxt", EncryptionKey: "encryption-key",
-		Database: ClusterBootstrapDatabase{Driver: "postgres", URL: "postgres://user:password@db.example.test/redxt"},
+		Database: ClusterBootstrapDatabase{Driver: "postgres", URL: "postgres://user:password@db.example.test/redxt"}, // trufflehog:ignore
 		Cache:    ClusterBootstrapCache{Type: "valkey", URL: "valkey://:password@cache.example.test"},
 	}
 	payload, err := EncryptClusterBootstrap("token", "node2.example.test", input)

@@ -133,7 +133,7 @@ func TestApplyClusterBootstrapRemovesLocalConnectionCredentials(t *testing.T) {
 		t.Fatalf("save local credentials: %v", err)
 	}
 	if err := cfg.ApplyClusterBootstrap(ClusterBootstrap{
-		Database:      Database{URL: "postgres://shared-user:shared-password@db.cluster.test/redxt"},
+		Database:      Database{URL: "postgres://shared-user:shared-password@db.cluster.test/redxt"}, // trufflehog:ignore
 		Cache:         Cache{URL: "valkey://cache.cluster.test"},
 		EncryptionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)),
 	}); err != nil {
@@ -148,7 +148,7 @@ func TestApplyClusterBootstrapRemovesLocalConnectionCredentials(t *testing.T) {
 			t.Errorf("secrets.yml retained local credential %q:\n%s", value, secretYAML)
 		}
 	}
-	if !strings.Contains(string(secretYAML), "postgres://shared-user:shared-password@db.cluster.test/redxt") {
+	if !strings.Contains(string(secretYAML), "postgres://shared-user:shared-password@db.cluster.test/redxt") { // trufflehog:ignore
 		t.Fatalf("secrets.yml is missing the shared credentialed database URL:\n%s", secretYAML)
 	}
 	var secrets yaml.Node

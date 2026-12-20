@@ -16,7 +16,7 @@ func TestValidateImageURL(t *testing.T) {
 	}
 	for _, raw := range []string{
 		"http://images.example/logo.png",
-		"https://user:pass@images.example/logo.png",
+		"https://user:pass@images.example/logo.png", // trufflehog:ignore
 		"https://localhost/logo.png",
 		"https://assets.local/logo.png",
 		"https://127.0.0.1/logo.png",

@@ -73,7 +73,8 @@ func TestNormalizeOrgBlocklistRejectsUnsafeOrInvalidSettings(t *testing.T) {
 		{name: "missing type", input: OrgBlocklistInput{URL: &validURL, Format: &validFormat}},
 		{name: "unsupported format", input: OrgBlocklistInput{URL: &validURL, Type: &validType, Format: stringPointer("json")}},
 		{name: "HTTP URL", input: OrgBlocklistInput{URL: stringPointer("http://feeds.example.test/list"), Type: &validType, Format: &validFormat}},
-		{name: "userinfo URL", input: OrgBlocklistInput{URL: stringPointer("https://user:pass@feeds.example.test/list"), Type: &validType, Format: &validFormat}},
+		{name: "userinfo URL", input: OrgBlocklistInput{URL: stringPointer("https://user:pass@feeds.example.test/list"), // trufflehog:ignore
+			Type: &validType, Format: &validFormat}},
 		{name: "array scope", input: OrgBlocklistInput{URL: &validURL, Type: &validType, Format: &validFormat, PolicyScope: json.RawMessage(`[]`)}},
 		{name: "oversized scope", input: OrgBlocklistInput{URL: &validURL, Type: &validType, Format: &validFormat, PolicyScope: json.RawMessage(`{"value":"` + strings.Repeat("a", maxOrgBlocklistScopeSize) + `"}`)}},
 		{name: "cidr domain feed", input: OrgBlocklistInput{URL: &validURL, Type: stringPointer("domain"), Format: stringPointer("cidr")}},

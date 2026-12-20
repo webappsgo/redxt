@@ -35,7 +35,7 @@ func TestDatabaseCheckNotifiesAfterConfiguredConsecutiveFailures(t *testing.T) {
 }
 
 func TestDatabaseErrorRedactsCredentials(t *testing.T) {
-	got := redactDatabaseError("connect postgres://user:pass@db.test:5432/app?password=hunter2", "hunter2")
+	got := redactDatabaseError("connect postgres://user:pass@db.test:5432/app?password=hunter2", "hunter2") // trufflehog:ignore
 	if strings.Contains(got, "pass@") || strings.Contains(got, "hunter2") || !strings.Contains(got, "[redacted]") {
 		t.Fatalf("redacted error = %q, credentials leaked or marker missing", got)
 	}

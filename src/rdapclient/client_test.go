@@ -50,7 +50,7 @@ func TestRDAPDomainURLRequiresHTTPSAndEscapesDomain(t *testing.T) {
 	if err != nil || got != "https://rdap.example/registry/domain/example.com" {
 		t.Fatalf("rdapDomainURL = %q, %v", got, err)
 	}
-	if _, err := rdapDomainURL("https://user:pass@rdap.example/", "example.com"); err == nil {
+	if _, err := rdapDomainURL("https://user:pass@rdap.example/", "example.com"); err == nil { // trufflehog:ignore
 		t.Fatal("credential-bearing RDAP endpoint was accepted")
 	}
 	if _, err := rdapDomainURL("http://rdap.example/", "example.com"); err != nil {

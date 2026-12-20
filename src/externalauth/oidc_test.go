@@ -21,7 +21,7 @@ func TestNewOIDCClientReadsDiscoveredEndSessionEndpoint(t *testing.T) {
 			"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys",
 			"response_types_supported": []string{"code"}, "subject_types_supported": []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
-			"end_session_endpoint": issuer + "/logout",
+			"end_session_endpoint":                  issuer + "/logout",
 		})
 	}))
 	defer server.Close()
@@ -72,7 +72,7 @@ func TestOIDCEndSessionURLRejectsInvalidOrUntrustedURLs(t *testing.T) {
 		{name: "missing endpoint", endpoint: "", redirect: "https://redxt.example.test/server/auth/login"},
 		{name: "http endpoint", endpoint: "http://id.example.test/logout", redirect: "https://redxt.example.test/server/auth/login"},
 		{name: "relative return URI", endpoint: "https://id.example.test/logout", redirect: "/server/auth/login"},
-		{name: "credentialed return URI", endpoint: "https://id.example.test/logout", redirect: "https://user:redxt@example.test/logout"},
+		{name: "credentialed return URI", endpoint: "https://id.example.test/logout", redirect: "https://user:redxt@example.test/logout"}, // trufflehog:ignore
 		{name: "fragment return URI", endpoint: "https://id.example.test/logout", redirect: "https://redxt.example.test/logout#fragment"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

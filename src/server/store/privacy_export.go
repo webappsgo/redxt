@@ -19,6 +19,9 @@ func (s *Store) PrivacyExport(ctx context.Context, userID int64) ([]byte, error)
 	if userID < 1 || !supportsPrivacyDatabase(s.db) {
 		return nil, errors.New("store: privacy export requires a supported users database and account")
 	}
+	if err := validatePrivacyOwnershipRegistry(ctx, s); err != nil {
+		return nil, err
+	}
 	profile, err := s.privacyProfile(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -64,6 +67,10 @@ func (s *Store) privacyPreferences(ctx context.Context, userID int64) (map[strin
 	if err != nil {
 		return nil, err
 	}
+	notifications, err := s.UserNotificationPreferences(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	result := map[string]any{
 		"show_email": preferences.ShowEmail, "show_activity": preferences.ShowActivity,
 		"show_orgs": preferences.ShowOrgs, "searchable": preferences.Searchable,
@@ -71,6 +78,7 @@ func (s *Store) privacyPreferences(ctx context.Context, userID int64) (map[strin
 		"email_product": preferences.EmailProduct, "theme": preferences.Theme,
 		"font_size": preferences.FontSize, "reduce_motion": preferences.ReduceMotion,
 		"date_format": preferences.DateFormat, "time_format": preferences.TimeFormat,
+		"notifications": notifications,
 	}
 	if !preferences.UpdatedAt.IsZero() {
 		result["updated_at"] = preferences.UpdatedAt.UTC().Format(time.RFC3339)
@@ -97,6 +105,12 @@ func (s *Store) privacyOwnedRows(ctx context.Context, userID int64) (map[string]
 				return nil, err
 			}
 			for _, fk := range foreignKeys {
+				if fk.table == "users" {
+					entry, ok := registeredPrivacyOwner(table, fk.from, fk.table, fk.to)
+					if !ok || !entry.export {
+						continue
+					}
+				}
 				parentColumns := owned[fk.table][fk.to]
 				if len(parentColumns) == 0 {
 					continue

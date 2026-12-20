@@ -1,6 +1,7 @@
 package urlvars
 
 import (
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -112,15 +113,19 @@ func (r *Resolver) WildcardDomain() string {
 	return "*." + base
 }
 
-// LearnedHosts returns the distinct trusted-proxy hosts observed in the
-// current learning window, in stable lexical order.
+// LearnedHosts returns restored and recently observed trusted-proxy hosts in
+// stable lexical order.
 func (r *Resolver) LearnedHosts() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.pruneLocked(r.now())
-	seen := make(map[string]struct{}, len(r.samples))
-	hosts := make([]string, 0, len(r.samples))
+	seen := make(map[string]struct{}, len(r.learnedHosts)+len(r.samples))
+	hosts := make([]string, 0, len(r.learnedHosts)+len(r.samples))
+	for host := range r.learnedHosts {
+		seen[host] = struct{}{}
+		hosts = append(hosts, host)
+	}
 	for _, sample := range r.samples {
 		host := strings.TrimSpace(sample.host)
 		if host == "" {
@@ -135,6 +140,126 @@ func (r *Resolver) LearnedHosts() []string {
 	}
 	sort.Strings(hosts)
 	return hosts
+}
+
+// LearnedOrigins returns the trusted-proxy hosts with their observed
+// schemes in stable host order. Persisted hosts without a stored scheme
+// use HTTPS as the public-origin default.
+func (r *Resolver) LearnedOrigins() []LearnedOrigin {
+	hosts := r.LearnedHosts()
+	r.mu.RLock()
+	schemes := make(map[string]string, len(r.learnedOriginSchemes))
+	for host, scheme := range r.learnedOriginSchemes {
+		schemes[host] = scheme
+	}
+	r.mu.RUnlock()
+
+	origins := make([]LearnedOrigin, 0, len(hosts))
+	for _, host := range hosts {
+		scheme := schemes[host]
+		if scheme == "" {
+			scheme = ProtoHTTPS
+		}
+		origins = append(origins, LearnedOrigin{Host: host, Scheme: scheme})
+	}
+	return origins
+}
+
+// SetLearnedHosts replaces the persistent host snapshot loaded from the DB.
+func (r *Resolver) SetLearnedHosts(hosts []string) {
+	normalized := make(map[string]struct{}, len(hosts))
+	for _, host := range hosts {
+		if value := r.normalizeLearnedHost(host); value != "" {
+			normalized[value] = struct{}{}
+		}
+	}
+	r.mu.Lock()
+	r.learnedHosts = normalized
+	r.learnedOriginSchemes = make(map[string]string)
+	r.mu.Unlock()
+}
+
+// LearnedOrigin contains a host restored from trusted-proxy persistence and
+// the scheme observed with that host.
+type LearnedOrigin struct {
+	Host   string
+	Scheme string
+}
+
+// SetLearnedOrigins replaces the persisted trusted-proxy origin snapshot.
+func (r *Resolver) SetLearnedOrigins(origins []LearnedOrigin) {
+	hosts := make(map[string]struct{}, len(origins))
+	schemes := make(map[string]string, len(origins))
+	for _, origin := range origins {
+		host := r.normalizeLearnedHost(origin.Host)
+		scheme := normalizeScheme(origin.Scheme)
+		if host == "" || scheme == "" {
+			continue
+		}
+		hosts[host] = struct{}{}
+		schemes[host] = scheme
+	}
+	r.mu.Lock()
+	r.learnedHosts = hosts
+	r.learnedOriginSchemes = schemes
+	r.mu.Unlock()
+}
+
+func (r *Resolver) normalizeLearnedHost(raw string) string {
+	host, port := splitHostPort(raw)
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if !isLearnableDNSHost(host) {
+		return ""
+	}
+	if port == "" {
+		return host
+	}
+	port = validPort(port)
+	if port == "" {
+		return ""
+	}
+	return host + ":" + port
+}
+
+func isLearnableDNSHost(host string) bool {
+	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, char := range label {
+			isLetter := char >= 'a' && char <= 'z'
+			isDigit := char >= '0' && char <= '9'
+			if !isLetter && !isDigit && char != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r *Resolver) rememberTrustedOrigin(host, scheme string) {
+	host = r.normalizeLearnedHost(host)
+	scheme = normalizeScheme(scheme)
+	if host == "" || scheme == "" {
+		return
+	}
+	now := r.now()
+	r.mu.Lock()
+	r.learnedHosts[host] = struct{}{}
+	previous, exists := r.lastOriginWrite[host]
+	if exists && now.Sub(previous.at) < time.Minute && previous.scheme == scheme {
+		r.mu.Unlock()
+		return
+	}
+	r.lastOriginWrite[host] = originWrite{at: now, scheme: scheme}
+	callback := r.onTrustedOrigin
+	r.mu.Unlock()
+	if callback != nil {
+		callback(host, scheme)
+	}
 }
 
 // dominantBaseLocked returns the most-observed base domain within the

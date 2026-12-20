@@ -7,10 +7,14 @@ import (
 	"github.com/webappsgo/redxt/src/database"
 )
 
-// lockTTL is how long a cluster lock is held before it is considered
-// abandoned and reclaimable by another node, in case the holder
-// crashed mid-task without releasing it.
-const lockTTL = 5 * time.Minute
+const minimumLockTTL = 10 * time.Minute
+
+func taskLockTTL(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		timeout = time.Hour
+	}
+	return max(2*timeout, minimumLockTTL)
+}
 
 // acquireLock attempts to take the named cluster_locks row for
 // holder. It reports true only when this call is the one that took
@@ -21,8 +25,8 @@ const lockTTL = 5 * time.Minute
 // lets the update through when the row is unheld, already owned by
 // this holder, or its TTL has expired, so two nodes racing to run the
 // same task can never both win.
-func acquireLock(ctx context.Context, db *database.DB, name, holder string, now time.Time) (bool, error) {
-	expires := now.Add(lockTTL)
+func acquireLock(ctx context.Context, db *database.DB, name, holder string, now time.Time, timeout time.Duration) (bool, error) {
+	expires := now.Add(taskLockTTL(timeout))
 	res, err := database.ExecContext(ctx, db, database.TimeoutWrite, `
 		INSERT INTO cluster_locks (name, holder, acquired_at, expires_at)
 		VALUES (?, ?, ?, ?)

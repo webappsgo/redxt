@@ -89,3 +89,52 @@ func (s *Store) SavePreferences(ctx context.Context, p model.Preferences) error 
 		boolInt(p.ReduceMotion), p.DateFormat, p.TimeFormat, ts)
 	return err
 }
+
+// UserNotificationPreferences reads only the event and channel choices from
+// the caller's preferences row, synthesizing required security defaults.
+func (s *Store) UserNotificationPreferences(ctx context.Context, userID int64) (model.UserNotificationPreferences, error) {
+	var raw string
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&raw) },
+		`SELECT notifications FROM user_preferences WHERE user_id = ?`, userID)
+	if err != nil {
+		if errors.Is(notFound(err), ErrNotFound) {
+			return model.DefaultUserNotificationPreferences(), nil
+		}
+		return model.UserNotificationPreferences{}, err
+	}
+	return model.MergeUserNotificationPreferences([]byte(raw))
+}
+
+// SaveUserNotificationPreferences persists only optional user event choices.
+func (s *Store) SaveUserNotificationPreferences(ctx context.Context, userID int64, prefs model.UserNotificationPreferences) error {
+	if userID < 1 {
+		return errors.New("store: invalid user notification preference owner")
+	}
+	encoded, err := model.PersistedUserNotificationPreferences(prefs)
+	if err != nil {
+		return err
+	}
+	ts := database.FormatTime(now())
+	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE user_preferences SET notifications = ?, updated_at = ? WHERE user_id = ?`,
+		string(encoded), ts, userID)
+	if err != nil {
+		return err
+	}
+	if affected, affectedErr := result.RowsAffected(); affectedErr == nil && affected > 0 {
+		return nil
+	}
+	var existing int64
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&existing) },
+		`SELECT user_id FROM user_preferences WHERE user_id = ?`, userID); err == nil {
+		return nil
+	} else if !errors.Is(notFound(err), ErrNotFound) {
+		return err
+	}
+	_, err = database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`INSERT INTO user_preferences (user_id, notifications, updated_at) VALUES (?, ?, ?)`,
+		userID, string(encoded), ts)
+	return err
+}

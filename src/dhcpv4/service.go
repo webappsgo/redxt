@@ -1,0 +1,42 @@
+package dhcpv4
+
+import (
+	"context"
+	"errors"
+	"net"
+)
+
+// Service owns a running DHCPv4 server and its UDP listener.
+type Service struct {
+	Errors chan error
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
+
+// Start transfers ownership of listener to a DHCPv4 server until ctx ends.
+func Start(ctx context.Context, listener net.PacketConn, server *Server) (*Service, error) {
+	if ctx == nil || listener == nil || server == nil || server.Handler == nil {
+		return nil, errors.New("dhcpv4: context, packet connection, and handler are required")
+	}
+	serviceCtx, cancel := context.WithCancel(ctx)
+	service := &Service{Errors: make(chan error, 1), cancel: cancel, done: make(chan struct{})}
+	go func() {
+		service.err = server.Serve(serviceCtx, listener)
+		if service.err != nil {
+			service.Errors <- service.err
+		}
+		close(service.done)
+	}()
+	return service, nil
+}
+
+// Shutdown cancels the server, closes its listener, and waits for Serve.
+func (s *Service) Shutdown() error {
+	if s == nil {
+		return nil
+	}
+	s.cancel()
+	<-s.done
+	return s.err
+}

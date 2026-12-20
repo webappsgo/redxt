@@ -1,8 +1,11 @@
 package banner
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/term"
 )
 
 func testBanner() Banner {
@@ -27,7 +30,7 @@ func TestRenderLayouts(t *testing.T) {
 		omit  []string
 	}{
 		{name: "plain", width: 120, plain: true, want: []string{"redxt · 1.2.3", "Running in mode", "Listening on", "Server started on", "Setup URL:"}, omit: []string{"🚀", "📦", "🔒", "📡", "✅", "╭", "\x1b["}},
-		{name: "small", width: 39, want: []string{"redxt https://dns.example.test:8443", "Setup URL:"}, omit: []string{"🚀", "Listening on", "╭"}},
+		{name: "small", width: 39, want: []string{"redxt", "https://dns.example.test:8443", "Setup URL:"}, omit: []string{"🚀", "Listening on", "╭"}},
 		{name: "medium", width: 59, want: []string{"redxt · 1.2.3", "Running in mode", "Server started on"}, omit: []string{"🚀", "╭"}},
 		{name: "large", width: 79, want: []string{"🚀", "🔒", "📡", "✅"}, omit: []string{"╭"}},
 		{name: "x-large", width: 120, want: []string{"╭", "🚀", "🔒", "├", "✅", "╰"}},
@@ -59,15 +62,76 @@ func TestLongLineFallsBackToLargeLayout(t *testing.T) {
 	}
 }
 
-func TestRenderColorChangesOnlyFancyLines(t *testing.T) {
+func TestRenderColorFollowsTheRequestedLayout(t *testing.T) {
 	banner := testBanner()
 	output := RenderAtWidth(banner, 79, false, true)
 	if !strings.Contains(output, "\x1b[36m🚀 redxt · 📦 1.2.3\x1b[0m") {
 		t.Fatalf("large layout omitted configured ANSI color: %q", output)
 	}
 	plain := RenderAtWidth(banner, 120, true, true)
-	if strings.Contains(plain, "\x1b[") {
-		t.Fatalf("plain layout contains ANSI color: %q", plain)
+	if !strings.Contains(plain, "\x1b[36mredxt · 1.2.3\x1b[0m") {
+		t.Fatalf("plain layout did not color its plain text: %q", plain)
+	}
+	for _, icon := range []string{"🚀", "📦", "🔒", "📡", "✅", "╭"} {
+		if strings.Contains(plain, icon) {
+			t.Errorf("colored plain layout unexpectedly contains %q: %q", icon, plain)
+		}
+	}
+}
+
+func TestRenderDumbTTYColorOverride(t *testing.T) {
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
+		t.Skip("requires a real terminal")
+	}
+	t.Setenv("TERM", "dumb")
+	t.Setenv("NO_COLOR", "")
+	forceColor := true
+	banner := testBanner()
+	banner.ForceColor = &forceColor
+
+	output := Render(banner)
+	if !strings.Contains(output, "\x1b[36mredxt · 1.2.3\x1b[0m") {
+		t.Fatalf("dumb TTY --color=on did not color the plain banner: %q", output)
+	}
+	for _, icon := range []string{"🚀", "📦", "🔒", "📡", "✅", "╭"} {
+		if strings.Contains(output, icon) {
+			t.Errorf("dumb TTY banner unexpectedly contains %q: %q", icon, output)
+		}
+	}
+}
+
+func TestRenderDisabledEmojiKeepsTTYColor(t *testing.T) {
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
+		t.Skip("requires a real terminal")
+	}
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	enabled := true
+	disabled := false
+	banner := testBanner()
+	banner.ConfigColor = &enabled
+	banner.Emoji = &disabled
+
+	output := Render(banner)
+	if !strings.Contains(output, "\x1b[36mredxt · 1.2.3\x1b[0m") {
+		t.Fatalf("emoji-disabled TTY did not retain configured color: %q", output)
+	}
+	if strings.Contains(output, "🚀") {
+		t.Fatalf("emoji-disabled TTY unexpectedly contains an icon: %q", output)
+	}
+}
+
+func TestSmallLayoutWrapsLongURLsWithoutOverflow(t *testing.T) {
+	banner := testBanner()
+	banner.Micro = "redxt https://" + strings.Repeat("a", 45) + ".example.test"
+	output := RenderAtWidth(banner, 24, false, false)
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		if len(line) > 24 {
+			t.Errorf("small banner line has %d columns, maximum is 24: %q", len(line), line)
+		}
+	}
+	if !strings.HasPrefix(output, "redxt\nhttps://") {
+		t.Fatalf("small banner did not put the name before the wrapped URL: %q", output)
 	}
 }
 
@@ -77,10 +141,15 @@ func TestRenderSanitizesControlCharactersAndPreservesAfterInSmallLayout(t *testi
 	banner.Micro = "red\x1b[31mxt\nforged https://example.test"
 	banner.After = []string{"Setup URL: https://example.test/\x1b[2J"}
 	output := RenderAtWidth(banner, 30, false, false)
-	if strings.ContainsAny(output, "\x1b") || strings.Count(output, "\n") != 2 {
+	if strings.ContainsAny(output, "\x1b") {
 		t.Fatalf("banner contains unsanitized input: %q", output)
 	}
-	if !strings.Contains(output, "Setup URL: https://example.test/[2J") {
+	if !strings.Contains(output, "Setup URL:") || !strings.Contains(output, "https://example.tes\nt/[2J") {
 		t.Fatalf("small layout omitted its following line: %q", output)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		if len(line) > 30 {
+			t.Errorf("small banner line has %d columns, maximum is 30: %q", len(line), line)
+		}
 	}
 }

@@ -44,7 +44,7 @@ func Resolve(modeFlag string, debugFlag *bool) State {
 	// DEBUG counts as an explicit source only when its value actually
 	// parses through the PART 5 boolean table; a bare or unparseable
 	// DEBUG falls through to the mode default below.
-	env := debugEnv(os.Getenv("DEBUG"))
+	env := debugEnv(os.Getenv("DEBUG"), m == Debug)
 
 	debug := false
 	switch {
@@ -90,11 +90,15 @@ func normalize(raw string) Mode {
 // own boolean table (AI.md PART 5 forbids strconv.ParseBool for
 // user-supplied booleans, which would reject DEBUG=yes/on/enabled). It
 // returns nil when DEBUG is unset or does not name a boolean.
-func debugEnv(raw string) *bool {
-	v, ok := config.ParseBool(strings.TrimSpace(raw))
-	if !ok {
+func debugEnv(raw string, fallback bool) *bool {
+	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
+	if _, err := config.ParseBool(raw, fallback); err != nil {
+		config.ParseBoolOrDefault("DEBUG", raw, fallback)
+		return nil
+	}
+	v := config.ParseBoolOrDefault("DEBUG", raw, fallback)
 	return &v
 }
 

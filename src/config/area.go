@@ -3,13 +3,14 @@ package config
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-// migrateLegacyConfigYAML applies the PART12 legacy renames before area moves.
-// Current canonical values win whenever both forms are present.
-func migrateLegacyConfigYAML(data []byte) ([]byte, bool, error) {
+// migrateLegacyConfigYAMLCore applies legacy renames after alias conflicts
+// have been removed from the runtime copy. Canonical values take precedence.
+func migrateLegacyConfigYAMLCore(data []byte) ([]byte, bool, error) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
 		return data, false, err
@@ -29,6 +30,8 @@ func migrateLegacyConfigYAML(data []byte) ([]byte, bool, error) {
 	var legacy *yaml.Node
 	changed := false
 	if hasServer {
+		changed = migrateLegacyRateLimit(root, server) || changed
+		changed = migrateLegacyRequestLimits(root, server) || changed
 		if address, index, ok := mappingValue(server, "address"); ok {
 			removeMappingEntry(server, index)
 			changed = true
@@ -296,6 +299,52 @@ func migrateLegacyConfigYAML(data []byte) ([]byte, bool, error) {
 	return migrated, true, err
 }
 
+func migrateLegacyRateLimit(root, server *yaml.Node) bool {
+	legacy, index, ok := mappingValue(server, "rate_limit")
+	if !ok || legacy.Kind != yaml.MappingNode {
+		return false
+	}
+	removeMappingEntry(server, index)
+	legacy = normalizeLegacyRateLimit(legacy)
+	if current, _, exists := mappingValue(root, "limit"); exists && current.Kind == yaml.MappingNode {
+		setMappingValue(root, "limit", mergeYAMLMaps(legacy, current))
+	} else {
+		setMappingValue(root, "limit", legacy)
+	}
+	return true
+}
+
+func migrateLegacyRequestLimits(root, server *yaml.Node) bool {
+	legacy, index, ok := mappingValue(server, "limits")
+	if !ok || legacy.Kind != yaml.MappingNode {
+		return false
+	}
+	removeMappingEntry(server, index)
+	legacy = normalizeLegacyRequestLimits(legacy)
+	if current, _, exists := mappingValue(root, "limit"); exists && current.Kind == yaml.MappingNode {
+		setMappingValue(root, "limit", mergeYAMLMaps(legacy, current))
+	} else {
+		setMappingValue(root, "limit", legacy)
+	}
+	return true
+}
+
+func normalizeLimitWindow(node *yaml.Node) {
+	if node == nil || node.Kind != yaml.ScalarNode {
+		return
+	}
+	if node.Tag == "!!int" {
+		return
+	}
+	duration, err := time.ParseDuration(strings.TrimSpace(node.Value))
+	if err != nil || duration <= 0 || duration%time.Second != 0 {
+		return
+	}
+	node.Value = strconv.FormatInt(int64(duration/time.Second), 10)
+	node.Tag = "!!int"
+	node.Style = 0
+}
+
 func sanitizeLegacyScheduler(scheduler *yaml.Node) bool {
 	changed := false
 	if _, index, ok := mappingValue(scheduler, "enabled"); ok {
@@ -306,7 +355,7 @@ func sanitizeLegacyScheduler(scheduler *yaml.Node) bool {
 	if !ok || tasks.Kind != yaml.MappingNode {
 		return changed
 	}
-	allowed := map[string]bool{"enabled": true, "schedule": true, "retry_on_fail": true, "retry_delay": true}
+	allowed := map[string]bool{"enabled": true, "schedule": true, "retry_on_fail": true, "retry_delay": true, "timeout": true}
 	for taskIndex := 0; taskIndex+1 < len(tasks.Content); {
 		task := tasks.Content[taskIndex+1]
 		if task.Kind != yaml.MappingNode {

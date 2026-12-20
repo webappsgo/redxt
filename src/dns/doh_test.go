@@ -2,6 +2,7 @@ package dns
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,33 @@ func TestDoHSupportsGETAndPOST(t *testing.T) {
 				t.Fatalf("response = %#v, want one successful DNS answer", message)
 			}
 		})
+	}
+}
+
+func TestDoHRecordsAnonymizedQueryAudit(t *testing.T) {
+	server := testAuthoritative(Record{
+		Name: "www", Type: "A", Class: "IN", TTL: 120, RData: "192.0.2.10", Healthy: true,
+	})
+	var event QueryAuditEvent
+	server.SetQueryAuditHandler(func(_ context.Context, got QueryAuditEvent) { event = got })
+	handler := NewDoHHandler(server, func(*http.Request) bool { return true })
+	handler.SetClientIPResolver(func(*http.Request) string { return "2001:db8:1234:5678::9" })
+	message, err := query("www.example.com", mdns.TypeA).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader(message))
+	req.Header.Set("Content-Type", dohMediaType)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("DoH status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if event.ClientIP != "2001:db8:1234:5600::/56" || event.Transport != "doh" || event.ZoneID != 4 || event.RCode != "NOERROR" || event.AnswerCount != 1 {
+		t.Fatalf("DoH query audit event = %+v", event)
+	}
+	if len(event.Answer) != 1 || event.Answer[0] != "www.example.com.\t120\tIN\tA\t192.0.2.10" {
+		t.Fatalf("DoH query answer audit = %#v", event.Answer)
 	}
 }
 

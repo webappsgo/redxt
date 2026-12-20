@@ -78,6 +78,9 @@ type Options struct {
 	NodeID string
 	// Version is the product version written into the CEF header.
 	Version string
+	// AuditFileMode controls the live and rotated audit log mode. Zero
+	// selects the standard group-readable log mode for direct callers.
+	AuditFileMode os.FileMode
 }
 
 // plainLine is a log line that is guaranteed safe for a log file: no
@@ -170,8 +173,8 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 		return nil, err
 	}
 
-	open := func(lf config.LogFile, compress bool) (*destination, error) {
-		file, err := OpenCompressed(dir, lf.Filename, lf.Rotate, lf.Keep, compress)
+	open := func(lf config.LogFile, compress bool, mode os.FileMode) (*destination, error) {
+		file, err := OpenCompressedWithMode(dir, lf.Filename, lf.Rotate, lf.Keep, compress, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -180,23 +183,27 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 	}
 
 	var err error
-	if l.access, err = open(cfg.Access.LogFile, false); err != nil {
+	if l.access, err = open(cfg.Access.LogFile, false, logFileMode); err != nil {
 		return fail(err)
 	}
-	if l.server, err = open(cfg.Server, false); err != nil {
+	if l.server, err = open(cfg.Server, false, logFileMode); err != nil {
 		return fail(err)
 	}
-	if l.errorLog, err = open(cfg.Error, false); err != nil {
+	if l.errorLog, err = open(cfg.Error, false, logFileMode); err != nil {
 		return fail(err)
 	}
-	if l.audit, err = open(cfg.Audit.LogFile, cfg.Audit.Compress); err != nil {
+	auditMode := opts.AuditFileMode
+	if auditMode == 0 {
+		auditMode = logFileMode
+	}
+	if l.audit, err = open(cfg.Audit.LogFile, cfg.Audit.Compress, auditMode); err != nil {
 		return fail(err)
 	}
-	if l.security, err = open(cfg.Security, false); err != nil {
+	if l.security, err = open(cfg.Security, false, logFileMode); err != nil {
 		return fail(err)
 	}
 	if cfg.Debug.Enabled {
-		if l.debugLog, err = open(cfg.Debug.LogFile, false); err != nil {
+		if l.debugLog, err = open(cfg.Debug.LogFile, false, logFileMode); err != nil {
 			return fail(err)
 		}
 	}

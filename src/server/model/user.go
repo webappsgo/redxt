@@ -23,10 +23,15 @@ type User struct {
 	// PasswordHash is the Argon2id PHC string. It never leaves the
 	// server and is never rendered into a response.
 	PasswordHash string
+	// Source and ExternalID bind an external account to its stable provider identity.
+	Source     string
+	ExternalID string
+	Groups     string
+	LastSyncAt time.Time
 	// PasswordChangedAt anchors the configured password-age policy.
 	PasswordChangedAt time.Time
-	// MustChangePassword restricts the account to completing its next
-	// password change after an invite or an expired password.
+	// MustChangePassword restricts an expired account to completing its next
+	// password change before using any other authenticated route.
 	MustChangePassword bool
 	DisplayName        string
 	Bio                string
@@ -46,7 +51,9 @@ type User struct {
 	OrgVisibility bool
 	// Status is active, suspended, or pending. Only an active account
 	// may open a session.
-	Status            string
+	Status string
+	// AccountStatus tracks account activation separately from moderation status.
+	AccountStatus     string
 	EmailVerified     bool
 	FailedLogins      int
 	LockedUntil       time.Time
@@ -58,9 +65,10 @@ type User struct {
 
 // Account status values.
 const (
-	StatusActive    = "active"
-	StatusSuspended = "suspended"
-	StatusPending   = "pending"
+	StatusActive            = "active"
+	StatusSuspended         = "suspended"
+	StatusPending           = "pending"
+	StatusPendingActivation = "pending_activation"
 )
 
 // Active reports whether the account may authenticate.
@@ -129,8 +137,8 @@ func DefaultPreferences(userID int64) Preferences {
 		Theme:         "auto",
 		FontSize:      "medium",
 		ReduceMotion:  false,
-		DateFormat:    "iso",
-		TimeFormat:    "24h",
+		DateFormat:    "auto",
+		TimeFormat:    "auto",
 	}
 }
 
@@ -144,6 +152,11 @@ type Session struct {
 	Hash      string
 	IP        string
 	UserAgent string
+	// Source identifies the authentication provider that created this session.
+	Source string
+	// IDPSID and IDPSub bind OIDC back-channel logout to this session.
+	IDPSID string
+	IDPSub string
 	// TwoFactorOK marks a session that has already satisfied the second
 	// factor. A session without it may only reach the 2FA challenge.
 	TwoFactorOK bool

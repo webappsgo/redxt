@@ -59,3 +59,36 @@ func TestZoneHistoryReadAndRestoreRolePolicy(t *testing.T) {
 		t.Fatalf("foreign/nonexistent version error = %v, want not found", err)
 	}
 }
+
+func TestZonePrimaryServersPersistAndUpdate(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+	owner := newUser(t, svc, "primaryserversowner")
+	org := newOrg(t, svc, owner.ID, "primaryserversorg")
+	zone, err := svc.CreateZone(ctx, org.ID, owner.ID, ZoneInput{
+		Name: "secondary.example.test", Kind: "secondary", Primaries: []string{"192.0.2.53"},
+		AlsoNotify: []string{"192.168.4.10:5300"},
+	})
+	if err != nil {
+		t.Fatalf("CreateZone: %v", err)
+	}
+	if len(zone.Primaries) != 1 || zone.Primaries[0] != "192.0.2.53:53" {
+		t.Fatalf("created zone primaries = %#v", zone.Primaries)
+	}
+	if zone.Serial != 0 {
+		t.Fatalf("new secondary zone serial = %d, want zero until its first master transfer", zone.Serial)
+	}
+	if len(zone.AlsoNotify) != 1 || zone.AlsoNotify[0] != "192.168.4.10:5300" {
+		t.Fatalf("created zone also_notify = %#v", zone.AlsoNotify)
+	}
+	updated, err := svc.UpdateZone(ctx, org.ID, owner.ID, zone.ID, ZoneInput{View: "internal"})
+	if err != nil {
+		t.Fatalf("UpdateZone without primary changes: %v", err)
+	}
+	if len(updated.Primaries) != 1 || updated.Primaries[0] != "192.0.2.53:53" {
+		t.Fatalf("updated zone primaries = %#v", updated.Primaries)
+	}
+	if len(updated.AlsoNotify) != 1 || updated.AlsoNotify[0] != "192.168.4.10:5300" {
+		t.Fatalf("updated zone also_notify = %#v", updated.AlsoNotify)
+	}
+}

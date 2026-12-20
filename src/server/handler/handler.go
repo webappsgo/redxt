@@ -22,12 +22,16 @@ import (
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/cve"
 	"github.com/webappsgo/redxt/src/mode"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/middleware"
+	"github.com/webappsgo/redxt/src/server/notificationws"
+	"github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/server/template"
 	"github.com/webappsgo/redxt/src/service"
+	"github.com/webappsgo/redxt/src/swagger"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
@@ -38,6 +42,9 @@ const maxBodyBytes = 1 << 20
 
 // Options configures a Handler.
 type Options struct {
+	CacheDir string
+	DataDir  string
+	CVE      *cve.Updater
 	// Service is the PART 34-36 policy layer.
 	Service *service.Service
 	// Config is the live configuration, read per request so a runtime
@@ -62,6 +69,8 @@ type Options struct {
 	IsHTTPS func(*http.Request) bool
 	// ResolveOrigin returns the trusted public scheme and host for absolute links.
 	ResolveOrigin func(*http.Request) (string, string)
+	// URLVars shares the server's live URL resolver when available.
+	URLVars *urlvars.Resolver
 	// PrivacyAudit records consent and privacy-signal decisions in the
 	// append-only server audit log. Nil disables persistence in tests.
 	PrivacyAudit func(context.Context, PrivacyAuditRecord) error
@@ -70,7 +79,7 @@ type Options struct {
 	SecurityID        func(context.Context, string, time.Time) (string, int64, bool, error)
 	SecurityThanks    func(context.Context) ([]SecurityThanksEntry, error)
 	SecuritySubmit    func(context.Context, SecurityReportInput) (string, bool, bool, error)
-	SecurityStatus    func(context.Context, string, string) (SecurityStatus, error)
+	SecurityStatus    func(context.Context, string, string, bool) (SecurityStatus, error)
 	ContactMAC        func(context.Context, string, string) (string, bool, error)
 	CaptchaIssue      func(context.Context) (string, string, error)
 	CaptchaVerify     func(context.Context, string, string) (bool, error)
@@ -82,33 +91,65 @@ type Options struct {
 
 // Handler serves both the REST and the server-rendered surfaces.
 type Handler struct {
-	svc               *service.Service
-	config            *config.Config
-	templates         *template.Set
-	clientIP          func(*http.Request) string
-	admin             *admin.Service
-	overlayAddresses  func() (onion, i2p string)
-	isHTTPS           func(*http.Request) bool
-	resolveOrigin     func(*http.Request) (string, string)
-	publicURLs        *urlvars.Resolver
-	privacyAudit      func(context.Context, PrivacyAuditRecord) error
-	securityID        func(context.Context, string, time.Time) (string, int64, bool, error)
-	securityThanks    func(context.Context) ([]SecurityThanksEntry, error)
-	securitySubmit    func(context.Context, SecurityReportInput) (string, bool, bool, error)
-	securityStatus    func(context.Context, string, string) (SecurityStatus, error)
-	contactMAC        func(context.Context, string, string) (string, bool, error)
-	captchaIssue      func(context.Context) (string, string, error)
-	captchaVerify     func(context.Context, string, string) (bool, error)
-	contactDeliver    func(context.Context, string, string, string, string, string) error
-	securityIDInvalid func(context.Context, string, string, string) error
-	securityEvent     func(context.Context, string, map[string]any) error
-	securityPGP       func(context.Context) (string, string, error)
-	contactMu         sync.Mutex
-	contactNonces     map[string]time.Time
-	contactRates      map[string][]time.Time
-	contactStrikes    map[string][]time.Time
-	contactBans       map[string]time.Time
-	contactDuplicates map[string]time.Time
+	brandingCacheDir      string
+	brandingDataDir       string
+	dataDir               string
+	cve                   *cve.Updater
+	publicStore           *store.Store
+	svc                   *service.Service
+	config                *config.Config
+	templates             *template.Set
+	clientIP              func(*http.Request) string
+	admin                 *admin.Service
+	overlayAddresses      func() (onion, i2p string)
+	isHTTPS               func(*http.Request) bool
+	resolveOrigin         func(*http.Request) (string, string)
+	publicURLs            *urlvars.Resolver
+	privacyAudit          func(context.Context, PrivacyAuditRecord) error
+	securityID            func(context.Context, string, time.Time) (string, int64, bool, error)
+	securityThanks        func(context.Context) ([]SecurityThanksEntry, error)
+	securitySubmit        func(context.Context, SecurityReportInput) (string, bool, bool, error)
+	securityStatus        func(context.Context, string, string, bool) (SecurityStatus, error)
+	contactMAC            func(context.Context, string, string) (string, bool, error)
+	captchaIssue          func(context.Context) (string, string, error)
+	captchaVerify         func(context.Context, string, string) (bool, error)
+	contactDeliver        func(context.Context, string, string, string, string, string) error
+	securityIDInvalid     func(context.Context, string, string, string) error
+	securityEvent         func(context.Context, string, map[string]any) error
+	securityPGP           func(context.Context) (string, string, error)
+	mcpDispatch           func(http.Handler) http.Handler
+	mcpRegistry           *swagger.Registry
+	mcpAdminAPI           http.Handler
+	mcpServerAPIs         map[string]http.Handler
+	notificationWS        *notificationws.Manager
+	tokenViewsMu          sync.Mutex
+	tokenViews            map[int64]tokenViewSecret
+	userAgentTokenViewsMu sync.Mutex
+	userAgentTokenViews   map[int64]userAgentTokenViewSecret
+	contactMu             sync.Mutex
+	contactNonces         map[string]time.Time
+	contactRates          map[string][]time.Time
+	contactStrikes        map[string][]time.Time
+	contactBans           map[string]time.Time
+	contactDuplicates     map[string]time.Time
+}
+
+// SetMCPDispatchMiddleware installs the server middleware chain used when
+// MCP dispatches a registered operation in process.
+func (h *Handler) SetMCPDispatchMiddleware(middleware func(http.Handler) http.Handler) {
+	if h != nil {
+		h.mcpDispatch = middleware
+	}
+}
+
+// SetMCPOperationRegistry supplies shared API definitions and the existing
+// server/admin handlers used to expose eligible operations through MCP.
+func (h *Handler) SetMCPOperationRegistry(registry *swagger.Registry, adminAPI http.Handler, serverAPIs map[string]http.Handler) {
+	if h != nil {
+		h.mcpRegistry = registry
+		h.mcpAdminAPI = adminAPI
+		h.mcpServerAPIs = serverAPIs
+	}
 }
 
 // New returns a Handler.
@@ -123,23 +164,38 @@ func New(opts Options) (*Handler, error) {
 	if resolve == nil {
 		resolve = remoteHost
 	}
-
-	return &Handler{
-		svc:              opts.Service,
-		config:           opts.Config,
-		templates:        opts.Templates,
-		clientIP:         resolve,
-		admin:            opts.AdminService,
-		overlayAddresses: opts.OverlayAddresses,
-		isHTTPS:          opts.IsHTTPS,
-		resolveOrigin:    opts.ResolveOrigin,
-		publicURLs: urlvars.New(urlvars.Options{
+	publicURLs := opts.URLVars
+	if publicURLs == nil {
+		publicURLs = urlvars.New(urlvars.Options{
 			Listen: opts.Config.Server.Listen, Port: opts.Config.Server.Port,
+			PublicOrigin: opts.Config.Server.PublicOrigin,
+			HTTPSServing: opts.Config.HTTPSPort() > 0, HTTPSPort: opts.Config.HTTPSPort(),
 			BaseURL: opts.Config.Server.BaseURL, TrustedProxies: opts.Config.Server.TrustedProxies,
 			OnionAddress: opts.Config.Server.Tor.OnionAddress,
-			Mode:         mode.Mode(opts.Config.Server.Mode), ProjectName: paths.ProjectName(),
+			Learning: urlvars.LearningOptions{
+				Enabled: urlvars.Bool(opts.Config.Server.URLDetection.Learning), MinSamples: opts.Config.Server.URLDetection.MinSamples,
+				SampleWindow: opts.Config.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(opts.Config.Server.URLDetection.LogChanges),
+				LiveReload: urlvars.Bool(opts.Config.Server.URLDetection.LiveReload),
+			},
+			Mode: mode.Mode(opts.Config.Server.Mode), ProjectName: paths.ProjectName(),
 			SkipPublicIPDetection: opts.ResolveOrigin != nil,
-		}),
+		})
+	}
+
+	return &Handler{
+		brandingCacheDir:  opts.CacheDir,
+		brandingDataDir:   opts.DataDir,
+		dataDir:           opts.DataDir,
+		cve:               opts.CVE,
+		svc:               opts.Service,
+		config:            opts.Config,
+		templates:         opts.Templates,
+		clientIP:          resolve,
+		admin:             opts.AdminService,
+		overlayAddresses:  opts.OverlayAddresses,
+		isHTTPS:           opts.IsHTTPS,
+		resolveOrigin:     opts.ResolveOrigin,
+		publicURLs:        publicURLs,
 		privacyAudit:      opts.PrivacyAudit,
 		securityID:        opts.SecurityID,
 		securityThanks:    opts.SecurityThanks,
@@ -152,6 +208,8 @@ func New(opts Options) (*Handler, error) {
 		securityIDInvalid: opts.SecurityIDInvalid,
 		securityEvent:     opts.SecurityEvent,
 		securityPGP:       opts.SecurityPGP,
+		notificationWS:    notificationws.NewManager(),
+		tokenViews:        make(map[int64]tokenViewSecret),
 		contactNonces:     make(map[string]time.Time),
 		contactRates:      make(map[string][]time.Time),
 		contactStrikes:    make(map[string][]time.Time),
@@ -454,6 +512,8 @@ func translate(err error) *apierror.Error {
 		return apierror.New(apierror.CodeAccountLocked)
 	case errors.Is(err, service.ErrTwoFactorRequired):
 		return apierror.New(apierror.CodeTwoFactorRequired)
+	case errors.Is(err, service.ErrDomainLimit):
+		return apierror.New(apierror.CodeDomainLimit)
 	case errors.Is(err, service.ErrForbidden), errors.Is(err, service.ErrQuotaExceeded):
 		return apierror.New(apierror.CodeForbidden)
 	case errors.Is(err, service.ErrNotFound):

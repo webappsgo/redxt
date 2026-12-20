@@ -3,7 +3,7 @@
 <p>{{.Data.Zone.Name}}</p>
 <dl class="info-list">
   <dt>{{t "public.pages.zone.serial"}}</dt><dd>{{.Data.Version.Serial}}</dd>
-  <dt>{{t "public.pages.zone.created"}}</dt><dd>{{.Data.Version.CreatedAt}}</dd>
+  <dt>{{t "public.pages.zone.created"}}</dt><dd>{{if .Data.CreatedAt.Display}}<time datetime="{{.Data.CreatedAt.RFC3339}}">{{.Data.CreatedAt.Display}}</time>{{else}}—{{end}}</dd>
   <dt>{{t "public.pages.zone.summary"}}</dt><dd class="long-string">{{.Data.Version.Summary}}</dd>
 </dl>
 <h2>{{t "public.pages.zone.diff"}}</h2>

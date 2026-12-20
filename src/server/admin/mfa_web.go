@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/security"
 )
 
 //go:embed admin_passkey.js
@@ -20,8 +22,15 @@ type adminMFAPageData struct {
 	QRImage           string
 	RecoveryKeys      []string
 	AcknowledgementID string
-	Passkeys          []AdminPasskey
+	Passkeys          []adminMFAPasskeyPageRow
 	Pending           bool
+}
+
+type adminMFAPasskeyPageRow struct {
+	Passkey       AdminPasskey
+	CreatedAt     adminAgentTimeView
+	LastUsedAt    adminAgentTimeView
+	HasLastUsedAt bool
 }
 
 func (h *Handler) profileSecurityPage(w http.ResponseWriter, r *http.Request) {
@@ -29,12 +38,13 @@ func (h *Handler) profileSecurityPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := h.adminMFAPageData(r, account.ID)
+	data, err := h.adminMFAPageData(w, r, account.ID)
 	if err != nil {
-		h.renderErr(w, r, http.StatusInternalServerError, "adminmfasecurity", "Account security", adminMFAPageData{Username: account.Username}, h.translate(w, r, "admin_panel.server_error"))
+		h.renderErr(w, r, http.StatusInternalServerError, "adminmfasecurity", h.translate(w, r, "admin_profile.mfa.title"), adminMFAPageData{Username: account.Username}, h.translate(w, r, "admin_panel.server_error"))
 		return
 	}
-	h.render(w, r, http.StatusOK, "adminmfasecurity", "Account security", data)
+	data.RecoveryKeys = h.takeAdminRecoveryView(w, r, account.ID)
+	h.render(w, r, http.StatusOK, "adminmfasecurity", h.translate(w, r, "admin_profile.mfa.title"), data)
 }
 
 func (h *Handler) profilePasskeyScript(w http.ResponseWriter, _ *http.Request) {
@@ -59,6 +69,29 @@ func (h *Handler) profilePasskeySetup(w http.ResponseWriter, r *http.Request) {
 	}
 	started, err := h.svc.BeginAdminPasskeyRegistration(r.Context(), account.ID,
 		formValue(r, "current_password"), formValue(r, "name"), origin, h.config.Server.ApplicationName)
+	if err != nil {
+		adminMFAAPIError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	_ = apierror.SendOK(w, started)
+}
+
+func (h *Handler) profilePasskeyReauthChallenge(w http.ResponseWriter, r *http.Request) {
+	account, ok := h.requireAdminSelf(w, r)
+	if !ok {
+		return
+	}
+	if err := parseForm(r); err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+		return
+	}
+	origin := h.adminWebAuthnOrigin(r)
+	if origin == "" {
+		_ = apierror.SendErrorCode(w, apierror.CodeMaintenance)
+		return
+	}
+	started, err := h.svc.BeginAdminPasskeyReauthentication(r.Context(), account.ID, origin)
 	if err != nil {
 		adminMFAAPIError(w, err)
 		return
@@ -98,17 +131,17 @@ func (h *Handler) profilePasskeyRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := parseForm(r); err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, "Invalid form")
+		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_security.invalid_form"))
 		return
 	}
 	view, err := h.svc.RenameAdminPasskey(r.Context(), account.ID, r.PathValue("passkey_id"), formValue(r, "name"))
 	if err != nil {
 		status, message := http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error")
 		if errors.Is(err, ErrNotFound) {
-			status, message = http.StatusNotFound, "Passkey not found."
+			status, message = http.StatusNotFound, h.translate(w, r, "admin_profile.mfa.passkey_not_found")
 		}
 		if errors.Is(err, ErrInvalidPasskeyName) {
-			status, message = http.StatusUnprocessableEntity, "Passkey name must be 1–64 characters without control characters."
+			status, message = http.StatusUnprocessableEntity, h.translate(w, r, "admin_profile.mfa.passkey_name_invalid")
 		}
 		h.renderAdminMFAError(w, r, account, status, message)
 		return
@@ -123,14 +156,19 @@ func (h *Handler) profilePasskeyRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := parseForm(r); err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, "Invalid form")
+		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_security.invalid_form"))
+		return
+	}
+	valid, err := security.VerifyPassword(r.PostFormValue("current_password"), account.PasswordHash)
+	if err != nil || !valid {
+		h.renderAdminMFAError(w, r, account, http.StatusUnauthorized, h.translate(w, r, "admin_profile.current_password_error"))
 		return
 	}
 	publicID := r.PathValue("passkey_id")
 	if err := h.svc.RevokeAdminPasskey(r.Context(), account.ID, publicID); err != nil {
 		status, message := http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error")
 		if errors.Is(err, ErrNotFound) {
-			status, message = http.StatusNotFound, "Passkey not found."
+			status, message = http.StatusNotFound, h.translate(w, r, "admin_profile.mfa.passkey_not_found")
 		}
 		h.renderAdminMFAError(w, r, account, status, message)
 		return
@@ -145,7 +183,7 @@ func (h *Handler) profileTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := parseForm(r); err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, "Invalid form")
+		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_security.invalid_form"))
 		return
 	}
 	setup, err := h.svc.StartAdminTOTP(r.Context(), account.ID, r.PostFormValue("current_password"))
@@ -153,9 +191,9 @@ func (h *Handler) profileTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusInternalServerError
 		message := h.translate(w, r, "admin_panel.server_error")
 		if errors.Is(err, ErrInvalidCredentials) {
-			status, message = http.StatusUnauthorized, "The current password was not accepted."
+			status, message = http.StatusUnauthorized, h.translate(w, r, "admin_profile.current_password_error")
 		} else if errors.Is(err, ErrConflict) {
-			status, message = http.StatusConflict, "TOTP is already enabled."
+			status, message = http.StatusConflict, h.translate(w, r, "admin_profile.mfa.totp_already_enabled")
 		}
 		h.renderAdminMFAError(w, r, account, status, message)
 		return
@@ -165,7 +203,7 @@ func (h *Handler) profileTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		h.renderAdminMFAError(w, r, account, http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error"))
 		return
 	}
-	data, err := h.adminMFAPageData(r, account.ID)
+	data, err := h.adminMFAPageData(w, r, account.ID)
 	if err != nil {
 		h.renderAdminMFAError(w, r, account, http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error"))
 		return
@@ -173,7 +211,7 @@ func (h *Handler) profileTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	data.Secret, data.QRPayload, data.QRImage = setup.Secret, setup.URI, qrImage
 	h.recordAdminMFAEvent(r, account.Username, "admin.mfa_setup_started", "TOTP")
-	h.render(w, r, http.StatusOK, "adminmfasecurity", "Set up authenticator app", data)
+	h.render(w, r, http.StatusOK, "adminmfasecurity", h.translate(w, r, "admin_profile.mfa.setup_authenticator"), data)
 }
 
 func (h *Handler) profileTOTPEnable(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +220,7 @@ func (h *Handler) profileTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := parseForm(r); err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, "Invalid form")
+		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_security.invalid_form"))
 		return
 	}
 	result, err := h.svc.ConfirmAdminTOTP(r.Context(), account.ID, formValue(r, "code"))
@@ -190,12 +228,12 @@ func (h *Handler) profileTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusInternalServerError
 		message := h.translate(w, r, "admin_panel.server_error")
 		if errors.Is(err, ErrInvalidCredentials) {
-			status, message = http.StatusUnauthorized, "The authenticator code was not accepted or the setup expired."
+			status, message = http.StatusUnauthorized, h.translate(w, r, "admin_profile.mfa.code_expired")
 		}
 		h.renderAdminMFAError(w, r, account, status, message)
 		return
 	}
-	data, err := h.adminMFAPageData(r, account.ID)
+	data, err := h.adminMFAPageData(w, r, account.ID)
 	if err != nil {
 		h.renderAdminMFAError(w, r, account, http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error"))
 		return
@@ -203,7 +241,7 @@ func (h *Handler) profileTOTPEnable(w http.ResponseWriter, r *http.Request) {
 	data.RecoveryKeys, data.AcknowledgementID, data.Pending = result.RecoveryKeys, result.AcknowledgementID, true
 	w.Header().Set("Cache-Control", "no-store")
 	h.recordAdminMFAEvent(r, account.Username, "admin.mfa_recovery_keys_generated", "TOTP")
-	h.render(w, r, http.StatusOK, "adminmfasecurity", "Save recovery keys", data)
+	h.render(w, r, http.StatusOK, "adminmfasecurity", h.translate(w, r, "admin_profile.mfa.save_keys"), data)
 }
 
 func (h *Handler) profileMFAAcknowledge(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +250,7 @@ func (h *Handler) profileMFAAcknowledge(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := parseForm(r); err != nil || formValue(r, "acknowledged") != "1" {
-		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, "Confirm that you saved the recovery keys before continuing.")
+		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_profile.mfa.acknowledgement_required"))
 		return
 	}
 	acknowledgementID := formValue(r, "acknowledgement_id")
@@ -225,7 +263,7 @@ func (h *Handler) profileMFAAcknowledge(w http.ResponseWriter, r *http.Request) 
 		err = h.svc.AcknowledgeAdminRecoveryKeys(r.Context(), account.ID, acknowledgementID)
 	}
 	if err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusConflict, "The recovery-key setup is missing or has expired. Set up TOTP again.")
+		h.renderAdminMFAError(w, r, account, http.StatusConflict, h.translate(w, r, "admin_profile.mfa.setup_expired"))
 		return
 	}
 	h.recordAdminMFAEvent(r, account.Username, "admin.mfa_enabled", method)
@@ -238,12 +276,26 @@ func (h *Handler) profileTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := parseForm(r); err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, "Invalid form")
+		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_security.invalid_form"))
 		return
 	}
-	if err := h.svc.DisableAdminTOTP(r.Context(), account.ID, formValue(r, "code")); err != nil {
+	valid, verifyErr := security.VerifyPassword(formValue(r, "current_password"), account.PasswordHash)
+	if verifyErr != nil || !valid {
+		h.renderAdminMFAError(w, r, account, http.StatusUnauthorized, h.translate(w, r, "admin_profile.current_password_error"))
+		return
+	}
+	totpCode, recoveryKey := strings.TrimSpace(formValue(r, "totp_code")), strings.TrimSpace(formValue(r, "recovery_key"))
+	if (totpCode == "") == (recoveryKey == "") {
+		h.renderAdminMFAError(w, r, account, http.StatusUnprocessableEntity, h.translate(w, r, "admin_profile.mfa.code_or_recovery_invalid"))
+		return
+	}
+	factor := totpCode
+	if factor == "" {
+		factor = recoveryKey
+	}
+	if err := h.svc.DisableAdminTOTP(r.Context(), account.ID, factor); err != nil {
 		status := http.StatusUnauthorized
-		message := "The authenticator code or recovery key was not accepted."
+		message := h.translate(w, r, "admin_profile.mfa.code_or_recovery_invalid")
 		if !errors.Is(err, ErrInvalidCredentials) {
 			status, message = http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error")
 		}
@@ -260,31 +312,51 @@ func (h *Handler) profileTOTPRecoveryKeys(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := parseForm(r); err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, "Invalid form")
+		h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_security.invalid_form"))
 		return
 	}
-	keys, err := h.svc.RegenerateAdminRecoveryKeys(r.Context(), account.ID, formValue(r, "code"))
+	valid, verifyErr := security.VerifyPassword(formValue(r, "current_password"), account.PasswordHash)
+	if verifyErr != nil || !valid {
+		h.renderAdminMFAError(w, r, account, http.StatusUnauthorized, h.translate(w, r, "admin_profile.current_password_error"))
+		return
+	}
+	status, err := h.svc.AdminMFA(r.Context(), account.ID)
+	if err != nil {
+		h.renderAdminMFAError(w, r, account, http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error"))
+		return
+	}
+	var keys []string
+	if status.PasskeyCount > 0 && !status.TOTPEnabled {
+		var credential json.RawMessage
+		if err := json.Unmarshal([]byte(formValue(r, "credential")), &credential); err != nil || len(credential) == 0 || formValue(r, "challenge_id") == "" {
+			h.renderAdminMFAError(w, r, account, http.StatusBadRequest, h.translate(w, r, "admin_profile.mfa.passkey_verification_required"))
+			return
+		}
+		keys, err = h.svc.RegenerateAdminRecoveryKeysWithPasskey(r.Context(), account.ID, formValue(r, "challenge_id"), credential)
+	} else {
+		keys, err = h.svc.RegenerateAdminRecoveryKeys(r.Context(), account.ID, formValue(r, "totp_code"))
+	}
 	if err != nil {
 		status := http.StatusUnauthorized
-		message := "The authenticator code or recovery key was not accepted."
+		message := h.translate(w, r, "admin_profile.mfa.second_factor_invalid")
 		if !errors.Is(err, ErrInvalidCredentials) {
 			status, message = http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error")
 		}
 		h.renderAdminMFAError(w, r, account, status, message)
 		return
 	}
-	data, err := h.adminMFAPageData(r, account.ID)
-	if err != nil {
-		h.renderAdminMFAError(w, r, account, http.StatusInternalServerError, h.translate(w, r, "admin_panel.server_error"))
-		return
+	h.setAdminRecoveryView(w, r, account.ID, keys)
+	method := "password"
+	if status.TOTPEnabled {
+		method = "TOTP"
+	} else if status.PasskeyCount > 0 {
+		method = "passkey"
 	}
-	data.RecoveryKeys = keys
-	w.Header().Set("Cache-Control", "no-store")
-	h.recordAdminMFAEvent(r, account.Username, "admin.mfa_recovery_keys_regenerated", "TOTP")
-	h.render(w, r, http.StatusOK, "adminmfasecurity", "Save replacement recovery keys", data)
+	h.recordAdminMFAEvent(r, account.Username, "admin.mfa_recovery_keys_regenerated", method)
+	redirect(w, r, h.config.AdminBasePath()+"/"+account.Username+"/profile/security")
 }
 
-func (h *Handler) adminMFAPageData(r *http.Request, adminID int64) (adminMFAPageData, error) {
+func (h *Handler) adminMFAPageData(w http.ResponseWriter, r *http.Request, adminID int64) (adminMFAPageData, error) {
 	account, err := h.svc.store.AdminByID(r.Context(), adminID)
 	if err != nil {
 		return adminMFAPageData{}, err
@@ -297,13 +369,23 @@ func (h *Handler) adminMFAPageData(r *http.Request, adminID int64) (adminMFAPage
 	if err != nil {
 		return adminMFAPageData{}, err
 	}
-	return adminMFAPageData{Username: account.Username, Status: status, Passkeys: passkeys}, nil
+	lang, zone, dateFormat, timeFormat := h.adminDisplaySettings(w, r, adminID)
+	passkeyRows := make([]adminMFAPasskeyPageRow, 0, len(passkeys))
+	for _, passkey := range passkeys {
+		passkeyRows = append(passkeyRows, adminMFAPasskeyPageRow{
+			Passkey:       passkey,
+			CreatedAt:     formatAdminAgentTime(passkey.CreatedAt, lang, zone, dateFormat, timeFormat),
+			LastUsedAt:    formatAdminAgentTime(passkey.LastUsedAt, lang, zone, dateFormat, timeFormat),
+			HasLastUsedAt: !passkey.LastUsedAt.IsZero(),
+		})
+	}
+	return adminMFAPageData{Username: account.Username, Status: status, Passkeys: passkeyRows}, nil
 }
 
 func (h *Handler) renderAdminMFAError(w http.ResponseWriter, r *http.Request, account Admin, status int, message string) {
-	data, err := h.adminMFAPageData(r, account.ID)
+	data, err := h.adminMFAPageData(w, r, account.ID)
 	if err != nil {
 		data = adminMFAPageData{Username: account.Username}
 	}
-	h.renderErr(w, r, status, "adminmfasecurity", "Account security", data, message)
+	h.renderErr(w, r, status, "adminmfasecurity", h.translate(w, r, "admin_profile.mfa.title"), data, message)
 }

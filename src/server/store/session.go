@@ -11,7 +11,7 @@ import (
 
 // sessionColumns is the column list shared by every session read.
 const sessionColumns = `id, session_hash, user_id, ip_address, user_agent,
-	two_factor_ok, created_at, last_active_at, expires_at`
+	two_factor_ok, source, idp_sid, idp_sub, created_at, last_active_at, expires_at`
 
 // scanSession reads one row in sessionColumns order.
 func scanSession(scan func(...any) error) (model.Session, error) {
@@ -21,7 +21,7 @@ func scanSession(scan func(...any) error) (model.Session, error) {
 		created, lastActive, exp any
 	)
 	err := scan(&s.ID, &s.Hash, &s.UserID, &s.IP, &s.UserAgent,
-		&twoFactor, &created, &lastActive, &exp)
+		&twoFactor, &s.Source, &s.IDPSID, &s.IDPSub, &created, &lastActive, &exp)
 	if err != nil {
 		return model.Session{}, err
 	}
@@ -39,10 +39,10 @@ func (s *Store) CreateSession(ctx context.Context, sess model.Session) (model.Se
 	ts := now()
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
 		`INSERT INTO user_sessions (session_hash, user_id, ip_address,
-			user_agent, two_factor_ok, created_at, last_active_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			user_agent, two_factor_ok, source, idp_sid, idp_sub, created_at, last_active_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.Hash, sess.UserID, sess.IP, sess.UserAgent,
-		boolInt(sess.TwoFactorOK), database.FormatTime(ts),
+		boolInt(sess.TwoFactorOK), sessionSource(sess.Source), sess.IDPSID, sess.IDPSub, database.FormatTime(ts),
 		database.FormatTime(ts), database.FormatTime(sess.ExpiresAt))
 	if err != nil {
 		return model.Session{}, err
@@ -53,6 +53,13 @@ func (s *Store) CreateSession(ctx context.Context, sess model.Session) (model.Se
 	sess.CreatedAt = ts
 	sess.LastActive = ts
 	return sess, nil
+}
+
+func sessionSource(source string) string {
+	if source == "" {
+		return "local"
+	}
+	return source
 }
 
 // SessionByHash reads a session by the hash of its identifier.
@@ -120,6 +127,37 @@ func (s *Store) DeleteUserSessions(ctx context.Context, userID int64) error {
 	_, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
 		`DELETE FROM user_sessions WHERE user_id = ?`, userID)
 	return err
+}
+
+// RevokeExternalSessions removes every session created through one external provider.
+func (s *Store) RevokeExternalSessions(ctx context.Context, source string) (int64, error) {
+	if source == "" || source == "local" {
+		return 0, ErrNotFound
+	}
+	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`DELETE FROM user_sessions WHERE source = ?`, source)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RevokeIDPSessions applies OIDC back-channel logout to matching provider sessions.
+func (s *Store) RevokeIDPSessions(ctx context.Context, source, sid, sub string) (int64, error) {
+	if source == "" || source == "local" || (sid == "" && sub == "") {
+		return 0, ErrNotFound
+	}
+	query := `DELETE FROM user_sessions WHERE source = ? AND idp_sid = ?`
+	args := []any{source, sid}
+	if sid == "" {
+		query = `DELETE FROM user_sessions WHERE source = ? AND idp_sub = ?`
+		args = []any{source, sub}
+	}
+	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // PurgeExpiredSessions removes sessions past their absolute lifetime

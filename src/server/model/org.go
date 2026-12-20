@@ -96,8 +96,11 @@ type AuditEntry struct {
 
 // Actor types recorded in an audit row.
 const (
-	ActorUser   = "user"
-	ActorAdmin  = "admin"
-	ActorSystem = "system"
-	ActorToken  = "token"
+	ActorUser    = "user"
+	ActorAdmin   = "admin"
+	ActorSystem  = "system"
+	ActorToken   = "token"
+	ActorTSIG    = "tsig"
+	ActorGSSTSIG = "gss_tsig"
+	ActorSIG0    = "sig0"
 )

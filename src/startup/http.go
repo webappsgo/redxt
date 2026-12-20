@@ -3,10 +3,12 @@ package startup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/backup"
+	"github.com/webappsgo/redxt/src/cache"
 	"github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/common/httputil"
 	"github.com/webappsgo/redxt/src/common/version"
@@ -25,14 +28,19 @@ import (
 	"github.com/webappsgo/redxt/src/metrics"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/pwa"
+	"github.com/webappsgo/redxt/src/redirect"
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/handler"
 	"github.com/webappsgo/redxt/src/server/middleware"
+	"github.com/webappsgo/redxt/src/server/model"
+	"github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/server/template"
+	"github.com/webappsgo/redxt/src/service"
 	"github.com/webappsgo/redxt/src/ssl"
 	"github.com/webappsgo/redxt/src/swagger"
+	"github.com/webappsgo/redxt/src/update"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
@@ -54,7 +62,21 @@ const (
 // Binding is synchronous, so a port already in use fails startup rather
 // than leaving a server that answers nothing.
 func (s *Server) startHTTP(ctx context.Context) error {
-	s.URLVars = s.newResolver()
+	learnedScheme := s.restoreTrustedProxyScheme(ctx)
+	learnedOrigins, err := database.ReadLearnedOriginEntries(ctx, s.ServerDB, time.Now().UTC())
+	if err != nil && s.Log != nil {
+		s.Log.Warnf("Could not restore trusted-proxy origins: %v", err)
+	}
+	s.startLearnedOriginPersistence(ctx)
+	s.URLVars = s.newResolver(learnedScheme)
+	urlOrigins := make([]urlvars.LearnedOrigin, 0, len(learnedOrigins))
+	for _, origin := range learnedOrigins {
+		urlOrigins = append(urlOrigins, urlvars.LearnedOrigin{Host: origin.Host, Scheme: origin.Scheme})
+	}
+	s.URLVars.SetLearnedOrigins(urlOrigins)
+	if s.URLVars.StartupFQDN() == "" && s.Log != nil {
+		s.Log.Warnf("Could not resolve an FQDN; generated URLs, links, HTTPS, and TLS DNS transports will be unavailable until one is configured or detected")
+	}
 	s.refreshHealthSnapshot(ctx)
 
 	if err := s.openTLS(); err != nil {
@@ -62,6 +84,20 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	}
 
 	adminSvc := s.openAdminService()
+	s.adminNotifier = adminSvc
+	if adminSvc != nil {
+		notice, noticeErr := update.ClaimRollbackNotice(s.Paths.Data)
+		if noticeErr != nil {
+			if s.Log != nil {
+				s.Log.Warnf("Could not claim update rollback notification: %v", noticeErr)
+			}
+		} else if notice != nil {
+			adminSvc.NotifyUpdateFailure(ctx, notice.PreviousVersion, notice.AttemptedVersion, notice.FailureStage, notice.Reason)
+			if err := update.CompleteRollbackNotice(s.Paths.Data, notice.AttemptedVersion); err != nil && s.Log != nil {
+				s.Log.Warnf("Could not remove delivered update rollback notification: %v", err)
+			}
+		}
+	}
 	users, err := s.openUsers(adminSvc)
 	if err != nil {
 		return err
@@ -115,6 +151,18 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		return err
 	}
 	routes := s.mergeMetricsRoute(mergeAdminRoutes(userRoutes(users), adminHandler, s.SSL))
+	var rdapStore *store.Store
+	if s.UsersDB != nil {
+		rdapStore = store.New(s.UsersDB)
+	}
+	routes.PublicHost = handler.PublicDataHosts(s.Config, s.URLVars, s.CVE, rdapStore)
+	if s.Mode.Debug {
+		galleryTemplates, templateErr := template.New()
+		if templateErr != nil {
+			return fmt.Errorf("load component gallery templates: %w", templateErr)
+		}
+		routes.DebugComponents = server.NewComponentGalleryHandler(s.Config, galleryTemplates)
+	}
 	routes.Autodiscover = server.NewAutodiscoverHandler(server.Options{
 		Config: s.Config, URLVars: s.URLVars, Paths: s.Paths,
 		LearnedHosts:     s.URLVars.LearnedHosts,
@@ -122,7 +170,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		TrustedProxy:     middleware.TrustedProxyFunc(s.URLVars),
 	})
 	routes.HealthAPI = server.NewHealthHandler(server.Options{
-		Config: s.Config, Mode: string(s.Mode.Mode), Started: s.Started,
+		Config: s.Config, Mode: s.Mode.GetAppModeString(), Started: s.Started,
 		HealthProbe: s.healthProbe, OverlayAddresses: s.overlayAddresses,
 	}, httputil.NegotiateAPI)
 	routes.SecurityWeb = publicSecurity.SecurityWeb()
@@ -131,7 +179,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	}
 	routes.PWA = pwa.NewHandler(pwa.Options{
 		Config:         s.Config,
-		AppCSS:         handler.PublicStylesheet(),
+		PublicCSS:      handler.PublicStylesheet(),
 		AdminCSS:       admin.Stylesheet(),
 		AdminJS:        admin.Script(),
 		MaintenanceCSS: maintenanceCSS,
@@ -144,16 +192,28 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		routes.Admin = panel
 	}
 	if s.DNSQuery != nil {
-		routes.DNSQuery = dnsservice.NewDoHHandler(s.DNSQuery, func(req *http.Request) bool {
+		doh := dnsservice.NewDoHHandler(s.DNSQuery, func(req *http.Request) bool {
 			proto, _, _ := s.URLVars.URLVars(req)
 			return proto == urlvars.ProtoHTTPS
 		})
+		doh.SetCredentialAuthenticator(func(ctx context.Context, token string) (string, bool, error) {
+			return database.FindDNSClientCredentialByDoHTokenHash(ctx, s.ServerDB, security.HashToken(token))
+		})
+		doh.SetClientIPResolver(middleware.ClientIPFunc(s.URLVars))
+		routes.DNSQuery = doh
 	}
 	if err := s.addAPIDocumentation(&routes, users); err != nil {
 		return err
 	}
 
 	s.prepareRateLimitCounters()
+	tlsProvider := s.tlsProvider()
+	preboundHTTP3 := s.privilegedListeners.http3
+	if tlsProvider == nil && preboundHTTP3 != nil {
+		_ = preboundHTTP3.Close()
+		s.privilegedListeners.http3 = nil
+		preboundHTTP3 = nil
+	}
 	httpServer, err := server.New(server.Options{
 		Config:           s.Config,
 		URLVars:          s.URLVars,
@@ -163,7 +223,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		Debug:            s.Mode.Debug,
 		Routes:           routes,
 		Middleware:       s.middleware(users),
-		TLS:              s.tlsProvider(),
+		TLS:              tlsProvider,
 		HealthProbe:      s.healthProbe,
 		LearnedHosts:     s.URLVars.LearnedHosts,
 		OverlayAddresses: s.overlayAddresses,
@@ -189,6 +249,17 @@ func (s *Server) startHTTP(ctx context.Context) error {
 				return false
 			}
 		},
+		VerifyOrgAgentBinaryToken: func(authCtx context.Context, presented, slug string) bool {
+			if users == nil || slug == "" {
+				return false
+			}
+			auth, authErr := users.Service().AuthenticateToken(authCtx, presented)
+			if authErr != nil || auth.Token.OwnerType != string(security.OwnerOrg) || auth.Scope != security.ScopeAgent {
+				return false
+			}
+			orgID, orgErr := users.Service().OrgIDBySlug(authCtx, slug)
+			return orgErr == nil && orgID == auth.Token.OwnerID
+		},
 		BinaryDownloadAudit: func(event string, details map[string]any) {
 			attrs := make([]slog.Attr, 0, len(details))
 			for key, value := range details {
@@ -200,6 +271,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		Started:       s.Started,
 		PreboundHTTP:  s.privilegedListeners.http,
 		PreboundHTTPS: s.privilegedListeners.https,
+		PreboundHTTP3: preboundHTTP3,
 	})
 	if err != nil {
 		return err
@@ -210,6 +282,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	s.HTTP = httpServer
 	s.privilegedListeners.http = nil
 	s.privilegedListeners.https = nil
+	s.privilegedListeners.http3 = nil
 	if err := s.startDoT(); err != nil {
 		return err
 	}
@@ -223,7 +296,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 
 func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handler) error {
 	registry := swagger.NewRegistry()
-	if err := swagger.RegisterServerOperations(registry); err != nil {
+	if err := swagger.RegisterServerOperations(registry, users != nil, s.Config.Server.Orgs.Enabled); err != nil {
 		return fmt.Errorf("register server API documentation: %w", err)
 	}
 	if users != nil {
@@ -233,6 +306,12 @@ func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handl
 	}
 	if err := registry.Validate(); err != nil {
 		return fmt.Errorf("validate API documentation: %w", err)
+	}
+	routes.APIRegistry = registry
+	if users != nil {
+		users.SetMCPOperationRegistry(registry, routes.AdminAPI, map[string]http.Handler{
+			"server.healthz": routes.HealthAPI,
+		})
 	}
 
 	apiBase := s.Config.APIBasePath()
@@ -351,7 +430,7 @@ func (s *Server) prepareRateLimitCounters() {
 	}
 	s.rateLimitSQL = middleware.NewSQLStore(s.ServerDB.DB, 0)
 
-	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit)
+	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit, s.Config.Limit)
 	maxWindow := time.Duration(0)
 	for _, window := range windows {
 		if window > maxWindow {
@@ -392,7 +471,7 @@ func (s *Server) flushRateLimitCounters() error {
 	if s.rateLimitSQL == nil || s.rateLimitMemory == nil {
 		return nil
 	}
-	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit)
+	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit, s.Config.Limit)
 	maxWindow := time.Duration(0)
 	for _, window := range windows {
 		if window > maxWindow {
@@ -435,16 +514,27 @@ func (s *Server) stopRateLimitCounters() error {
 // on its client-address resolution, and the certificate manager takes
 // its FQDN from the same place, so the whole process agrees on who the
 // client is and what this server is called.
-func (s *Server) newResolver() *urlvars.Resolver {
+func (s *Server) newResolver(learnedScheme string) *urlvars.Resolver {
 	return urlvars.New(urlvars.Options{
-		Listen:         s.Config.Server.Listen,
-		Port:           s.Config.Server.Port,
-		BaseURL:        s.Config.Server.BaseURL,
-		TrustedProxies: s.Config.Server.TrustedProxies,
-		OnionAddress:   s.Config.Server.Tor.OnionAddress,
-		Mode:           s.Mode.Mode,
-		ProjectName:    paths.ProjectName(),
-		Logf:           s.Log.Infof,
+		Listen:             s.Config.Server.Listen,
+		Port:               s.Config.Server.Port,
+		BaseURL:            s.Config.Server.BaseURL,
+		PublicOrigin:       s.Config.Server.PublicOrigin,
+		LearnedProxyScheme: learnedScheme,
+		OnTrustedOrigin:    s.queueLearnedOrigin,
+		HTTPSServing:       s.Config.HTTPSPort() > 0,
+		HTTPSPort:          s.Config.HTTPSPort(),
+		TrustedProxies:     s.Config.Server.TrustedProxies,
+		OnionAddress:       s.Config.Server.Tor.OnionAddress,
+		Learning: urlvars.LearningOptions{
+			Enabled: urlvars.Bool(s.Config.Server.URLDetection.Learning), MinSamples: s.Config.Server.URLDetection.MinSamples,
+			SampleWindow: s.Config.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(s.Config.Server.URLDetection.LogChanges),
+			LiveReload: urlvars.Bool(s.Config.Server.URLDetection.LiveReload),
+		},
+		Mode:        s.Mode.Mode,
+		ProjectName: paths.ProjectName(),
+		Logf:        s.Log.Infof,
+		Warnf:       s.Log.Warnf,
 	})
 }
 
@@ -456,12 +546,35 @@ func (s *Server) newResolver() *urlvars.Resolver {
 // that can turn a credential into an identity, and without it the Auth
 // stage authenticates nothing and every handler guards itself.
 func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Handler {
-	opts := middleware.DefaultOptions(s.Config, s.URLVars)
+	opts := middleware.DefaultOptions(s.Config, s.URLVars, s.allowlistLookup)
+	opts.LoginAttempts.Begin = s.beginLoginAttempt
+	opts.LoginAttempts.Throttle = s.loginAttemptThrottle
+	opts.LoginAttempts.OnError = func(err error) {
+		s.Log.Warnf("Login attempt detector unavailable: %v", err)
+	}
+	if s.ipBlockLookup != nil {
+		opts.Blocklist.PersistentIPBlocked = func(ip string) bool {
+			return s.Config.Server.Security.IPBlock.Enabled && s.ipBlockLookup.Contains(ip)
+		}
+	}
 	opts.RateLimit.Store = s.rateLimitMemory
+	opts.RateLimit.FallbackStore = s.rateLimitMemory
+	if counter, ok := s.healthCache.(cache.WindowCounter); ok {
+		opts.RateLimit.Store = middleware.NewCacheRateLimitStore(counter)
+	}
+	opts.RateLimit.CurrentConfig = func() config.RateLimit { return s.Config.Server.RateLimit }
 	opts.RateLimit.OnError = func(_ *http.Request, err error) {
 		s.Log.Warnf("Rate limit store unavailable; enforcing local counters: %v", err)
 	}
 	opts.RateLimit.OnFallback = s.rateLimitFallback.Store
+	opts.FileUploadLimit.Store = opts.RateLimit.Store
+	opts.FileUploadLimit.Fallback = s.rateLimitMemory
+	opts.FileUploadLimit.CurrentLimit = func() config.LimitBucket { return s.Config.Limit.FileUpload }
+	opts.FileUploadLimit.ClientIP = opts.ClientIP
+	opts.FileUploadLimit.OnError = func(_ *http.Request, err error) {
+		s.Log.Warnf("File upload rate limit store unavailable; enforcing local counters: %v", err)
+	}
+	opts.FileUploadLimit.OnFallback = s.rateLimitFallback.Store
 	opts.Logging.Sink = s.Log.Access
 	opts.GeoIP.Lookup = s.geoIPLookup()
 	opts.GeoIP.Blocked = s.geoIPBlocked()
@@ -489,15 +602,93 @@ func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Hand
 	}
 
 	if users != nil {
-		opts.Auth.Verifier = handler.NewVerifier(users.Service(), users.SessionCookieName())
+		verifier := handler.NewVerifier(users.Service(), users.SessionCookieName())
+		if adminSvc, ok := s.adminNotifier.(*admin.Service); ok {
+			verifier.SetAdminService(adminSvc)
+		}
+		opts.Auth.Verifier = verifier
 		opts.Auth.IsPublicPath = users.IsPublicPath
+		opts.Auth.AllowContextIdentity = true
 	}
 
 	chain := middleware.New(opts)
+	var customDomain middleware.Middleware
+	if users != nil {
+		mainDomains := middleware.SplitDomains(config.Domain())
+		mainDomains = append(mainDomains, s.Config.Server.FQDN)
+		if s.URLVars != nil {
+			mainDomains = append(mainDomains, s.URLVars.StartupFQDN())
+		}
+		if origin, err := url.Parse(s.Config.Server.PublicOrigin); err == nil && origin.Hostname() != "" {
+			mainDomains = append(mainDomains, origin.Hostname())
+		}
+		redirectFallback := s.Config.Server.PublicOrigin
+		if redirectFallback == "" && s.URLVars != nil {
+			if hostname := s.URLVars.StartupFQDN(); hostname != "" {
+				redirectFallback = "https://" + hostname
+			}
+		}
+		applicationDomains := append([]string(nil), mainDomains...)
+		for _, domain := range applicationDomains {
+			for _, prefix := range []string{"www", "cve", "data", "whoami", "rdap", "ddns", "ns1", "ns2"} {
+				mainDomains = append(mainDomains, prefix+"."+domain)
+			}
+		}
+		customDomain = middleware.CustomDomain(middleware.CustomDomainOptions{
+			MainDomains: mainDomains,
+			Gateway:     users.CustomDomainGateway(),
+			PurposeHandlers: map[string]http.Handler{
+				model.PurposeDDNS: users.CustomDomainDDNSHandler(s.URLVars),
+				model.PurposeRedirect: redirect.NewHandler(users.Service().Store(), redirect.Options{
+					ServiceDomains: []string{"redirect." + strings.TrimSuffix(s.Config.Server.FQDN, "."), s.Config.Server.FQDN},
+					DefaultURL:     redirectFallback,
+				}),
+				model.PurposeParking: users.CustomDomainParkingHandler(),
+			},
+			ProtectedPrefixes: []string{
+				s.Config.AdminBasePath(),
+				s.Config.APIBasePath() + s.Config.AdminBasePath(),
+			},
+			Resolve: func(ctx context.Context, host string) (model.Domain, bool, error) {
+				domain, err := users.Service().ResolveDomainRequest(ctx, host)
+				if errors.Is(err, service.ErrNotFound) {
+					return domain, false, nil
+				}
+				return domain, err == nil, err
+			},
+		})
+	}
+	if users != nil {
+		users.SetMCPDispatchMiddleware(chain)
+	}
 	metricsChain := metrics.Middleware(s.Metrics, s.Config.Server.Metrics.DurationBuckets, s.Config.Server.Metrics.SizeBuckets)
 	return func(next http.Handler) http.Handler {
-		wrapped := chain(next)
+		wrapped := next
+		if s.UsersDB != nil {
+			wrapped = handler.DDNSParkingMiddleware(s.Config, store.New(s.UsersDB))(wrapped)
+		}
+		if customDomain != nil {
+			wrapped = customDomain(wrapped)
+		}
+		wrapped = chain(wrapped)
 		maintenance := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.clusterJoinMaintenance.Load() {
+				path := r.URL.Path
+				identityPath := s.Config.APIBasePath() + "/server/cluster/identity"
+				if path == "/server/healthz" || path == "/healthz" || path == "/api/healthz" || path == "/api/healthz.txt" || strings.HasPrefix(path, "/api/v") && (strings.HasSuffix(path, "/server/healthz") || strings.HasSuffix(path, "/server/healthz.txt")) || path == identityPath {
+					wrapped.ServeHTTP(w, r)
+					return
+				}
+				w.Header().Set("Retry-After", "5")
+				w.Header().Set("X-Maintenance-Mode", "true")
+				w.Header().Set("X-Maintenance-Reason", "cluster_join")
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = apierror.WriteJSON(w, apierror.Response{OK: false, Error: apierror.CodeMaintenance,
+					Message: "Server is in maintenance mode while joining its configured cluster",
+					Details: map[string]any{"reason": "cluster_join"}})
+				return
+			}
 			if !s.databaseMaintenance.Load() || r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 				wrapped.ServeHTTP(w, r)
 				return
@@ -585,11 +776,20 @@ func (s *Server) openTLS() error {
 		return nil
 	}
 
+	var warnf func(string, ...any)
+	if s.Log != nil {
+		warnf = s.Log.Warnf
+	}
 	_, fqdn, _ := s.URLVars.URLVars(nil)
+	if fqdn == "" {
+		registerTLSCertificateHealth(nil, warnf)
+		return nil
+	}
 	manager, err := ssl.New(s.Config.Server.SSL, s.Paths.SSL, fqdn)
 	if err != nil {
 		return err
 	}
+	registerTLSCertificateHealth(manager, warnf)
 	manager.SetDNSCredentialSuccessHandler(func(at time.Time) {
 		if err := database.SetDNSValidatedAt(context.Background(), s.ServerDB, at); err != nil {
 			s.Log.Errorf("Could not persist DNS-01 credential validation time: %v", err)
@@ -712,20 +912,39 @@ func (s *Server) flushHealthRequestStats(ctx context.Context) (database.HealthRe
 // this build yet, and health.Overall skips it rather than counting a
 // component that does not exist as a failure.
 func (s *Server) refreshHealthSnapshot(ctx context.Context) {
+	s.refreshHealthSnapshotState(ctx, s.databaseMaintenance.Load())
+}
+
+func (s *Server) refreshHealthSnapshotState(ctx context.Context, inMaintenance bool) {
+	if s.agentHealth != nil {
+		_ = s.agentHealth.refresh(ctx)
+	}
+	restartReasons := s.Config.PendingRestartSettings()
 	snapshot := server.HealthSnapshot{
 		Timestamp: time.Now().UTC(),
-		Uptime:    format.Uptime(s.Started),
+		Uptime:    format.CompactUptime(s.Started),
 		State: health.State{
-			ShuttingDown: s.shuttingDown,
-			Maintenance:  s.databaseMaintenance.Load(),
+			ShuttingDown:    s.shuttingDown,
+			Maintenance:     inMaintenance,
+			PendingRestart:  len(restartReasons) > 0,
+			DegradedReasons: credentialHealthReasons(s.Config),
 		},
+		Reasons: restartReasons,
 		Checks: health.ChecksInfo{
 			Database: health.Check(s.databasesReachable(ctx)),
 			Disk:     health.Check(s.diskHealthy()),
 		},
 		Features: health.FeaturesInfo{
-			Tor: health.TorInfo{State: "disabled", Status: "disabled"},
-			I2P: health.I2PInfo{State: "disabled", Status: "disabled", Provider: "none"},
+			Tor:           health.TorInfo{State: "disabled", Status: "disabled"},
+			I2P:           health.I2PInfo{State: "disabled", Status: "disabled", Provider: "none"},
+			MultiUser:     s.Config.Server.Users.Enabled,
+			Organizations: s.Config.Server.Users.Enabled && s.Config.Server.Orgs.Enabled,
+			CustomDomains: s.Config.Server.Users.Enabled && s.Config.Server.Orgs.Enabled,
+			Authoritative: s.DNS != nil,
+			DoT:           s.DoT != nil,
+			DoH:           s.DNSQuery != nil && s.SSL != nil && s.Config.HTTPSPort() > 0,
+			DoQ:           s.DoQ != nil,
+			Filtering:     s.Blocklists != nil && s.Config.Server.Security.Blocklists.Enabled,
 		},
 	}
 	if s.ServerDB != nil && s.Metrics != nil {
@@ -743,12 +962,22 @@ func (s *Server) refreshHealthSnapshot(ctx context.Context) {
 		snapshot.Stats.QueriesTotal = s.DNSQuery.QueriesTotal()
 		snapshot.Stats.Queries24h = s.DNSQuery.QueriesLast24Hours(time.Now().UTC())
 	}
+	if s.Blocklists != nil {
+		snapshot.Stats.Blocked24h = int64(s.Blocklists.BlockedToday())
+	}
 	s.refreshDNSHealth(ctx, &snapshot)
+	if s.DNSResolver != nil {
+		configured, healthy := s.DNSResolver.ForwardersHealthy()
+		if configured {
+			snapshot.Checks.Forwarders = health.Check(healthy)
+		}
+	}
 	cacheHealthy := s.probeHealthCache(ctx)
+	snapshot.Stats.CacheHitRatio = cache.HitRatio()
 	snapshot.Features.Cache.Fallback = s.rateLimitFallback.Load() || s.healthCacheUnavailable.Load()
 	snapshot.Checks.Cache = health.Check(cacheHealthy && !s.rateLimitFallback.Load())
 	snapshot.Checks.Scheduler = health.Check(s.scheduler != nil && s.scheduler.Healthy(time.Now()))
-	if snapshot.State.Maintenance {
+	if inMaintenance {
 		snapshot.Maintenance = s.maintenanceHealth()
 	}
 	if s.Config.DNS.Enabled {
@@ -775,9 +1004,9 @@ func (s *Server) refreshHealthSnapshot(ctx context.Context) {
 	snapshot.Features.I2P.Status = overlayHealthStatus(i2pState)
 	if i2p != nil {
 		snapshot.Features.I2P.Enabled = true
+		snapshot.Features.I2P.Provider = i2p.Provider().String()
 		snapshot.Checks.I2P = overlayHealthCheck(i2pState)
 		if service := i2p.Service(); service != nil && i2pState == "running" {
-			snapshot.Features.I2P.Provider = service.Provider().String()
 			if address := service.EepsiteAddress(); address != "" {
 				snapshot.Features.I2P.Running = true
 				snapshot.Features.I2P.Hostname = address
@@ -859,22 +1088,7 @@ func overlayHealthCheck(state string) string {
 
 // databasesReachable queries both stores with independent deadlines.
 func (s *Server) databasesReachable(ctx context.Context) bool {
-	if s.ServerDB == nil || s.UsersDB == nil {
-		return false
-	}
-	for _, db := range []*database.DB{s.ServerDB, s.UsersDB} {
-		if db == nil {
-			return false
-		}
-		probeCtx, cancel := context.WithTimeout(ctx, databaseProbeTimeout)
-		var value int
-		err := db.QueryRowContext(probeCtx, "SELECT 1").Scan(&value)
-		cancel()
-		if err != nil || value != 1 {
-			return false
-		}
-	}
-	return true
+	return s.databaseProbeError(ctx) == nil
 }
 
 // listenURLs returns the URLs the banner and the startup log announce.

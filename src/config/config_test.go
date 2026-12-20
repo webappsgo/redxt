@@ -34,6 +34,9 @@ func TestLoadFirstRunWritesDefaults(t *testing.T) {
 	if cfg.Server.ApplicationName != DefaultApplicationName {
 		t.Fatalf("application_name = %q, want %q", cfg.Server.ApplicationName, DefaultApplicationName)
 	}
+	if cfg.ConfigPath.Dir != p.Config {
+		t.Fatalf("config.dir = %q, want resolved configuration directory %q", cfg.ConfigPath.Dir, p.Config)
+	}
 	if got := cfg.Server.Notifications.RetentionDays; got != 30 {
 		t.Fatalf("notification retention days = %d, want 30", got)
 	}
@@ -46,11 +49,17 @@ func TestLoadFirstRunWritesDefaults(t *testing.T) {
 	if !cfg.DNS.Enabled || cfg.DNS.Port != 53 {
 		t.Fatalf("DNS listener defaults = enabled:%v port:%d, want enabled on 53", cfg.DNS.Enabled, cfg.DNS.Port)
 	}
+	if cfg.DNS.QueryLogRetentionDays != 30 {
+		t.Fatalf("DNS query-log retention = %d days, want 30", cfg.DNS.QueryLogRetentionDays)
+	}
 	if !cfg.DNS.DoT.Enabled || cfg.DNS.DoT.Port != 853 {
 		t.Fatalf("DoT listener defaults = enabled:%v port:%d, want enabled on 853", cfg.DNS.DoT.Enabled, cfg.DNS.DoT.Port)
 	}
 	if !cfg.DNS.DoQ.Enabled || cfg.DNS.DoQ.Port != 853 {
 		t.Fatalf("DoQ listener defaults = enabled:%v port:%d, want enabled on 853", cfg.DNS.DoQ.Enabled, cfg.DNS.DoQ.Port)
+	}
+	if !cfg.TFTP.Enabled || cfg.TFTP.Port != 69 {
+		t.Fatalf("TFTP listener defaults = enabled:%v port:%d, want enabled on 69", cfg.TFTP.Enabled, cfg.TFTP.Port)
 	}
 	if cfg.DNSAddress() != cfg.Server.Listen {
 		t.Fatalf("DNSAddress() = %q, want the server listen address %q", cfg.DNSAddress(), cfg.Server.Listen)
@@ -60,6 +69,9 @@ func TestLoadFirstRunWritesDefaults(t *testing.T) {
 	}
 	if cfg.DoQAddress() != cfg.DNSAddress() {
 		t.Fatalf("DoQAddress() = %q, want inherited DNS address %q", cfg.DoQAddress(), cfg.DNSAddress())
+	}
+	if cfg.TFTPAddress() != cfg.Server.Listen {
+		t.Fatalf("TFTPAddress() = %q, want server listen address %q", cfg.TFTPAddress(), cfg.Server.Listen)
 	}
 	info, err := os.Stat(p.ConfigFile)
 	if err != nil {
@@ -72,13 +84,255 @@ func TestLoadFirstRunWritesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading server.yml: %v", err)
 	}
-	if !strings.Contains(string(contents), "port:") || strings.Contains(string(contents), "username_blocklist_extra") || strings.Contains(string(contents), "branding:\n                content: {}") {
+	if !strings.Contains(string(contents), "port:") || strings.Contains(string(contents), "config:") || strings.Contains(string(contents), "username_blocklist_extra") || strings.Contains(string(contents), "branding:\n                content: {}") {
 		t.Errorf("server.yml must contain seeded values without serializing built-in defaults:\n%s", contents)
 	}
 	for _, dir := range []string{"yaml.d", "server.d"} {
 		if _, err := os.Stat(filepath.Join(p.Config, dir)); !os.IsNotExist(err) {
 			t.Fatalf("first run must not create drop-in directory %s: %v", dir, err)
 		}
+	}
+}
+
+func TestCustomDomainSettingsDoNotExposeFeatureToggleOrRenewalWindow(t *testing.T) {
+	encoded, err := yaml.Marshal(DefaultConfig().Server.Features.CustomDomains)
+	if err != nil {
+		t.Fatalf("marshal custom-domain settings: %v", err)
+	}
+	text := string(encoded)
+	if strings.Contains(text, "enabled:") || strings.Contains(text, "ssl_renewal_days:") {
+		t.Fatalf("custom-domain settings expose a feature toggle or renewal window:\n%s", text)
+	}
+	var legacy CustomDomains
+	if err = yaml.Unmarshal([]byte("enabled: false\nssl_renewal_days: 7\nmax_domains_per_org: 3\n"), &legacy); err != nil {
+		t.Fatalf("load legacy custom-domain settings: %v", err)
+	}
+	if legacy.MaxDomainsPerOrg != 3 {
+		t.Fatalf("legacy settings max_domains_per_org = %d, want 3", legacy.MaxDomainsPerOrg)
+	}
+}
+
+func TestConfigDirectorySettingIsInformational(t *testing.T) {
+	p := testPaths(t)
+	const informationalPath = "/operator-note/config"
+	if err := os.WriteFile(p.ConfigFile, []byte("config:\n  dir: "+informationalPath+"\nserver:\n  application_name: loaded-from-resolved-file\n"), 0o600); err != nil {
+		t.Fatalf("write server.yml: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Path() != p.ConfigFile || cfg.Server.ApplicationName != "loaded-from-resolved-file" {
+		t.Fatalf("config.dir changed file resolution: path=%q application_name=%q", cfg.Path(), cfg.Server.ApplicationName)
+	}
+	if cfg.ConfigPath.Dir != informationalPath {
+		t.Fatalf("informational config.dir = %q, want %q", cfg.ConfigPath.Dir, informationalPath)
+	}
+	if warnings := strings.Join(cfg.Warnings(), " "); strings.Contains(warnings, "config.dir") {
+		t.Fatalf("recognized config.dir produced an unknown-key warning: %s", warnings)
+	}
+	cfg.Server.ApplicationName = "saved-with-informational-dir"
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	saved, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("read saved server.yml: %v", err)
+	}
+	if !strings.Contains(string(saved), "dir: "+informationalPath) {
+		t.Fatalf("saving another setting changed the informational config.dir value:\n%s", saved)
+	}
+}
+
+func TestNotificationHealthSettingsValidateAndRestoreDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Notifications.DatabaseError.Failures = 0
+	cfg.Server.Notifications.DatabaseError.Repeat = 0
+	cfg.Server.Notifications.DiskLow.ThresholdPercent = 101
+	cfg.Server.Notifications.DiskLow.Repeat = 0
+	cfg.validateNotifications(DefaultConfig())
+	got := cfg.Server.Notifications
+	if got.DatabaseError.Failures != 3 || got.DatabaseError.Repeat.Duration() != 24*time.Hour {
+		t.Fatalf("database error settings = %+v, want documented defaults", got.DatabaseError)
+	}
+	if got.DiskLow.ThresholdPercent != 85 || got.DiskLow.Repeat.Duration() != 24*time.Hour {
+		t.Fatalf("disk low settings = %+v, want documented defaults", got.DiskLow)
+	}
+}
+
+func TestSecurityAllowlistNormalizesAndSkipsInvalidEntries(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Security.Allowlist = []AllowlistEntry{
+		{CIDR: "10.0.0.5", Description: "  admin host  "},
+		{CIDR: "192.0.2.9/24", Description: "office"},
+		{CIDR: "192.0.2.0/24", Description: "duplicate"},
+		{CIDR: "0.0.0.0/7", Description: "too broad"},
+		{CIDR: "not-an-address"},
+	}
+	cfg.Validate()
+	entries := cfg.Server.Security.Allowlist
+	if len(entries) != 2 {
+		t.Fatalf("allowlist entries = %+v, want two valid normalized entries", entries)
+	}
+	if entries[0].CIDR != "10.0.0.5/32" || entries[0].Description != "admin host" || entries[0].AddedBy != "config" {
+		t.Errorf("single-address entry = %+v, want normalized config entry", entries[0])
+	}
+	if entries[1].CIDR != "192.0.2.0/24" {
+		t.Errorf("network entry = %+v, want normalized CIDR", entries[1])
+	}
+	warnings := strings.Join(cfg.Warnings(), "\n")
+	for _, expected := range []string{"duplicate server.security.allowlist CIDR", "overly broad server.security.allowlist CIDR", "invalid server.security.allowlist CIDR"} {
+		if !strings.Contains(warnings, expected) {
+			t.Errorf("warnings do not include %q: %s", expected, warnings)
+		}
+	}
+}
+
+func TestLoadBrandingSEOAndWebUISettings(t *testing.T) {
+	p := testPaths(t)
+	contents := `server:
+  branding:
+    title: Example DNS
+    tagline:
+      en: English tagline
+      de: Deutscher Slogan
+    description: Long description
+    logo: brand.svg
+  seo:
+    keywords: [dns, hosting]
+    author: Example Team
+    og_image: social.webp
+    twitter_handle: '@example'
+    title_separator: ' | '
+    meta_tags:
+      application-name: Example
+    canonical: https://example.test/base
+    noindex: true
+    opengraph:
+      enabled: false
+      type: website
+      site_name: Example DNS
+    twitter:
+      enabled: true
+      card: summary
+      creator: '@author'
+    verification:
+      google: google-token
+      custom:
+        - name: custom-verification
+          content: custom-token
+web:
+  ui:
+    theme: light
+    accent: '#123ABC'
+`
+	if err := os.WriteFile(p.ConfigFile, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Branding.Title != "Example DNS" || cfg.Server.Branding.Tagline.Resolve("de", "en") != "Deutscher Slogan" || cfg.Server.Branding.Description.Resolve("fr", "de") != "Long description" || cfg.Server.Branding.Logo != "brand.svg" {
+		t.Fatalf("branding settings did not load: %+v", cfg.Server.Branding)
+	}
+	seo := cfg.Server.SEO
+	if len(seo.Keywords) != 2 || seo.Author != "Example Team" || seo.OGImage != "social.webp" || seo.TwitterHandle != "@example" || seo.TitleSeparator != " | " || seo.MetaTags["application-name"] != "Example" || seo.Canonical != "https://example.test/base" || !seo.Noindex || seo.OpenGraph.Enabled || seo.Twitter.Card != "summary" || seo.Verification.Google != "google-token" || len(seo.Verification.Custom) != 1 {
+		t.Fatalf("SEO settings did not load: %+v", seo)
+	}
+	if cfg.Web.UI.Theme != "light" || cfg.Web.UI.Accent != "#123ABC" {
+		t.Fatalf("web.ui settings = %+v", cfg.Web.UI)
+	}
+}
+
+func TestLoadMigratesLegacyBrandingAssetsToDataDirectory(t *testing.T) {
+	p := testPaths(t)
+	p.Data = filepath.Join(t.TempDir(), "data")
+	oldDir := filepath.Join(p.Config, "assets")
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatalf("create legacy assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "brand.svg"), []byte("<svg></svg>"), 0o644); err != nil {
+		t.Fatalf("write legacy asset: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	newPath := filepath.Join(p.Data, "assets", "brand.svg")
+	data, err := os.ReadFile(newPath)
+	if err != nil || string(data) != "<svg></svg>" {
+		t.Fatalf("migrated asset = %q, err %v", data, err)
+	}
+	info, err := os.Stat(newPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("migrated asset mode = %v, err %v", info, err)
+	}
+	assetsInfo, err := os.Stat(filepath.Join(p.Data, "assets"))
+	if err != nil || assetsInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("assets directory mode = %v, err %v", assetsInfo, err)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("legacy assets directory remains after a clean migration: %v", err)
+	}
+	for _, warning := range cfg.Warnings() {
+		if strings.Contains(warning, "legacy branding asset") {
+			t.Fatalf("successful asset migration produced warning: %s", warning)
+		}
+	}
+}
+
+func TestLoadKeepsLegacyAssetWhenDataNameAlreadyExists(t *testing.T) {
+	p := testPaths(t)
+	p.Data = filepath.Join(t.TempDir(), "data")
+	oldDir := filepath.Join(p.Config, "assets")
+	newDir := filepath.Join(p.Data, "assets")
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatalf("create legacy assets: %v", err)
+	}
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		t.Fatalf("create data assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "brand.svg"), []byte("old"), 0o600); err != nil {
+		t.Fatalf("write legacy asset: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(newDir, "brand.svg"), []byte("new"), 0o600); err != nil {
+		t.Fatalf("write current asset: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(newDir, "brand.svg"))
+	if err != nil || string(got) != "new" {
+		t.Fatalf("existing data asset changed: %q, err %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(oldDir, "brand.svg")); err != nil || string(got) != "old" {
+		t.Fatalf("conflicting legacy asset should remain for the operator: %q, err %v", got, err)
+	}
+	if len(cfg.Warnings()) == 0 || !strings.Contains(strings.Join(cfg.Warnings(), " "), "same name already exists") {
+		t.Fatalf("name conflict did not produce a warning: %v", cfg.Warnings())
+	}
+}
+
+func TestValidateBrandingAndWebUIRejectInvalidValues(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Branding.Title = " "
+	cfg.Server.Branding.Logo = "../outside.svg"
+	cfg.Server.SEO.Canonical = "http://example.test"
+	cfg.Server.SEO.TitleSeparator = "separator-too-long"
+	cfg.Server.SEO.MetaTags = map[string]string{"robots": "index,follow", "Bad Name": "value"}
+	cfg.Web.UI.Theme = "sepia"
+	cfg.Web.UI.Accent = "red"
+	cfg.Validate()
+	if cfg.Server.Branding.Title != DefaultApplicationName || cfg.Server.Branding.Logo != "" || cfg.Server.SEO.Canonical != "" || cfg.Server.SEO.TitleSeparator != " - " {
+		t.Fatalf("invalid branding values were not reset: branding=%+v seo=%+v", cfg.Server.Branding, cfg.Server.SEO)
+	}
+	if len(cfg.Server.SEO.MetaTags) != 0 || cfg.Web.UI.Theme != "dark" || cfg.Web.UI.Accent != "" {
+		t.Fatalf("invalid meta or UI values were not reset: meta=%v ui=%+v", cfg.Server.SEO.MetaTags, cfg.Web.UI)
+	}
+	if len(cfg.Warnings()) == 0 {
+		t.Fatal("invalid branding values must produce validation warnings")
 	}
 }
 
@@ -99,7 +353,7 @@ func TestOutputEnvironmentOverridesConfigAtLoad(t *testing.T) {
 }
 
 func TestOutputColorAcceptsBooleanHandlingValues(t *testing.T) {
-	for _, value := range []string{"on", "yes", "true", "1", "enabled", "off", "no", "false", "0", "disabled"} {
+	for _, value := range []string{"on", "yes", "true", "1", "enabled", "yep", "yup", "yeah", "affirmative", "aye", "si", "oui", "da", "hai", "totally", "sure", "ok", "accept", "allow", "grant", "y", "t", "off", "no", "false", "0", "disabled", "nope", "nah", "nay", "negative", "nein", "non", "niet", "iie", "lie", "noway", "never", "deny", "reject", "block", "revoke", "n", "f"} {
 		t.Run(value, func(t *testing.T) {
 			p := testPaths(t)
 			contents := "server:\n  output:\n    color: " + value + "\n"
@@ -119,6 +373,48 @@ func TestOutputColorAcceptsBooleanHandlingValues(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInvalidOutputColorEnvironmentFallsBackToConfig(t *testing.T) {
+	p := testPaths(t)
+	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  output:\n    color: sure\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REDXT_OUTPUT_COLOR", "always")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Output.Color != "sure" {
+		t.Fatalf("output.color = %q, want config fallback %q", cfg.Server.Output.Color, "sure")
+	}
+	if got := cfg.Source("server.output.color"); got == "environment variable REDXT_OUTPUT_COLOR" {
+		t.Fatalf("invalid environment override was recorded as source: %q", got)
+	}
+	if len(cfg.Warnings()) == 0 {
+		t.Fatal("invalid environment override must warn")
+	}
+}
+
+func TestConfigYAMLBooleanAliasesAndInvalidLayerFallback(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DNS.Enabled = false
+	defaults := *DefaultConfig()
+	if err := unmarshalConfigYAML([]byte("dns:\n  enabled: sure\nserver:\n  output:\n    emoji: affirmative\n"), cfg, defaults, "base.yml"); err != nil {
+		t.Fatalf("load extended boolean: %v", err)
+	}
+	if !cfg.DNS.Enabled {
+		t.Fatal("extended truthy YAML boolean was not accepted")
+	}
+	if cfg.Server.Output.Emoji == nil || !*cfg.Server.Output.Emoji {
+		t.Fatal("extended truthy YAML pointer boolean was not accepted")
+	}
+	if err := unmarshalConfigYAML([]byte("dns:\n  enabled: invalid\nserver:\n  output:\n    emoji: invalid\n"), cfg, defaults, "override.yml"); err != nil {
+		t.Fatalf("load invalid override: %v", err)
+	}
+	if !cfg.DNS.Enabled || cfg.Server.Output.Emoji == nil || !*cfg.Server.Output.Emoji {
+		t.Fatal("invalid YAML override did not preserve the lower-layer value")
 	}
 }
 
@@ -278,6 +574,27 @@ func TestClusterPruneAfterDurationSyntaxAndFallback(t *testing.T) {
 	}
 }
 
+func TestSchedulerTaskTimeoutUsesConfigAndDefaultsInvalidValues(t *testing.T) {
+	p := testPaths(t)
+	contents := "server:\n  scheduler:\n    tasks:\n      database_check:\n        timeout: 5m\n      disk_check:\n        timeout: -1s\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Server.Scheduler.Tasks["database_check"].Timeout.Duration(); got != 5*time.Minute {
+		t.Fatalf("database_check task = %+v, warnings=%v, want timeout 5m", cfg.Server.Scheduler.Tasks["database_check"], cfg.Warnings())
+	}
+	if got := cfg.Server.Scheduler.Tasks["disk_check"].Timeout.Duration(); got != time.Hour {
+		t.Fatalf("disk_check timeout = %s, want 1h default", got)
+	}
+	if !strings.Contains(strings.Join(cfg.Warnings(), "\n"), "server.scheduler.tasks.disk_check.timeout") {
+		t.Fatal("invalid task timeout warning did not identify its key")
+	}
+}
+
 func TestBackupRetentionUsesServerBackupSection(t *testing.T) {
 	p := testPaths(t)
 	contents := "server:\n  backup:\n    retention:\n      max_backups: 3\n      keep_weekly: 2\n  scheduler:\n    tasks:\n      backup_daily:\n        retention:\n          max_backups: 5\n"
@@ -305,7 +622,7 @@ func TestBackupRetentionUsesServerBackupSection(t *testing.T) {
 
 func TestLoadMigratesPrivacySettingsToAreaFile(t *testing.T) {
 	p := testPaths(t)
-	legacy := "server:\n  port: 6444\n  privacy:\n    data:\n      sold: true\n    retention:\n      period: custom retention\n"
+	legacy := "server:\n  port: 6444\n  privacy:\n    data:\n      sold: true\n    retention:\n      period: custom retention\n    cookies:\n      preferences_enabled: false\n      analytics_enabled: true\n"
 	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
 		t.Fatalf("write legacy config: %v", err)
 	}
@@ -313,7 +630,7 @@ func TestLoadMigratesPrivacySettingsToAreaFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !cfg.Server.Privacy.Data.Sold || cfg.Server.Privacy.Retention.Period != "custom retention" {
+	if !cfg.Server.Privacy.Data.Sold || cfg.Server.Privacy.Retention.Period != "custom retention" || cfg.Server.Privacy.Cookies.PreferencesEnabled || !cfg.Server.Privacy.Cookies.AnalyticsEnabled {
 		t.Fatalf("privacy values after migration = %+v", cfg.Server.Privacy)
 	}
 	serverYAML, err := os.ReadFile(p.ConfigFile)
@@ -325,6 +642,48 @@ func TestLoadMigratesPrivacySettingsToAreaFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.Config, "server.d")); !os.IsNotExist(err) {
 		t.Fatalf("loading server.yml created a drop-in directory: %v", err)
+	}
+}
+
+func TestInvalidPrivacyLayerValueFallsThroughAndWarns(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Privacy.Consent.Message = "lower layer consent message"
+	invalid := strings.Repeat("x", 2001)
+	data := []byte("server:\n  privacy:\n    consent:\n      message: " + invalid + "\n")
+	if err := unmarshalConfigYAML(data, cfg, *DefaultConfig(), "server.d/privacy.yml"); err != nil {
+		t.Fatalf("unmarshalConfigYAML: %v", err)
+	}
+	if got := cfg.Server.Privacy.Consent.Message; got != "lower layer consent message" {
+		t.Fatalf("invalid message replaced lower-layer value with %q", got)
+	}
+	warnings := cfg.Warnings()
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "key server.privacy.consent.message") || !strings.Contains(warnings[0], "using the next lower value") {
+		t.Fatalf("privacy validation warnings = %v", warnings)
+	}
+}
+
+func TestPrivacyConsentUsesFlatSchema(t *testing.T) {
+	cfg := DefaultConfig()
+	data := []byte("server:\n  privacy:\n    consent:\n      policy_text: Updated policy\n      policy_url: /privacy/policy\n      policy_version: 2.1\n      buttons_accept: Continue\n      buttons_decline: No thanks\n")
+	if err := unmarshalConfigYAML(data, cfg, *DefaultConfig(), "server.yml"); err != nil {
+		t.Fatalf("unmarshalConfigYAML: %v", err)
+	}
+	consent := cfg.Server.Privacy.Consent
+	if consent.PolicyText != "Updated policy" || consent.PolicyURL != "/privacy/policy" || consent.PolicyVersion != "2.1" || consent.ButtonsAccept != "Continue" || consent.ButtonsDecline != "No thanks" {
+		t.Fatalf("flat consent settings = %+v", consent)
+	}
+}
+
+func TestValidatePrivacyEnforcesListLimitsAndHTTPSPolicyURLs(t *testing.T) {
+	value := DefaultConfig().Server.Privacy
+	value.Data.Sharing = make([]SharingCondition, 21)
+	if err := ValidatePrivacy(value); err == nil || !strings.Contains(err.Error(), "server.privacy.data.sharing") {
+		t.Fatalf("ValidatePrivacy() error = %v, want sharing limit", err)
+	}
+	value = DefaultConfig().Server.Privacy
+	value.ThirdParty.Services = []ThirdPartyService{{Name: "Metrics", Purpose: "Analytics", DataSent: "Usage data", PolicyURL: "/privacy"}}
+	if err := ValidatePrivacy(value); err == nil || !strings.Contains(err.Error(), "policy_url") {
+		t.Fatalf("ValidatePrivacy() error = %v, want HTTPS policy URL requirement", err)
 	}
 }
 
@@ -478,6 +837,25 @@ func TestLoadComplianceRaisesPasswordPolicyMinimums(t *testing.T) {
 	}
 }
 
+func TestLoadValidatesMFAMethodsAgainstSupportedFactors(t *testing.T) {
+	p := testPaths(t)
+	contents := "server:\n  security:\n    mfa:\n      enabled: true\n      methods: [unknown]\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Server.Security.MFA.Enabled || len(cfg.Server.Security.MFA.Methods) != 1 || cfg.Server.Security.MFA.Methods[0] != "totp" {
+		t.Fatalf("invalid MFA methods were not replaced by defaults: %+v", cfg.Server.Security.MFA)
+	}
+	warnings := cfg.Warnings()
+	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "\n"), "server.security.mfa.methods") {
+		t.Fatalf("MFA validation warnings = %v", warnings)
+	}
+}
+
 func TestLoadRestoreLimits(t *testing.T) {
 	p := testPaths(t)
 	contents := `server:
@@ -605,6 +983,9 @@ func TestSecretsFileWinsAndCannotOverrideNonSecretSettings(t *testing.T) {
 	if cfg.Server.Security.EncryptionKey != "from-secrets" || cfg.Server.Security.EncryptionKeyVersion != 2 {
 		t.Fatalf("secrets values = %#v, want last-file values", cfg.Server.Security)
 	}
+	if got := cfg.Source("server.security.encryption_key"); got != secretsPath {
+		t.Fatalf("encryption key source = %q, want %q", got, secretsPath)
+	}
 	if cfg.Server.Port != 6444 {
 		t.Fatalf("server.port = %d, secrets.yml must not override non-secret values", cfg.Server.Port)
 	}
@@ -636,11 +1017,24 @@ func TestProviderSecretsMergeByNameAndStayOutOfServerConfig(t *testing.T) {
         - name: company
           server: ldaps://directory.example.test
           bind_password: ldap-from-server
+    saml:
+      enabled: true
+      providers:
+        - name: generated
+          auto_generate_cert: true
+          entity_id: generated-entity
+          sp_private_key_pem: saml-from-server
+        - name: operator-key
+          auto_generate_cert: false
+          sp_key_path: operator.key
 `
 	if err := os.WriteFile(p.ConfigFile, []byte(serverYAML), 0o600); err != nil {
 		t.Fatalf("write server.yml: %v", err)
 	}
 	secretsYAML := `server:
+  security:
+    encryption_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    encryption_key_version: 1
   auth:
     oidc:
       providers:
@@ -653,6 +1047,11 @@ func TestProviderSecretsMergeByNameAndStayOutOfServerConfig(t *testing.T) {
       providers:
         - name: company
           bind_password: ldap-from-secrets
+    saml:
+      providers:
+        - name: generated
+          sp_private_key_pem: saml-from-secrets
+          entity_id: must-not-override
 `
 	secretsPath := filepath.Join(p.Config, "secrets.yml")
 	if err := os.WriteFile(secretsPath, []byte(secretsYAML), 0o600); err != nil {
@@ -670,11 +1069,18 @@ func TestProviderSecretsMergeByNameAndStayOutOfServerConfig(t *testing.T) {
 	if len(ldap) != 1 || ldap[0]["name"] != "company" || ldap[0]["server"] != "ldaps://directory.example.test" || ldap[0]["bind_password"] != "ldap-from-secrets" {
 		t.Fatalf("LDAP providers after name merge = %#v", ldap)
 	}
+	saml := cfg.Server.Auth.SAML.Providers
+	if len(saml) != 2 || saml[0]["sp_private_key_pem"] != "saml-from-secrets" || saml[0]["entity_id"] != "generated-entity" || saml[1]["sp_key_path"] != "operator.key" {
+		t.Fatalf("SAML providers after secret merge = %#v", saml)
+	}
+	if _, exists := saml[1]["sp_private_key_pem"]; exists {
+		t.Fatal("operator-supplied SAML key file was replaced by a generated private key")
+	}
 	serverData, err := os.ReadFile(p.ConfigFile)
 	if err != nil {
 		t.Fatalf("read server.yml: %v", err)
 	}
-	for _, value := range []string{"from-server", "from-secrets", "second-secret", "ldap-from-server", "ldap-from-secrets"} {
+	for _, value := range []string{"from-server", "from-secrets", "second-secret", "ldap-from-server", "ldap-from-secrets", "saml-from-server", "saml-from-secrets"} {
 		if strings.Contains(string(serverData), value) {
 			t.Errorf("server.yml contains provider secret %q", value)
 		}
@@ -688,8 +1094,53 @@ func TestProviderSecretsMergeByNameAndStayOutOfServerConfig(t *testing.T) {
 			t.Errorf("secrets.yml is missing provider secret %q", value)
 		}
 	}
+	if strings.Contains(string(secretData), "saml-from-secrets") || !strings.Contains(string(secretData), "enc:v1:") {
+		t.Fatal("SAML private key was not encrypted at rest")
+	}
+	reloaded, err := Load(p)
+	if err != nil {
+		t.Fatalf("reload encrypted SAML key: %v", err)
+	}
+	if got := reloaded.Server.Auth.SAML.Providers[0]["sp_private_key_pem"]; got != "saml-from-secrets" {
+		t.Fatalf("decrypted SAML private key = %#v", got)
+	}
 	if strings.Contains(string(secretData), "must-not-override") {
 		t.Error("secrets.yml accepted a non-secret provider field")
+	}
+}
+
+func TestExternalAuthProviderEnabledDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Auth.OIDC.Providers = []map[string]any{
+		{"name": "default-enabled"},
+		{"name": "explicitly-disabled", "enabled": false},
+		{"name": "invalid-enabled", "enabled": "yes"},
+	}
+	cfg.Server.Auth.LDAP.Providers = []map[string]any{{"name": "ldap"}}
+	cfg.Server.Auth.SAML.Providers = []map[string]any{{"name": "saml"}}
+
+	cfg.Validate()
+
+	if cfg.Server.Auth.OIDC.Enabled || cfg.Server.Auth.LDAP.Enabled || cfg.Server.Auth.SAML.Enabled {
+		t.Fatal("external auth families must remain disabled by default")
+	}
+	if got := cfg.Server.Auth.OIDC.Providers[0]["enabled"]; got != true {
+		t.Errorf("provider without enabled = %#v, want true", got)
+	}
+	if got := cfg.Server.Auth.OIDC.Providers[1]["enabled"]; got != false {
+		t.Errorf("explicitly disabled provider = %#v, want false", got)
+	}
+	if got := cfg.Server.Auth.OIDC.Providers[2]["enabled"]; got != true {
+		t.Errorf("invalid enabled value = %#v, want true", got)
+	}
+	if got := cfg.Server.Auth.LDAP.Providers[0]["enabled"]; got != true {
+		t.Errorf("LDAP provider without enabled = %#v, want true", got)
+	}
+	if got := cfg.Server.Auth.SAML.Providers[0]["enabled"]; got != true {
+		t.Errorf("SAML provider without enabled = %#v, want true", got)
+	}
+	if len(cfg.Warnings()) == 0 {
+		t.Fatal("invalid provider enabled value must produce a warning")
 	}
 }
 
@@ -727,6 +1178,34 @@ func TestLoadMergesOrderedAreaDropInsAndRestrictsPermissions(t *testing.T) {
 		}
 		if got := info.Mode().Perm(); got != want {
 			t.Errorf("mode %s = %o, want %o", path, got, want)
+		}
+	}
+}
+
+func TestLoadFallsBackWhenDropInSemanticValueIsInvalid(t *testing.T) {
+	p := testPaths(t)
+	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  port: 8091\n"), 0o600); err != nil {
+		t.Fatalf("write server.yml: %v", err)
+	}
+	dir := filepath.Join(p.Config, "server.d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("create server.d: %v", err)
+	}
+	dropIn := filepath.Join(dir, "ports.yml")
+	if err := os.WriteFile(dropIn, []byte("server:\n  port: 70000\n"), 0o600); err != nil {
+		t.Fatalf("write drop-in: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Port != 8091 {
+		t.Fatalf("server.port = %d, want lower-priority value 8091", cfg.Server.Port)
+	}
+	warnings := strings.Join(cfg.Warnings(), "\n")
+	for _, want := range []string{dropIn, "line 2", "server.port", "next lower value"} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("warnings do not identify %q:\n%s", want, warnings)
 		}
 	}
 }
@@ -836,7 +1315,7 @@ func TestLoadPreservesInvalidOperatorToken(t *testing.T) {
 	}
 }
 
-func TestLoadExplicitNullResetsConfigKeyToDefault(t *testing.T) {
+func TestLoadExplicitNullFallsBackToLowerConfigLayer(t *testing.T) {
 	p := testPaths(t)
 	if err := os.WriteFile(p.ConfigFile, []byte("dns:\n  enabled: false\n"), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -852,8 +1331,47 @@ func TestLoadExplicitNullResetsConfigKeyToDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !cfg.DNS.Enabled {
-		t.Fatal("dns.enabled null did not reset to the built-in true default")
+	if cfg.DNS.Enabled {
+		t.Fatal("dns.enabled null did not preserve the lower server.yml value")
+	}
+	if !hasWarning(cfg.Warnings(), filepath.Join(p.Config, "server.d", "override.yml"), "dns.enabled") {
+		t.Fatalf("warnings = %v, want source and key for explicit null", cfg.Warnings())
+	}
+}
+
+func TestLoadInvalidDropInScalarFallsBackToLowerLayer(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "wrong type", body: "dns:\n  enabled: not-a-bool\n"},
+		{name: "duplicate", body: "dns:\n  enabled: true\n  enabled: true\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := testPaths(t)
+			if err := os.WriteFile(p.ConfigFile, []byte("dns:\n  enabled: false\n"), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			dir := filepath.Join(p.Config, "server.d")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("create server.d: %v", err)
+			}
+			dropIn := filepath.Join(dir, "override.yml")
+			if err := os.WriteFile(dropIn, []byte(tt.body), 0o600); err != nil {
+				t.Fatalf("write drop-in: %v", err)
+			}
+			cfg, err := Load(p)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.DNS.Enabled {
+				t.Fatal("invalid drop-in value did not preserve the lower server.yml value")
+			}
+			if !hasWarning(cfg.Warnings(), dropIn, "dns.enabled") {
+				t.Fatalf("warnings = %v, want source and key", cfg.Warnings())
+			}
+		})
 	}
 }
 
@@ -1101,6 +1619,42 @@ func TestLoadMigratesLegacyCSRFPath(t *testing.T) {
 	if err != nil || !bytes.Contains(webData, []byte("csrf:")) {
 		t.Fatalf("server.yml did not retain the migrated server.csrf setting: %s (err %v)", webData, err)
 	}
+	backup, err := os.ReadFile(p.ConfigFile + ".bak")
+	if err != nil || !bytes.Equal(backup, legacy) {
+		t.Fatalf("server.yml.bak = %q, err %v; want byte-for-byte legacy config", backup, err)
+	}
+	info, err := os.Stat(p.ConfigFile + ".bak")
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("server.yml.bak mode = %v, err %v; want 0600", info, err)
+	}
+}
+
+func TestLoadMigratesLegacyDropInWithBackup(t *testing.T) {
+	p := testPaths(t)
+	dir := filepath.Join(p.Config, "server.d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("create server.d: %v", err)
+	}
+	legacy := []byte("server:\n  web:\n    hsts:\n      max_age: 4321\n")
+	path := filepath.Join(dir, "10-legacy.yml")
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatalf("seed legacy drop-in: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Web.HSTS.MaxAge != 4321 {
+		t.Fatalf("loaded HSTS max age = %d, want 4321", cfg.Web.HSTS.MaxAge)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil || !bytes.Equal(backup, legacy) {
+		t.Fatalf("drop-in backup = %q, err %v; want byte-for-byte legacy config", backup, err)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(updated, []byte("max_age_seconds: 4321")) {
+		t.Fatalf("legacy drop-in was not rewritten in place: %s (err %v)", updated, err)
+	}
 }
 
 func TestLoadMigratesLegacyServerWebIntoRootWeb(t *testing.T) {
@@ -1125,6 +1679,198 @@ func TestLoadMigratesLegacyServerWebIntoRootWeb(t *testing.T) {
 	}
 	if !strings.Contains(string(serverYAML), "https://canonical.example") || !strings.Contains(string(serverYAML), "max_age_seconds: 1234") {
 		t.Fatalf("server.yml omitted migrated root web settings: %s", serverYAML)
+	}
+}
+
+func TestLoadMigratesLegacyRateLimitToCanonicalLimit(t *testing.T) {
+	p := testPaths(t)
+	legacy := "server:\n  rate_limit:\n    read:\n      requests: 77\n      window: 30s\n    write:\n      requests: 12\n      window: 2m\n    auth:\n      login:\n        requests: 9\n        window: 5m\n      password_reset:\n        requests: 2\n        window: 1h\n    global_burst: 250\nlimit:\n  read:\n    requests: 99\n    window: 45\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("seed legacy rate limit config: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.RateLimit.Read.Requests != 99 || time.Duration(cfg.Server.RateLimit.Read.Window) != 45*time.Second {
+		t.Fatalf("read limit = %+v, want canonical value 99/45s", cfg.Server.RateLimit.Read)
+	}
+	if cfg.Server.RateLimit.Write.Requests != 12 || time.Duration(cfg.Server.RateLimit.Write.Window) != 2*time.Minute || cfg.Server.RateLimit.Auth.Login.Requests != 9 || time.Duration(cfg.Server.RateLimit.Auth.Login.Window) != 5*time.Minute || cfg.Server.RateLimit.GlobalBurst != 250 {
+		t.Fatalf("migrated rate limits = %+v", cfg.Server.RateLimit)
+	}
+	backup, err := os.ReadFile(p.ConfigFile + ".bak")
+	if err != nil || string(backup) != legacy {
+		t.Fatalf("migration backup = %q, err %v", backup, err)
+	}
+	current, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("read migrated config: %v", err)
+	}
+	if strings.Contains(string(current), "rate_limit:") || !strings.Contains(string(current), "auth_failures:") || !strings.Contains(string(current), "window: 45") {
+		t.Fatalf("config was not migrated to limit.* with canonical precedence:\n%s", current)
+	}
+}
+
+func TestLoadMigratesLegacyRequestLimitsToCanonicalLimit(t *testing.T) {
+	p := testPaths(t)
+	legacy := "server:\n  limits:\n    max_body_size: 2MB\n    read_timeout: 45s\n    write_timeout: 55s\n    idle_timeout: 90s\nlimit:\n  max_body_size: 4MB\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("seed legacy request limits: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Limit.MaxBodySize.Bytes() != 4<<20 || cfg.Limit.ReadTimeout != Duration(45*time.Second) || cfg.Limit.WriteTimeout != Duration(55*time.Second) || cfg.Limit.IdleTimeout != Duration(90*time.Second) {
+		t.Fatalf("migrated request limits = %+v", cfg.Limit)
+	}
+	current, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("read migrated config: %v", err)
+	}
+	if strings.Contains(string(current), "server:\n    limits:") || !strings.Contains(string(current), "read_timeout: 45s") || !strings.Contains(string(current), "max_body_size: 4MB") {
+		t.Fatalf("request limits were not migrated with canonical precedence:\n%s", current)
+	}
+}
+
+func TestLoadPreservesConflictingLegacyLimitAliasesAndUsesDefault(t *testing.T) {
+	p := testPaths(t)
+	legacy := "server:\n  rate_limit:\n    read:\n      requests: 77\n      window: 30s\n    write:\n      requests: 12\n  limits:\n    read:\n      requests: 77\n      window: 45\n    read_timeout: 45s\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("seed conflicting legacy limits: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defaults := DefaultConfig()
+	if !cfg.ConfigConflict() {
+		t.Fatal("conflicting legacy limit aliases did not mark config health")
+	}
+	if cfg.Limit.Read.Requests != 77 || cfg.Limit.Read.Window != defaults.Limit.Read.Window {
+		t.Fatalf("conflicting read limit = %+v, want migrated requests and default window %d", cfg.Limit.Read, defaults.Limit.Read.Window)
+	}
+	if cfg.Limit.Write.Requests != 12 || cfg.Limit.ReadTimeout != Duration(45*time.Second) {
+		t.Fatalf("nonconflicting legacy values were not migrated: %+v", cfg.Limit)
+	}
+	warnings := strings.Join(cfg.Warnings(), "\n")
+	for _, key := range []string{"server.rate_limit.read.window", "server.limits.read.window"} {
+		if !strings.Contains(warnings, key) {
+			t.Errorf("conflict warning omits %q: %s", key, warnings)
+		}
+	}
+	backup, err := os.ReadFile(p.ConfigFile + ".bak")
+	if err != nil || string(backup) != legacy {
+		t.Fatalf("migration backup = %q, err %v", backup, err)
+	}
+	current, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("read migrated config: %v", err)
+	}
+	for _, value := range []string{"rate_limit:", "limits:", "window: 30s", "window: 45"} {
+		if !strings.Contains(string(current), value) {
+			t.Errorf("persisted config omitted conflicting alias value %q:\n%s", value, current)
+		}
+	}
+}
+
+func TestLoadPreservesConflictingDNSProviderAliasesAndUsesDefault(t *testing.T) {
+	p := testPaths(t)
+	legacy := "server:\n  ssl:\n    dns01:\n      provider: route53\n    letsencrypt:\n      provider: cloudflare\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("seed conflicting DNS provider aliases: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.ConfigConflict() || cfg.Server.SSL.LetsEncrypt.DNSProvider != DefaultConfig().Server.SSL.LetsEncrypt.DNSProvider {
+		t.Fatalf("DNS provider conflict = %t, provider %q; want degraded config and built-in default %q", cfg.ConfigConflict(), cfg.Server.SSL.LetsEncrypt.DNSProvider, DefaultConfig().Server.SSL.LetsEncrypt.DNSProvider)
+	}
+	warnings := strings.Join(cfg.Warnings(), "\n")
+	for _, key := range []string{"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider"} {
+		if !strings.Contains(warnings, key) {
+			t.Errorf("conflict warning omits %q: %s", key, warnings)
+		}
+	}
+	current, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("read migrated config: %v", err)
+	}
+	for _, value := range []string{"provider: route53", "provider: cloudflare"} {
+		if !strings.Contains(string(current), value) {
+			t.Errorf("persisted config omitted conflicting provider value %q:\n%s", value, current)
+		}
+	}
+}
+
+func TestEqualLegacyDNSProviderAliasesMigrateOnce(t *testing.T) {
+	legacy := []byte("server:\n  ssl:\n    dns01:\n      provider: route53\n    letsencrypt:\n      provider: route53\n")
+	migrated, changed, err := migrateLegacyConfigYAML(legacy)
+	if err != nil || !changed {
+		t.Fatalf("migrateLegacyConfigYAML() changed = %t, err = %v", changed, err)
+	}
+	var document map[string]any
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("decode migrated config: %v", err)
+	}
+	server := document["server"].(map[string]any)
+	ssl := server["ssl"].(map[string]any)
+	letsencrypt := ssl["letsencrypt"].(map[string]any)
+	if letsencrypt["dns_provider"] != "route53" {
+		t.Fatalf("dns_provider = %v, want route53", letsencrypt["dns_provider"])
+	}
+	if _, exists := ssl["dns01"]; exists {
+		t.Fatalf("legacy dns01 alias remains after equal migration: %#v", ssl["dns01"])
+	}
+	if _, exists := letsencrypt["provider"]; exists {
+		t.Fatalf("legacy letsencrypt.provider alias remains after equal migration: %#v", letsencrypt["provider"])
+	}
+}
+
+func TestLoadMigratesEqualLegacyLimitAliasesOnce(t *testing.T) {
+	p := testPaths(t)
+	legacy := "server:\n  rate_limit:\n    read:\n      requests: 77\n      window: 30s\n  limits:\n    read:\n      requests: 77\n      window: 30\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("seed equal legacy limit aliases: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ConfigConflict() || cfg.Limit.Read.Requests != 77 || cfg.Limit.Read.Window != 30 {
+		t.Fatalf("migrated equal aliases = %+v, conflict %t; want 77 requests, 30 seconds, no conflict", cfg.Limit.Read, cfg.ConfigConflict())
+	}
+	current, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("read migrated config: %v", err)
+	}
+	if strings.Contains(string(current), "rate_limit:") || strings.Contains(string(current), "limits:") || !strings.Contains(string(current), "window: 30") {
+		t.Fatalf("equal aliases were not migrated once:\n%s", current)
+	}
+}
+
+func TestDropInAliasConflictResetsEarlierCanonicalValueToDefault(t *testing.T) {
+	p := testPaths(t)
+	base := "limit:\n  read:\n    requests: 99\n    window: 900\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(base), 0o600); err != nil {
+		t.Fatalf("seed canonical config: %v", err)
+	}
+	dropInDir := filepath.Join(p.Config, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatalf("create server.d: %v", err)
+	}
+	dropIn := "server:\n  rate_limit:\n    read:\n      requests: 77\n      window: 30s\n  limits:\n    read:\n      requests: 77\n      window: 45\n"
+	if err := os.WriteFile(filepath.Join(dropInDir, "limits.yml"), []byte(dropIn), 0o600); err != nil {
+		t.Fatalf("seed conflicting drop-in: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defaults := DefaultConfig()
+	if !cfg.ConfigConflict() || cfg.Limit.Read.Requests != 77 || cfg.Limit.Read.Window != defaults.Limit.Read.Window {
+		t.Fatalf("drop-in conflict result = %+v, conflict %t; want 77 requests and default window %d", cfg.Limit.Read, cfg.ConfigConflict(), defaults.Limit.Read.Window)
 	}
 }
 
@@ -1206,6 +1952,9 @@ func TestLoadMigratesLegacyLoggingScheduleAndDatabase(t *testing.T) {
 	}
 	if task := cfg.Server.Scheduler.Tasks["geoip_update"]; task.Schedule != "0 3 * * 0" {
 		t.Fatalf("bare legacy schedule value survived migration: %+v", task)
+	}
+	if task := cfg.Server.Scheduler.Tasks["public_ip_refresh"]; !task.Enabled || task.Schedule != "@every 12h" {
+		t.Fatalf("public IP refresh defaults = %+v, want enabled every 12h", task)
 	}
 	backupTask := cfg.Server.Scheduler.Tasks["backup_daily"]
 	if !backupTask.Enabled || backupTask.Schedule != "@daily" {
@@ -1702,6 +2451,33 @@ func TestSaveRemovesSanitizedDatabaseURLFromSecrets(t *testing.T) {
 	}
 }
 
+func TestAgentSigningKeyIsEncryptedInSecretsFile(t *testing.T) {
+	p := testPaths(t)
+	cfg := DefaultConfig()
+	cfg.path = p.ConfigFile
+	cfg.secretsPath = filepath.Join(p.Config, "secrets.yml")
+	cfg.Server.Security.EncryptionKey = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+	cfg.Server.Security.EncryptionKeyVersion = 1
+	cfg.Server.Agents.SigningKey = "private-ed25519-key"
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	data, err := os.ReadFile(cfg.secretsPath)
+	if err != nil {
+		t.Fatalf("read secrets.yml: %v", err)
+	}
+	if strings.Contains(string(data), cfg.Server.Agents.SigningKey) || !strings.Contains(string(data), "enc:v1:") {
+		t.Fatalf("signing key was not encrypted in secrets.yml: %s", data)
+	}
+	loaded, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.Server.Agents.SigningKey != cfg.Server.Agents.SigningKey {
+		t.Fatal("Load did not decrypt the agent signing key")
+	}
+}
+
 func TestDefaultI2PEnabledDependsOnApplicationContainer(t *testing.T) {
 	if got, want := DefaultI2PConfig().Enabled, paths.IsApplicationContainer(); got != want {
 		t.Fatalf("DefaultI2PConfig().Enabled = %v, want container-derived value %v", got, want)
@@ -1712,6 +2488,13 @@ func TestDomain(t *testing.T) {
 	t.Setenv("DOMAIN", "  dns.example.com  ")
 	if got := Domain(); got != "dns.example.com" {
 		t.Fatalf("Domain() = %q, want the trimmed value", got)
+	}
+}
+
+func TestDomainNormalizesAndDeduplicatesEntries(t *testing.T) {
+	t.Setenv("DOMAIN", "https://MyApp.com:8443/path,myapp.com.,ftp://invalid.example,api.example.com")
+	if got, want := Domain(), "myapp.com,api.example.com"; got != want {
+		t.Fatalf("Domain() = %q, want %q", got, want)
 	}
 }
 

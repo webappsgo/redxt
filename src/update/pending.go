@@ -29,6 +29,15 @@ type PendingUpdate struct {
 	InstallPath      string `json:"install_path"`
 }
 
+// RollbackNotice contains only the fields needed for the one-shot admin
+// notification after an elevated updater restores the previous release.
+type RollbackNotice struct {
+	PreviousVersion  string `json:"previous_version"`
+	AttemptedVersion string `json:"attempted_version"`
+	FailureStage     string `json:"failure_stage"`
+	Reason           string `json:"reason"`
+}
+
 // PendingUpdatePath returns the protected record path beside the installed
 // executable.
 func PendingUpdatePath(currentPath string) string {
@@ -47,11 +56,148 @@ func UpdateMarkerPath(dataDir, version, suffix string) (string, error) {
 		return "", errors.New("update: invalid version marker name")
 	}
 	switch suffix {
-	case "attempt", "attempt.consumed", "ready":
+	case "attempt", "attempt.consumed", "ready", "rolled_back", "rolled_back.processing":
 	default:
 		return "", errors.New("update: invalid marker type")
 	}
 	return filepath.Join(dataDir, "update", version+"."+suffix), nil
+}
+
+// WriteRollbackNotice atomically writes a one-shot update failure record in
+// the data directory for the restarted service to notify administrators.
+func WriteRollbackNotice(dataDir string, notice RollbackNotice) error {
+	if !validUpdateVersion(notice.PreviousVersion) || !validUpdateVersion(notice.AttemptedVersion) || !validRollbackStage(notice.FailureStage) || !validRollbackReason(notice.Reason) {
+		return errors.New("update: invalid rollback notice")
+	}
+	path, err := UpdateMarkerPath(dataDir, notice.AttemptedVersion, "rolled_back")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("update: create rollback notice directory: %w", err)
+	}
+	data, err := json.Marshal(notice)
+	if err != nil {
+		return err
+	}
+	if err := writePrivateAtomicBytesNoReplace(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("update: write rollback notice: %w", err)
+	}
+	if err := setAttemptMarkerOwner(path); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("update: set rollback notice owner: %w", err)
+	}
+	return nil
+}
+
+// WriteRollbackNoticeForOwner writes a rollback notice owned by the service
+// account so the restarted unprivileged process can claim and remove it.
+func WriteRollbackNoticeForOwner(dataDir string, notice RollbackNotice, uid, gid int) error {
+	if uid < 0 || gid < 0 {
+		return errors.New("update: invalid rollback notice owner")
+	}
+	if err := WriteRollbackNotice(dataDir, notice); err != nil {
+		return err
+	}
+	path, err := UpdateMarkerPath(dataDir, notice.AttemptedVersion, "rolled_back")
+	if err != nil {
+		return err
+	}
+	if err := setRollbackNoticeOwner(path, uid, gid); err != nil {
+		removeErr := os.Remove(path)
+		return fmt.Errorf("update: set rollback notice owner: %w", errors.Join(err, removeErr))
+	}
+	return nil
+}
+
+// ClaimRollbackNotice atomically claims the next pending notification so only
+// one startup process delivers it.
+func ClaimRollbackNotice(dataDir string) (*RollbackNotice, error) {
+	dir := filepath.Join(dataDir, "update")
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("update: list rollback notices: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".rolled_back") {
+			continue
+		}
+		version := strings.TrimSuffix(name, ".rolled_back")
+		if !validUpdateVersion(version) {
+			continue
+		}
+		path, _ := UpdateMarkerPath(dataDir, version, "rolled_back")
+		processing, _ := UpdateMarkerPath(dataDir, version, "rolled_back.processing")
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("update: inspect rollback notice: %w", err)
+		}
+		if !privateUpdateStateFile(path, info) || !ownedUpdateStateFile(path) {
+			return nil, errors.New("update: rollback notice is not a private regular file")
+		}
+		if err := os.Rename(path, processing); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("update: claim rollback notice: %w", err)
+		}
+		data, err := os.ReadFile(processing)
+		if err != nil {
+			_ = os.Rename(processing, path)
+			return nil, fmt.Errorf("update: read rollback notice: %w", err)
+		}
+		var notice RollbackNotice
+		decoder := json.NewDecoder(strings.NewReader(string(data)))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&notice); err != nil || notice.AttemptedVersion != version || !validUpdateVersion(notice.PreviousVersion) || !validRollbackStage(notice.FailureStage) || !validRollbackReason(notice.Reason) {
+			_ = os.Rename(processing, path)
+			return nil, errors.New("update: rollback notice is invalid")
+		}
+		var trailing any
+		if err := decoder.Decode(&trailing); err != io.EOF {
+			_ = os.Rename(processing, path)
+			return nil, errors.New("update: rollback notice has trailing data")
+		}
+		return &notice, nil
+	}
+	return nil, nil
+}
+
+func validRollbackStage(stage string) bool {
+	switch stage {
+	case "readiness", "stop", "restore", "restart", "notification", "finalization":
+		return true
+	default:
+		return false
+	}
+}
+
+func validRollbackReason(reason string) bool {
+	switch reason {
+	case "candidate_did_not_reach_readiness", "ready_marker_read_failed", "finalization_failed", "candidate_service_did_not_stop", "previous_binary_restore_failed", "rollback_notice_write_failed", "previous_service_restart_failed":
+		return true
+	default:
+		return false
+	}
+}
+
+// CompleteRollbackNotice removes a notice after delivery has been attempted.
+func CompleteRollbackNotice(dataDir, attemptedVersion string) error {
+	path, err := UpdateMarkerPath(dataDir, attemptedVersion, "rolled_back.processing")
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("update: remove delivered rollback notice: %w", err)
+	}
+	return nil
 }
 
 // WritePendingUpdate atomically creates a private pending record. An existing
@@ -121,6 +267,10 @@ func WriteAttemptMarker(dataDir, version string) error {
 	if err := writePrivateAtomicBytesNoReplace(path, []byte(version+"\n")); err != nil {
 		return fmt.Errorf("update: write attempt marker: %w", err)
 	}
+	if err := setAttemptMarkerOwner(path); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("update: set attempt marker owner: %w", err)
+	}
 	return nil
 }
 
@@ -143,8 +293,8 @@ func ConsumeAttemptMarker(dataDir, version string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("update: inspect attempt marker: %w", err)
 	}
-	if !privateUpdateStateFile(path, info) {
-		return false, errors.New("update: attempt marker is not a private regular file")
+	if err := validateAttemptMarkerFile(path, info, ownedUpdateStateFile); err != nil {
+		return false, err
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -163,6 +313,38 @@ func ConsumeAttemptMarker(dataDir, version string) (bool, error) {
 			return false, nil
 		}
 		return false, fmt.Errorf("update: consume attempt marker: %w", err)
+	}
+	return true, nil
+}
+
+func validateAttemptMarkerFile(path string, info os.FileInfo, owned func(string) bool) error {
+	if !privateUpdateStateFile(path, info) || owned == nil || !owned(path) {
+		return errors.New("update: attempt marker is not a private regular file owned by this install")
+	}
+	return nil
+}
+
+func hasValidConsumedAttemptMarker(dataDir, version string) (bool, error) {
+	path, err := UpdateMarkerPath(dataDir, version, "attempt.consumed")
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("update: inspect consumed attempt marker: %w", err)
+	}
+	if err := validateAttemptMarkerFile(path, info, ownedUpdateStateFile); err != nil {
+		return false, fmt.Errorf("update: consumed attempt marker is invalid: %w", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("update: read consumed attempt marker: %w", err)
+	}
+	if strings.TrimSpace(string(content)) != version {
+		return false, errors.New("update: consumed attempt marker version mismatch")
 	}
 	return true, nil
 }
@@ -276,18 +458,14 @@ func ProcessPendingUpdate(currentPath, dataDir, currentVersion string, elevated 
 		result.Candidate = true
 		return result, nil
 	}
-	consumedPath, err := UpdateMarkerPath(dataDir, record.Attempt, "attempt.consumed")
+	consumed, err = hasValidConsumedAttemptMarker(dataDir, record.Attempt)
 	if err != nil {
 		return result, err
-	}
-	_, consumedErr := os.Lstat(consumedPath)
-	if consumedErr != nil && !os.IsNotExist(consumedErr) {
-		return result, fmt.Errorf("update: inspect consumed attempt marker: %w", consumedErr)
 	}
 	if !canRecover {
 		return result, errors.New("update: pending candidate requires elevated recovery")
 	}
-	if ownerRecovery && os.IsNotExist(consumedErr) {
+	if ownerRecovery && !consumed {
 		return result, errors.New("update: per-user pending candidate has no consumed attempt marker")
 	}
 	if err := rollbackPendingUpdate(currentPath, dataDir, *record); err != nil {

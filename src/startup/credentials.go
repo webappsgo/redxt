@@ -1,6 +1,7 @@
 package startup
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/webappsgo/redxt/src/config"
@@ -11,6 +12,7 @@ import (
 const (
 	healthSecretsUnreadable  = "secrets_unreadable"
 	healthServerTokenInvalid = "server_token_invalid"
+	healthConfigConflict     = "config_conflict"
 )
 
 func (s *Server) registerCredentialHealth(cfg *config.Config) {
@@ -39,4 +41,23 @@ func (s *Server) registerCredentialHealth(cfg *config.Config) {
 	}); err != nil && s.Log != nil {
 		s.Log.Errorf("Could not register the operator-token health check: %v", err)
 	}
+}
+
+func credentialHealthReasons(cfg *config.Config) []string {
+	var reasons []string
+	if cfg.SecretsUnavailable() {
+		reasons = append(reasons, healthSecretsUnreadable)
+	}
+	if cfg.ConfigConflict() {
+		reasons = append(reasons, healthConfigConflict)
+	}
+	token := strings.TrimSpace(cfg.Server.Token)
+	if token != "" {
+		info, err := security.ParseToken(token)
+		if err != nil || info.OwnerType != security.OwnerAdmin {
+			reasons = append(reasons, healthServerTokenInvalid)
+		}
+	}
+	sort.Strings(reasons)
+	return reasons
 }

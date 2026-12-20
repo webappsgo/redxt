@@ -48,13 +48,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-
+      - name: Configure canonical Go caches
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
+          printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
 
       - name: Run release quality gates
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
@@ -72,18 +70,19 @@ jobs:
           fi
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITHUB_ENV"
-          # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
-          # Never guess or assume - must be explicitly defined by user
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> $GITHUB_ENV
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $GITHUB_ENV
-          fi
+          # site.txt takes precedence; otherwise use the provider secret or an empty value.
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="$SECRET_OFFICIAL_SITE"; fi
+          if [ "$SITE" != "$(printf '%s' "$SITE" | tr -d '\n')" ]; then echo "::error::OFFICIAL_SITE must be one line"; exit 1; fi
+          case "$SITE" in ''|http://*|https://*) ;; *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;; esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
 
       - name: Build server
         env:

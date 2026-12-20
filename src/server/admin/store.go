@@ -11,15 +11,25 @@ import (
 	serverstore "github.com/webappsgo/redxt/src/server/store"
 )
 
-// Store reads and writes the users.db admins, admin_sessions, and
-// admin_preferences tables.
+// Store reads and writes user-account data and Server Admin sessions.
 type Store struct {
-	db *database.DB
+	db        *database.DB
+	sessionDB *database.DB
 }
 
-// NewStore returns a Store backed by an open users.db handle.
+// NewStore returns a Store backed by one database handle for both account and
+// session tables. Production callers use NewStoreWithSessionDB.
 func NewStore(db *database.DB) *Store {
-	return &Store{db: db}
+	return NewStoreWithSessionDB(db, db)
+}
+
+// NewStoreWithSessionDB separates user-owned accounts from server-owned admin
+// sessions, matching the SQLite file split and remote table prefixes.
+func NewStoreWithSessionDB(usersDB, serverDB *database.DB) *Store {
+	if serverDB == nil {
+		serverDB = usersDB
+	}
+	return &Store{db: usersDB, sessionDB: serverDB}
 }
 
 var (
@@ -80,32 +90,41 @@ func isUniqueViolation(err error) bool {
 }
 
 // adminColumns is the column list every admin read shares.
-const adminColumns = `id, username, email, password_hash, must_change_pw,
+const adminColumns = `id, username, email, email_verified, notification_email, notification_email_verified, password_hash, must_change_pw,
 	disabled, failed_logins, locked_until, permanent_locked,
-	last_login_at, created_at, updated_at, pgp_public_key`
+	last_login_at, created_at, updated_at, pgp_public_key, source, external_id, groups, last_sync, password_changed_at`
 
 // scanAdmin reads one row in adminColumns order. The timestamp columns
 // are scanned into any because the supported drivers disagree on
 // whether a TIMESTAMP arrives as a string or a time.Time.
 func scanAdmin(scan func(...any) error) (Admin, error) {
 	var (
-		a                                     Admin
-		mustChange, disabled, permanentLocked int
-		lockedUntil, lastLogin, created, upd  any
+		a                                                               Admin
+		notificationEmail                                               sql.NullString
+		mustChange, disabled, permanentLocked                           int
+		emailVerified, notificationEmailVerified                        int
+		lockedUntil, lastLogin, created, upd, lastSync, passwordChanged any
 	)
-	err := scan(&a.ID, &a.Username, &a.Email, &a.PasswordHash,
+	err := scan(&a.ID, &a.Username, &a.Email, &emailVerified, &notificationEmail, &notificationEmailVerified, &a.PasswordHash,
 		&mustChange, &disabled, &a.FailedLogins, &lockedUntil, &permanentLocked,
-		&lastLogin, &created, &upd, &a.PGPPublicKey)
+		&lastLogin, &created, &upd, &a.PGPPublicKey, &a.Source, &a.ExternalID, &a.Groups, &lastSync, &passwordChanged)
 	if err != nil {
 		return Admin{}, err
 	}
 	a.MustChangePassword = mustChange != 0
+	a.EmailVerified = emailVerified != 0
+	if notificationEmail.Valid {
+		a.NotificationEmail = notificationEmail.String
+	}
+	a.NotificationEmailVerified = notificationEmailVerified != 0
 	a.Disabled = disabled != 0
 	a.LockedUntil = database.ScanTime(lockedUntil)
 	a.PermanentlyLocked = permanentLocked != 0
 	a.LastLoginAt = database.ScanTime(lastLogin)
 	a.CreatedAt = database.ScanTime(created)
 	a.UpdatedAt = database.ScanTime(upd)
+	a.LastSyncAt = database.ScanTime(lastSync)
+	a.PasswordChangedAt = database.ScanTime(passwordChanged)
 	return a, nil
 }
 
@@ -135,10 +154,10 @@ func (s *Store) CreateAdmin(ctx context.Context, a Admin) (Admin, error) {
 	ts := now()
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
 		`INSERT INTO admins (username, email, password_hash, must_change_pw,
-			disabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			disabled, created_at, updated_at, source, external_id, groups, last_sync, password_changed_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.Username, a.Email, a.PasswordHash, boolInt(a.MustChangePassword),
-		boolInt(a.Disabled), database.FormatTime(ts), database.FormatTime(ts))
+		boolInt(a.Disabled), database.FormatTime(ts), database.FormatTime(ts), adminExternalSource(a.Source), a.ExternalID, adminExternalGroups(a.Groups), adminNullableTime(a.LastSyncAt), adminPasswordChangedTime(a.PasswordChangedAt, ts))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Admin{}, ErrConflict
@@ -153,26 +172,122 @@ func (s *Store) CreateAdmin(ctx context.Context, a Admin) (Admin, error) {
 	return s.AdminByID(ctx, id)
 }
 
+func adminPasswordChangedTime(value, fallback time.Time) string {
+	if value.IsZero() {
+		value = fallback
+	}
+	return database.FormatTime(value)
+}
+
+func adminExternalSource(value string) string {
+	if value == "" {
+		return "local"
+	}
+	return value
+}
+
+func adminExternalGroups(value string) string {
+	if value == "" {
+		return "[]"
+	}
+	return value
+}
+
+func adminNullableTime(value time.Time) any {
+	if value.IsZero() {
+		return nil
+	}
+	return database.FormatTime(value)
+}
+
+// AdminByExternalIdentity matches the immutable provider subject, never a username or email.
+func (s *Store) AdminByExternalIdentity(ctx context.Context, source, externalID string) (Admin, error) {
+	if source == "" || source == "local" || externalID == "" {
+		return Admin{}, ErrNotFound
+	}
+	var a Admin
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error {
+		var scanErr error
+		a, scanErr = scanAdmin(row.Scan)
+		return scanErr
+	}, `SELECT `+adminColumns+` FROM admins WHERE source = ? AND external_id = ?`, source, externalID)
+	return a, notFound(err)
+}
+
 // UpdateAdminPassword replaces an administrator's Argon2id hash and revokes
-// every browser session issued to that account.
-func (s *Store) UpdateAdminPassword(ctx context.Context, adminID int64, hash string) error {
-	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx,
-			`UPDATE admins SET password_hash = ?, must_change_pw = 0, updated_at = ? WHERE id = ?`,
-			hash, database.FormatTime(now()), adminID)
-		if err != nil {
+// every browser session except an optional authenticated current session.
+func (s *Store) UpdateAdminPassword(ctx context.Context, adminID int64, hash string, historyCount int, keepSessionHash ...string) error {
+	if historyCount < 0 {
+		historyCount = 0
+	}
+	changedAt := now()
+	if err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
+		var oldHash string
+		if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM admins WHERE id = ?`, adminID).Scan(&oldHash); err != nil {
+			return notFound(err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE admins SET password_hash = ?, password_changed_at = ?, must_change_pw = 0, updated_at = ? WHERE id = ?`,
+			hash, database.FormatTime(changedAt), database.FormatTime(changedAt), adminID); err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
-		if err != nil {
+		if historyCount == 0 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO password_history (account_kind, account_id, hash, created_at) VALUES ('admin', ?, ?, ?)`, adminID, oldHash, changedAt.Unix()); err != nil {
 			return err
 		}
-		if count == 0 {
-			return ErrNotFound
-		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM admin_sessions WHERE admin_id = ?`, adminID)
+		_, err := tx.ExecContext(ctx, `DELETE FROM password_history WHERE account_kind = 'admin' AND account_id = ? AND id NOT IN (
+			SELECT id FROM password_history WHERE account_kind = 'admin' AND account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+		)`, adminID, adminID, historyCount)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if len(keepSessionHash) > 0 && keepSessionHash[0] != "" {
+		_, err := s.RevokeOtherAdminSessions(ctx, adminID, keepSessionHash[0])
+		return err
+	}
+	return s.DeleteAdminSessions(ctx, adminID)
+}
+
+// RequirePasswordChange marks the account itself so every credential for
+// this administrator observes the same forced-change restriction.
+func (s *Store) RequirePasswordChange(ctx context.Context, adminID int64) error {
+	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE admins SET must_change_pw = 1, updated_at = ? WHERE id = ?`, database.FormatTime(now()), adminID)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) PasswordHistory(ctx context.Context, adminID int64, limit int) ([]string, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT hash FROM password_history WHERE account_kind = 'admin' AND account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, adminID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	var hashes []string
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			return nil, err
+		}
+		hashes = append(hashes, hash)
+	}
+	return hashes, rows.Err()
 }
 
 // AdminByID reads one admin by primary key.
@@ -226,6 +341,27 @@ func (s *Store) CountAdmins(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// EnabledAdminIDs returns internal account identifiers for notification
+// delivery. Public handlers must never expose this inventory.
+func (s *Store) EnabledAdminIDs(ctx context.Context) ([]int64, error) {
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT id FROM admins WHERE disabled = 0 ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // AdminPreferences returns an administrator's appearance settings,
 // creating the default row on first read.
 func (s *Store) AdminPreferences(ctx context.Context, adminID int64) (Preferences, error) {
@@ -257,6 +393,38 @@ func (s *Store) readAdminPreferences(ctx context.Context, adminID int64) (Prefer
 	prefs.ReduceMotion = reduceMotion != 0
 	prefs.UpdatedAt = database.ScanTime(updated)
 	return prefs, notFound(err)
+}
+
+// AdminNotificationPreferences returns the raw preference document for one administrator.
+func (s *Store) AdminNotificationPreferences(ctx context.Context, adminID int64) ([]byte, error) {
+	if adminID <= 0 {
+		return nil, ErrNotFound
+	}
+	if _, err := s.AdminPreferences(ctx, adminID); err != nil {
+		return nil, err
+	}
+	var raw string
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&raw) },
+		`SELECT notifications FROM admin_preferences WHERE admin_id = ?`, adminID)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return []byte(raw), nil
+}
+
+// SaveAdminNotificationPreferences stores one administrator's optional event choices.
+func (s *Store) SaveAdminNotificationPreferences(ctx context.Context, adminID int64, raw []byte) error {
+	if adminID <= 0 {
+		return ErrNotFound
+	}
+	if _, err := s.AdminPreferences(ctx, adminID); err != nil {
+		return err
+	}
+	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE admin_preferences SET notifications = ?, updated_at = ? WHERE admin_id = ?`,
+		string(raw), database.FormatTime(now()), adminID)
+	return affected(result, err)
 }
 
 // SaveAdminPreferences updates only the caller's own appearance row.
@@ -302,7 +470,7 @@ func affected(res sql.Result, err error) error {
 
 // sessionColumns is the column list shared by every session read.
 const sessionColumns = `id, session_hash, admin_id, ip_address, user_agent,
-	two_factor_ok, created_at, last_active_at, expires_at`
+	two_factor_ok, source, idp_sid, idp_sub, created_at, last_active_at, expires_at`
 
 // scanSession reads one row in sessionColumns order.
 func scanSession(scan func(...any) error) (Session, error) {
@@ -312,7 +480,7 @@ func scanSession(scan func(...any) error) (Session, error) {
 		created, lastActive, exp any
 	)
 	err := scan(&sess.ID, &sess.Hash, &sess.AdminID, &sess.IP, &sess.UserAgent,
-		&twoFactor, &created, &lastActive, &exp)
+		&twoFactor, &sess.Source, &sess.IDPSID, &sess.IDPSub, &created, &lastActive, &exp)
 	if err != nil {
 		return Session{}, err
 	}
@@ -323,17 +491,24 @@ func scanSession(scan func(...any) error) (Session, error) {
 	return sess, nil
 }
 
+func adminSessionSource(source string) string {
+	if source == "" {
+		return "local"
+	}
+	return source
+}
+
 // CreateSession stores a session keyed by the hash of the identifier
 // handed to the browser. The identifier itself is never persisted, so a
 // database read cannot be replayed as a logged-in browser.
 func (s *Store) CreateSession(ctx context.Context, sess Session) (Session, error) {
 	ts := now()
-	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+	res, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite,
 		`INSERT INTO admin_sessions (session_hash, admin_id, ip_address,
-			user_agent, two_factor_ok, created_at, last_active_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			user_agent, two_factor_ok, source, idp_sid, idp_sub, created_at, last_active_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.Hash, sess.AdminID, sess.IP, sess.UserAgent,
-		boolInt(sess.TwoFactorOK), database.FormatTime(ts),
+		boolInt(sess.TwoFactorOK), adminSessionSource(sess.Source), sess.IDPSID, sess.IDPSub, database.FormatTime(ts),
 		database.FormatTime(ts), database.FormatTime(sess.ExpiresAt))
 	if err != nil {
 		return Session{}, err
@@ -349,7 +524,7 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) (Session, error
 // SessionByHash reads a session by the hash of its identifier.
 func (s *Store) SessionByHash(ctx context.Context, hash string) (Session, error) {
 	var sess Session
-	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+	err := database.QueryRowContext(ctx, s.sessionDB, database.TimeoutSimple,
 		func(row *sql.Row) error {
 			var scanErr error
 			sess, scanErr = scanSession(row.Scan)
@@ -359,9 +534,29 @@ func (s *Store) SessionByHash(ctx context.Context, hash string) (Session, error)
 	return sess, notFound(err)
 }
 
+// ListSessions returns an administrator's active session history for login alerts.
+func (s *Store) ListSessions(ctx context.Context, adminID int64) ([]Session, error) {
+	rows, cancel, err := database.QueryContext(ctx, s.sessionDB, database.TimeoutSimple,
+		`SELECT `+sessionColumns+` FROM admin_sessions WHERE admin_id = ? ORDER BY created_at DESC`, adminID)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	sessions := make([]Session, 0)
+	for rows.Next() {
+		session, scanErr := scanSession(rows.Scan)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
 // TouchSession stamps the last-active time on a live session.
 func (s *Store) TouchSession(ctx context.Context, hash string) error {
-	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+	res, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite,
 		`UPDATE admin_sessions SET last_active_at = ? WHERE session_hash = ?`,
 		database.FormatTime(now()), hash)
 	return affected(res, err)
@@ -369,16 +564,64 @@ func (s *Store) TouchSession(ctx context.Context, hash string) error {
 
 // DeleteSession ends one session.
 func (s *Store) DeleteSession(ctx context.Context, hash string) error {
-	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+	res, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite,
 		`DELETE FROM admin_sessions WHERE session_hash = ?`, hash)
 	return affected(res, err)
+}
+
+// RevokeExternalSessions removes sessions created by one external provider.
+func (s *Store) RevokeExternalSessions(ctx context.Context, source string) (int64, error) {
+	if source == "" || source == "local" {
+		return 0, ErrNotFound
+	}
+	res, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite,
+		`DELETE FROM admin_sessions WHERE source = ?`, source)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RevokeIDPSessions applies OIDC back-channel logout to matching provider sessions.
+func (s *Store) RevokeIDPSessions(ctx context.Context, source, sid, sub string) (int64, error) {
+	if source == "" || source == "local" || (sid == "" && sub == "") {
+		return 0, ErrNotFound
+	}
+	query := `DELETE FROM admin_sessions WHERE source = ? AND idp_sid = ?`
+	args := []any{source, sid}
+	if sid == "" {
+		query = `DELETE FROM admin_sessions WHERE source = ? AND idp_sub = ?`
+		args = []any{source, sub}
+	}
+	res, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RevokeOtherAdminSessions removes all sessions except the current successful login.
+func (s *Store) RevokeOtherAdminSessions(ctx context.Context, adminID int64, keepHash string) (int64, error) {
+	res, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite,
+		`DELETE FROM admin_sessions WHERE admin_id = ? AND session_hash <> ?`, adminID, keepHash)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// DeleteAdminSessions ends every session belonging to one administrator.
+func (s *Store) DeleteAdminSessions(ctx context.Context, adminID int64) error {
+	_, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite,
+		`DELETE FROM admin_sessions WHERE admin_id = ?`, adminID)
+	return err
 }
 
 // PurgeExpiredSessions removes sessions past their absolute lifetime and
 // reports how many rows went away. The scheduler calls it; nothing
 // depends on it having run, because every read also checks the expiry.
 func (s *Store) PurgeExpiredSessions(ctx context.Context, cutoff time.Time) (int64, error) {
-	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+	res, err := database.ExecContext(ctx, s.sessionDB, database.TimeoutWrite,
 		`DELETE FROM admin_sessions WHERE expires_at <= ?`,
 		database.FormatTime(cutoff.UTC()))
 	if err != nil {

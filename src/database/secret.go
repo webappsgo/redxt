@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -15,6 +16,15 @@ var ErrSecretNotFound = errors.New("database: secret not found")
 // secret is never stored: it would silently disable whatever HMAC depends on
 // it.
 var ErrEmptySecret = errors.New("database: generated secret is empty")
+
+// ErrPreviousEncryptionKeyExists prevents starting a second key rotation
+// while the current grace-window key is still stored.
+var ErrPreviousEncryptionKeyExists = errors.New("database: previous encryption key is still present")
+
+var (
+	ErrPreviousSecretExists = errors.New("database: previous secret is still present")
+	ErrSecretChanged        = errors.New("database: current secret changed during rotation")
+)
 
 // This file is the app_secrets ROW layer described in PART 11 "Cryptographic
 // Keys": it reads and writes rows and nothing else. Decoding, HMAC, HKDF
@@ -170,6 +180,196 @@ func RotateSecret(ctx context.Context, db *DB, name string, generate func() (str
 
 		return nil
 	})
+}
+
+// RotateSecretWithPrevious atomically stores the old value and deadline under
+// the canonical previous-row names, then publishes the next current version.
+func RotateSecretWithPrevious(ctx context.Context, db *DB, name string, expectedVersion int, value string, until time.Time) error {
+	if db == nil || strings.TrimSpace(name) == "" || expectedVersion < 1 || strings.TrimSpace(value) == "" || !until.After(time.Now()) {
+		return errors.New("database: invalid secret rotation")
+	}
+	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		var current string
+		var version int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT value, version FROM app_secrets WHERE name = ? ORDER BY version DESC LIMIT 1`, name).Scan(&current, &version); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrSecretNotFound, name)
+			}
+			return fmt.Errorf("database: read secret %s: %w", name, err)
+		}
+		if version != expectedVersion {
+			return ErrSecretChanged
+		}
+		var previousRows int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name IN (?, ?)`, name+"_previous", name+"_previous_until").Scan(&previousRows); err != nil {
+			return fmt.Errorf("database: check previous secret rows: %w", err)
+		}
+		if previousRows != 0 {
+			return ErrPreviousSecretExists
+		}
+		now := time.Now().UTC()
+		for _, item := range []struct{ name, value string }{
+			{name + "_previous", current},
+			{name + "_previous_until", FormatTime(until)},
+		} {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (name, version, value, created_at) VALUES (?, 1, ?, ?)`, item.name, item.value, FormatTime(now)); err != nil {
+				return fmt.Errorf("database: store previous secret metadata: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (name, version, value, created_at) VALUES (?, ?, ?, ?)`, name, version+1, value, FormatTime(now)); err != nil {
+			return fmt.Errorf("database: store rotated secret %s: %w", name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_secrets SET expires_at = ? WHERE name = ? AND version = ?`, FormatTime(until), name, version); err != nil {
+			return fmt.Errorf("database: set previous secret expiry: %w", err)
+		}
+		return nil
+	})
+}
+
+// StorePreviousEncryptionKey commits the wrapped previous AES key and its
+// grace-window deadline together, before a staged key becomes active.
+func StorePreviousEncryptionKey(ctx context.Context, db *DB, wrapped string, until time.Time) error {
+	if strings.TrimSpace(wrapped) == "" || until.IsZero() || !until.After(time.Now()) {
+		return errors.New("database: invalid previous encryption key metadata")
+	}
+	now := time.Now()
+	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		var count int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM app_secrets WHERE name IN (?, ?)`,
+			"encryption_key_previous", "encryption_key_previous_until").Scan(&count); err != nil {
+			return fmt.Errorf("database: check previous encryption key: %w", err)
+		}
+		if count != 0 {
+			return ErrPreviousEncryptionKeyExists
+		}
+		values := [][2]string{
+			{"encryption_key_previous", wrapped},
+			{"encryption_key_previous_until", FormatTime(until)},
+		}
+		for _, entry := range values {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO app_secrets (name, version, value, created_at) VALUES (?, 1, ?, ?)`,
+				entry[0], entry[1], FormatTime(now)); err != nil {
+				return fmt.Errorf("database: store previous encryption key metadata: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// RecoverPreviousEncryptionKey atomically repairs rotation metadata after a
+// staged key proves the stored wrapped value is missing or unreadable.
+func RecoverPreviousEncryptionKey(ctx context.Context, db *DB, wrapped string, until time.Time) error {
+	if strings.TrimSpace(wrapped) == "" || until.IsZero() || !until.After(time.Now()) {
+		return errors.New("database: invalid recovered encryption key metadata")
+	}
+	now := time.Now()
+	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM app_secrets WHERE name IN (?, ?)`,
+			"encryption_key_previous", "encryption_key_previous_until"); err != nil {
+			return fmt.Errorf("database: clear unreadable previous encryption key metadata: %w", err)
+		}
+		values := [][2]string{
+			{"encryption_key_previous", wrapped},
+			{"encryption_key_previous_until", FormatTime(until)},
+		}
+		for _, entry := range values {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO app_secrets (name, version, value, created_at) VALUES (?, 1, ?, ?)`,
+				entry[0], entry[1], FormatTime(now)); err != nil {
+				return fmt.Errorf("database: restore previous encryption key metadata: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// PreviousEncryptionKey returns the wrapped AES key while its grace window is
+// active. The caller must unwrap it with the current encryption key.
+func PreviousEncryptionKey(ctx context.Context, db *DB, now time.Time) (string, time.Time, error) {
+	wrapped, _, _, err := GetSecret(ctx, db, "encryption_key_previous")
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	untilText, _, _, err := GetSecret(ctx, db, "encryption_key_previous_until")
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	until, err := time.Parse(TimeLayout, untilText)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("database: read previous encryption key deadline: %w", err)
+	}
+	if !now.Before(until) {
+		return "", until, ErrSecretNotFound
+	}
+	return wrapped, until, nil
+}
+
+// PrunePreviousEncryptionKey removes both grace-window rows after expiry.
+func PrunePreviousEncryptionKey(ctx context.Context, db *DB, now time.Time) (bool, error) {
+	pruned := false
+	err := WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		var untilText string
+		err := tx.QueryRowContext(ctx,
+			`SELECT value FROM app_secrets WHERE name = ? ORDER BY version DESC LIMIT 1`,
+			"encryption_key_previous_until").Scan(&untilText)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("database: read previous encryption key deadline: %w", err)
+		}
+		until, err := time.Parse(TimeLayout, untilText)
+		if err != nil {
+			return fmt.Errorf("database: parse previous encryption key deadline: %w", err)
+		}
+		if now.Before(until) {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM app_secrets WHERE name IN (?, ?)`,
+			"encryption_key_previous", "encryption_key_previous_until"); err != nil {
+			return fmt.Errorf("database: prune previous encryption key: %w", err)
+		}
+		pruned = true
+		return nil
+	})
+	return pruned, err
+}
+
+// PrunePreviousSecret removes canonical grace rows only after their deadline.
+func PrunePreviousSecret(ctx context.Context, db *DB, name string, now time.Time) (bool, error) {
+	if name != "installation_secret" && name != "cookie_signing_key" && name != "csrf_token_secret" {
+		return false, fmt.Errorf("database: unsupported previous secret name %q", name)
+	}
+	pruned := false
+	err := WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		var untilText string
+		err := tx.QueryRowContext(ctx,
+			`SELECT value FROM app_secrets WHERE name = ? ORDER BY version DESC LIMIT 1`, name+"_previous_until").Scan(&untilText)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("database: read previous secret deadline: %w", err)
+		}
+		until, err := time.Parse(TimeLayout, untilText)
+		if err != nil {
+			return fmt.Errorf("database: parse previous secret deadline: %w", err)
+		}
+		if now.Before(until) {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN (?, ?)`, name+"_previous", name+"_previous_until"); err != nil {
+			return fmt.Errorf("database: prune previous secret rows: %w", err)
+		}
+		pruned = true
+		return nil
+	})
+	return pruned, err
 }
 
 // PruneSecrets deletes superseded secret versions whose grace window closed

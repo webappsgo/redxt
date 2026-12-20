@@ -23,7 +23,7 @@ func (s *Service) SaveUserConsents(ctx context.Context, userID int64, values map
 			return ErrValidation
 		}
 	}
-	return mapStoreErr(s.store.AppendUserConsents(ctx, userID, values, s.config.Server.Privacy.Consent.Policy.Version, "account_update", s.now()))
+	return mapStoreErr(s.store.AppendUserConsents(ctx, userID, values, s.config.Server.Privacy.Consent.PolicyVersion, "account_update", s.now()))
 }
 
 // ImportUserConsent imports the current percent-encoded browser consent
@@ -63,7 +63,7 @@ func (s *Service) ImportUserConsent(ctx context.Context, userID int64, encoded s
 		return ErrValidation
 	}
 	values := map[string]bool{"preferences": *cookie.Preferences, "analytics": *cookie.Analytics}
-	return mapStoreErr(s.store.AppendUserConsents(ctx, userID, values, s.config.Server.Privacy.Consent.Policy.Version, "user_import", s.now().UTC().Truncate(time.Second)))
+	return mapStoreErr(s.store.AppendUserConsents(ctx, userID, values, s.config.Server.Privacy.Consent.PolicyVersion, "user_import", s.now().UTC().Truncate(time.Second)))
 }
 
 // UserConsentHistory returns the caller's append-only decisions and latest

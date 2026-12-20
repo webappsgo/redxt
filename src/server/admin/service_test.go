@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	serverstore "github.com/webappsgo/redxt/src/server/store"
+	"github.com/webappsgo/redxt/src/user"
 )
 
 // newTestService opens real server.db and users.db handles and
@@ -39,24 +42,25 @@ func newTestService(t *testing.T) (*Service, *database.DB) {
 	if err := database.EnsureServerSchema(ctx, serverDB); err != nil {
 		t.Fatalf("EnsureServerSchema: %v", err)
 	}
+	if _, err := serverDB.Exec(`CREATE TABLE srv_cluster_state (
+		key TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '', value TEXT NOT NULL,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (key, node_id)
+	)`); err != nil {
+		t.Fatalf("create cluster-state test fixture: %v", err)
+	}
 
 	return NewService(usersDB, serverDB), serverDB
 }
 
-// seedSetupToken mints a setup token and stores its hash in server.db
-// the same way startup.go's ensureSetupToken does, returning the
-// plaintext token for the test to submit.
+// seedSetupToken writes a setup token hash beside the test server database.
 func seedSetupToken(t *testing.T, serverDB *database.DB) string {
 	t.Helper()
 	token, err := security.GenerateSetupToken()
 	if err != nil {
 		t.Fatalf("GenerateSetupToken: %v", err)
 	}
-	_, _, err = database.EnsureSecret(context.Background(), serverDB, security.SecretSetupToken, func() (string, error) {
-		return security.HashToken(token), nil
-	})
-	if err != nil {
-		t.Fatalf("EnsureSecret: %v", err)
+	if err := security.WriteSetupTokenHash(filepath.Join(filepath.Dir(serverDB.Path()), security.SetupTokenFilename), security.HashToken(token)); err != nil {
+		t.Fatalf("WriteSetupTokenHash: %v", err)
 	}
 	return token
 }
@@ -84,6 +88,9 @@ func TestNeedsSetup(t *testing.T) {
 	}
 	if needs {
 		t.Fatal("NeedsSetup = true, want false once an admin exists")
+	}
+	if _, err := os.Stat(svc.setupTokenPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup token file still exists after completion: %v", err)
 	}
 }
 
@@ -135,13 +142,13 @@ func TestRestoreReauthenticationPreservesPrimaryAndConsumesToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := database.RotateSecret(ctx, serverDB, security.SecretSetupToken, func() (string, error) {
+	if _, _, err := database.EnsureSecret(ctx, serverDB, security.SecretRestoreReauthToken, func() (string, error) {
 		return security.HashToken(restoreToken), nil
-	}, 0); err != nil {
-		t.Fatalf("rotate restore setup token: %v", err)
+	}); err != nil {
+		t.Fatalf("store restore reauthentication token: %v", err)
 	}
 	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite,
-		`INSERT INTO config (key, value, type) VALUES ('restore.reauth_pending', 'true', 'boolean')`); err != nil {
+		`INSERT INTO restore_reauth_state (id, pending) VALUES (1, 1)`); err != nil {
 		t.Fatalf("mark restore re-authentication pending: %v", err)
 	}
 
@@ -204,6 +211,34 @@ func TestLoginSuccessAndFailure(t *testing.T) {
 	}
 	if _, err := svc.CurrentAdmin(ctx, sessionToken); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("CurrentAdmin after logout = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestAdminSessionIdleTimeoutExpiresSession(t *testing.T) {
+	svc, serverDB := newTestService(t)
+	ctx := context.Background()
+	token := seedSetupToken(t, serverDB)
+	if _, err := svc.CompleteSetup(ctx, token, "site-manager", "root@example.test", "correct horse battery staple"); err != nil {
+		t.Fatalf("CompleteSetup: %v", err)
+	}
+	svc.SetSessionPolicy(config.Session{Admin: config.SessionScope{MaxAge: config.Duration(2 * 24 * time.Hour), IdleTimeout: config.Duration(time.Second)}})
+	sessionToken, _, err := svc.Login(ctx, "site-manager", "correct horse battery staple", "127.0.0.1", "test-agent")
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	session, err := svc.store.SessionByHash(ctx, security.HashToken(sessionToken))
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if !session.ExpiresAt.Equal(session.CreatedAt.Add(2 * 24 * time.Hour)) {
+		t.Fatalf("admin session expiry = %s, want two days after creation", session.ExpiresAt)
+	}
+	lastActive := session.LastActive.Add(-2 * time.Second)
+	if _, err := serverDB.Exec(`UPDATE admin_sessions SET last_active_at = ? WHERE session_hash = ?`, database.FormatTime(lastActive), session.Hash); err != nil {
+		t.Fatalf("age session activity: %v", err)
+	}
+	if _, err := svc.CurrentAdminReadOnly(ctx, sessionToken); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("idle session resolution error = %v, want ErrInvalidCredentials", err)
 	}
 }
 
@@ -306,5 +341,106 @@ func TestLoginUnknownUsername(t *testing.T) {
 	_, _, err := svc.Login(ctx, "nobody", "irrelevant", "127.0.0.1", "test-agent")
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("Login unknown username error = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestChangePasswordEnforcesAndStoresPerAdminHistory(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	initialHash, err := security.HashPassword("Original admin password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := svc.store.CreateAdmin(ctx, Admin{Username: "history-admin", PasswordHash: initialHash})
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	svc.SetPasswordPolicy(config.PasswordPolicy{MinLength: 8, HistoryCount: 2})
+	if admin.PasswordChangedAt.IsZero() {
+		t.Fatal("new admin password has no password_changed_at timestamp")
+	}
+	if _, err := svc.store.db.ExecContext(ctx, `UPDATE admins SET password_changed_at = ? WHERE id = ?`,
+		database.FormatTime(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)), admin.ID); err != nil {
+		t.Fatalf("age admin password fixture: %v", err)
+	}
+	admin, err = svc.store.AdminByID(ctx, admin.ID)
+	if err != nil {
+		t.Fatalf("read aged admin fixture: %v", err)
+	}
+	if _, _, err := database.EnsureSecret(ctx, svc.serverDB, security.SecretCSRF, security.GenerateSecret); err != nil {
+		t.Fatalf("initialize CSRF secret: %v", err)
+	}
+	if err := svc.ChangePassword(ctx, admin.ID, "Original admin password", "Second admin password"); err != nil {
+		t.Fatalf("first password change: %v", err)
+	}
+	if err := svc.ChangePassword(ctx, admin.ID, "Second admin password", "Original admin password"); !errors.Is(err, user.ErrPasswordRecentlyUsed) {
+		t.Fatalf("password reuse error = %v, want ErrPasswordRecentlyUsed", err)
+	}
+	history, err := svc.store.PasswordHistory(ctx, admin.ID, 2)
+	if err != nil {
+		t.Fatalf("read admin password history: %v", err)
+	}
+	if len(history) != 1 {
+		t.Fatalf("admin password history has %d rows, want one", len(history))
+	}
+	updated, err := svc.store.AdminByID(ctx, admin.ID)
+	if err != nil {
+		t.Fatalf("read changed admin: %v", err)
+	}
+	if updated.PasswordChangedAt.IsZero() || !updated.PasswordChangedAt.After(admin.PasswordChangedAt) {
+		t.Fatalf("password_changed_at = %v, want a timestamp after %v", updated.PasswordChangedAt, admin.PasswordChangedAt)
+	}
+}
+
+func TestExpiredAdminPasswordRequiresChangeAndRotatesSession(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	oldHash, err := security.HashPassword("Original admin password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := svc.store.CreateAdmin(ctx, Admin{Username: "expired-admin", PasswordHash: oldHash})
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	if _, err := svc.store.db.ExecContext(ctx, `UPDATE admins SET password_changed_at = ? WHERE id = ?`,
+		database.FormatTime(time.Now().UTC().AddDate(0, 0, -2)), account.ID); err != nil {
+		t.Fatalf("age admin password: %v", err)
+	}
+	svc.SetPasswordPolicy(config.PasswordPolicy{MinLength: 8, MaxAgeDays: 1, HistoryCount: 1})
+	oldSession, loggedIn, err := svc.Login(ctx, account.Username, "Original admin password", "127.0.0.1", "test-agent")
+	if err != nil {
+		t.Fatalf("login with expired password: %v", err)
+	}
+	if !loggedIn.MustChangePassword {
+		t.Fatal("login did not report the forced password-change state")
+	}
+	account, err = svc.store.AdminByID(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("reload account: %v", err)
+	}
+	if !account.MustChangePassword {
+		t.Fatal("expired password did not persist must_change_password")
+	}
+	newSession, err := svc.CompleteRequiredPasswordChange(ctx, account.ID, "Replacement admin password", true, "127.0.0.1", "test-agent")
+	if err != nil {
+		t.Fatalf("complete forced password change: %v", err)
+	}
+	if newSession == "" || newSession == oldSession {
+		t.Fatal("forced password change did not rotate the browser session")
+	}
+	if _, err := svc.CurrentAdmin(ctx, oldSession); err == nil {
+		t.Fatal("old browser session remained valid after password change")
+	}
+	changed, err := svc.CurrentAdmin(ctx, newSession)
+	if err != nil {
+		t.Fatalf("resolve replacement session: %v", err)
+	}
+	if changed.MustChangePassword || !changed.PasswordChangedAt.After(account.PasswordChangedAt) {
+		t.Fatalf("password lifecycle state not updated: must_change=%t changed_at=%v", changed.MustChangePassword, changed.PasswordChangedAt)
+	}
+	valid, err := security.VerifyPassword("Replacement admin password", changed.PasswordHash)
+	if err != nil || !valid {
+		t.Fatal("replacement password hash was not stored")
 	}
 }

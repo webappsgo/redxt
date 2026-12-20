@@ -52,6 +52,8 @@ var (
 	// ErrPasswordComposition reports a password missing a required
 	// character class.
 	ErrPasswordComposition = errors.New("user: password must include the required character types")
+	// ErrPasswordRecentlyUsed reports a password found in the account's history.
+	ErrPasswordRecentlyUsed = errors.New("user: Password was used recently")
 	// ErrDomainFormat reports a custom domain that is not a hostname.
 	ErrDomainFormat = errors.New("user: enter a valid domain name")
 )

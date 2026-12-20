@@ -15,6 +15,12 @@ func openServerDB(t *testing.T) *DB {
 	if err := EnsureServerSchema(context.Background(), db); err != nil {
 		t.Fatalf("EnsureServerSchema: %v", err)
 	}
+	if _, err := db.Exec(`CREATE TABLE srv_cluster_state (
+		key TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '', value TEXT NOT NULL,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (key, node_id)
+	)`); err != nil {
+		t.Fatalf("create cluster-state test fixture: %v", err)
+	}
 	return db
 }
 
@@ -203,6 +209,40 @@ func TestPrimaryNodeNoPreemption(t *testing.T) {
 	again, ok := PrimaryNodeAt(nodes, now)
 	if !ok || again.ID != "b-2" {
 		t.Errorf("primary after higher-id join = %v, want b-2", again.ID)
+	}
+}
+
+func TestClusterPrimaryPersistsFailoverWithoutPreemption(t *testing.T) {
+	db := openServerDB(t)
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, id := range []string{"z-initial", "a-member"} {
+		if err := Heartbeat(ctx, db, Node{ID: id, DisplayName: id}); err != nil {
+			t.Fatalf("Heartbeat(%s): %v", id, err)
+		}
+	}
+	if err := InitializeClusterPrimary(ctx, db, "z-initial"); err != nil {
+		t.Fatalf("InitializeClusterPrimary: %v", err)
+	}
+	primary, ok, err := ElectClusterPrimary(ctx, db, now)
+	if err != nil || !ok || primary.ID != "z-initial" {
+		t.Fatalf("initial election = %q/%v, err=%v; want z-initial", primary.ID, ok, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE cluster_nodes SET last_seen = ? WHERE node_id = ?`,
+		FormatTime(now.Add(-HeartbeatOffline-time.Second)), "z-initial"); err != nil {
+		t.Fatalf("mark initial primary offline: %v", err)
+	}
+	primary, ok, err = ElectClusterPrimary(ctx, db, now)
+	if err != nil || !ok || primary.ID != "a-member" {
+		t.Fatalf("failover election = %q/%v, err=%v; want a-member", primary.ID, ok, err)
+	}
+	if err := Heartbeat(ctx, db, Node{ID: "z-initial", DisplayName: "z-initial"}); err != nil {
+		t.Fatalf("returning primary heartbeat: %v", err)
+	}
+	primary, ok, err = ElectClusterPrimary(ctx, db, now.Add(time.Second))
+	if err != nil || !ok || primary.ID != "a-member" {
+		t.Fatalf("returning primary election = %q/%v, err=%v; want a-member", primary.ID, ok, err)
 	}
 }
 
@@ -431,6 +471,26 @@ func TestListNodesOrderedByID(t *testing.T) {
 	}
 }
 
+func TestHeartbeatStoresAndUpdatesPublicNodeIdentity(t *testing.T) {
+	db := openServerDB(t)
+	ctx := context.Background()
+	node := Node{ID: "primary-1", DisplayName: "Primary", Hostname: "primary.example.test", PublicURL: "https://primary.example.test"}
+	if err := Heartbeat(ctx, db, node); err != nil {
+		t.Fatal(err)
+	}
+	node.DisplayName = "Main Region"
+	if err := Heartbeat(ctx, db, node); err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := ListNodes(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 1 || nodes[0].DisplayName != "Main Region" || nodes[0].PublicURL != node.PublicURL {
+		t.Fatalf("listed node identity = %#v", nodes)
+	}
+}
+
 func TestPruneNodes(t *testing.T) {
 	db := openServerDB(t)
 	ctx := context.Background()
@@ -600,7 +660,8 @@ func TestToTime(t *testing.T) {
 		{name: "offset time is normalized", in: want.In(time.FixedZone("x", 3600)), want: want},
 		{name: "text", in: "2026-08-25 14:05:09", want: want},
 		{name: "bytes", in: []byte("2026-08-25 14:05:09"), want: want},
-		{name: "unexpected type is zero", in: 42, want: time.Time{}},
+		{name: "unix seconds", in: int64(1787666709), want: want},
+		{name: "unexpected type is zero", in: struct{}{}, want: time.Time{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

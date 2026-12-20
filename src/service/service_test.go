@@ -54,6 +54,14 @@ func newTestService(t *testing.T) *Service {
 	if err = database.EnsureUsersSchema(context.Background(), db); err != nil {
 		t.Fatalf("EnsureUsersSchema: %v", err)
 	}
+	serverDB, err := database.OpenServer(config.Database{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenServer: %v", err)
+	}
+	t.Cleanup(func() { _ = serverDB.Close() })
+	if err = database.EnsureServerSchema(context.Background(), serverDB); err != nil {
+		t.Fatalf("EnsureServerSchema: %v", err)
+	}
 
 	key, err := security.GenerateEncryptionKey()
 	if err != nil {
@@ -70,9 +78,8 @@ func newTestService(t *testing.T) *Service {
 	cfg.Server.Users.Registration.RequireEmailVerification = false
 	cfg.Server.Orgs.Enabled = true
 	cfg.Server.Orgs.Creation.Mode = "open"
-	cfg.Server.Features.CustomDomains.Enabled = true
 
-	svc, err := New(Options{Store: store.New(db), Config: cfg, Cipher: cipher})
+	svc, err := New(Options{Store: store.New(db), ServerDB: serverDB, Config: cfg, Cipher: cipher})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -166,7 +173,7 @@ func TestRegistrationModesDecideWhoMaySignUp(t *testing.T) {
 
 			svc.config.Server.Users.Registration.Mode = tt.mode
 
-			_, err := svc.Register(ctx, RegisterInput{
+			created, err := svc.Register(ctx, RegisterInput{
 				Username:   "grace",
 				Email:      "grace@example.test",
 				Password:   testPassword,
@@ -174,6 +181,9 @@ func TestRegistrationModesDecideWhoMaySignUp(t *testing.T) {
 			})
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if err == nil && tt.invited && created.MustChangePassword {
+				t.Fatal("invitee who chose a password was incorrectly forced to change it")
 			}
 		})
 	}
@@ -390,6 +400,10 @@ func TestGenerateDNSSECKeyEncryptsPrivateMaterial(t *testing.T) {
 	if _, err := svc.VerifyZone(ctx, org.ID, owner.ID, zone.ID); err != nil {
 		t.Fatalf("VerifyZone: %v", err)
 	}
+	defaultKeys, err := svc.store.DNSSECKeysByZone(ctx, zone.ID)
+	if err != nil || len(defaultKeys) != 1 || defaultKeys[0].Role != "csk" || defaultKeys[0].State != "active" || defaultKeys[0].PrivateKeyEncrypted == "" {
+		t.Fatalf("default DNSSEC keys after verification = %+v, %v; want one active encrypted CSK", defaultKeys, err)
+	}
 
 	key, err := svc.GenerateDNSSECKey(ctx, org.ID, owner.ID, zone.ID, "ksk", mdns.ED25519)
 	if err != nil {
@@ -429,8 +443,59 @@ func TestGenerateDNSSECKeyEncryptsPrivateMaterial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DNSSECKeysByZone after audit failure: %v", err)
 	}
-	if len(remaining) != 1 || remaining[0].ID != key.ID {
-		t.Fatalf("DNSSEC keys after audit failure = %+v, want only the previously audited key", remaining)
+	if len(remaining) != 2 || remaining[1].ID != key.ID {
+		t.Fatalf("DNSSEC keys after audit failure = %+v, want the default CSK and previously audited key", remaining)
+	}
+}
+
+func TestRotateDNSSECKeyPrepublishesAuditedReplacement(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	owner := newUser(t, svc, "dnssec-rotate")
+	org := newOrg(t, svc, owner.ID, "dnssec-rotate-org")
+	zone, err := svc.CreateZone(ctx, org.ID, owner.ID, ZoneInput{Name: "rotate.example.test"})
+	if err != nil {
+		t.Fatalf("CreateZone: %v", err)
+	}
+	svc.SetResolver(stubResolver{records: map[string][]string{
+		VerificationPrefix + "rotate.example.test.": {zone.VerificationToken},
+	}})
+	if _, err := svc.VerifyZone(ctx, org.ID, owner.ID, zone.ID); err != nil {
+		t.Fatalf("VerifyZone: %v", err)
+	}
+	current, err := svc.GenerateDNSSECKey(ctx, org.ID, owner.ID, zone.ID, "ksk", mdns.ED25519)
+	if err != nil {
+		t.Fatalf("GenerateDNSSECKey: %v", err)
+	}
+	rotation, err := svc.RotateDNSSECKey(ctx, org.ID, owner.ID, zone.ID, current.ID)
+	if err != nil {
+		t.Fatalf("RotateDNSSECKey: %v", err)
+	}
+	if rotation.PreviousKeyID != current.ID || rotation.Key.ID == current.ID || rotation.Key.Role != current.Role ||
+		rotation.Key.Algorithm != current.Algorithm || rotation.Key.State != "published" || rotation.Status != "pending" || rotation.DSRecord == "" {
+		t.Fatalf("rotation response = %+v", rotation)
+	}
+	if _, err := svc.RotateDNSSECKey(ctx, org.ID, owner.ID, zone.ID, current.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second pending rotation error = %v, want ErrConflict", err)
+	}
+	keys, err := svc.DNSSECKeys(ctx, org.ID, owner.ID, zone.ID)
+	if err != nil || len(keys) != 3 || keys[0].Role != "csk" || keys[0].State != "active" || keys[1].State != "active" || keys[2].State != "published" {
+		t.Fatalf("DNSSEC keys after rotation = %+v, %v", keys, err)
+	}
+	audits, err := svc.store.ListOrgAudit(ctx, org.ID, 20, 0)
+	if err != nil || len(audits) < 2 || audits[0].Event != store.EventDNSSECKeyRotationStarted {
+		t.Fatalf("rotation audit = %+v, %v", audits, err)
+	}
+	if keys[2].PreviousKeyID != current.ID {
+		t.Fatalf("replacement previous key ID = %d, want %d", keys[2].PreviousKeyID, current.ID)
+	}
+	if _, err := svc.store.UpdateDNSSECKeyState(ctx, zone.ID, rotation.Key.ID, "active", model.AuditEntry{
+		SubjectID: org.ID, Event: store.EventDNSSECKeyStateChanged, ActorType: model.ActorUser, ActorID: owner.ID,
+	}); err != nil {
+		t.Fatalf("activate replacement: %v", err)
+	}
+	if _, err := svc.RotateDNSSECKey(ctx, org.ID, owner.ID, zone.ID, current.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("rotation with an active replacement error = %v, want ErrConflict", err)
 	}
 }
 
@@ -779,6 +844,9 @@ func TestADomainIsNotServedUntilItIsVerified(t *testing.T) {
 	if domain.VerificationToken == "" {
 		t.Fatal("no verification token was issued")
 	}
+	if requested, requestErr := svc.ResolveDomainRequest(ctx, domain.Name); requestErr != nil || requested.ID != domain.ID || requested.Status != model.DomainPending {
+		t.Fatalf("ResolveDomainRequest for pending claim = (%+v, %v), want pending domain %d", requested, requestErr, domain.ID)
+	}
 	if _, err = svc.ResolveServableDomain(ctx, domain.Name); err == nil {
 		t.Fatal("an unverified domain is already being served")
 	}
@@ -811,6 +879,96 @@ func TestADomainIsNotServedUntilItIsVerified(t *testing.T) {
 	}
 	if !verified.Verified() {
 		t.Fatal("a domain with its record published is still unverified")
+	}
+	if resolved, resolveErr := svc.ResolveServableDomain(ctx, domain.Name+":443"); resolveErr != nil || resolved.ID != domain.ID {
+		t.Fatalf("ResolveServableDomain = (%+v, %v), want domain %d", resolved, resolveErr, domain.ID)
+	}
+	if err = svc.SuspendDomain(ctx, org.ID, owner.ID, domain.ID, "security"); err != nil {
+		t.Fatalf("SuspendDomain: %v", err)
+	}
+	if _, err = svc.ResolveServableDomain(ctx, domain.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ResolveServableDomain after suspension = %v, want ErrNotFound", err)
+	}
+	if requested, requestErr := svc.ResolveDomainRequest(ctx, domain.Name); requestErr != nil || requested.ID != domain.ID || requested.Status != model.DomainSuspended {
+		t.Fatalf("ResolveDomainRequest after suspension = (%+v, %v), want suspended domain %d", requested, requestErr, domain.ID)
+	}
+}
+
+func TestResolveServableWildcardDomainMatchesOneLabelOnly(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	owner := newUser(t, svc, "wildcard-domain-owner")
+	org := newOrg(t, svc, owner.ID, "wildcard-domain-org")
+	svc.config.Server.Features.CustomDomains.AllowWildcard = true
+	domain, err := svc.AddDomain(ctx, org.ID, owner.ID, AddDomainInput{Domain: "*.wild.example.test"})
+	if err != nil {
+		t.Fatalf("AddDomain: %v", err)
+	}
+	svc.SetResolver(stubResolver{records: map[string][]string{
+		VerificationPrefix + "wild.example.test": {domain.VerificationToken},
+	}})
+	if _, err = svc.VerifyDomain(ctx, org.ID, owner.ID, domain.ID); err != nil {
+		t.Fatalf("VerifyDomain: %v", err)
+	}
+	resolved, err := svc.ResolveServableDomain(ctx, "one.wild.example.test")
+	if err != nil || resolved.ID != domain.ID {
+		t.Fatalf("one-label resolution = (%+v, %v), want domain %d", resolved, err, domain.ID)
+	}
+	if _, err = svc.ResolveServableDomain(ctx, "two.one.wild.example.test"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deep wildcard resolution = %v, want ErrNotFound", err)
+	}
+}
+
+func TestExpiredDomainVerificationMustBeReissued(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	owner := newUser(t, svc, "domain-expiry")
+	org := newOrg(t, svc, owner.ID, "domain-expiry-org")
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	svc.clock = func() time.Time { return now }
+	svc.config.Server.Features.CustomDomains.VerificationTTL = config.Duration(time.Hour)
+
+	domain, err := svc.AddDomain(ctx, org.ID, owner.ID, AddDomainInput{Domain: "expiry.example.test"})
+	if err != nil {
+		t.Fatalf("AddDomain: %v", err)
+	}
+	if !domain.VerificationExpiresAt.Equal(now.Add(time.Hour)) {
+		t.Fatalf("verification expiry = %s, want %s", domain.VerificationExpiresAt, now.Add(time.Hour))
+	}
+
+	now = now.Add(time.Hour)
+	svc.SetResolver(stubResolver{records: map[string][]string{
+		VerificationPrefix + domain.Name: {domain.VerificationToken},
+	}})
+	if _, err := svc.VerifyDomain(ctx, org.ID, owner.ID, domain.ID); err == nil {
+		t.Fatal("expired verification token was accepted")
+	} else {
+		var verificationErr *VerificationError
+		if !errors.As(err, &verificationErr) || verificationErr.Code != CodeVerificationExpired {
+			t.Fatalf("expired verification error = %v, want %s", err, CodeVerificationExpired)
+		}
+	}
+
+	instructions, err := svc.VerificationInstructions(ctx, org.ID, owner.ID, domain.ID)
+	if err != nil {
+		t.Fatalf("VerificationInstructions after expiry: %v", err)
+	}
+	if instructions.Value == domain.VerificationToken {
+		t.Fatal("expired verification token was not replaced")
+	}
+	refreshed, err := svc.store.DomainByID(ctx, domain.ID)
+	if err != nil {
+		t.Fatalf("DomainByID after renewal: %v", err)
+	}
+	if !refreshed.VerificationExpiresAt.Equal(now.Add(time.Hour)) || refreshed.VerificationStatus != model.VerificationPending {
+		t.Fatalf("renewed verification state = %+v", refreshed)
+	}
+
+	svc.SetResolver(stubResolver{records: map[string][]string{
+		VerificationPrefix + domain.Name: {instructions.Value},
+	}})
+	if _, err := svc.VerifyDomain(ctx, org.ID, owner.ID, domain.ID); err != nil {
+		t.Fatalf("VerifyDomain with renewed token: %v", err)
 	}
 }
 
@@ -891,6 +1049,74 @@ func TestEveryUserGetsAPersonalOrganization(t *testing.T) {
 	}
 }
 
+func TestPersonalCustomDomainLimitAppliesPerUser(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	account := newUser(t, svc, "domain-owner")
+	svc.config.Server.Features.CustomDomains.MaxDomainsPerUser = 1
+	orgs, err := svc.OrgsForUser(ctx, account.ID)
+	if err != nil || len(orgs) != 1 {
+		t.Fatalf("personal organizations = %v, err = %v", orgs, err)
+	}
+	if _, err := svc.AddDomain(ctx, orgs[0].ID, account.ID, AddDomainInput{Domain: "first.example.test"}); err != nil {
+		t.Fatalf("first personal domain: %v", err)
+	}
+	personalDomains, err := svc.store.ListDomainsByOwner(ctx, "user", account.ID)
+	if err != nil || len(personalDomains) != 1 || personalDomains[0].Name != "first.example.test" {
+		t.Fatalf("user-owned personal domains = %+v, error %v", personalDomains, err)
+	}
+	if _, err := svc.AddDomain(ctx, orgs[0].ID, account.ID, AddDomainInput{Domain: "second.example.test"}); !errors.Is(err, ErrDomainLimit) {
+		t.Fatalf("second personal domain error = %v, want %v", err, ErrDomainLimit)
+	}
+}
+
+func TestSharedCustomDomainLimitReturnsDomainLimit(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	account := newUser(t, svc, "domain-org-owner")
+	svc.config.Server.Features.CustomDomains.MaxDomainsPerOrg = 1
+	org := newOrg(t, svc, account.ID, "domain-cap")
+	if _, err := svc.AddDomain(ctx, org.ID, account.ID, AddDomainInput{Domain: "first.example.test"}); err != nil {
+		t.Fatalf("first organization domain: %v", err)
+	}
+	if _, err := svc.AddDomain(ctx, org.ID, account.ID, AddDomainInput{Domain: "second.example.test"}); !errors.Is(err, ErrDomainLimit) {
+		t.Fatalf("second organization domain error = %v, want %v", err, ErrDomainLimit)
+	}
+}
+
+func TestSharedCustomDomainLimitIsAtomicAcrossConcurrentClaims(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	account := newUser(t, svc, "domain-race-owner")
+	svc.config.Server.Features.CustomDomains.MaxDomainsPerOrg = 1
+	org := newOrg(t, svc, account.ID, "domain-race")
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, name := range []string{"first.example.test", "second.example.test"} {
+		go func(domain string) {
+			<-start
+			_, err := svc.AddDomain(ctx, org.ID, account.ID, AddDomainInput{Domain: domain})
+			results <- err
+		}(name)
+	}
+	close(start)
+	created, limited := 0, 0
+	for range 2 {
+		err := <-results
+		switch {
+		case err == nil:
+			created++
+		case errors.Is(err, ErrDomainLimit):
+			limited++
+		default:
+			t.Fatalf("concurrent domain claim error = %v, want success or ErrDomainLimit", err)
+		}
+	}
+	if created != 1 || limited != 1 {
+		t.Fatalf("concurrent claims created=%d limit_errors=%d, want one each", created, limited)
+	}
+}
+
 // TestAPrivateProfileIsHiddenFromStrangers covers the PART 34 privacy
 // setting the public vanity URL has to respect.
 func TestAPrivateProfileIsHiddenFromStrangers(t *testing.T) {
@@ -952,5 +1178,104 @@ func TestPasswordHistoryRejectsReuseAndPasswordAgeForcesChangeAtLogin(t *testing
 	required, err := svc.PasswordChangeRequired(ctx, account.ID)
 	if err != nil || !required {
 		t.Fatalf("PasswordChangeRequired = %t, err %v; want true", required, err)
+	}
+}
+
+func TestMissingPasswordChangedAtExpiresWhenMaxAgeEnabled(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	account := newUser(t, svc, "legacy-password-age")
+	svc.config.Server.Security.Password.MaxAgeDays = 1
+	if _, err := svc.store.DB().ExecContext(ctx, `UPDATE users SET password_changed_at = NULL WHERE id = ?`, account.ID); err != nil {
+		t.Fatalf("clear password_changed_at fixture: %v", err)
+	}
+
+	result, err := svc.Login(ctx, LoginInput{Identifier: account.Username, Password: testPassword})
+	if err != nil {
+		t.Fatalf("Login with missing password_changed_at: %v", err)
+	}
+	if !result.User.MustChangePassword {
+		t.Fatal("account with missing password_changed_at did not enter forced-change state")
+	}
+}
+
+func TestCompleteRequiredPasswordChangeUpdatesHistoryAndRotatesSession(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	account := newUser(t, svc, "forced-password-change")
+	if err := svc.store.SetMustChangePassword(ctx, account.ID); err != nil {
+		t.Fatalf("set forced-change state: %v", err)
+	}
+	svc.config.Server.Security.Password.HistoryCount = 2
+
+	token, err := svc.CompleteRequiredPasswordChange(ctx, account.ID, "New-Password-93", true, "192.0.2.4", "test-agent")
+	if err != nil {
+		t.Fatalf("CompleteRequiredPasswordChange: %v", err)
+	}
+	if token == "" {
+		t.Fatal("forced change returned no replacement browser session")
+	}
+	updated, err := svc.User(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("read changed account: %v", err)
+	}
+	if updated.MustChangePassword || updated.PasswordChangedAt.IsZero() {
+		t.Fatalf("updated password state = must_change:%t changed_at:%v", updated.MustChangePassword, updated.PasswordChangedAt)
+	}
+	if _, _, err := svc.ResolveSession(ctx, token); err != nil {
+		t.Fatalf("replacement session does not resolve: %v", err)
+	}
+	history, err := svc.store.PasswordHistory(ctx, account.ID, 2)
+	if err != nil {
+		t.Fatalf("read password history: %v", err)
+	}
+	if len(history) != 1 || history[0] != account.PasswordHash {
+		t.Fatalf("password history = %v, want the previous Argon2id hash", history)
+	}
+}
+
+func TestCreateZoneFromTemplateExpandsDefaultsAndOverridesAtomically(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	owner := newUser(t, svc, "template-owner")
+	org := newOrg(t, svc, owner.ID, "template-org")
+	template, err := svc.CreateZoneTemplate(ctx, org.ID, owner.ID, ZoneTemplateInput{
+		Name: "web",
+		Variables: []model.ZoneTemplateVariable{
+			{Name: "address", Default: "192.0.2.10"},
+			{Name: "mail_host"},
+		},
+		Records: []model.ZoneTemplateRecord{
+			{Name: "@", Type: "A", RData: "{address}"},
+			{Name: "mail", Type: "CNAME", RData: "${MAIL_HOST}."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateZoneTemplate: %v", err)
+	}
+	if _, err := svc.CreateZoneFromTemplate(ctx, org.ID, owner.ID, template.ID, ZoneInput{Name: "invalid-template.test"}, nil); !errors.Is(err, ErrValidation) {
+		t.Fatalf("missing required variable error = %v, want validation error", err)
+	}
+	zones, err := svc.ListZones(ctx, org.ID, owner.ID)
+	if err != nil {
+		t.Fatalf("ListZones after rejected expansion: %v", err)
+	}
+	if len(zones) != 0 {
+		t.Fatalf("failed template expansion created zones: %+v", zones)
+	}
+	zone, err := svc.CreateZoneFromTemplate(ctx, org.ID, owner.ID, template.ID, ZoneInput{Name: "templated.test"}, map[string]string{"address": "192.0.2.20", "mail_host": "mx.example.test"})
+	if err != nil {
+		t.Fatalf("CreateZoneFromTemplate: %v", err)
+	}
+	records, err := svc.ListZoneRecords(ctx, org.ID, owner.ID, zone.ID)
+	if err != nil {
+		t.Fatalf("ListZoneRecords: %v", err)
+	}
+	actual := make(map[string]string, len(records))
+	for _, record := range records {
+		actual[record.Name] = record.RData
+	}
+	if len(records) != 2 || actual["templated.test."] != "192.0.2.20" || actual["mail.templated.test."] != "MX.EXAMPLE.TEST." {
+		t.Fatalf("template records = %+v, want substituted values", records)
 	}
 }

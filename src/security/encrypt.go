@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // KeyLength is the required length in bytes of the AES-256-GCM encryption key
@@ -42,6 +43,38 @@ func GenerateEncryptionKey() (string, error) {
 		return "", fmt.Errorf("security: read random bytes: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(key), nil
+}
+
+// WrapPreviousEncryptionKey seals a valid previous key under the current key.
+func WrapPreviousEncryptionKey(previousKey string, current *Cipher) (string, error) {
+	if current == nil || current.Version() < 2 {
+		return "", ErrInvalidKeyVersion
+	}
+	previousKey = strings.TrimSpace(previousKey)
+	if _, err := NewCipher(previousKey, current.Version()-1); err != nil {
+		return "", ErrInvalidKey
+	}
+	wrapped, err := current.EncryptString(previousKey)
+	if err != nil {
+		return "", err
+	}
+	return wrapped, nil
+}
+
+// UnwrapPreviousEncryptionKey opens the grace-window key stored under current.
+func UnwrapPreviousEncryptionKey(wrapped string, current *Cipher) (*Cipher, error) {
+	if current == nil || current.Version() < 2 {
+		return nil, ErrInvalidKeyVersion
+	}
+	previousKey, err := current.DecryptString(wrapped)
+	if err != nil {
+		return nil, ErrDecryptFailed
+	}
+	previous, err := NewCipher(previousKey, current.Version()-1)
+	if err != nil {
+		return nil, ErrDecryptFailed
+	}
+	return previous, nil
 }
 
 // Cipher performs AES-256-GCM encryption and decryption under a single
@@ -181,6 +214,7 @@ func splitVersionTag(encoded string) (string, int, error) {
 // data is always written under the current key; older data keeps opening until
 // it has been re-encrypted.
 type KeyRing struct {
+	mu       sync.RWMutex
 	current  *Cipher
 	previous []*Cipher
 }
@@ -195,11 +229,36 @@ func NewKeyRing(current *Cipher, previous ...*Cipher) *KeyRing {
 
 // Current returns the cipher new data is encrypted with.
 func (k *KeyRing) Current() *Cipher {
+	if k == nil {
+		return nil
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	return k.current
+}
+
+// ReplaceWith atomically adopts the current and grace-period ciphers from ring.
+func (k *KeyRing) ReplaceWith(ring *KeyRing) {
+	if k == nil || ring == nil || k == ring {
+		return
+	}
+	ring.mu.RLock()
+	current := ring.current
+	previous := append([]*Cipher(nil), ring.previous...)
+	ring.mu.RUnlock()
+	k.mu.Lock()
+	k.current = current
+	k.previous = previous
+	k.mu.Unlock()
 }
 
 // Encrypt seals plaintext under the current key.
 func (k *KeyRing) Encrypt(plaintext []byte) (string, error) {
+	if k == nil {
+		return "", ErrInvalidKey
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	if k.current == nil {
 		return "", ErrInvalidKey
 	}
@@ -215,6 +274,11 @@ func (k *KeyRing) EncryptString(s string) (string, error) {
 // no key opens the value a single generic error is returned: the caller is
 // never told which key was tried or how far the attempt got.
 func (k *KeyRing) Decrypt(encoded string) ([]byte, error) {
+	if k == nil {
+		return nil, ErrDecryptFailed
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	if k.current != nil {
 		if plaintext, err := k.current.Decrypt(encoded); err == nil {
 			return plaintext, nil
@@ -229,6 +293,37 @@ func (k *KeyRing) Decrypt(encoded string) ([]byte, error) {
 		}
 	}
 	return nil, ErrDecryptFailed
+}
+
+// DecryptAndReencrypt opens a value and returns its current-key ciphertext.
+// Callers persist the replacement when changed is true.
+func (k *KeyRing) DecryptAndReencrypt(encoded string) ([]byte, string, bool, error) {
+	if k == nil {
+		return nil, "", false, ErrInvalidKey
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if k.current == nil {
+		return nil, "", false, ErrInvalidKey
+	}
+	if plaintext, err := k.current.Decrypt(encoded); err == nil {
+		return plaintext, encoded, false, nil
+	}
+	for _, previous := range k.previous {
+		if previous == nil {
+			continue
+		}
+		plaintext, err := previous.Decrypt(encoded)
+		if err != nil {
+			continue
+		}
+		replacement, err := k.current.Encrypt(plaintext)
+		if err != nil {
+			return nil, "", false, err
+		}
+		return plaintext, replacement, true, nil
+	}
+	return nil, "", false, ErrDecryptFailed
 }
 
 // DecryptString is Decrypt returning a string.

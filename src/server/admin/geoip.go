@@ -9,8 +9,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/scheduler"
 	"github.com/webappsgo/redxt/src/security"
@@ -21,12 +23,17 @@ var geoIPPresetName = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 // GeoIPDatabaseState is the read-only metadata shown by the network page
 // and its API counterpart.
 type GeoIPDatabaseState struct {
-	ID           string `json:"id"`
-	File         string `json:"file"`
-	DatabaseType string `json:"database_type"`
-	BuildEpoch   uint   `json:"build_epoch"`
-	Size         int64  `json:"size"`
-	LastUpdated  string `json:"-"`
+	ID             string `json:"id"`
+	File           string `json:"file"`
+	DatabaseType   string `json:"database_type"`
+	BuildEpoch     uint   `json:"build_epoch"`
+	Size           int64  `json:"size"`
+	LastUpdated    string `json:"-"`
+	BuildDisplay   string `json:"-"`
+	BuildRFC3339   string `json:"-"`
+	SizeDisplay    string `json:"-"`
+	UpdatedDisplay string `json:"-"`
+	UpdatedRFC3339 string `json:"-"`
 }
 
 type geoIPPageData struct {
@@ -49,10 +56,24 @@ type geoIPPresetOption struct {
 }
 
 func (h *Handler) geoIPPage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	admin, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	data := h.geoIPPageData()
+	lang, zone, dateFormat, timeFormat := h.adminDisplaySettings(w, r, admin.ID)
+	for i := range data.Databases {
+		state := &data.Databases[i]
+		state.SizeDisplay = commonformat.SizeInLanguage(state.Size, lang)
+		if state.BuildEpoch > 0 {
+			build := formatAdminAgentTime(time.Unix(int64(state.BuildEpoch), 0).UTC(), lang, zone, dateFormat, timeFormat)
+			state.BuildDisplay, state.BuildRFC3339 = build.Display, build.RFC3339
+		}
+		if updatedAt, err := time.Parse(time.RFC3339, state.LastUpdated); err == nil {
+			updated := formatAdminAgentTime(updatedAt, lang, zone, dateFormat, timeFormat)
+			state.UpdatedDisplay, state.UpdatedRFC3339 = updated.Display, updated.RFC3339
+		}
+	}
 	if h.templates == nil {
 		http.Error(w, h.translate(w, r, "admin_panel.not_found"), http.StatusNotFound)
 		return
@@ -233,6 +254,9 @@ func normalizeGeoIPRestrictions(input map[string][]string) (map[string][]string,
 
 func validGeoIPResourceID(resource, canonical string) bool {
 	if len(resource) == 0 || resource[0] < 'a' || resource[0] > 'z' || canonical == "" {
+		return false
+	}
+	if !config.GeoIPContentResourceTypeRegistered(resource) {
 		return false
 	}
 	for _, r := range resource[1:] {

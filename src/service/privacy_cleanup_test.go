@@ -44,7 +44,7 @@ func TestPrivacyCleanupExpiresExportThenPrunesMetadataAfterThirtyDays(t *testing
 		t.Fatalf("expired request metadata = %+v, error %v", expired, err)
 	}
 
-	now = now.Add(21 * 24 * time.Hour)
+	now = now.Add(29 * 24 * time.Hour)
 	if err := svc.CleanupPrivacyRequests(ctx); err != nil {
 		t.Fatalf("CleanupPrivacyRequests before metadata deadline: %v", err)
 	}

@@ -375,6 +375,41 @@ func TestFilePermissions(t *testing.T) {
 	}
 }
 
+func TestExplicitFileModeAppliesToLiveAndRotatedAuditLogs(t *testing.T) {
+	for _, mode := range []os.FileMode{0o600, 0o640} {
+		dir := filepath.Join(t.TempDir(), "logs")
+		file, err := OpenCompressedWithMode(dir, "audit.log", "never", "forever", false, mode)
+		if err != nil {
+			t.Fatalf("OpenCompressedWithMode(%04o): %v", mode, err)
+		}
+		if _, err := file.Write([]byte("entry\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Rotate(); err != nil {
+			t.Fatalf("Rotate(): %v", err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), "audit.") && entry.Name() != "audit.log" {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != mode {
+				t.Errorf("%s mode = %04o, want %04o", entry.Name(), got, mode)
+			}
+		}
+	}
+}
+
 func TestFileCloseIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	f, err := Open(dir, "test.log", "never", "forever")

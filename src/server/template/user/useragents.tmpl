@@ -1,0 +1,95 @@
+{{define "content"}}
+{{if .Data.Error}}<p class="error" role="alert" aria-live="assertive">{{.Data.Error}}</p>{{end}}
+{{if .Data.Notice}}<p class="notice" role="status" aria-live="polite">{{.Data.Notice}}</p>{{end}}
+{{if .Data.HasAgent}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="{{t "user_agents.breadcrumb"}}"><a href="{{.Base}}/users/agents">← {{t "user_agents.back"}}</a></nav>
+  <h1 class="page-title">{{.Data.Agent.Name}}</h1>
+  <p class="page-lead">{{if eq .Data.Agent.Status "pending"}}{{t "admin_agents.pending"}}{{else if eq .Data.Agent.Status "online"}}{{t "admin_agents.online"}}{{else}}{{t "admin_agents.offline"}}{{end}}</p>
+</header>
+{{if .Data.Token}}
+<section class="section-card" aria-labelledby="user-agent-token-heading">
+  <h2 id="user-agent-token-heading">{{t "user_agents.token_created"}}</h2>
+  <p>{{t "user_agents.token_once"}}</p>
+  <p><code class="api-token long-string">{{.Data.Token}}</code></p>
+  {{if .Data.Command}}<h3>{{t "user_agents.connection_command"}}</h3><pre class="long-string"><code>{{.Data.Command}}</code></pre>{{end}}
+  {{if .Data.PowerShellCommand}}<h3>{{t "user_agents.powershell_command"}}</h3><pre class="long-string"><code>{{.Data.PowerShellCommand}}</code></pre>{{end}}
+</section>
+{{end}}
+{{if .Data.Agent.UpdateRequired}}<p class="notice" role="status">{{t "user_agents.update_required"}}: {{.Data.Agent.UpdateRequired}}</p>{{end}}
+{{if .Data.Agent.UpdateAvailable}}<p class="notice" role="status">{{t "user_agents.update_available"}}: {{.Data.Agent.UpdateAvailable}}</p>{{end}}
+<section class="section-card" aria-labelledby="user-agent-details-heading">
+  <h2 id="user-agent-details-heading">{{t "admin_agents.system_info"}}</h2>
+  <dl>
+    <dt>{{t "admin_agents.agent_id"}}</dt><dd><code class="uuid">{{.Data.Agent.ID}}</code></dd>
+    <dt>{{t "admin_agents.hostname"}}</dt><dd>{{.Data.Agent.Hostname}}</dd>
+    <dt>OS</dt><dd>{{.Data.Agent.OS}}</dd>
+    <dt>{{t "admin_agents.arch"}}</dt><dd>{{.Data.Agent.Arch}}</dd>
+    <dt>{{t "admin_agents.version"}}</dt><dd>{{.Data.Agent.Version}}</dd>
+    <dt>{{t "admin_agents.uptime"}}</dt><dd>{{.Data.Uptime}}</dd>
+    <dt>{{t "admin_agents.tags"}}</dt><dd>{{range $index, $tag := .Data.Agent.Tags}}{{if $index}}, {{end}}{{$tag}}{{else}}—{{end}}</dd>
+    <dt>{{t "admin_agents.connected"}}</dt><dd>{{if .Data.ConnectedAt.Display}}<time datetime="{{.Data.ConnectedAt.RFC3339}}">{{.Data.ConnectedAt.Display}}</time>{{else}}—{{end}}</dd>
+    <dt>{{t "admin_agents.last_seen"}}</dt><dd>{{if .Data.LastSeenAt.Display}}<time datetime="{{.Data.LastSeenAt.RFC3339}}">{{.Data.LastSeenAt.Display}}</time>{{else}}—{{end}}</dd>
+    <dt>{{t "admin_agents.egress_address"}}</dt><dd><code class="ip-address">{{if .Data.Agent.IPAddress}}{{.Data.Agent.IPAddress}}{{else}}—{{end}}</code></dd>
+    <dt>{{t "admin_agents.network_addresses"}}</dt><dd class="long-string">{{range $index,$address := .Data.Agent.NetworkAddresses}}{{if $index}}, {{end}}{{$address}}{{else}}—{{end}}</dd>
+    <dt>{{t "admin_agents.public_addresses"}}</dt><dd class="long-string">{{range $index,$address := .Data.Agent.PublicAddresses}}{{if $index}}, {{end}}{{$address}}{{else}}—{{end}}</dd>
+    <dt>{{t "admin_agents.server_public_addresses"}}</dt><dd class="long-string">{{range $index,$address := .Data.ServerPublic}}{{if $index}}, {{end}}{{$address}}{{else}}—{{end}}</dd>
+  </dl>
+  {{if .Data.PublicEgressDiffers}}<p class="notice long-string" role="status">{{t "admin_agents.public_egress_hint"}}</p>{{end}}
+</section>
+<section class="section-card" aria-labelledby="user-agent-metrics-heading">
+  <h2 id="user-agent-metrics-heading">{{t "admin_agents.metrics"}}</h2>
+  {{if .Data.Metrics}}
+  <div class="table-wrapper"><table class="data-table">
+    <thead><tr><th scope="col">{{t "admin_agents.recorded_at"}}</th><th scope="col">CPU</th><th scope="col">{{t "admin_agents.memory"}}</th><th scope="col">{{t "admin_agents.disk"}}</th><th scope="col">{{t "admin_agents.network"}}</th><th scope="col">{{t "admin_agents.load"}}</th></tr></thead>
+    <tbody>{{range .Data.Metrics}}<tr><td>{{if .RecordedAt.Display}}<time datetime="{{.RecordedAt.RFC3339}}">{{.RecordedAt.Display}}</time>{{else}}—{{end}}</td><td>{{.CPU}}</td><td>{{.Memory}}</td><td>{{.Disk}}</td><td>↓ {{.NetworkRX}} / ↑ {{.NetworkTX}}</td><td>{{.Load}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="empty-state">{{t "admin_agents.no_metrics"}}</p>{{end}}
+</section>
+<section class="section-card" aria-labelledby="user-agent-assignments-heading">
+  <h2 id="user-agent-assignments-heading">{{t "user_agents.assignments"}}</h2>
+  <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <div class="form-group"><label for="agent-name">{{t "admin_agents.name"}}</label><input class="form-input" id="agent-name" name="name" maxlength="100" value="{{.Data.Form.Name}}" required></div>
+    <div class="form-group"><label for="agent-tags">{{t "admin_agents.tags"}}</label><input class="form-input" id="agent-tags" name="tags" maxlength="2048" value="{{.Data.Form.Tags}}"></div>
+    <div class="form-group"><label for="agent-zone-scope">{{t "user_agents.zone_scope"}}</label><select class="form-input" id="agent-zone-scope" name="zone_scope"><option value="all"{{if eq .Data.Form.ZoneScope "all"}} selected{{end}}>{{t "user_agents.scope_all"}}</option><option value="selected"{{if eq .Data.Form.ZoneScope "selected"}} selected{{end}}>{{t "user_agents.scope_selected"}}</option></select></div>
+    <fieldset class="form-group"><legend>{{t "user_agents.zones"}}</legend>{{if .Data.Zones}}{{range .Data.Zones}}<label class="check-row"><input type="checkbox" name="zone_ids" value="{{.Zone.ID}}"{{if .Selected}} checked{{end}}> {{.Zone.Name}}</label>{{end}}{{else}}<p class="empty-state">{{t "user_agents.no_zones"}}</p>{{end}}</fieldset>
+    <fieldset class="form-group"><legend>{{t "user_agents.policies"}}</legend>{{if .Data.Policies}}{{range .Data.Policies}}<label class="check-row"><input type="checkbox" name="policy_ids" value="{{.Policy.ID}}"{{if .Selected}} checked{{end}}> {{.Policy.Name}}</label>{{end}}{{else}}<p class="empty-state">{{t "user_agents.no_policies"}}</p>{{end}}</fieldset>
+    <button class="btn btn-primary" type="submit">{{t "common.save"}}</button>
+  </form>
+</section>
+<section class="section-card" aria-labelledby="user-agent-token-actions-heading">
+  <h2 id="user-agent-token-actions-heading">{{t "admin_agents.actions"}}</h2>
+  <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}/token"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn" type="submit">{{t "admin_agents.regenerate"}}</button></form>
+  <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label class="check-row"><input type="checkbox" name="confirm" value="1" required> {{t "user_agents.confirm_remove"}}</label><button class="btn btn-danger" type="submit">{{t "common.delete"}}</button></form>
+</section>
+{{else}}
+<header class="page-header">
+  <h1 class="page-title">{{t "user_agents.title"}}</h1>
+  <p class="page-lead">{{t "user_agents.lead"}}</p>
+  <a class="btn btn-primary" href="#create-user-agent">{{t "admin_agents.add"}}</a>
+</header>
+<section class="section-card" aria-labelledby="user-agent-list-heading">
+  <h2 id="user-agent-list-heading">{{t "user_agents.yours"}}</h2>
+  {{if .Data.Agents}}
+  <div class="table-wrapper"><table class="data-table">
+    <thead><tr><th scope="col">{{t "admin_agents.name"}}</th><th scope="col">{{t "admin_agents.status"}}</th><th scope="col">{{t "admin_agents.health"}}</th><th scope="col">{{t "admin_agents.hostname"}}</th><th scope="col">{{t "admin_agents.last_seen"}}</th></tr></thead>
+    <tbody>{{range .Data.Agents}}<tr><td><a href="{{$.Base}}/users/agents/{{.Agent.ID}}">{{.Agent.Name}}</a></td><td>{{if eq .Agent.Status "pending"}}{{t "admin_agents.pending"}}{{else if eq .Agent.Status "online"}}{{t "admin_agents.online"}}{{else}}{{t "admin_agents.offline"}}{{end}}</td><td>{{if eq .Agent.Health "good"}}{{t "admin_agents.good"}}{{else if eq .Agent.Health "warn"}}{{t "admin_agents.warn"}}{{else}}{{t "admin_agents.error"}}{{end}}</td><td>{{.Agent.Hostname}}</td><td>{{if .LastSeen.Display}}<time datetime="{{.LastSeen.RFC3339}}">{{.LastSeen.Display}}</time>{{else}}—{{end}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="empty-state">{{t "user_agents.empty"}}</p>{{end}}
+</section>
+<section class="section-card" id="create-user-agent" aria-labelledby="create-user-agent-heading">
+  <h2 id="create-user-agent-heading">{{t "user_agents.create"}}</h2>
+  <form method="post" action="{{.Base}}/users/agents">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <div class="form-group"><label for="new-agent-name">{{t "admin_agents.name_optional"}}</label><input class="form-input" id="new-agent-name" name="name" maxlength="100" value="{{.Data.Form.Name}}"></div>
+    <div class="form-group"><label for="new-agent-tags">{{t "admin_agents.tags"}}</label><input class="form-input" id="new-agent-tags" name="tags" maxlength="2048" value="{{.Data.Form.Tags}}"></div>
+    <div class="form-group"><label for="new-agent-zone-scope">{{t "user_agents.zone_scope"}}</label><select class="form-input" id="new-agent-zone-scope" name="zone_scope"><option value="all"{{if eq .Data.Form.ZoneScope "all"}} selected{{end}}>{{t "user_agents.scope_all"}}</option><option value="selected"{{if eq .Data.Form.ZoneScope "selected"}} selected{{end}}>{{t "user_agents.scope_selected"}}</option></select></div>
+    <fieldset class="form-group"><legend>{{t "user_agents.zones"}}</legend>{{if .Data.Zones}}{{range .Data.Zones}}<label class="check-row"><input type="checkbox" name="zone_ids" value="{{.Zone.ID}}"{{if .Selected}} checked{{end}}> {{.Zone.Name}}</label>{{end}}{{else}}<p class="empty-state">{{t "user_agents.no_zones"}}</p>{{end}}</fieldset>
+    <fieldset class="form-group"><legend>{{t "user_agents.policies"}}</legend>{{if .Data.Policies}}{{range .Data.Policies}}<label class="check-row"><input type="checkbox" name="policy_ids" value="{{.Policy.ID}}"{{if .Selected}} checked{{end}}> {{.Policy.Name}}</label>{{end}}{{else}}<p class="empty-state">{{t "user_agents.no_policies"}}</p>{{end}}</fieldset>
+    <div class="form-group"><label for="agent-registration-window">{{t "user_agents.registration_window"}}</label><select class="form-input" id="agent-registration-window" name="registration_window"><option value="1h"{{if eq .Data.Form.RegistrationWindow "1h"}} selected{{end}}>{{t "user_agents.expire_1h"}}</option><option value="24h"{{if eq .Data.Form.RegistrationWindow "24h"}} selected{{end}}>{{t "user_agents.expire_24h"}}</option><option value="7d"{{if eq .Data.Form.RegistrationWindow "7d"}} selected{{end}}>{{t "user_agents.expire_7d"}}</option><option value="no_limit"{{if eq .Data.Form.RegistrationWindow "no_limit"}} selected{{end}}>{{t "user_agents.no_limit"}}</option></select></div>
+    <button class="btn btn-primary" type="submit">{{t "admin_agents.generate"}}</button>
+  </form>
+</section>
+{{end}}
+{{end}}

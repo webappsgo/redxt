@@ -35,11 +35,12 @@ func (f *fakeFileLookup) Exists(path string) bool { return f.present[path] }
 // fakePathLookup is an in-memory PathLookup for tests. No real PATH probe
 // of any host binary ever happens.
 type fakePathLookup struct {
-	found map[string]bool
+	found   map[string]bool
+	allowed map[string]bool
 }
 
 func newFakePathLookup(names ...string) *fakePathLookup {
-	f := &fakePathLookup{found: map[string]bool{}}
+	f := &fakePathLookup{found: map[string]bool{}, allowed: map[string]bool{}}
 	for _, n := range names {
 		f.found[n] = true
 	}
@@ -51,6 +52,13 @@ func (f *fakePathLookup) LookPath(name string) (string, error) {
 		return "/usr/bin/" + name, nil
 	}
 	return "", errNotFound
+}
+
+func (f *fakePathLookup) Run(name string, args ...string) error {
+	if f.allowed[name+" "+strings.Join(args, " ")] {
+		return nil
+	}
+	return errNotFound
 }
 
 var errNotFound = notFoundError("not found")

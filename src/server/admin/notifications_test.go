@@ -35,6 +35,13 @@ func TestAdminNotificationCenterAndBearerRoutes(t *testing.T) {
 	if webResponse.Code != http.StatusOK || !strings.Contains(webResponse.Body.String(), notification.ID) || !strings.Contains(webResponse.Body.String(), "Backup failed") {
 		t.Fatalf("admin notification page = %d: %s", webResponse.Code, webResponse.Body.String())
 	}
+	confirmRequest := httptest.NewRequest(http.MethodGet, h.adminNotificationPath(account.Username)+"/clear", nil)
+	confirmRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	confirmResponse := httptest.NewRecorder()
+	h.Web().ServeHTTP(confirmResponse, confirmRequest)
+	if confirmResponse.Code != http.StatusOK || !strings.Contains(confirmResponse.Body.String(), "Clear all notifications?") || !strings.Contains(confirmResponse.Body.String(), `method="post" action="`+h.adminNotificationPath(account.Username)+`/clear"`) {
+		t.Fatalf("admin no-JavaScript clear confirmation = %d: %s", confirmResponse.Code, confirmResponse.Body.String())
+	}
 
 	bearer, err := security.GenerateToken(security.PrefixAdmin)
 	if err != nil {

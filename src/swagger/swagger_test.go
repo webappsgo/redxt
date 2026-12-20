@@ -41,6 +41,196 @@ func TestGraphQLExcludesCookieWritingGET(t *testing.T) {
 	if read.IsGraphQLRead() {
 		t.Fatal("redirect-only GET was exposed as a GraphQL query")
 	}
+	read.Redirect = false
+	read.GraphQLExcluded = true
+	if read.IsGraphQLRead() {
+		t.Fatal("public GET with an untyped response was exposed as a GraphQL query")
+	}
+}
+
+func TestAdminUserOperationsAreRegisteredOnlyWhenEnabled(t *testing.T) {
+	disabled := NewRegistry()
+	if err := RegisterServerOperations(disabled); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"admin.users.list", "admin.users.create", "admin.domains.list", "admin.domains.get", "admin.domains.delete", "admin.domains.suspend", "admin.domains.unsuspend", "admin.domains.ssl.renew", "users.agents.binary", "org.agents.binary"} {
+		if _, ok := disabled.Operation(id); ok {
+			t.Errorf("disabled user subsystem registered %q", id)
+		}
+	}
+	if _, ok := disabled.Type("AdminUserList"); ok {
+		t.Fatal("disabled user subsystem registered AdminUserList")
+	}
+
+	enabled := NewRegistry()
+	if err := RegisterServerOperations(enabled, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := enabled.Validate(); err != nil {
+		t.Fatalf("enabled user documentation is invalid: %v", err)
+	}
+	for _, id := range []string{"admin.users.list", "admin.users.create", "admin.domains.list", "admin.domains.get", "admin.domains.delete", "admin.domains.suspend", "admin.domains.unsuspend", "admin.domains.ssl.renew", "users.agents.binary", "org.agents.binary"} {
+		if _, ok := enabled.Operation(id); !ok {
+			t.Errorf("enabled user subsystem omitted %q", id)
+		}
+	}
+	if operation, ok := enabled.Operation("users.agents.binary"); !ok || operation.Path != "/users/agents/agent/binaries/{filename}" || operation.Auth != AuthBearer || operation.Binary != "application/octet-stream" {
+		t.Errorf("user agent binary contract = %+v, present = %t", operation, ok)
+	}
+	if operation, ok := enabled.Operation("org.agents.binary"); !ok || operation.Path != "/orgs/{slug}/agents/agent/binaries/{filename}" || operation.Auth != AuthBearer || operation.RequiredTokenScope != "agent" || operation.Binary != "application/octet-stream" {
+		t.Errorf("organization agent binary contract = %+v, present = %t", operation, ok)
+	}
+	if _, ok := enabled.Type("AdminUserList"); !ok {
+		t.Fatal("enabled user subsystem omitted AdminUserList")
+	}
+	if _, ok := enabled.Type("AdminCustomDomainDetail"); !ok {
+		t.Fatal("enabled user subsystem omitted AdminCustomDomainDetail")
+	}
+	if operation, ok := enabled.Operation("admin.domains.ssl.renew"); !ok || operation.Path != "/server/{admin_path}/domains/{domain}/ssl/renew" || operation.RequiredTokenScope != "global" {
+		t.Errorf("admin domain renewal contract = %+v, present = %t", operation, ok)
+	}
+	doc, err := BuildDocument(Options{Registry: enabled, Info: DocumentInfo{Title: "redxt", Version: "test"}, APIBasePath: testAPIBase})
+	if err != nil {
+		t.Fatalf("BuildDocument with organizations: %v", err)
+	}
+	path := testAPIBase + "/orgs/{slug}/agents/agent/binaries/{filename}"
+	item, ok := doc.Paths[path]
+	if !ok || item.Get == nil {
+		t.Fatalf("organization agent binary path missing from OpenAPI: %+v", item)
+	}
+	mediaType, ok := item.Get.Responses["200"].Content["application/octet-stream"]
+	if !ok || mediaType.Schema.Type != "string" || mediaType.Schema.Format != "binary" {
+		t.Errorf("organization agent binary response = %#v, want application/octet-stream binary", item.Get.Responses["200"].Content)
+	}
+}
+
+func TestAdminReadOperationsAreRegisteredForMCPAndOpenAPI(t *testing.T) {
+	r := NewRegistry()
+	if err := RegisterServerOperations(r); err != nil {
+		t.Fatalf("RegisterServerOperations: %v", err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	want := map[string]struct {
+		path     string
+		response string
+	}{
+		"admin.updates.get":       {"/server/{admin_path}/updates", "AdminUpdateStatus"},
+		"admin.blocklists.list":   {"/server/{admin_path}/network/blocklists", "AdminBlocklistSummary"},
+		"admin.blocklists.stats":  {"/server/{admin_path}/network/blocklists/stats", "AdminBlocklistStats"},
+		"admin.network.geoip.get": {"/server/{admin_path}/network/geoip", "AdminGeoIPSettings"},
+		"admin.branding.get":      {"/server/{admin_path}/branding", "AdminBrandingResponse"},
+		"admin.url.settings.get":  {"/server/{admin_path}/url/settings", "AdminURLSettings"},
+	}
+	for id, expected := range want {
+		operation, ok := r.Operation(id)
+		if !ok {
+			t.Errorf("registry omitted %q", id)
+			continue
+		}
+		if operation.Method != http.MethodGet || operation.Path != expected.path || operation.Tag != "admin" || operation.Auth != AuthBearer || operation.RequestType != "" || operation.ResponseType != expected.response {
+			t.Errorf("operation %q = %+v", id, operation)
+		}
+		if _, ok := r.Type(expected.response); !ok {
+			t.Errorf("operation %q references missing response type %q", id, expected.response)
+		}
+	}
+	status, ok := r.Type("AdminUpdateStatus")
+	if !ok {
+		t.Fatal("registry omitted AdminUpdateStatus")
+	}
+	for _, field := range status.Fields {
+		if field.Name == "staged" {
+			schema := fieldSchema(field)
+			if field.Kind != KindString || !field.Required || !field.Nullable || len(schema.AnyOf) != 2 || schema.AnyOf[0].Type != "string" || schema.AnyOf[1].Type != "null" {
+				t.Fatalf("staged update schema = %+v, want a present nullable string", field)
+			}
+			return
+		}
+	}
+	t.Fatal("AdminUpdateStatus omitted staged")
+}
+
+func TestAdminGeoIPOperationSchemaMatchesResponse(t *testing.T) {
+	r := NewRegistry()
+	if err := RegisterServerOperations(r); err != nil {
+		t.Fatalf("RegisterServerOperations: %v", err)
+	}
+	doc, err := BuildDocument(Options{
+		Registry: r, Info: DocumentInfo{Title: "redxt", Version: "test"}, APIBasePath: testAPIBase,
+	})
+	if err != nil {
+		t.Fatalf("BuildDocument: %v", err)
+	}
+	path := doc.Paths[testAPIBase+"/server/{admin_path}/network/geoip"]
+	if path.Get == nil || path.Get.OperationID != "admin.network.geoip.get" {
+		t.Fatalf("GeoIP OpenAPI operation = %+v", path.Get)
+	}
+	settings := doc.Components.Schemas["AdminGeoIPSettings"]
+	for _, name := range []string{"deny_countries", "allow_countries", "unknown_behavior", "tor_behavior", "content_restrictions", "presets", "databases"} {
+		if _, ok := settings.Properties[name]; !ok {
+			t.Errorf("AdminGeoIPSettings omitted %q", name)
+		}
+	}
+	for _, name := range []string{"content_restrictions", "presets"} {
+		field := settings.Properties[name]
+		if field.Type != "object" || field.AdditionalProperties == nil || field.AdditionalProperties.Type != "array" || field.AdditionalProperties.Items == nil || field.AdditionalProperties.Items.Type != "string" {
+			t.Errorf("AdminGeoIPSettings.%s schema = %+v, want string-array map", name, field)
+		}
+	}
+	databases := settings.Properties["databases"]
+	if databases.Type != "array" || databases.Items == nil || databases.Items.Ref != "#/components/schemas/AdminGeoIPDatabaseState" {
+		t.Errorf("AdminGeoIPSettings.databases schema = %+v", databases)
+	}
+}
+
+func TestAdminAgentAddressFieldsAreDocumented(t *testing.T) {
+	r := NewRegistry()
+	if err := RegisterServerOperations(r); err != nil {
+		t.Fatalf("RegisterServerOperations: %v", err)
+	}
+	for _, typeName := range []string{"AdminAgent", "AdminAgentHeartbeatInput"} {
+		object, ok := r.Type(typeName)
+		if !ok {
+			t.Fatalf("registered type %q is missing", typeName)
+		}
+		fields := make(map[string]Field, len(object.Fields))
+		for _, field := range object.Fields {
+			fields[field.Name] = field
+		}
+		for _, name := range []string{"network_addresses", "public_addresses"} {
+			field, ok := fields[name]
+			if !ok || field.Kind != KindString || !field.List {
+				t.Errorf("%s.%s = %+v, want string list", typeName, name, field)
+			}
+		}
+	}
+}
+
+func TestBootAssetUploadDocumentsMultipartBinaryPart(t *testing.T) {
+	r := NewRegistry()
+	if err := RegisterServerOperations(r); err != nil {
+		t.Fatalf("RegisterServerOperations: %v", err)
+	}
+	doc, err := BuildDocument(Options{
+		Registry: r, Info: DocumentInfo{Title: "redxt", Version: "test"}, APIBasePath: testAPIBase,
+	})
+	if err != nil {
+		t.Fatalf("BuildDocument: %v", err)
+	}
+	path := doc.Paths[testAPIBase+"/server/{admin_path}/boot-assets"]
+	if path.Post == nil || path.Post.RequestBody == nil {
+		t.Fatal("boot asset upload operation has no request body")
+	}
+	media, ok := path.Post.RequestBody.Content["multipart/form-data"]
+	if !ok || media.Schema.Ref != "#/components/schemas/AdminBootAssetUploadInput" {
+		t.Fatalf("boot asset upload request media = %+v, want multipart AdminBootAssetUploadInput", media)
+	}
+	file := doc.Components.Schemas["AdminBootAssetUploadInput"].Properties["file"]
+	if file.Type != "string" || file.Format != "binary" {
+		t.Fatalf("boot asset upload file schema = %+v, want string/binary", file)
+	}
 }
 
 // newTestRegistry returns a registry holding the fixed server operations
@@ -309,6 +499,29 @@ func TestNoContentSuccessStatusHasNoSchema(t *testing.T) {
 	}
 	if _, ok := operationObject(op).Responses["200"]; ok {
 		t.Fatal("204 operation also generated a 200 response")
+	}
+}
+
+func TestAcceptedBodylessSuccessHasNoOpenAPISchema(t *testing.T) {
+	op := Operation{
+		ID: "geoip.update", Method: http.MethodPost, Scope: ScopeAPI,
+		Path: "/geoip/update", Summary: "Refresh GeoIP databases", Auth: AuthBearer,
+		ResponseKind: KindJSON, SuccessStatus: http.StatusAccepted, ResponseBodyless: true,
+		ErrorStatuses: []int{http.StatusConflict},
+	}
+	if err := validateOperation(op); err != nil {
+		t.Fatalf("validateOperation: %v", err)
+	}
+	response := operationObject(op).Responses["202"]
+	if len(response.Content) != 0 {
+		t.Fatalf("202 response content = %#v, want no content", response.Content)
+	}
+	if conflict := operationObject(op).Responses["409"]; len(conflict.Content) == 0 {
+		t.Fatal("declared 409 response has no error envelope schema")
+	}
+	op.ResponseType = "UnexpectedBody"
+	if err := validateOperation(op); err == nil {
+		t.Fatal("bodyless operation with response schema unexpectedly validated")
 	}
 }
 

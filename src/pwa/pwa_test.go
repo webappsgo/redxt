@@ -14,14 +14,14 @@ import (
 )
 
 func TestHandlerServesStampedAssetsAndUncachedWorker(t *testing.T) {
-	h := NewHandler(Options{Config: config.DefaultConfig(), AppCSS: []byte("body{}"), AdminCSS: []byte("--bg:")}).(*handler)
+	h := NewHandler(Options{Config: config.DefaultConfig(), PublicCSS: []byte("body{}"), AdminCSS: []byte("--bg:"), AdminJS: []byte("admin-only-handler()")}).(*handler)
 	asset := httptest.NewRecorder()
-	h.ServeHTTP(asset, httptest.NewRequest("GET", "/static/css/app.css?v="+version.AssetStamp(), nil))
+	h.ServeHTTP(asset, httptest.NewRequest("GET", "/static/css/public.css?v="+version.AssetStamp(), nil))
 	if asset.Code != 200 || asset.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" || asset.Body.String() != "body{}" {
 		t.Fatalf("stamped asset response: status=%d headers=%v body=%q", asset.Code, asset.Header(), asset.Body.String())
 	}
 	stale := httptest.NewRecorder()
-	h.ServeHTTP(stale, httptest.NewRequest("GET", "/static/css/app.css?v=old", nil))
+	h.ServeHTTP(stale, httptest.NewRequest("GET", "/static/css/public.css?v=old", nil))
 	if stale.Header().Get("Cache-Control") != "no-cache" || stale.Header().Get("ETag") == "" {
 		t.Fatalf("stale asset headers: %v", stale.Header())
 	}
@@ -34,6 +34,18 @@ func TestHandlerServesStampedAssetsAndUncachedWorker(t *testing.T) {
 	h.ServeHTTP(worker, httptest.NewRequest("GET", "/sw.js", nil))
 	if worker.Header().Get("Cache-Control") != "no-cache" || worker.Header().Get("ETag") == "" || strings.Contains(worker.Body.String(), "__ASSET_STAMP__") {
 		t.Fatalf("worker response not versioned safely: headers=%v", worker.Header())
+	}
+	if !strings.Contains(worker.Body.String(), "/static/css/public.css?v="+version.AssetStamp()) {
+		t.Fatal("worker precache does not reference the stamped public stylesheet")
+	}
+	for _, want := range []string{
+		`const APP_NAME = "redxt"`,
+		"`${APP_NAME}-cache-${CACHE_VERSION}`",
+		"`${APP_NAME}-offline-strings`",
+	} {
+		if !strings.Contains(worker.Body.String(), want) {
+			t.Errorf("worker does not use the configured cache prefix: missing %q", want)
+		}
 	}
 	for _, want := range []string{"OFFLINE_VARIANT", "X-Offline-Variant", "/__offline/", "current-variant", "fetchNavigation", "error?.name === 'TimeoutError'"} {
 		if !strings.Contains(worker.Body.String(), want) {
@@ -48,10 +60,75 @@ func TestHandlerServesStampedAssetsAndUncachedWorker(t *testing.T) {
 	if app.Code != http.StatusOK || !strings.Contains(app.Body.String(), "OFFLINE_VARIANT") || !strings.Contains(app.Body.String(), "offline-variant") {
 		t.Fatalf("page script does not post the rendered offline variant: status=%d", app.Code)
 	}
-	for _, want := range []string{"window.showToast = showToast", "window.dismissToast = dismissToast", "window.dismissAllToasts = dismissAllToasts", "data-toast-warning-duration", "form.dataset.confirmMessage", "data-confirm-dialog-accept", "form.requestSubmit()"} {
+	for _, want := range []string{
+		"function workerRequired()",
+		"if (!isInstalledApp() && !workerRequired())",
+		"updateViaCache: 'none'",
+		"document.visibilityState === 'visible'",
+		"window.addEventListener('online', checkForUpdate)",
+		"async function removeServiceWorkers()",
+		"name.startsWith(prefix)",
+	} {
+		if !strings.Contains(app.Body.String(), want) {
+			t.Errorf("page script does not implement installed-app worker policy: missing %q", want)
+		}
+	}
+	for _, want := range []string{"window.showToast = showToast", "window.dismissToast = dismissToast", "window.dismissAllToasts = dismissAllToasts", "data-toast-warning-duration", "form.dataset.confirmMessage", "data-confirm-dialog-accept", "form.requestSubmit()", "dataset.loadingDefault"} {
 		if !strings.Contains(app.Body.String(), want) {
 			t.Errorf("page script does not expose toast behavior %q", want)
 		}
+	}
+	adminApp := httptest.NewRecorder()
+	h.ServeHTTP(adminApp, httptest.NewRequest("GET", "/static/js/admin.js?v="+version.AssetStamp(), nil))
+	if adminApp.Code != http.StatusOK || !strings.Contains(adminApp.Body.String(), "OFFLINE_VARIANT") || !strings.Contains(adminApp.Body.String(), "admin-only-handler()") {
+		t.Fatalf("combined admin script response = %d %q", adminApp.Code, adminApp.Body.String())
+	}
+}
+
+func TestWorkerAndPageCachesUseConfiguredApplicationName(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.ApplicationName = `Example "App"`
+	h := NewHandler(Options{Config: cfg}).(*handler)
+	worker := httptest.NewRecorder()
+	h.ServeHTTP(worker, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	if !strings.Contains(worker.Body.String(), `const APP_NAME = "Example \"App\""`) || strings.Contains(worker.Body.String(), "__APP_NAME__") {
+		t.Fatalf("worker app name was not safely rendered: %q", worker.Body.String()[:min(180, worker.Body.Len())])
+	}
+	app := httptest.NewRecorder()
+	h.ServeHTTP(app, httptest.NewRequest(http.MethodGet, "/static/js/app.js", nil))
+	if !strings.Contains(app.Body.String(), `meta[name="application-name"]`) || !strings.Contains(app.Body.String(), "`${appName}-offline-strings`") {
+		t.Fatal("page script does not use the application name for its cache namespace")
+	}
+}
+
+func TestAppScriptImplementsSingleSubmitRecovery(t *testing.T) {
+	h := NewHandler(Options{Config: config.DefaultConfig()})
+	asset := httptest.NewRecorder()
+	h.ServeHTTP(asset, httptest.NewRequest("GET", "/static/js/app.js?v="+version.AssetStamp(), nil))
+	if asset.Code != http.StatusOK {
+		t.Fatalf("app script status = %d", asset.Code)
+	}
+	for _, want := range []string{
+		"document.addEventListener('submit', event =>",
+		"form.dataset.submitting",
+		"button.setAttribute('aria-busy', 'true')",
+		"button.style.setProperty('--btn-hold-width'",
+		"button.style.removeProperty('--btn-hold-width')",
+		"inputStates.set(button, button.value)",
+		"['submiterror', 'submitcomplete']",
+		"if (event.persisted)",
+	} {
+		if !strings.Contains(asset.Body.String(), want) {
+			t.Errorf("app script does not implement single-submit behavior: missing %q", want)
+		}
+	}
+	if strings.Contains(asset.Body.String(), "button.removeAttribute('name')") || strings.Contains(asset.Body.String(), "submit-loading-indicator") {
+		t.Fatal("submit progress rewrites submitted input data instead of preserving the input value")
+	}
+	components := httptest.NewRecorder()
+	h.ServeHTTP(components, httptest.NewRequest("GET", "/static/css/components.css?v="+version.AssetStamp(), nil))
+	if !strings.Contains(components.Body.String(), `.btn[aria-busy="true"] { pointer-events: none; min-width: var(--btn-hold-width, auto); }`) {
+		t.Fatal("component stylesheet does not hold busy button width through --btn-hold-width")
 	}
 }
 

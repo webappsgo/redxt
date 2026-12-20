@@ -85,9 +85,16 @@ type Context struct {
 	ProjectOrg string
 	// InternalOrg is the frozen {internal_org} path-namespace identifier.
 	InternalOrg string
-	// InternalName is the frozen {internal_name} identifier - also the
-	// dedicated system user/group name and the init-system service name.
+	// InternalName is the frozen {internal_name} identifier and dedicated
+	// system user/group name.
 	InternalName string
+	// ServiceName is the init-system label. It defaults to InternalName;
+	// companion binaries can use distinct labels while sharing the account.
+	ServiceName string
+	// KeepSystemUser preserves the shared service account during uninstall.
+	KeepSystemUser bool
+	// PreserveData leaves shared application directories intact on uninstall.
+	PreserveData bool
 	// AppName is the human-facing description used in OpenRC/SysVinit
 	// comments. Defaults to ProjectName when empty.
 	AppName string
@@ -102,6 +109,10 @@ type Context struct {
 	BackupDir string
 	// PIDFile is the resolved privileged-mode PID file path.
 	PIDFile string
+	// UserHome is the current user's home directory for per-user service files.
+	UserHome string
+	// UserService selects user-level unit paths and commands.
+	UserService bool
 }
 
 // appName returns c.AppName, falling back to c.ProjectName when unset.
@@ -112,12 +123,19 @@ func (c Context) appName() string {
 	return c.ProjectName
 }
 
+func (c Context) serviceName() string {
+	if c.ServiceName != "" {
+		return c.ServiceName
+	}
+	return c.InternalName
+}
+
 // plistName returns the reverse-DNS style launchd label derived from
 // InternalOrg/InternalName, e.g. "org.webappsgo.redxt". AI.md PART 24/25
 // reference {plist_name} without dictating its exact format; reverse-DNS
 // is the documented launchd convention.
 func (c Context) plistName() string {
-	return "org." + c.InternalOrg + "." + c.InternalName
+	return "org." + c.InternalOrg + "." + c.serviceName()
 }
 
 // Manager drives service install/uninstall/status for the detected

@@ -14,6 +14,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/security"
 )
 
 var releaseVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$`)
@@ -163,6 +164,42 @@ func NewCLIBinaryHandler(o Options) http.Handler {
 func NewAgentBinaryHandler(o Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !validBinaryBearer(o, r, "agent") {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		serveReleaseBinary(w, r, agentBinaryDir(o), "agent", true)
+	})
+}
+
+// NewUserAgentBinaryHandler limits the user-scoped update route to user-owned
+// agent credentials before applying the shared binary verification flow.
+func NewUserAgentBinaryHandler(o Options) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Fields(r.Header.Get("Authorization"))
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		info, err := security.ParseToken(parts[1])
+		if err != nil || info.OwnerType != security.OwnerUser || !validBinaryBearer(o, r, "agent") {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		serveReleaseBinary(w, r, agentBinaryDir(o), "agent", true)
+	})
+}
+
+// NewOrgAgentBinaryHandler requires an agent-scoped token owned by the
+// organization named in the scoped route before serving the verified release.
+func NewOrgAgentBinaryHandler(o Options) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Fields(r.Header.Get("Authorization"))
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		info, err := security.ParseToken(parts[1])
+		if err != nil || info.OwnerType != security.OwnerOrg || o.VerifyOrgAgentBinaryToken == nil || !o.VerifyOrgAgentBinaryToken(r.Context(), parts[1], r.PathValue("slug")) {
 			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
 			return
 		}

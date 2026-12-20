@@ -7,7 +7,7 @@
 }
 
 @layer tokens {
-  :root {
+  :root, [data-theme="dark"] {
     color-scheme: dark;
     --color-bg: #282a36;
     --color-bg-secondary: #21222c;
@@ -146,7 +146,7 @@
     --shadow-dropdown: var(--shadow-md);
   }
 
-  :root[data-theme="light"] {
+  :root[data-theme="light"], [data-theme="light"] {
     color-scheme: light;
     --color-bg: #ffffff;
     --color-bg-secondary: #f6f8fa;

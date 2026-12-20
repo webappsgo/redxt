@@ -1,0 +1,19 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_tftp.title"}}</h1><p class="admin-muted">{{t "admin_tftp.lead"}}</p></header>
+{{if .Data.Error}}<section class="admin-panel"><p role="alert">{{.Data.Error}}</p></section>{{end}}
+<section class="admin-panel">
+<form method="post" action="{{.Base}}/tftp/access" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <fieldset><legend>{{t "admin_tftp.mode"}}</legend>
+    <label><input type="radio" name="mode" value="private" {{if eq .Data.Mode "private"}}checked{{end}}> {{t "admin_tftp.private"}}</label>
+    <label><input type="radio" name="mode" value="all" {{if eq .Data.Mode "all"}}checked{{end}}> {{t "admin_tftp.all"}}</label>
+    <label><input type="radio" name="mode" value="custom" {{if eq .Data.Mode "custom"}}checked{{end}}> {{t "admin_tftp.custom"}}</label>
+  </fieldset>
+  <label>{{t "admin_tftp.cidrs"}}
+    <textarea name="cidrs" rows="6" class="long-string" spellcheck="false">{{.Data.CIDRs}}</textarea>
+    <small>{{t "admin_tftp.cidrs_help"}}</small>
+  </label>
+  <button type="submit">{{t "admin_tftp.save"}}</button>
+</form>
+</section>
+{{end}}

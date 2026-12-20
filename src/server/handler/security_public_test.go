@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,6 +72,29 @@ func TestSecurityTextAndJSONUseSameContacts(t *testing.T) {
 	}
 }
 
+func TestSecurityThanksAPIUsesISODateAndPageLocalizesDate(t *testing.T) {
+	t.Setenv("TZ", "America/New_York")
+	ts := newTestServer(t)
+	h := ts.handler
+	h.securityThanks = func(context.Context) ([]SecurityThanksEntry, error) {
+		return []SecurityThanksEntry{{Credit: "Researcher", Date: time.Date(2026, time.January, 1, 2, 0, 0, 0, time.UTC), Severity: "high"}}, nil
+	}
+
+	page := httptest.NewRecorder()
+	pageRequest := httptest.NewRequest(http.MethodGet, "/server/security/thanks?lang=ar", nil)
+	h.SecurityWeb().ServeHTTP(page, pageRequest)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "٣١/١٢/٢٠٢٥") {
+		t.Fatalf("localized security thanks page = %d: %s", page.Code, page.Body.String())
+	}
+
+	api := httptest.NewRecorder()
+	apiRequest := httptest.NewRequest(http.MethodGet, h.config.APIBasePath()+"/server/security/thanks", nil)
+	h.SecurityAPI().ServeHTTP(api, apiRequest)
+	if api.Code != http.StatusOK || !strings.Contains(api.Body.String(), `"date": "2026-01-01"`) {
+		t.Fatalf("ISO security thanks API = %d: %s", api.Code, api.Body.String())
+	}
+}
+
 func TestSecurityContactFormIsOmittedWhenDisabled(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Pages.Contact.Enabled = false
@@ -85,5 +109,37 @@ func TestSecurityContactFormIsOmittedWhenDisabled(t *testing.T) {
 	h.SecurityWeb().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
 	if strings.Contains(response.Body.String(), "/server/contact?security_id=") {
 		t.Fatalf("disabled contact form was advertised: %s", response.Body.String())
+	}
+}
+
+func TestSecurityReportHeadDoesNotConsumeStatusToken(t *testing.T) {
+	ts := newTestServer(t)
+	h := ts.handler
+	var consumeValues []bool
+	h.SetContactProviders(nil, func(_ context.Context, _, token string, consume bool) (SecurityStatus, error) {
+		consumeValues = append(consumeValues, consume)
+		if token == "invalid" {
+			return SecurityStatus{}, errors.New("invalid status token")
+		}
+		return SecurityStatus{Status: "triaged"}, nil
+	}, nil, nil, nil, nil, nil, nil, nil)
+	path := "/server/security/report/sec_0123456789abcdef?token=secret"
+	head := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(head, httptest.NewRequest(http.MethodHead, path, nil))
+	if head.Code != http.StatusOK || head.Body.Len() != 0 {
+		t.Fatalf("HEAD response = %d with %d body bytes", head.Code, head.Body.Len())
+	}
+	invalidHead := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(invalidHead, httptest.NewRequest(http.MethodHead, "/server/security/report/sec_0123456789abcdef?token=invalid", nil))
+	if invalidHead.Code != http.StatusNotFound || invalidHead.Body.Len() != 0 {
+		t.Fatalf("invalid-token HEAD response = %d with %d body bytes", invalidHead.Code, invalidHead.Body.Len())
+	}
+	get := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(get, httptest.NewRequest(http.MethodGet, path, nil))
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET response = %d: %s", get.Code, get.Body.String())
+	}
+	if len(consumeValues) != 3 || consumeValues[0] || consumeValues[1] || !consumeValues[2] {
+		t.Fatalf("status token consume flags = %v, want [false false true]", consumeValues)
 	}
 }

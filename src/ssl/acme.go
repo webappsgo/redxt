@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -70,18 +71,38 @@ func (m *Manager) Issue(ctx context.Context) (*Certificate, error) {
 // writes it into the app-managed tree as fullchain.pem and privkey.pem, and
 // installs it when fqdn is the manager's own hostname.
 func (m *Manager) IssueFor(ctx context.Context, fqdn string) (*Certificate, error) {
+	return m.issueFor(ctx, fqdn, m.challenge, nil, true)
+}
+
+// IssueForWithChallenge obtains a certificate without writing certificate
+// files; the caller stores the returned material in its encrypted domain row.
+func (m *Manager) IssueForWithChallenge(ctx context.Context, fqdn string, challengeType ChallengeType, dnsProvider challenge.Provider) (*Certificate, error) {
+	return m.issueFor(ctx, fqdn, challengeType, dnsProvider, false)
+}
+
+func (m *Manager) issueFor(ctx context.Context, fqdn string, challengeType ChallengeType, dnsProvider challenge.Provider, persist bool) (*Certificate, error) {
 	host := normalizeHost(fqdn)
 	if host == "" {
 		return nil, ErrNoFQDN
 	}
+	wildcard := strings.HasPrefix(host, "*.")
+	hostForValidation := strings.TrimPrefix(host, "*.")
+	if wildcard && challengeType != ChallengeDNS01 {
+		return nil, fmt.Errorf("%w: wildcard certificates require dns-01", ErrInvalidChallenge)
+	}
 	if !m.cfg.LetsEncrypt.Enabled {
 		return nil, ErrACMEDisabled
 	}
-	if !urlvars.IsValidSSLHost(host) {
+	if !urlvars.IsValidSSLHost(hostForValidation) {
 		return nil, fmt.Errorf("%w: %q", ErrHostNotEligible, host)
 	}
-	var dnsProvider challenge.Provider
-	if m.challenge == ChallengeDNS01 {
+	if challengeType != ChallengeHTTP01 && challengeType != ChallengeTLSALPN01 && challengeType != ChallengeDNS01 {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidChallenge, challengeType)
+	}
+	if challengeType == ChallengeDNS01 && dnsProvider == nil {
+		if m.challenge != ChallengeDNS01 {
+			return nil, fmt.Errorf("ssl: DNS-01 provider is required")
+		}
 		provider, providerErr := NewDNSProvider(m.cfg.LetsEncrypt.DNSProvider, m.cfg.LetsEncrypt.DNSCredentials)
 		if providerErr != nil {
 			return nil, providerErr
@@ -107,7 +128,7 @@ func (m *Manager) IssueFor(ctx context.Context, fqdn string) (*Certificate, erro
 		return nil, fmt.Errorf("ssl: authorize order for %q: %w", host, err)
 	}
 	for _, authzURL := range order.AuthzURLs {
-		if err := m.solve(ctx, client, authzURL, dnsProvider); err != nil {
+		if err := m.solve(ctx, client, authzURL, challengeType, dnsProvider); err != nil {
 			return nil, err
 		}
 	}
@@ -131,21 +152,40 @@ func (m *Manager) IssueFor(ctx context.Context, fqdn string) (*Certificate, erro
 	if err != nil {
 		return nil, fmt.Errorf("ssl: finalize order for %q: %w", host, err)
 	}
-	if err := writeChain(LetsEncryptDir(m.locator.SSLRoot, host), chain, certKey); err != nil {
-		return nil, err
+	var cert *Certificate
+	if persist {
+		if err := writeChain(LetsEncryptDir(m.locator.SSLRoot, host), chain, certKey); err != nil {
+			return nil, err
+		}
+		cert, err = ParseCandidate(letsEncryptCandidate(m.locator.SSLRoot, host))
+	} else {
+		cert, err = certificateFromChain(host, chain, certKey)
 	}
-
-	cert, err := ParseCandidate(letsEncryptCandidate(m.locator.SSLRoot, host))
 	if err != nil {
 		return nil, err
 	}
-	if host == m.fqdn {
+	if persist && host == m.fqdn {
 		m.install(cert)
 	}
-	if m.challenge == ChallengeDNS01 && m.onDNSCredentialSuccess != nil {
+	if persist && challengeType == ChallengeDNS01 && m.onDNSCredentialSuccess != nil {
 		m.onDNSCredentialSuccess(time.Now().UTC())
 	}
 	return cert, nil
+}
+
+func certificateFromChain(host string, chain [][]byte, key *ecdsa.PrivateKey) (*Certificate, error) {
+	if len(chain) == 0 {
+		return nil, ErrEmptyChain
+	}
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		return nil, fmt.Errorf("ssl: parse issued certificate for %q: %w", host, err)
+	}
+	tlsCertificate := tls.Certificate{Certificate: chain, PrivateKey: key, Leaf: leaf}
+	return &Certificate{
+		FQDN: host, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter,
+		Leaf: leaf, TLS: tlsCertificate,
+	}, nil
 }
 
 // registerAccount creates the ACME account on first use and treats an
@@ -165,7 +205,7 @@ func (m *Manager) registerAccount(ctx context.Context, client *acme.Client) erro
 }
 
 // solve satisfies one authorization using the configured challenge type.
-func (m *Manager) solve(ctx context.Context, client *acme.Client, authzURL string, dnsProvider challenge.Provider) error {
+func (m *Manager) solve(ctx context.Context, client *acme.Client, authzURL string, challengeType ChallengeType, dnsProvider challenge.Provider) error {
 	authz, err := client.GetAuthorization(ctx, authzURL)
 	if err != nil {
 		return fmt.Errorf("ssl: fetch authorization: %w", err)
@@ -173,21 +213,21 @@ func (m *Manager) solve(ctx context.Context, client *acme.Client, authzURL strin
 	if authz.Status == acme.StatusValid {
 		return nil
 	}
-	challenge := pickChallenge(authz.Challenges, m.challenge)
+	challenge := pickChallenge(authz.Challenges, challengeType)
 	if challenge == nil {
-		return fmt.Errorf("%w: %s for %q", ErrChallengeUnavailable, m.challenge, authz.Identifier.Value)
+		return fmt.Errorf("%w: %s for %q", ErrChallengeUnavailable, challengeType, authz.Identifier.Value)
 	}
-	cleanup, err := m.prepareChallenge(ctx, client, challenge, authz.Identifier.Value, dnsProvider)
+	cleanup, err := m.prepareChallenge(ctx, client, challengeType, challenge, authz.Identifier.Value, dnsProvider)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
 	if _, err := client.Accept(ctx, challenge); err != nil {
-		return fmt.Errorf("ssl: accept %s challenge for %q: %w", m.challenge, authz.Identifier.Value, err)
+		return fmt.Errorf("ssl: accept %s challenge for %q: %w", challengeType, authz.Identifier.Value, err)
 	}
 	if _, err := client.WaitAuthorization(ctx, authz.URI); err != nil {
-		return fmt.Errorf("ssl: %s validation of %q failed: %w", m.challenge, authz.Identifier.Value, err)
+		return fmt.Errorf("ssl: %s validation of %q failed: %w", challengeType, authz.Identifier.Value, err)
 	}
 	return nil
 }
@@ -204,8 +244,8 @@ func pickChallenge(offered []*acme.Challenge, want ChallengeType) *acme.Challeng
 
 // prepareChallenge arms the local responder or DNS provider for one
 // challenge and returns the function that removes the challenge response.
-func (m *Manager) prepareChallenge(ctx context.Context, client *acme.Client, challenge *acme.Challenge, identifier string, dnsProvider challenge.Provider) (func(), error) {
-	switch m.challenge {
+func (m *Manager) prepareChallenge(ctx context.Context, client *acme.Client, challengeType ChallengeType, challenge *acme.Challenge, identifier string, dnsProvider challenge.Provider) (func(), error) {
+	switch challengeType {
 	case ChallengeHTTP01:
 		response, err := client.HTTP01ChallengeResponse(challenge.Token)
 		if err != nil {
@@ -252,7 +292,7 @@ func (m *Manager) prepareChallenge(ctx context.Context, client *acme.Client, cha
 			_ = dnsProvider.CleanUp(ctx, domain, challenge.Token, keyAuth)
 		}, nil
 	}
-	return nil, fmt.Errorf("%w: %q", ErrInvalidChallenge, m.challenge.String())
+	return nil, fmt.Errorf("%w: %q", ErrInvalidChallenge, challengeType)
 }
 
 // accountKey loads the persisted ACME account key, generating and storing a

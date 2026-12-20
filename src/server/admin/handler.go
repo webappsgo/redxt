@@ -17,6 +17,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -30,20 +31,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/blocklist"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/dns"
+	"github.com/webappsgo/redxt/src/mode"
+	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/scheduler"
 	"github.com/webappsgo/redxt/src/security"
 	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/model"
+	"github.com/webappsgo/redxt/src/server/notificationws"
 	serverstore "github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/server/template"
+	userservice "github.com/webappsgo/redxt/src/service"
 	"github.com/webappsgo/redxt/src/ssl"
+	tftpservice "github.com/webappsgo/redxt/src/tftp"
 	"github.com/webappsgo/redxt/src/update"
+	"github.com/webappsgo/redxt/src/urlvars"
 	"github.com/webappsgo/redxt/src/user"
 )
 
@@ -58,8 +67,12 @@ const csrfTokenLength = 32
 
 // Options configures a Handler.
 type Options struct {
+	// CacheDir stores derived branding image variants.
+	CacheDir string
 	// Service is the PART 17 admin account lifecycle.
 	Service *Service
+	// RegularUsers provides the account policy and activation flow for PART 34.
+	RegularUsers *userservice.Service
 	// Backups provides the verified backup lifecycle shown by the admin panel.
 	Backups BackupManager
 	// Config is the live configuration, read per request so a runtime
@@ -69,6 +82,14 @@ type Options struct {
 	GeoIPDatabases func() []GeoIPDatabaseState
 	// GeoIPPolicyChanged applies a persisted policy to the live lookup service.
 	GeoIPPolicyChanged func(config.GeoIP)
+	// TFTPPolicyChanged applies a persisted access policy to the live TFTP listener.
+	TFTPPolicyChanged func(tftpservice.SourcePolicy)
+	// DNSRecursionPolicyChanged applies a persisted recursion ACL to the live DNS handler.
+	DNSRecursionPolicyChanged func(config.DNSRecursion)
+	// DNSConditionalForwardRulesChanged applies persisted conditional rules to the live resolver.
+	DNSConditionalForwardRulesChanged func([]dns.ConditionalForwardRule)
+	// DNSClientGroupForwardRulesChanged applies persisted client-group overrides to the live resolver.
+	DNSClientGroupForwardRulesChanged func([]dns.ClientGroupForwardRule)
 	// Blocklists is the live last-good matcher and source status manager.
 	Blocklists *blocklist.Manager
 	// ReloadBlocklists republishes source configuration after it is persisted.
@@ -94,84 +115,143 @@ type Options struct {
 	ClientIP func(*http.Request) string
 	// ResolveOrigin returns the trusted request scheme and canonical origin.
 	ResolveOrigin func(*http.Request) (string, string)
+	// OverlayAddresses returns the active onion and I2P hostnames.
+	OverlayAddresses func() (onion, i2p string)
+	// URLVars shares the server's live URL resolver when available.
+	URLVars *urlvars.Resolver
 	// AfterRestore queues a verified restore to run after listeners and
 	// database handles have been shut down.
 	AfterRestore func(func() error) bool
 	// Started is the process start time used for the dashboard uptime.
 	Started time.Time
+	// ServerStatus returns the current public health status for the admin footer.
+	ServerStatus func(context.Context) template.AdminServerStatus
 	// Scheduler exposes the live scheduler after startup has registered its tasks.
 	Scheduler func() *scheduler.Scheduler
 	// Audit records security relevant administrative actions.
 	Audit func(event, actor string, details map[string]any, success bool)
+	// AuditContext records API actions with the transport context.
+	AuditContext func(context.Context, string, string, map[string]any, bool)
 	// FQDN returns the configured runtime server name for defaults and templates.
 	FQDN func() string
 	// Updates performs the verified PART 23 update check and installation flow.
 	Updates UpdateRunner
+	// StartedElevated records whether the server process originally started elevated.
+	StartedElevated bool
+	// RequestRestart queues the supervised restart after an update is staged.
+	RequestRestart func() bool
 	// BinaryPath is the resolved path of the running server executable.
 	BinaryPath string
 	// ServiceName is the service identifier used when restarting after installation.
 	ServiceName string
 	// DataDir is the resolved data directory used for update attempt markers.
 	DataDir string
+	// ClusterInstanceID is this process's random identity for automated join checks.
+	ClusterInstanceID string
 	// SecurityDB is the application database holding coordinated disclosure reports.
 	SecurityDB *database.DB
+	// Allowlist is the live matcher shared with the request middleware.
+	Allowlist *middleware.AllowlistLookup
+	// IPBlocks is the live persisted block matcher shared with middleware.
+	IPBlocks *middleware.IPBlockLookup
 	// DecryptSecurityValue opens AES-encrypted disclosure records for an authenticated admin.
 	DecryptSecurityValue func(string) (string, error)
 	// DecryptSecurityReport opens PGP-encrypted report bodies using the stored installation secret.
-	DecryptSecurityReport func(context.Context, string) (string, error)
-	SecurityNotify        func(context.Context, string, string, string, string) error
-	SecurityEvent         func(string, map[string]any)
-	SecurityPGPMetadata   func(context.Context) (string, time.Time, time.Time, bool, error)
-	SecurityPGPPublic     func(context.Context) (string, error)
-	GenerateSecurityPGP   func(context.Context, string) error
-	RotateSecurityPGP     func(context.Context, string) error
-	RepublishSecurityPGP  func(context.Context) error
-	ExportSecurityPGP     func(context.Context) (string, error)
-	ImportSecurityPGP     func(context.Context, string, string, bool) (bool, error)
-	DeleteSecurityPGP     func(context.Context) error
+	DecryptSecurityReport    func(context.Context, string) (string, error)
+	SecurityNotify           func(context.Context, string, string, string, string) error
+	SecurityEvent            func(string, map[string]any)
+	SecurityPGPMetadata      func(context.Context) (string, time.Time, time.Time, bool, error)
+	SecurityPGPPublic        func(context.Context) (string, error)
+	GenerateSecurityPGP      func(context.Context, string) error
+	RotateSecurityPGP        func(context.Context, string) error
+	RepublishSecurityPGP     func(context.Context) error
+	ExportSecurityPGP        func(context.Context) (string, error)
+	ImportSecurityPGP        func(context.Context, string, string, bool) (bool, error)
+	DeleteSecurityPGP        func(context.Context) error
+	RotateInstallationSecret func(context.Context, string, string, string) error
+	RotateEncryptionKey      func(context.Context, string, string, string) error
+	RotateAgentSigningKey    func(context.Context, string) (string, string, int, error)
+	RevokeAgentSigningKey    func(context.Context, string, string) (int, error)
+	BuildClusterBootstrap    func(context.Context, string, string, string) (security.ClusterBootstrapPayload, error)
+	ValidateClusterPublicURL func(context.Context, string) error
 }
 
 // Handler serves the admin panel's server-rendered surface.
 type Handler struct {
-	svc                   *Service
-	backups               BackupManager
-	config                *config.Config
-	geoIPDatabases        func() []GeoIPDatabaseState
-	geoIPPolicyChanged    func(config.GeoIP)
-	blocklists            *blocklist.Manager
-	reloadBlocklists      func()
-	retireBlocklistSource func(string) error
-	sslRoot               string
-	logRoot               string
-	templates             *template.Set
-	isRegularUser         func(*http.Request) bool
-	isHTTPS               func(*http.Request) bool
-	clientIP              func(*http.Request) string
-	resolveOrigin         func(*http.Request) (string, string)
-	afterRestore          func(func() error) bool
-	started               time.Time
-	scheduler             func() *scheduler.Scheduler
-	audit                 func(event, actor string, details map[string]any, success bool)
-	fqdn                  func() string
-	updates               UpdateRunner
-	binaryPath            string
-	serviceName           string
-	dataDir               string
-	securityDB            *database.DB
-	decryptSecurityValue  func(string) (string, error)
-	decryptSecurityReport func(context.Context, string) (string, error)
-	securityNotify        func(context.Context, string, string, string, string) error
-	securityEvent         func(string, map[string]any)
-	securityPGPMetadata   func(context.Context) (string, time.Time, time.Time, bool, error)
-	securityPGPPublic     func(context.Context) (string, error)
-	generateSecurityPGP   func(context.Context, string) error
-	rotateSecurityPGP     func(context.Context, string) error
-	republishSecurityPGP  func(context.Context) error
-	exportSecurityPGP     func(context.Context) (string, error)
-	importSecurityPGP     func(context.Context, string, string, bool) (bool, error)
-	deleteSecurityPGP     func(context.Context) error
-	privateExportMu       sync.Mutex
-	privateExportTimes    map[int64]time.Time
+	svc                               *Service
+	regularUsers                      *userservice.Service
+	backups                           BackupManager
+	config                            *config.Config
+	geoIPDatabases                    func() []GeoIPDatabaseState
+	geoIPPolicyChanged                func(config.GeoIP)
+	tftpPolicyChanged                 func(tftpservice.SourcePolicy)
+	dnsRecursionPolicyChanged         func(config.DNSRecursion)
+	dnsConditionalForwardRulesChanged func([]dns.ConditionalForwardRule)
+	dnsClientGroupForwardRulesChanged func([]dns.ClientGroupForwardRule)
+	blocklists                        *blocklist.Manager
+	reloadBlocklists                  func()
+	retireBlocklistSource             func(string) error
+	sslRoot                           string
+	logRoot                           string
+	templates                         *template.Set
+	isRegularUser                     func(*http.Request) bool
+	isHTTPS                           func(*http.Request) bool
+	clientIP                          func(*http.Request) string
+	resolveOrigin                     func(*http.Request) (string, string)
+	overlayAddresses                  func() (onion, i2p string)
+	publicURLs                        *urlvars.Resolver
+	afterRestore                      func(func() error) bool
+	started                           time.Time
+	serverStatus                      func(context.Context) template.AdminServerStatus
+	scheduler                         func() *scheduler.Scheduler
+	audit                             func(event, actor string, details map[string]any, success bool)
+	auditContext                      func(context.Context, string, string, map[string]any, bool)
+	fqdn                              func() string
+	updates                           UpdateRunner
+	startedElevated                   bool
+	requestRestart                    func() bool
+	binaryPath                        string
+	serviceName                       string
+	dataDir                           string
+	cacheDir                          string
+	securityDB                        *database.DB
+	allowlistLookup                   *middleware.AllowlistLookup
+	ipBlockLookup                     *middleware.IPBlockLookup
+	allowlistMu                       sync.Mutex
+	decryptSecurityValue              func(string) (string, error)
+	decryptSecurityReport             func(context.Context, string) (string, error)
+	securityNotify                    func(context.Context, string, string, string, string) error
+	notificationWS                    *notificationws.Manager
+	securityEvent                     func(string, map[string]any)
+	securityPGPMetadata               func(context.Context) (string, time.Time, time.Time, bool, error)
+	securityPGPPublic                 func(context.Context) (string, error)
+	generateSecurityPGP               func(context.Context, string) error
+	rotateSecurityPGP                 func(context.Context, string) error
+	rotateInstallationSecret          func(context.Context, string, string, string) error
+	rotateEncryptionKey               func(context.Context, string, string, string) error
+	rotateAgentSigningKey             func(context.Context, string) (string, string, int, error)
+	revokeAgentSigningKey             func(context.Context, string, string) (int, error)
+	republishSecurityPGP              func(context.Context) error
+	exportSecurityPGP                 func(context.Context) (string, error)
+	importSecurityPGP                 func(context.Context, string, string, bool) (bool, error)
+	deleteSecurityPGP                 func(context.Context) error
+	buildClusterBootstrap             func(context.Context, string, string, string) (security.ClusterBootstrapPayload, error)
+	validateClusterPublicURL          func(context.Context, string) error
+	clusterInstanceID                 string
+	recoveryViewsMu                   sync.Mutex
+	recoveryViews                     map[int64]adminRecoveryView
+	profileTokenViewsMu               sync.Mutex
+	profileTokenViews                 map[int64]adminProfileTokenView
+}
+
+func (h *Handler) auditAPI(ctx context.Context, event, actor string, details map[string]any, success bool) {
+	if h.auditContext != nil {
+		h.auditContext(ctx, event, actor, details, success)
+		return
+	}
+	if h.audit != nil {
+		h.audit(event, actor, details, success)
+	}
 }
 
 // New returns a Handler.
@@ -182,81 +262,209 @@ func New(opts Options) (*Handler, error) {
 	if opts.Config == nil {
 		return nil, errors.New("admin: config is required")
 	}
+	if opts.Allowlist == nil {
+		lookup, err := middleware.NewAllowlistLookup(opts.Config.Server.Security.Allowlist)
+		if err != nil {
+			return nil, err
+		}
+		opts.Allowlist = lookup
+	}
 	if opts.Updates == nil {
 		opts.Updates = update.NewClient()
 	}
+	if opts.ValidateClusterPublicURL == nil {
+		opts.ValidateClusterPublicURL = validateClusterPublicURL
+	}
+	clusterInstanceID := strings.TrimSpace(opts.ClusterInstanceID)
+	if clusterInstanceID == "" {
+		var err error
+		clusterInstanceID, err = newClusterInstanceID()
+		if err != nil {
+			return nil, err
+		}
+	}
+	publicURLs := opts.URLVars
+	if publicURLs == nil {
+		publicURLs = urlvars.New(urlvars.Options{
+			Listen: opts.Config.Server.Listen, Port: opts.Config.Server.Port,
+			BaseURL: opts.Config.Server.BaseURL, PublicOrigin: opts.Config.Server.PublicOrigin,
+			HTTPSServing: opts.Config.HTTPSPort() > 0, HTTPSPort: opts.Config.HTTPSPort(),
+			TrustedProxies: opts.Config.Server.TrustedProxies, OnionAddress: opts.Config.Server.Tor.OnionAddress,
+			Learning: urlvars.LearningOptions{
+				Enabled: urlvars.Bool(opts.Config.Server.URLDetection.Learning), MinSamples: opts.Config.Server.URLDetection.MinSamples,
+				SampleWindow: opts.Config.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(opts.Config.Server.URLDetection.LogChanges),
+				LiveReload: urlvars.Bool(opts.Config.Server.URLDetection.LiveReload),
+			},
+			Mode: mode.Mode(opts.Config.Server.Mode), ProjectName: paths.ProjectName(),
+		})
+	}
 	return &Handler{
-		svc:                   opts.Service,
-		backups:               opts.Backups,
-		config:                opts.Config,
-		geoIPDatabases:        opts.GeoIPDatabases,
-		geoIPPolicyChanged:    opts.GeoIPPolicyChanged,
-		blocklists:            opts.Blocklists,
-		reloadBlocklists:      opts.ReloadBlocklists,
-		retireBlocklistSource: opts.RetireBlocklistSource,
-		sslRoot:               opts.SSLRoot,
-		logRoot:               opts.LogRoot,
-		templates:             opts.Templates,
-		isRegularUser:         opts.IsRegularUser,
-		isHTTPS:               opts.IsHTTPS,
-		clientIP:              opts.ClientIP,
-		resolveOrigin:         opts.ResolveOrigin,
-		afterRestore:          opts.AfterRestore,
-		started:               opts.Started,
-		scheduler:             opts.Scheduler,
-		audit:                 opts.Audit,
-		fqdn:                  opts.FQDN,
-		updates:               opts.Updates,
-		binaryPath:            opts.BinaryPath,
-		serviceName:           opts.ServiceName,
-		dataDir:               opts.DataDir,
-		securityDB:            opts.SecurityDB,
-		decryptSecurityValue:  opts.DecryptSecurityValue,
-		decryptSecurityReport: opts.DecryptSecurityReport,
-		securityNotify:        opts.SecurityNotify,
-		securityEvent:         opts.SecurityEvent,
-		securityPGPMetadata:   opts.SecurityPGPMetadata,
-		securityPGPPublic:     opts.SecurityPGPPublic,
-		generateSecurityPGP:   opts.GenerateSecurityPGP,
-		rotateSecurityPGP:     opts.RotateSecurityPGP,
-		republishSecurityPGP:  opts.RepublishSecurityPGP,
-		exportSecurityPGP:     opts.ExportSecurityPGP,
-		importSecurityPGP:     opts.ImportSecurityPGP,
-		deleteSecurityPGP:     opts.DeleteSecurityPGP,
-		privateExportTimes:    make(map[int64]time.Time),
+		svc:                               opts.Service,
+		regularUsers:                      opts.RegularUsers,
+		backups:                           opts.Backups,
+		config:                            opts.Config,
+		geoIPDatabases:                    opts.GeoIPDatabases,
+		geoIPPolicyChanged:                opts.GeoIPPolicyChanged,
+		tftpPolicyChanged:                 opts.TFTPPolicyChanged,
+		dnsRecursionPolicyChanged:         opts.DNSRecursionPolicyChanged,
+		dnsConditionalForwardRulesChanged: opts.DNSConditionalForwardRulesChanged,
+		dnsClientGroupForwardRulesChanged: opts.DNSClientGroupForwardRulesChanged,
+		blocklists:                        opts.Blocklists,
+		reloadBlocklists:                  opts.ReloadBlocklists,
+		retireBlocklistSource:             opts.RetireBlocklistSource,
+		sslRoot:                           opts.SSLRoot,
+		logRoot:                           opts.LogRoot,
+		templates:                         opts.Templates,
+		isRegularUser:                     opts.IsRegularUser,
+		isHTTPS:                           opts.IsHTTPS,
+		clientIP:                          opts.ClientIP,
+		resolveOrigin:                     opts.ResolveOrigin,
+		overlayAddresses:                  opts.OverlayAddresses,
+		publicURLs:                        publicURLs,
+		afterRestore:                      opts.AfterRestore,
+		started:                           opts.Started,
+		serverStatus:                      opts.ServerStatus,
+		scheduler:                         opts.Scheduler,
+		audit:                             opts.Audit,
+		auditContext:                      opts.AuditContext,
+		fqdn:                              opts.FQDN,
+		updates:                           opts.Updates,
+		startedElevated:                   opts.StartedElevated,
+		requestRestart:                    opts.RequestRestart,
+		binaryPath:                        opts.BinaryPath,
+		serviceName:                       opts.ServiceName,
+		dataDir:                           opts.DataDir,
+		cacheDir:                          opts.CacheDir,
+		securityDB:                        opts.SecurityDB,
+		allowlistLookup:                   opts.Allowlist,
+		ipBlockLookup:                     opts.IPBlocks,
+		decryptSecurityValue:              opts.DecryptSecurityValue,
+		decryptSecurityReport:             opts.DecryptSecurityReport,
+		securityNotify:                    opts.SecurityNotify,
+		notificationWS:                    notificationws.NewManager(),
+		securityEvent:                     opts.SecurityEvent,
+		securityPGPMetadata:               opts.SecurityPGPMetadata,
+		recoveryViews:                     make(map[int64]adminRecoveryView),
+		profileTokenViews:                 make(map[int64]adminProfileTokenView),
+		securityPGPPublic:                 opts.SecurityPGPPublic,
+		generateSecurityPGP:               opts.GenerateSecurityPGP,
+		rotateSecurityPGP:                 opts.RotateSecurityPGP,
+		rotateInstallationSecret:          opts.RotateInstallationSecret,
+		rotateEncryptionKey:               opts.RotateEncryptionKey,
+		rotateAgentSigningKey:             opts.RotateAgentSigningKey,
+		revokeAgentSigningKey:             opts.RevokeAgentSigningKey,
+		republishSecurityPGP:              opts.RepublishSecurityPGP,
+		exportSecurityPGP:                 opts.ExportSecurityPGP,
+		importSecurityPGP:                 opts.ImportSecurityPGP,
+		deleteSecurityPGP:                 opts.DeleteSecurityPGP,
+		buildClusterBootstrap:             opts.BuildClusterBootstrap,
+		validateClusterPublicURL:          opts.ValidateClusterPublicURL,
+		clusterInstanceID:                 clusterInstanceID,
 	}, nil
 }
 
-// Web returns the admin panel, mounted under the configured admin path.
-//
-// The base path is read once at construction so the mux's registered
-// patterns are fixed for the lifetime of this handler; a change to
-// server.admin_path takes effect on the next process restart, which
-// matches how every other init-only setting in PART 5 behaves.
+// Web returns the admin panel, rebuilding its route table when the
+// configured admin path changes during a graceful configuration reload.
 func (h *Handler) Web() http.Handler {
-	base := h.config.AdminBasePath()
+	var mu sync.Mutex
+	var mountedBase string
+	var mounted http.Handler
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := h.config.AdminBasePath()
+		if r.URL.Path != base && !strings.HasPrefix(r.URL.Path, base+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		if mounted == nil || mountedBase != base {
+			mountedBase = base
+			mounted = h.webForBase(base)
+		}
+		current := mounted
+		mu.Unlock()
+		if account, ok := h.currentAdmin(r); ok && account.MustChangePassword {
+			if r.Method != http.MethodPost || !strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/logout") {
+				http.Redirect(w, r, "/server/auth/password/change-required", http.StatusSeeOther)
+				return
+			}
+		}
+		current.ServeHTTP(w, r)
+	})
+}
+
+type adminPageRoute struct {
+	method  string
+	path    string
+	handler http.HandlerFunc
+}
+
+func (h *Handler) customDomainPageRoutes(base string) []adminPageRoute {
+	return []adminPageRoute{
+		{method: http.MethodGet, path: base + "/domains", handler: h.customDomainsPage},
+		{method: http.MethodGet, path: base + "/domains/{domain}", handler: h.customDomainPage},
+		{method: http.MethodPost, path: base + "/domains/{domain}/suspend", handler: h.suspendCustomDomainPage},
+		{method: http.MethodPost, path: base + "/domains/{domain}/unsuspend", handler: h.unsuspendCustomDomainPage},
+		{method: http.MethodPost, path: base + "/domains/{domain}/delete", handler: h.deleteCustomDomainPage},
+	}
+}
+
+func (h *Handler) adminAccountOrDomainPage(w http.ResponseWriter, r *http.Request) {
+	first, second := r.PathValue("segment_one"), r.PathValue("segment_two")
+	if first == "domains" && strings.Contains(second, ".") {
+		r.SetPathValue("domain", second)
+		h.customDomainPage(w, r)
+		return
+	}
+	r.SetPathValue("admin_username", first)
+	switch second {
+	case "preferences":
+		h.preferencesPage(w, r)
+	case "notifications":
+		h.notificationsPage(w, r)
+	case "profile":
+		h.profilePage(w, r)
+	default:
+		h.route(w, r)
+	}
+}
+
+func (h *Handler) webForBase(base string) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET "+base+"/setup", h.setupPage)
 	mux.HandleFunc("POST "+base+"/setup", h.setup)
+	mux.HandleFunc("POST "+base+"/setup/account", h.setupAccount)
+	mux.HandleFunc("POST "+base+"/setup/token", h.setupToken)
+	mux.HandleFunc("POST "+base+"/setup/config", h.setupConfig)
+	mux.HandleFunc("POST "+base+"/setup/security", h.setupSecurity)
+	mux.HandleFunc("POST "+base+"/setup/totp/setup", h.setupTOTPStart)
+	mux.HandleFunc("POST "+base+"/setup/totp/verify", h.setupTOTPVerify)
+	mux.HandleFunc("POST "+base+"/setup/totp/recovery-keys/ack", h.setupTOTPAcknowledge)
+	mux.HandleFunc("POST "+base+"/setup/services", h.setupServices)
+	mux.HandleFunc("POST "+base+"/setup/complete", h.setupComplete)
 	mux.HandleFunc("POST "+base+"/logout", h.logout)
 	mux.HandleFunc("POST "+base+"/appearance", h.appearance)
-	mux.HandleFunc("GET "+base+"/{admin_username}/preferences", h.preferencesPage)
 	mux.HandleFunc("POST "+base+"/{admin_username}/preferences", h.savePreferences)
-	mux.HandleFunc("GET "+base+"/{admin_username}/notifications", h.notificationsPage)
+	mux.HandleFunc("GET "+base+"/{segment_one}/{segment_two}", h.adminAccountOrDomainPage)
+	mux.HandleFunc("GET "+base+"/{admin_username}/notifications/preferences", h.notificationPreferencesPage)
+	mux.HandleFunc("POST "+base+"/{admin_username}/notifications/preferences", h.saveNotificationPreferences)
+	mux.HandleFunc("GET "+base+"/{admin_username}/notifications/ws", h.webNotificationsWS)
+	mux.HandleFunc("GET "+base+"/{admin_username}/notifications/clear", h.confirmClearNotifications)
 	mux.HandleFunc("POST "+base+"/{admin_username}/notifications/{notification_id}/read", h.markNotificationRead)
 	mux.HandleFunc("POST "+base+"/{admin_username}/notifications/read-all", h.markAllNotificationsRead)
 	mux.HandleFunc("POST "+base+"/{admin_username}/notifications/clear", h.clearNotifications)
-	mux.HandleFunc("GET "+base+"/{admin_username}/profile", h.profilePage)
+	mux.HandleFunc("POST "+base+"/{admin_username}/profile", h.saveProfilePage)
+	mux.HandleFunc("POST "+base+"/{admin_username}/profile/token/existing", h.adoptProfileTokenPage)
 	mux.HandleFunc("GET "+base+"/{admin_username}/profile/security", h.profileSecurityPage)
 	mux.HandleFunc("GET "+base+"/{admin_username}/profile/security/passkey.js", h.profilePasskeyScript)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/password", h.changePasswordPage)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/totp/setup", h.profileTOTPSetup)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/passkey/setup", h.profilePasskeySetup)
+	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/passkey/reauth/challenge", h.profilePasskeyReauthChallenge)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/passkey/register", h.profilePasskeyRegister)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/passkey/{passkey_id}/rename", h.profilePasskeyRename)
-	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/passkey/{passkey_id}/revoke", h.profilePasskeyRevoke)
-	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/totp/enable", h.profileTOTPEnable)
+	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/passkey/{passkey_id}/delete", h.profilePasskeyRevoke)
+	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/totp/verify", h.profileTOTPEnable)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/totp/disable", h.profileTOTPDisable)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/totp/recovery-keys", h.profileTOTPRecoveryKeys)
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/recovery-keys/ack", h.profileMFAAcknowledge)
@@ -264,18 +472,57 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST "+base+"/{admin_username}/profile/security/pgp", h.saveSecurityPGPProfile)
 	mux.HandleFunc("GET "+base+"/settings", h.settingsPage)
 	mux.HandleFunc("POST "+base+"/settings", h.saveSettings)
+	mux.HandleFunc("GET "+base+"/url", h.urlSettingsPage)
+	mux.HandleFunc("POST "+base+"/url", h.saveURLSettingsPage)
+	mux.HandleFunc("GET "+base+"/branding", h.brandingPage)
+	mux.HandleFunc("POST "+base+"/branding", h.saveBrandingPage)
+	mux.HandleFunc("GET "+base+"/announcements", h.announcementsPage)
+	mux.HandleFunc("POST "+base+"/announcements", h.saveAnnouncementsPage)
+	if h.regularUsers != nil {
+		mux.HandleFunc("GET "+base+"/users", h.regularUsersPage)
+		mux.HandleFunc("POST "+base+"/users", h.createRegularUserPage)
+		for _, route := range h.customDomainPageRoutes(base) {
+			if route.method == http.MethodGet && route.path == base+"/domains/{domain}" {
+				continue
+			}
+			mux.HandleFunc(route.method+" "+route.path, route.handler)
+		}
+	}
 	mux.HandleFunc("GET "+base+"/pages/help", h.helpPagesPage)
 	mux.HandleFunc("POST "+base+"/pages/help", h.saveHelpPages)
 	mux.HandleFunc("GET "+base+"/pages", h.pageEditorsPage)
 	mux.HandleFunc("GET "+base+"/privacy", h.privacySettingsPage)
 	mux.HandleFunc("GET "+base+"/network/blocklists", h.blocklistPage)
-	mux.HandleFunc("POST "+base+"/network/blocklists/settings", h.saveBlocklistPageSettings)
+	mux.HandleFunc("POST "+base+"/network/blocklists", h.saveBlocklistPageSettings)
 	mux.HandleFunc("POST "+base+"/network/blocklists/sources", h.addBlocklistPageSource)
-	mux.HandleFunc("POST "+base+"/network/blocklists/sources/{id}/enabled", h.toggleBlocklistPageSource)
+	mux.HandleFunc("POST "+base+"/network/blocklists/sources/{id}", h.updateBlocklistPageSourceSettings)
 	mux.HandleFunc("POST "+base+"/network/blocklists/sources/{id}/remove", h.removeBlocklistPageSource)
-	mux.HandleFunc("POST "+base+"/network/blocklists/sources/{id}/update", h.updateBlocklistPageSource)
 	mux.HandleFunc("POST "+base+"/network/blocklists/update", h.updateBlocklistPageSources)
+	mux.HandleFunc("POST "+base+"/network/blocklists/update/{id}", h.updateBlocklistPageSource)
 	mux.HandleFunc("POST "+base+"/network/blocklists/check", h.checkBlocklistPageIP)
+	for _, route := range h.bootAssetPageRoutes(base) {
+		mux.HandleFunc(route.method+" "+route.path, route.handler)
+	}
+	for _, route := range h.tftpAccessPageRoutes(base) {
+		mux.HandleFunc(route.method+" "+route.path, route.handler)
+	}
+	for _, route := range h.dnsForwardingPageRoutes(base) {
+		mux.HandleFunc(route.method+" "+route.path, route.handler)
+	}
+	mux.HandleFunc("GET "+base+"/security/allowlist", h.allowlistPage)
+	mux.HandleFunc("GET "+base+"/security/firewall", h.firewallPage)
+	mux.HandleFunc("POST "+base+"/security/allowlist/add", h.addAllowlistPageEntry)
+	mux.HandleFunc("POST "+base+"/security/allowlist/check", h.checkAllowlistPageIP)
+	mux.HandleFunc("POST "+base+"/security/allowlist/{id}/remove", h.removeAllowlistPageEntry)
+	mux.HandleFunc("GET "+base+"/security/blocked-ips", h.blockedIPsPage)
+	mux.HandleFunc("GET "+base+"/security/blocked-ips/export", h.blockedIPsExportPage)
+	mux.HandleFunc("GET "+base+"/security/blocked-ips/{ip}", h.blockedIPDetailPage)
+	mux.HandleFunc("POST "+base+"/security/blocked-ips", h.addBlockedIPPage)
+	mux.HandleFunc("POST "+base+"/security/blocked-ips/bulk", h.bulkUnblockBlockedIPsPage)
+	mux.HandleFunc("POST "+base+"/security/blocked-ips/expired/delete", h.deleteExpiredBlockedIPsPage)
+	mux.HandleFunc("POST "+base+"/security/blocked-ips/{ip}/delete", h.deleteBlockedIPPage)
+	mux.HandleFunc("POST "+base+"/security/blocked-ips/{ip}/extend", h.extendBlockedIPPage)
+	mux.HandleFunc("POST "+base+"/security/blocked-ips/{ip}/permanent", h.makeBlockedIPPermanentPage)
 	mux.HandleFunc("GET "+base+"/network/geoip", h.geoIPPage)
 	mux.HandleFunc("POST "+base+"/network/geoip", h.saveGeoIPPage)
 	mux.HandleFunc("POST "+base+"/network/geoip/update", h.updateGeoIPPage)
@@ -295,47 +542,88 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST "+base+"/update/save", h.saveUpdateSettings)
 	mux.HandleFunc("POST "+base+"/updates/check", h.checkForUpdates)
 	mux.HandleFunc("POST "+base+"/update/check", h.checkForUpdates)
-	mux.HandleFunc("POST "+base+"/updates/install", h.installUpdate)
-	mux.HandleFunc("POST "+base+"/update/install", h.installUpdate)
+	mux.HandleFunc("POST "+base+"/updates/apply", h.installUpdate)
 	mux.HandleFunc("GET "+base+"/scheduler", h.schedulerPage)
-	mux.HandleFunc("POST "+base+"/scheduler/update", h.updateScheduledTask)
-	mux.HandleFunc("POST "+base+"/scheduler/run", h.runScheduledTask)
+	for id := range h.config.Server.Scheduler.Tasks {
+		taskID := id
+		mux.HandleFunc("POST "+base+"/scheduler/"+taskID, func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("id", taskID)
+			h.updateScheduledTask(w, r)
+		})
+		mux.HandleFunc("POST "+base+"/scheduler/"+taskID+"/run", func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("id", taskID)
+			h.runScheduledTask(w, r)
+		})
+		mux.HandleFunc("POST "+base+"/scheduler/"+taskID+"/enable", func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("id", taskID)
+			h.enableScheduledTask(w, r)
+		})
+		mux.HandleFunc("POST "+base+"/scheduler/"+taskID+"/disable", func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("id", taskID)
+			h.disableScheduledTask(w, r)
+		})
+	}
 	mux.HandleFunc("GET "+base+"/logs", h.logsPage)
 	mux.HandleFunc("GET "+base+"/logs/audit", h.logsPage)
 	mux.HandleFunc("GET "+base+"/logs/download", h.downloadLog)
-	mux.HandleFunc("POST "+base+"/logs/clear", h.clearLog)
+	for kind := range h.logTypes() {
+		logType := kind
+		mux.HandleFunc("POST "+base+"/logs/"+logType+"/clear", func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("type", logType)
+			h.clearLog(w, r)
+		})
+	}
 	mux.HandleFunc("GET "+base+"/email", h.emailPage)
 	mux.HandleFunc("POST "+base+"/email", h.saveEmailSettings)
 	mux.HandleFunc("POST "+base+"/email/test", h.sendTestEmail)
 	mux.HandleFunc("GET "+base+"/email/templates", h.emailTemplatesPage)
 	mux.HandleFunc("GET "+base+"/email/templates/{name}", h.editEmailTemplatePage)
-	mux.HandleFunc("POST "+base+"/email/templates/save", h.saveEmailTemplate)
-	mux.HandleFunc("POST "+base+"/email/templates/preview", h.previewEmailTemplate)
-	mux.HandleFunc("POST "+base+"/email/templates/reset", h.resetEmailTemplate)
-	mux.HandleFunc("POST "+base+"/email/templates/test", h.sendTemplateTest)
+	mux.HandleFunc("POST "+base+"/email/templates/{name}", h.saveEmailTemplate)
+	mux.HandleFunc("POST "+base+"/email/templates/{name}/preview", h.previewEmailTemplate)
+	mux.HandleFunc("POST "+base+"/email/templates/{name}/reset", h.resetEmailTemplate)
+	mux.HandleFunc("POST "+base+"/email/templates/{name}/test", h.sendTemplateTest)
 	mux.HandleFunc("GET "+base+"/security/tokens", h.adminTokensPage)
-	mux.HandleFunc("POST "+base+"/security/tokens", h.createAdminToken)
 	mux.HandleFunc("POST "+base+"/security/tokens/{token_id}/revoke", h.revokeAdminToken)
+	mux.HandleFunc("POST "+base+"/security/tokens/{token_id}/rotate", h.rotateAdminTokenPage)
 	mux.HandleFunc("GET "+base+"/security/reports", h.securityReportsPage)
 	mux.HandleFunc("GET "+base+"/security/reports/{tracking_id}", h.securityReportDetailPage)
 	mux.HandleFunc("POST "+base+"/security/reports/{tracking_id}", h.updateSecurityReport)
 	mux.HandleFunc("GET "+base+"/security/policy", h.securityPolicyPage)
 	mux.HandleFunc("POST "+base+"/security/policy", h.saveSecurityPolicy)
+	mux.HandleFunc("POST "+base+"/security/policy/reset", h.resetSecurityPolicy)
 	mux.HandleFunc("GET "+base+"/security/thanks", h.securityThanksPage)
 	mux.HandleFunc("POST "+base+"/security/thanks/{tracking_id}", h.updateSecurityThanks)
 	mux.HandleFunc("GET "+base+"/security/keypair", h.securityKeypairPage)
+	mux.HandleFunc("GET "+base+"/security/encryption", h.securityEncryptionPage)
 	mux.HandleFunc("GET "+base+"/security/locked-accounts", h.lockedAccountsPage)
 	mux.HandleFunc("POST "+base+"/security/locked-accounts/{kind}/{id}/unlock", h.unlockAccountPage)
 	mux.HandleFunc("GET "+base+"/security/auth", h.securityAuthPage)
 	mux.HandleFunc("POST "+base+"/security/auth", h.saveSecurityAuthPage)
+	mux.HandleFunc("GET "+base+"/security/auth/{kind}", h.externalAuthProviderListPage)
+	mux.HandleFunc("GET "+base+"/security/auth/{kind}/new", h.externalAuthProviderNewPage)
+	mux.HandleFunc("POST "+base+"/security/auth/{kind}/new", h.saveExternalAuthProviderPage)
+	mux.HandleFunc("POST "+base+"/security/auth/{kind}/enabled", h.saveExternalAuthFamilyEnabledPage)
+	mux.HandleFunc("GET "+base+"/security/auth/{kind}/{provider}", h.externalAuthProviderDetailPage)
+	mux.HandleFunc("POST "+base+"/security/auth/{kind}/{provider}", h.saveExternalAuthProviderPage)
+	mux.HandleFunc("POST "+base+"/security/auth/{kind}/{provider}/remove", h.removeExternalAuthProviderPage)
+	mux.HandleFunc("GET "+base+"/security/settings", h.securitySettingsPage)
+	mux.HandleFunc("POST "+base+"/security/settings", h.saveSecuritySettingsPage)
 	mux.HandleFunc("GET "+base+"/security/keypair/public", h.downloadSecurityPublicKey)
 	mux.HandleFunc("POST "+base+"/security/keypair/generate", h.generateSecurityKeypair)
 	mux.HandleFunc("POST "+base+"/security/keypair/rotate", h.rotateSecurityKeypair)
-	mux.HandleFunc("POST "+base+"/security/keypair/republish", h.republishSecurityKeypair)
-	mux.HandleFunc("POST "+base+"/security/keypair/private/export", h.exportSecurityPrivateKey)
-	mux.HandleFunc("POST "+base+"/security/keypair/private/import", h.importSecurityPrivateKey)
+	mux.HandleFunc("POST "+base+"/security/keypair/publish", h.republishSecurityKeypair)
+	mux.HandleFunc("POST "+base+"/security/keypair/export", h.exportSecurityPrivateKey)
+	mux.HandleFunc("POST "+base+"/security/keypair/import", h.importSecurityPrivateKey)
 	mux.HandleFunc("POST "+base+"/security/keypair/delete", h.deleteSecurityKeypair)
+	mux.HandleFunc("POST "+base+"/security/keypair/installation-secret/rotate", h.rotateInstallationSecretPage)
+	mux.HandleFunc("POST "+base+"/security/encryption/rotate", h.rotateEncryptionKeyPage)
 	mux.HandleFunc("GET "+base+"/agents", h.agentsPage)
+	mux.HandleFunc("POST "+base+"/agents/signing-key/rotate", h.rotateAgentSigningKeyPage)
+	mux.HandleFunc("POST "+base+"/agents/signing-key/revoke", h.revokeAgentSigningKeyPage)
+	mux.HandleFunc("GET "+base+"/nodes", h.clusterNodesPage)
+	mux.HandleFunc("GET "+base+"/nodes/{node}", h.clusterNodeDetailPage)
+	mux.HandleFunc("GET "+base+"/nodes/settings", h.clusterNodeSettingsPage)
+	mux.HandleFunc("POST "+base+"/nodes/settings", h.saveClusterNodeSettingsPage)
 	mux.HandleFunc("GET "+base+"/agents/add", h.addAgentPage)
 	mux.HandleFunc("POST "+base+"/agents/add", h.createAgentPage)
 	mux.HandleFunc("POST "+base+"/agents/{agent_name}/edit", h.updateAgentPage)
@@ -349,9 +637,9 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST "+base+"/backup/password", h.setBackupPassword)
 	mux.HandleFunc("POST "+base+"/backup/password/remove", h.removeBackupPassword)
 	mux.HandleFunc("GET "+base+"/backup/download", h.downloadBackup)
-	mux.HandleFunc("POST "+base+"/backup/create", h.createBackup)
+	mux.HandleFunc("POST "+base+"/backup", h.createBackup)
 	mux.HandleFunc("POST "+base+"/backup/test", h.testBackup)
-	mux.HandleFunc("POST "+base+"/backup/delete", h.deleteBackup)
+	mux.HandleFunc("POST "+base+"/backup/{id}/delete", h.deleteBackup)
 	mux.HandleFunc("POST "+base+"/backup/restore", h.restoreBackup)
 	mux.HandleFunc("GET "+base+"/info", h.infoPage)
 	mux.Handle(base, http.HandlerFunc(h.fallback))
@@ -359,7 +647,17 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("GET "+base, h.dashboard)
 	mux.HandleFunc("GET "+base+"/", h.route)
 
-	return h.withPrivacySignal(mux)
+	return h.withPrivacySignal(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, base+"/") {
+			parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, base+"/"), "/"), "/")
+			if len(parts) == 3 && parts[1] == "profile" && parts[2] == "token" && parts[0] != "" {
+				r.SetPathValue("admin_username", parts[0])
+				h.issueProfileTokenPage(w, r)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	}))
 }
 
 // WebPrefixes returns the pattern the main router mounts this surface
@@ -426,7 +724,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		}
 	}
 	adminName := ""
-	prefs := Preferences{Theme: theme, FontSize: "medium", DateFormat: "YYYY-MM-DD", TimeFormat: "24h"}
+	prefs := Preferences{Theme: theme, FontSize: "medium", DateFormat: "auto", TimeFormat: "auto"}
 	if current, ok := h.currentAdmin(r); ok {
 		adminName = current.Username
 		if stored, err := h.svc.Preferences(r.Context(), current.ID); err == nil {
@@ -434,17 +732,37 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		}
 	}
 	section := ""
+	serverStatus := template.AdminServerStatus{StatusText: "Issues"}
+	if h.serverStatus != nil {
+		serverStatus = h.serverStatus(r.Context())
+	}
 	switch r.URL.Path {
 	case h.config.AdminBasePath() + "/", h.config.AdminBasePath():
 		section = "dashboard"
 	case h.config.AdminBasePath() + "/settings":
 		section = "settings"
+	case h.config.AdminBasePath() + "/url":
+		section = "settings"
+	case h.config.AdminBasePath() + "/branding":
+		section = "settings"
+	case h.config.AdminBasePath() + "/announcements":
+		section = "announcements"
+	case h.config.AdminBasePath() + "/users":
+		section = "users"
 	case h.config.AdminBasePath() + "/privacy":
 		section = "privacy"
+	case h.config.AdminBasePath() + "/boot-assets", h.config.AdminBasePath() + "/boot-assets/add":
+		section = "boot_assets"
 	case h.config.AdminBasePath() + "/network/blocklists":
 		section = "blocklists"
 	case h.config.AdminBasePath() + "/network/geoip":
 		section = "geoip"
+	case h.config.AdminBasePath() + "/tftp/access":
+		section = "tftp"
+	case h.config.AdminBasePath() + "/dns/forwarding":
+		section = "dns_forwarding"
+	case h.config.AdminBasePath() + "/dns/client-credentials":
+		section = "dns_client_credentials"
 	case h.config.AdminBasePath() + "/tracking":
 		section = "tracking"
 	case h.config.AdminBasePath() + "/pages/help":
@@ -463,6 +781,10 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		section = "email"
 	case h.config.AdminBasePath() + "/security/tokens":
 		section = "tokens"
+	case h.config.AdminBasePath() + "/security/allowlist":
+		section = "allowlist"
+	case h.config.AdminBasePath() + "/security/blocked-ips":
+		section = "blocked_ips"
 	case h.config.AdminBasePath() + "/security/reports":
 		section = "security"
 	case h.config.AdminBasePath() + "/security/locked-accounts":
@@ -482,8 +804,11 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 	if strings.HasPrefix(r.URL.Path, h.config.AdminBasePath()+"/security/reports") {
 		section = "security"
 	}
+	if strings.HasPrefix(r.URL.Path, h.config.AdminBasePath()+"/security/blocked-ips") {
+		section = "blocked_ips"
+	}
 	if strings.HasPrefix(r.URL.Path, h.config.AdminBasePath()+"/security/") {
-		if section != "locked_accounts" {
+		if section != "locked_accounts" && section != "allowlist" {
 			section = "security"
 		}
 	}
@@ -498,6 +823,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 	}
 	p := template.Page{
 		Title:                title,
+		ServerStatus:         serverStatus,
 		AppName:              h.config.Server.ApplicationName,
 		Language:             requestLanguage(h.config, w, r),
 		Base:                 h.config.AdminBasePath(),
@@ -511,10 +837,12 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		AdminTimeFormat:      prefs.TimeFormat,
 		AdminName:            adminName,
 		AdminSection:         section,
+		MultiUserEnabled:     h.regularUsers != nil,
 		ToastDuration:        strconv.FormatFloat(h.config.Server.Notifications.WebUI.Duration.Duration().Seconds(), 'f', -1, 64),
 		ToastWarningDuration: strconv.FormatFloat(h.config.Server.Notifications.WebUI.WarningDuration.Duration().Seconds(), 'f', -1, 64),
 		ToastPosition:        h.config.Server.Notifications.WebUI.Position,
 		ToastRuntimeURL:      "/static/css/runtime.css?v=" + version.AssetStamp() + "-" + h.config.ToastRuntimeStamp(),
+		Announcements:        h.activeAnnouncementViews(r, time.Now().UTC()),
 		RequestPath:          r.URL.Path,
 	}
 	if current, ok := h.currentAdmin(r); ok {
@@ -727,7 +1055,13 @@ func (h *Handler) currentAdmin(r *http.Request) (Admin, bool) {
 	if token == "" {
 		return Admin{}, false
 	}
-	found, err := h.svc.CurrentAdmin(r.Context(), token)
+	var found Admin
+	var err error
+	if h.svc.ExtendSessionOnActivity() && r.Method != http.MethodHead {
+		found, err = h.svc.CurrentAdmin(r.Context(), token)
+	} else {
+		found, err = h.svc.CurrentAdminReadOnly(r.Context(), token)
+	}
 	if err != nil {
 		return Admin{}, false
 	}
@@ -736,9 +1070,32 @@ func (h *Handler) currentAdmin(r *http.Request) (Admin, bool) {
 
 // setupData is the first-run setup page payload.
 type setupData struct {
-	Token    string
-	Username string
-	Reauth   bool
+	Token              string
+	SetupToken         string
+	Username           string
+	Email              string
+	AppName            string
+	GeneratedPassword  string
+	FQDN               string
+	Mode               string
+	PrimaryForwarder   string
+	SecondaryForwarder string
+	PrimaryEndpoint    string
+	SecondaryEndpoint  string
+	ForwarderChoices   []config.DNSForwarderChoice
+	Timezone           string
+	Step               string
+	StepNumber         int
+	APISecret          string
+	TOTPSecret         string
+	TOTPURI            string
+	TOTPQRCode         string
+	RecoveryKeys       []string
+	AcknowledgementID  string
+	TwoFactor          bool
+	HTTPSEnabled       bool
+	MultiUserEnabled   bool
+	Reauth             bool
 }
 
 // dashboardData is the landing page payload.
@@ -754,6 +1111,7 @@ type dashboardData struct {
 // setupPage renders the first-run wizard, or sends the visitor to the
 // shared sign-in page once an admin already exists.
 func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	reauth := r.URL.Query().Get("reauth") == "1"
 	needsSetup, err := h.svc.NeedsSetup(r.Context())
 	if err != nil {
@@ -776,7 +1134,8 @@ func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, h.config.AdminBasePath()+"/setup")
 		return
 	}
-	data := setupData{Token: r.URL.Query().Get("token"), Username: "steward", Reauth: reauth}
+	data := h.setupPageData("token", "")
+	data.Reauth = reauth
 	title := h.translate(w, r, "admin_panel.setup_title")
 	if reauth {
 		title = h.translate(w, r, "admin_panel.restore_reauth_title")
@@ -784,16 +1143,17 @@ func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, http.StatusOK, "adminsetup", title, data)
 }
 
-// setup creates the Primary Admin from the one-time setup token shown on
-// the console at first run.
+// setup verifies the initial setup token and renders the first unfinished step.
 func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if err := parseForm(r); err != nil {
-		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), setupData{Username: "steward"}, h.translate(w, r, "admin_panel.setup_form_error"))
+		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("token", ""), h.translate(w, r, "admin_panel.setup_form_error"))
 		return
 	}
 
-	token := formValue(r, "token")
+	token := formValue(r, "setup_token")
 	if formValue(r, "restore_reauth") == "1" {
+		token = formValue(r, "token")
 		ip := r.RemoteAddr
 		if h.clientIP != nil {
 			ip = h.clientIP(r)
@@ -808,38 +1168,299 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, h.config.AdminBasePath()+"/")
 		return
 	}
-	username := formValue(r, "username")
-	email := formValue(r, "email")
-	password := r.PostFormValue("password")
-
-	if _, err := h.svc.CompleteSetup(r.Context(), token, username, email, password); err != nil {
-		status := http.StatusInternalServerError
-		message := h.translate(w, r, "admin_panel.setup_account_error")
-		switch {
-		case errors.Is(err, ErrSetupComplete):
-			if _, ok := h.currentAdmin(r); ok {
-				redirect(w, r, h.config.AdminBasePath()+"/")
-			} else if h.isRegularUser != nil && h.isRegularUser(r) {
-				redirect(w, r, "/users")
-			} else {
-				redirect(w, r, "/server/auth/login")
-			}
-			return
-		case errors.Is(err, ErrInvalidSetupToken):
-			status = http.StatusUnauthorized
-			message = h.translate(w, r, "admin_panel.setup_token_error")
-		case errors.Is(err, user.ErrPasswordLength), errors.Is(err, user.ErrPasswordComposition), errors.Is(err, user.ErrPasswordWhitespace):
-			status = http.StatusBadRequest
-			message = "Password does not meet the configured policy"
-		case errors.Is(err, ErrConflict):
-			status = http.StatusConflict
-		}
-		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), setupData{Token: token, Username: username}, message)
+	progress, err := h.svc.VerifySetupToken(r.Context(), token)
+	if err != nil {
+		h.renderErr(w, r, http.StatusUnauthorized, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("token", ""), h.translate(w, r, "admin_panel.setup_token_error"))
 		return
 	}
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupProgressPageData(progress, token))
+}
 
+func (h *Handler) setupPageData(step, token string) setupData {
+	timezone := strings.TrimSpace(os.Getenv("TZ"))
+	if timezone == "" {
+		timezone = "America/New_York"
+	}
+	data := setupData{SetupToken: token, Username: "steward", AppName: h.config.Server.ApplicationName, Step: step, StepNumber: setupStepNumber(step),
+		FQDN: h.config.Server.FQDN, Mode: h.config.Server.Mode, Timezone: timezone,
+		HTTPSEnabled: h.config.Server.SSL.Enabled, MultiUserEnabled: h.config.Server.Users.Enabled,
+		PrimaryForwarder:   h.config.DNS.Forwarders.Primary.Profile + "|" + h.config.DNS.Forwarders.Primary.Transport,
+		SecondaryForwarder: h.config.DNS.Forwarders.Secondary.Profile + "|" + h.config.DNS.Forwarders.Secondary.Transport,
+		PrimaryEndpoint:    h.config.DNS.Forwarders.Primary.Endpoint, SecondaryEndpoint: h.config.DNS.Forwarders.Secondary.Endpoint,
+		ForwarderChoices: config.DNSForwarderChoices()}
+	if step == "account" {
+		policy := user.PasswordPolicy{MinLength: h.svc.password.MinLength, RequireUppercase: h.svc.password.RequireUppercase,
+			RequireLowercase: h.svc.password.RequireLowercase, RequireNumber: h.svc.password.RequireNumber,
+			RequireSpecial: h.svc.password.RequireSpecial}
+		for range 8 {
+			password, err := security.GenerateToken(security.PrefixAdmin)
+			if err != nil {
+				break
+			}
+			if policy.ValidatePassword(password) == nil {
+				data.GeneratedPassword = password
+				break
+			}
+		}
+	}
+	return data
+}
+
+func setupStepNumber(step string) int {
+	steps := map[string]int{"account": 1, "token": 2, "config": 3, "security": 4, "totp_setup": 4,
+		"totp_verify": 4, "totp_ack": 4, "services": 5, "complete": 6}
+	return steps[step]
+}
+
+func (h *Handler) setupProgressPageData(progress SetupProgress, token string) setupData {
+	step := "complete"
+	if len(progress.Pending) > 0 {
+		step = progress.Pending[0]
+		if step == "security" && progress.TwoFactorRequired {
+			step = "totp_setup"
+		}
+	}
+	return h.setupPageData(step, token)
+}
+
+func (h *Handler) setupPostToken(w http.ResponseWriter, r *http.Request) (string, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if err := parseForm(r); err != nil {
+		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("account", ""), h.translate(w, r, "admin_panel.setup_form_error"))
+		return "", false
+	}
+	token := formValue(r, "setup_token")
+	if _, err := h.svc.VerifySetupToken(r.Context(), token); err != nil {
+		h.renderErr(w, r, http.StatusUnauthorized, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("token", ""), h.translate(w, r, "admin_panel.setup_token_error"))
+		return "", false
+	}
+	return token, true
+}
+
+func (h *Handler) setupAccount(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	password := r.PostFormValue("password")
+	if password != r.PostFormValue("confirm_password") {
+		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), setupData{Step: "account", StepNumber: 1, SetupToken: token, Username: formValue(r, "username"), Email: formValue(r, "email")}, h.translate(w, r, "admin_panel.setup_password_mismatch"))
+		return
+	}
+	if _, err := h.svc.CreateSetupAdmin(r.Context(), token, formValue(r, "username"), formValue(r, "email"), password); err != nil {
+		status, key := setupWebError(err)
+		data := h.setupPageData("account", token)
+		data.Username, data.Email = formValue(r, "username"), formValue(r, "email")
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data, h.translate(w, r, key))
+		return
+	}
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("token", token))
+}
+
+func (h *Handler) setupToken(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	secret, err := h.svc.IssueSetupAPITokenForWeb(r.Context(), token)
+	if err != nil {
+		status, key := setupWebError(err)
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("token", token), h.translate(w, r, key))
+		return
+	}
+	data := h.setupPageData("token", token)
+	data.APISecret = secret
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data)
+}
+
+func (h *Handler) setupConfig(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	if formValue(r, "token_ack") != "1" {
+		secret, err := h.svc.IssueSetupAPITokenForWeb(r.Context(), token)
+		if err != nil {
+			status, key := setupWebError(err)
+			h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("token", token), h.translate(w, r, key))
+			return
+		}
+		data := h.setupPageData("token", token)
+		data.APISecret = secret
+		h.renderErr(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data, h.translate(w, r, "admin_panel.setup_token_ack_required"))
+		return
+	}
+	if err := h.svc.AcknowledgeSetupAPIToken(r.Context(), token); err != nil {
+		status, key := setupWebError(err)
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("token", token), h.translate(w, r, key))
+		return
+	}
+	forwarders := config.DNSForwarderPair{}
+	var err error
+	forwarders.Primary, err = config.ParseDNSForwarderChoice(formValue(r, "dns_forwarder_primary"), formValue(r, "dns_forwarder_primary_endpoint"))
+	if err == nil {
+		forwarders.Secondary, err = config.ParseDNSForwarderChoice(formValue(r, "dns_forwarder_secondary"), formValue(r, "dns_forwarder_secondary_endpoint"))
+	}
+	if err != nil {
+		data := h.setupPageData("config", token)
+		data.FQDN, data.Mode = formValue(r, "fqdn"), formValue(r, "mode")
+		data.PrimaryForwarder, data.SecondaryForwarder = formValue(r, "dns_forwarder_primary"), formValue(r, "dns_forwarder_secondary")
+		data.PrimaryEndpoint, data.SecondaryEndpoint = formValue(r, "dns_forwarder_primary_endpoint"), formValue(r, "dns_forwarder_secondary_endpoint")
+		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data, h.translate(w, r, "admin_panel.setup_forwarder_invalid"))
+		return
+	}
+	if err := h.svc.SaveSetupConfig(r.Context(), token, h.config, formValue(r, "application_name"), formValue(r, "fqdn"), formValue(r, "mode"), forwarders); err != nil {
+		status, key := setupWebError(err)
+		data := h.setupPageData("config", token)
+		data.FQDN, data.Mode = formValue(r, "fqdn"), formValue(r, "mode")
+		data.PrimaryForwarder, data.SecondaryForwarder = formValue(r, "dns_forwarder_primary"), formValue(r, "dns_forwarder_secondary")
+		data.PrimaryEndpoint, data.SecondaryEndpoint = formValue(r, "dns_forwarder_primary_endpoint"), formValue(r, "dns_forwarder_secondary_endpoint")
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data, h.translate(w, r, key))
+		return
+	}
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("security", token))
+}
+
+func (h *Handler) setupSecurity(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	password := r.PostFormValue("backup_password")
+	if password != r.PostFormValue("confirm_password") {
+		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("security", token), h.translate(w, r, "admin_panel.setup_password_mismatch"))
+		return
+	}
+	twoFactorChoice := formValue(r, "two_factor")
+	if twoFactorChoice != "yes" && twoFactorChoice != "no" {
+		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("security", token), h.translate(w, r, "admin_panel.setup_validation_error"))
+		return
+	}
+	twoFactor := twoFactorChoice == "yes"
+	if err := h.svc.SaveSetupSecurity(r.Context(), token, h.config, password, twoFactor); err != nil {
+		status, key := setupWebError(err)
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("security", token), h.translate(w, r, key))
+		return
+	}
+	step := "services"
+	if twoFactor {
+		step = "totp_setup"
+	}
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData(step, token))
+}
+
+func (h *Handler) setupTOTPStart(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	setup, err := h.svc.StartSetupAdminTOTP(r.Context(), token)
+	if err != nil {
+		status, key := setupWebError(err)
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("totp_setup", token), h.translate(w, r, key))
+		return
+	}
+	qrImage, err := adminMFAQRCode(setup.URI)
+	if err != nil {
+		h.renderErr(w, r, http.StatusInternalServerError, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("totp_setup", token), h.translate(w, r, "admin_panel.setup_save_error"))
+		return
+	}
+	data := h.setupPageData("totp_verify", token)
+	data.TOTPSecret, data.TOTPURI, data.TOTPQRCode = setup.Secret, setup.URI, qrImage
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data)
+}
+
+func (h *Handler) setupTOTPVerify(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.svc.ConfirmSetupAdminTOTP(r.Context(), token, formValue(r, "code"))
+	if err != nil {
+		status, key := setupWebError(err)
+		data := h.setupPageData("totp_setup", token)
+		if setup, setupErr := h.svc.StartSetupAdminTOTP(r.Context(), token); setupErr == nil {
+			data.Step, data.StepNumber, data.TOTPSecret, data.TOTPURI = "totp_verify", 4, setup.Secret, setup.URI
+			data.TOTPQRCode, _ = adminMFAQRCode(setup.URI)
+		}
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data, h.translate(w, r, key))
+		return
+	}
+	data := h.setupPageData("totp_ack", token)
+	data.RecoveryKeys, data.AcknowledgementID = result.RecoveryKeys, result.AcknowledgementID
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data)
+}
+
+func (h *Handler) setupTOTPAcknowledge(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	if formValue(r, "recovery_acknowledged") != "1" {
+		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("totp_ack", token), h.translate(w, r, "admin_panel.setup_recovery_ack_required"))
+		return
+	}
+	if err := h.svc.AcknowledgeSetupAdminRecoveryKeys(r.Context(), token, formValue(r, "acknowledgement_id")); err != nil {
+		status, key := setupWebError(err)
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("totp_ack", token), h.translate(w, r, key))
+		return
+	}
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("services", token))
+}
+
+func (h *Handler) setupServices(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.SaveSetupServices(r.Context(), token, h.config, formValue(r, "https_enabled") == "1", formValue(r, "enable_multi_user") == "1"); err != nil {
+		status, key := setupWebError(err)
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("services", token), h.translate(w, r, key))
+		return
+	}
+	h.render(w, r, http.StatusOK, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("complete", token))
+}
+
+func (h *Handler) setupComplete(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.setupPostToken(w, r)
+	if !ok {
+		return
+	}
+	account, err := h.svc.CompleteSetupWizard(r.Context(), token)
+	if err != nil {
+		status, key := setupWebError(err)
+		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("complete", token), h.translate(w, r, key))
+		return
+	}
+	ip := r.RemoteAddr
+	if h.clientIP != nil {
+		ip = h.clientIP(r)
+	}
+	sessionToken, err := h.svc.openSession(r.Context(), account.ID, ip, r.UserAgent())
+	if err != nil {
+		h.renderErr(w, r, http.StatusInternalServerError, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), h.setupPageData("complete", ""), h.translate(w, r, "admin_panel.setup_session_error"))
+		return
+	}
+	SetSessionCookie(w, r, h.config, sessionToken, h.isHTTPS)
 	h.rotateCSRFCookie(w, r)
-	redirect(w, r, "/server/auth/login")
+	redirect(w, r, h.config.AdminBasePath()+"/")
+}
+
+func setupWebError(err error) (int, string) {
+	switch {
+	case errors.Is(err, ErrInvalidSetupToken):
+		return http.StatusUnauthorized, "admin_panel.setup_token_error"
+	case errors.Is(err, ErrSetupStepOrder):
+		return http.StatusConflict, "admin_panel.setup_step_order"
+	case errors.Is(err, ErrConflict):
+		return http.StatusConflict, "admin_panel.setup_account_error"
+	case errors.Is(err, user.ErrPasswordLength), errors.Is(err, user.ErrPasswordComposition), errors.Is(err, user.ErrPasswordWhitespace),
+		errors.Is(err, user.ErrEmailFormat), errors.Is(err, user.ErrEmailLength), errors.Is(err, user.ErrNameFormat), errors.Is(err, user.ErrNameLength), errors.Is(err, user.ErrNameReserved),
+		errors.Is(err, ErrSetupConfigInvalid):
+		return http.StatusBadRequest, "admin_panel.setup_validation_error"
+	default:
+		return http.StatusInternalServerError, "admin_panel.setup_save_error"
+	}
 }
 
 // logout ends the admin session.
@@ -925,14 +1546,45 @@ func (h *Handler) settingsPage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
-	h.render(w, r, http.StatusOK, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), settingsData{
-		ApplicationName: h.config.Server.ApplicationName,
-		Tagline:         h.config.Server.ApplicationTagline,
-	})
+	h.render(w, r, http.StatusOK, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), h.settingsPageData(w, r))
+}
+
+func (h *Handler) settingsPageData(w http.ResponseWriter, r *http.Request) settingsData {
+	return settingsData{
+		ApplicationName:                         h.config.Server.ApplicationName,
+		ApplicationNameSource:                   h.settingSource(w, r, "server.application_name"),
+		ApplicationNameReadOnly:                 h.config.SourceReadOnly("server.application_name"),
+		Tagline:                                 h.config.Server.ApplicationTagline,
+		TaglineSource:                           h.settingSource(w, r, "server.application_tagline"),
+		TaglineReadOnly:                         h.config.SourceReadOnly("server.application_tagline"),
+		PXEMaxUploadBytes:                       h.config.Server.PXE.MaxUploadBytes.String(),
+		PXEMaxUploadSource:                      h.settingSource(w, r, "server.pxe.max_upload_bytes"),
+		PXEMaxUploadReadOnly:                    h.config.SourceReadOnly("server.pxe.max_upload_bytes"),
+		AllowPrivateDNSMigrationTargets:         h.config.DNS.Migration.AllowPrivateTargets,
+		AllowPrivateDNSMigrationTargetsSource:   h.settingSource(w, r, "dns.migration.allow_private_targets"),
+		AllowPrivateDNSMigrationTargetsReadOnly: h.config.SourceReadOnly("dns.migration.allow_private_targets"),
+		RecursionAllowedCIDRs:                   strings.Join(h.config.DNS.Recursion.AllowedCIDRs, "\n"),
+		RecursionAllowedCIDRsSource:             h.settingSource(w, r, "dns.recursion.allowed_cidrs"),
+		RecursionAllowedCIDRsReadOnly:           h.config.SourceReadOnly("dns.recursion.allowed_cidrs"),
+		RecursionAllowAny:                       h.config.DNS.Recursion.AllowAny,
+		RecursionAllowAnySource:                 h.settingSource(w, r, "dns.recursion.allow_any"),
+		RecursionAllowAnyReadOnly:               h.config.SourceReadOnly("dns.recursion.allow_any"),
+		DNSNegativeTrustAnchors:                 formatDNSNegativeTrustAnchors(h.config.DNS.Recursion.NegativeTrustAnchors),
+		DNSNegativeTrustAnchorsSource:           h.settingSource(w, r, "dns.recursion.negative_trust_anchors"),
+		DNSNegativeTrustAnchorsReadOnly:         h.config.SourceReadOnly("dns.recursion.negative_trust_anchors"),
+	}
+}
+
+func (h *Handler) settingSource(w http.ResponseWriter, r *http.Request, path string) string {
+	if source := h.config.Source(path); source != "" {
+		return source
+	}
+	return h.translate(w, r, "admin_panel.setting_source_default")
 }
 
 func (h *Handler) agentsPage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	admin, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	agents, err := h.svc.ListAdminAgents(r.Context())
@@ -940,11 +1592,29 @@ func (h *Handler) agentsPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
 		return
 	}
-	h.render(w, r, http.StatusOK, "adminagents", h.translate(w, r, "admin_agents.title"), agents)
+	data := h.adminAgentListData(w, r, admin, agents)
+	data.SigningKeyActions = h.rotateAgentSigningKey != nil && h.revokeAgentSigningKey != nil && h.config.Server.Agents.SigningKey != ""
+	if data.SigningKeyActions {
+		status, err := h.svc.AdminMFA(r.Context(), admin.ID)
+		if err != nil {
+			http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
+			return
+		}
+		data.PasskeyReauth = status.PasskeyCount > 0
+	}
+	switch r.URL.Query().Get("result") {
+	case "rotated", "revoked", "reauthentication_failed", "invalid_key", "operation_failed", "invalid_request":
+		data.Result = r.URL.Query().Get("result")
+	}
+	data.RotationKID = r.URL.Query().Get("kid")
+	data.PreviousSigningKID = r.URL.Query().Get("previous_kid")
+	data.QueuedInstructions, _ = strconv.Atoi(r.URL.Query().Get("agents"))
+	h.render(w, r, http.StatusOK, "adminagents", h.translate(w, r, "admin_agents.title"), data)
 }
 
 func (h *Handler) agentDetailPage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	admin, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	base := h.config.AdminBasePath() + "/agents/"
@@ -963,11 +1633,7 @@ func (h *Handler) agentDetailPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
 		return
 	}
-	h.render(w, r, http.StatusOK, "adminagentdetail", agent.Name, struct {
-		Agent   Agent
-		Metrics []AgentMetricRecord
-		Token   string
-	}{Agent: agent, Metrics: metrics})
+	h.render(w, r, http.StatusOK, "adminagentdetail", agent.Name, h.adminAgentDetailData(w, r, admin, agent, metrics, "", "", ""))
 }
 
 func (h *Handler) updateAgentPage(w http.ResponseWriter, r *http.Request) {
@@ -1021,13 +1687,7 @@ func (h *Handler) regenerateAgentPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	h.render(w, r, http.StatusOK, "adminagentdetail", current.Name, struct {
-		Agent             Agent
-		Metrics           []AgentMetricRecord
-		Token             string
-		Command           string
-		PowerShellCommand string
-	}{Agent: current, Metrics: metrics, Token: created.Secret, Command: h.agentConnectionCommand(r, created.Secret), PowerShellCommand: h.agentPowerShellConnectionCommand(r, created.Secret)})
+	h.render(w, r, http.StatusOK, "adminagentdetail", current.Name, h.adminAgentDetailData(w, r, admin, current, metrics, created.Secret, h.agentConnectionCommand(r, created.Secret), h.agentPowerShellConnectionCommand(r, created.Secret)))
 }
 
 func (h *Handler) removeAgentPage(w http.ResponseWriter, r *http.Request) {
@@ -1134,6 +1794,17 @@ func (h *Handler) adminTokensPage(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, http.StatusInternalServerError, "admintokens", h.translate(w, r, "tokens.title"), adminTokensData{}, h.translate(w, r, "tokens.load_error"))
 		return
 	}
+	view := h.takeAdminProfileTokenView(w, r, admin.ID)
+	data.CreatedToken = view.token
+	data.CreatedName = view.name
+	lang, zone, dateFormat, timeFormat := h.adminDisplaySettings(w, r, admin.ID)
+	for index := range data.Tokens {
+		row := &data.Tokens[index]
+		row.CreatedAt = formatAdminAgentTime(row.CreatedAtValue, lang, zone, dateFormat, timeFormat)
+		if row.HasExpiresAt {
+			row.ExpiresAt = formatAdminAgentTime(row.ExpiresAtValue, lang, zone, dateFormat, timeFormat)
+		}
+	}
 	h.render(w, r, http.StatusOK, "admintokens", h.translate(w, r, "tokens.title"), data)
 }
 
@@ -1146,17 +1817,18 @@ func (h *Handler) adminTokensData(ctx context.Context, adminID int64) (adminToke
 	data := adminTokensData{Tokens: make([]adminTokenRow, 0, len(tokens))}
 	for _, token := range tokens {
 		row := adminTokenRow{
-			ID:          token.ID,
-			Name:        token.Name,
-			Masked:      token.Masked(),
-			Scope:       token.Scope,
-			CreatedAt:   token.CreatedAt.Format(time.RFC3339),
-			Revoked:     !token.RevokedAt.IsZero(),
-			Expired:     !token.ExpiresAt.IsZero() && !now.Before(token.ExpiresAt),
-			RotationDue: h.tokenRotationDue(token, now),
+			ID:             token.ID,
+			Name:           token.Name,
+			Masked:         token.Masked(),
+			Scope:          token.Scope,
+			CreatedAtValue: token.CreatedAt,
+			Revoked:        !token.RevokedAt.IsZero(),
+			Expired:        !token.ExpiresAt.IsZero() && !now.Before(token.ExpiresAt),
+			RotationDue:    h.tokenRotationDue(token, now),
 		}
 		if !token.ExpiresAt.IsZero() {
-			row.ExpiresAt = token.ExpiresAt.Format(time.RFC3339)
+			row.ExpiresAtValue = token.ExpiresAt
+			row.HasExpiresAt = true
 		}
 		data.Tokens = append(data.Tokens, row)
 	}
@@ -1167,74 +1839,6 @@ func (h *Handler) tokenRotationDue(token model.Token, now time.Time) bool {
 	reminder := h.config.Server.Security.Tokens.RotationReminder.Duration()
 	return token.RevokedAt.IsZero() && (token.ExpiresAt.IsZero() || now.Before(token.ExpiresAt)) &&
 		reminder > 0 && !token.CreatedAt.IsZero() && now.Sub(token.CreatedAt) >= reminder
-}
-
-func (h *Handler) createAdminToken(w http.ResponseWriter, r *http.Request) {
-	admin, ok := h.requireAdmin(w, r)
-	if !ok {
-		return
-	}
-	if err := parseForm(r); err != nil {
-		h.renderAdminTokenError(w, r, admin.ID, http.StatusBadRequest, "tokens.create_error")
-		return
-	}
-	name := formValue(r, "name")
-	if name == "" {
-		h.renderAdminTokenError(w, r, admin.ID, http.StatusBadRequest, "tokens.validation_error")
-		return
-	}
-	scope, err := security.ParseScope(formValue(r, "scope"))
-	if err != nil {
-		h.renderAdminTokenError(w, r, admin.ID, http.StatusBadRequest, "tokens.validation_error")
-		return
-	}
-	now := time.Now()
-	expiresAt, err := adminTokenExpiration(formValue(r, "expiration"), formValue(r, "expires_at"), now, h.config.Server.Security.Tokens)
-	if err != nil {
-		h.renderAdminTokenError(w, r, admin.ID, http.StatusBadRequest, "tokens.validation_error")
-		return
-	}
-	secret, err := security.GenerateToken(security.PrefixAdmin)
-	if err != nil {
-		slog.Error("admin token generation failed", "error", err)
-		h.renderAdminTokenError(w, r, admin.ID, http.StatusInternalServerError, "tokens.create_error")
-		return
-	}
-	token, err := serverstore.New(h.svc.store.db).CreateToken(r.Context(), model.Token{
-		OwnerType: string(security.OwnerAdmin),
-		OwnerID:   admin.ID,
-		Name:      name,
-		Hash:      security.HashToken(secret),
-		Prefix:    security.TokenPrefixDisplay(secret),
-		Last4:     security.TokenLast4(secret),
-		Scope:     string(scope),
-		ExpiresAt: expiresAt,
-	})
-	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, serverstore.ErrConflict) {
-			status = http.StatusConflict
-		}
-		slog.Error("admin token creation failed", "error", err)
-		h.renderAdminTokenError(w, r, admin.ID, status, "tokens.create_error")
-		return
-	}
-	h.recordAdminTokenEvent(r, admin, token, "token.created", map[string]any{
-		"token_prefix": token.Prefix,
-		"scope":        token.Scope,
-		"expires_at":   token.ExpiresAt,
-		"created_by":   admin.Username,
-	})
-	data, err := h.adminTokensData(r.Context(), admin.ID)
-	if err != nil {
-		slog.Error("admin token list after creation failed", "error", err)
-		h.renderAdminTokenError(w, r, admin.ID, http.StatusInternalServerError, "tokens.load_error")
-		return
-	}
-	data.CreatedToken = secret
-	data.CreatedName = token.Name
-	w.Header().Set("Cache-Control", "no-store")
-	h.render(w, r, http.StatusCreated, "admintokens", h.translate(w, r, "tokens.title"), data)
 }
 
 func adminTokenExpiration(preset, custom string, now time.Time, policy config.SecurityTokens) (time.Time, error) {
@@ -1308,6 +1912,50 @@ func (h *Handler) revokeAdminToken(w http.ResponseWriter, r *http.Request) {
 		"revoked_by":   admin.Username,
 	})
 	redirect(w, r, h.config.AdminBasePath()+"/security/tokens?revoked=1")
+}
+
+func (h *Handler) rotateAdminTokenPage(w http.ResponseWriter, r *http.Request) {
+	admin, ok := h.requireAdmin(w, r)
+	if !ok {
+		return
+	}
+	if err := parseForm(r); err != nil {
+		h.renderAdminTokenError(w, r, admin.ID, http.StatusBadRequest, "tokens.revoke_error")
+		return
+	}
+	tokenID, err := strconv.ParseInt(r.PathValue("token_id"), 10, 64)
+	if err != nil || tokenID < 1 {
+		http.Error(w, h.translate(w, r, "admin_panel.not_found"), http.StatusNotFound)
+		return
+	}
+	store := serverstore.New(h.svc.store.db)
+	token, err := store.TokenByID(r.Context(), tokenID)
+	if err != nil || token.OwnerType != string(security.OwnerAdmin) || token.OwnerID != admin.ID || !token.RevokedAt.IsZero() || (!token.ExpiresAt.IsZero() && !time.Now().Before(token.ExpiresAt)) {
+		http.Error(w, h.translate(w, r, "admin_panel.not_found"), http.StatusNotFound)
+		return
+	}
+	secret, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		slog.Error("admin token rotation generation failed", "error", err)
+		h.renderAdminTokenError(w, r, admin.ID, http.StatusInternalServerError, "tokens.revoke_error")
+		return
+	}
+	_, err = database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
+		`UPDATE tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, last_used_at = NULL, created_at = ? WHERE id = ? AND owner_type = ? AND owner_id = ? AND revoked_at IS NULL`,
+		security.HashToken(secret), security.TokenPrefixDisplay(secret), security.TokenLast4(secret), database.FormatTime(time.Now()), token.ID, string(security.OwnerAdmin), admin.ID)
+	if err != nil {
+		slog.Error("admin token rotation update failed", "token_id", token.ID, "error", err)
+		h.renderAdminTokenError(w, r, admin.ID, http.StatusInternalServerError, "tokens.revoke_error")
+		return
+	}
+	h.recordAdminTokenEvent(r, admin, token, "token.revoked", map[string]any{"token_prefix": token.Prefix, "rotated": true})
+	rotated := token
+	rotated.Prefix = security.TokenPrefixDisplay(secret)
+	rotated.Last4 = security.TokenLast4(secret)
+	rotated.CreatedAt = time.Now()
+	h.recordAdminTokenEvent(r, admin, rotated, "token.created", map[string]any{"token_prefix": rotated.Prefix, "scope": token.Scope, "expires_at": token.ExpiresAt, "rotated": true})
+	h.setAdminProfileTokenView(w, r, admin.ID, secret, token.Name)
+	redirect(w, r, h.config.AdminBasePath()+"/security/tokens?rotated=1")
 }
 
 func (h *Handler) recordAdminTokenEvent(r *http.Request, admin Admin, token model.Token, event string, details map[string]any) {
@@ -1736,39 +2384,135 @@ func uniqueStrings(values []string) []string {
 	return result
 }
 
+func parseCIDRLines(value string) []string {
+	lines := strings.Split(value, "\n")
+	result := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			result = append(result, line)
+		}
+	}
+	return result
+}
+
+func formatDNSNegativeTrustAnchors(values []config.DNSNegativeTrustAnchor) string {
+	lines := make([]string, 0, len(values))
+	for _, value := range values {
+		lines = append(lines, strings.Join([]string{value.Zone, value.CreatedAt, value.ExpiresAt, value.Reason}, "|"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parseDNSNegativeTrustAnchors(value string, now time.Time) ([]config.DNSNegativeTrustAnchor, error) {
+	values := make([]config.DNSNegativeTrustAnchor, 0)
+	for _, line := range strings.Split(value, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 4)
+		if len(parts) != 4 {
+			return nil, fmt.Errorf("each DNSSEC exception must contain zone, creation time, expiry, and reason")
+		}
+		values = append(values, config.DNSNegativeTrustAnchor{
+			Zone: strings.TrimSpace(parts[0]), CreatedAt: strings.TrimSpace(parts[1]),
+			ExpiresAt: strings.TrimSpace(parts[2]), Reason: strings.TrimSpace(parts[3]),
+		})
+	}
+	return config.ValidateDNSNegativeTrustAnchors(values, now)
+}
+
 // saveSettings applies the editable application identity fields and
 // persists them to the resolved server.yml file.
 func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	admin, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	if err := parseForm(r); err != nil {
-		h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), settingsData{
-			ApplicationName: h.config.Server.ApplicationName,
-			Tagline:         h.config.Server.ApplicationTagline,
-		}, h.translate(w, r, "admin_panel.form_error"))
+		h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), h.settingsPageData(w, r), h.translate(w, r, "admin_panel.form_error"))
 		return
 	}
 	name := strings.TrimSpace(r.PostFormValue("application_name"))
 	tagline := strings.TrimSpace(r.PostFormValue("application_tagline"))
+	pxeMaxUpload := h.config.Server.PXE.MaxUploadBytes
+	_, pxeMaxUploadSubmitted := r.PostForm["pxe_max_upload_bytes"]
+	if !h.config.SourceReadOnly("server.pxe.max_upload_bytes") && pxeMaxUploadSubmitted {
+		parsed, parseErr := config.ParseByteSize(strings.TrimSpace(r.PostFormValue("pxe_max_upload_bytes")))
+		if parseErr != nil || parsed <= 0 {
+			data := h.settingsPageData(w, r)
+			data.PXEMaxUploadBytes = strings.TrimSpace(r.PostFormValue("pxe_max_upload_bytes"))
+			h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), data, h.translate(w, r, "admin_panel.settings_validation_error"))
+			return
+		}
+		pxeMaxUpload = config.ByteSize(parsed)
+	}
+	allowPrivateMigrationTargets := h.config.DNS.Migration.AllowPrivateTargets
+	if !h.config.SourceReadOnly("dns.migration.allow_private_targets") {
+		allowPrivateMigrationTargets = r.PostFormValue("allow_private_dns_migration_targets") == "on"
+	}
+	recursionCIDRs := append([]string(nil), h.config.DNS.Recursion.AllowedCIDRs...)
+	if !h.config.SourceReadOnly("dns.recursion.allowed_cidrs") {
+		if submitted, ok := r.PostForm["dns_recursion_allowed_cidrs"]; ok {
+			recursionCIDRs = parseCIDRLines(r.PostFormValue("dns_recursion_allowed_cidrs"))
+			if err := config.ValidateDNSRecursionCIDRs(recursionCIDRs); err != nil {
+				data := h.settingsPageData(w, r)
+				data.RecursionAllowedCIDRs = strings.TrimSpace(submitted[0])
+				h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), data, h.translate(w, r, "admin_panel.settings_validation_error"))
+				return
+			}
+		}
+	}
+	recursionAllowAny := h.config.DNS.Recursion.AllowAny
+	if !h.config.SourceReadOnly("dns.recursion.allow_any") {
+		recursionAllowAny = r.PostFormValue("dns_recursion_allow_any") == "on"
+	}
+	negativeTrustAnchors := append([]config.DNSNegativeTrustAnchor(nil), h.config.DNS.Recursion.NegativeTrustAnchors...)
+	if !h.config.SourceReadOnly("dns.recursion.negative_trust_anchors") {
+		if submitted, ok := r.PostForm["dnssec_negative_trust_anchors"]; ok {
+			parsed, err := parseDNSNegativeTrustAnchors(strings.TrimSpace(submitted[0]), time.Now().UTC())
+			if err != nil {
+				data := h.settingsPageData(w, r)
+				data.DNSNegativeTrustAnchors = strings.TrimSpace(submitted[0])
+				h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), data, h.translate(w, r, "admin_panel.settings_validation_error"))
+				return
+			}
+			negativeTrustAnchors = parsed
+		}
+	}
 	if name == "" || len([]rune(name)) > 120 || len([]rune(tagline)) > 240 {
-		h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), settingsData{
-			ApplicationName: name,
-			Tagline:         tagline,
-		}, h.translate(w, r, "admin_panel.settings_validation_error"))
+		data := h.settingsPageData(w, r)
+		data.ApplicationName, data.Tagline = name, tagline
+		h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), data, h.translate(w, r, "admin_panel.settings_validation_error"))
 		return
 	}
-	oldName, oldTagline := h.config.Server.ApplicationName, h.config.Server.ApplicationTagline
+	oldName, oldTagline, oldPXEMaxUpload := h.config.Server.ApplicationName, h.config.Server.ApplicationTagline, h.config.Server.PXE.MaxUploadBytes
+	oldAllowPrivateMigrationTargets := h.config.DNS.Migration.AllowPrivateTargets
+	oldRecursion := h.config.DNS.Recursion
 	h.config.Server.ApplicationName = name
 	h.config.Server.ApplicationTagline = tagline
+	h.config.Server.PXE.MaxUploadBytes = pxeMaxUpload
+	h.config.DNS.Migration.AllowPrivateTargets = allowPrivateMigrationTargets
+	h.config.DNS.Recursion.AllowedCIDRs = recursionCIDRs
+	h.config.DNS.Recursion.AllowAny = recursionAllowAny
+	h.config.DNS.Recursion.NegativeTrustAnchors = negativeTrustAnchors
 	if err := h.config.Save(); err != nil {
 		h.config.Server.ApplicationName = oldName
 		h.config.Server.ApplicationTagline = oldTagline
-		h.renderErr(w, r, http.StatusInternalServerError, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), settingsData{
-			ApplicationName: oldName,
-			Tagline:         oldTagline,
-		}, h.translate(w, r, "admin_panel.settings_save_error"))
+		h.config.Server.PXE.MaxUploadBytes = oldPXEMaxUpload
+		h.config.DNS.Migration.AllowPrivateTargets = oldAllowPrivateMigrationTargets
+		h.config.DNS.Recursion = oldRecursion
+		h.renderErr(w, r, http.StatusInternalServerError, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), h.settingsPageData(w, r), h.translate(w, r, "admin_panel.settings_save_error"))
 		return
+	}
+	if h.audit != nil {
+		h.audit("config.updated", admin.Username, map[string]any{
+			"variables":                     []string{"server.application_name", "server.application_tagline", "server.pxe.max_upload_bytes", "dns.migration.allow_private_targets", "dns.recursion.allowed_cidrs", "dns.recursion.allow_any", "dns.recursion.negative_trust_anchors"},
+			"dnssec_negative_trust_anchors": negativeTrustAnchors,
+		}, true)
+	}
+	if h.dnsRecursionPolicyChanged != nil {
+		h.dnsRecursionPolicyChanged(h.config.DNS.Recursion)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/settings?saved=1")
 }
@@ -1831,6 +2575,9 @@ func (h *Handler) appearance(w http.ResponseWriter, r *http.Request) {
 // admin surface.
 func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (Admin, bool) {
 	if found, ok := h.currentAdmin(r); ok {
+		if !h.adminMFAPolicySatisfied(w, r, found) {
+			return Admin{}, false
+		}
 		return found, true
 	}
 	if h.isRegularUser != nil && h.isRegularUser(r) {
@@ -1839,6 +2586,40 @@ func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) (Admin, b
 	}
 	redirect(w, r, "/server/auth/login")
 	return Admin{}, false
+}
+
+func (h *Handler) adminMFAPolicySatisfied(w http.ResponseWriter, r *http.Request, account Admin) bool {
+	policy := h.config.Server.Security.MFA
+	if !policy.Enabled {
+		return true
+	}
+	status, err := h.svc.AdminMFA(r.Context(), account.ID)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return false
+	}
+	allowed := false
+	for _, method := range policy.Methods {
+		switch method {
+		case "totp":
+			allowed = allowed || status.TOTPEnabled
+		case "passkey":
+			allowed = allowed || status.PasskeyCount > 0
+		}
+	}
+	if allowed {
+		return true
+	}
+	setupPath := h.config.AdminBasePath() + "/" + account.Username + "/profile/security"
+	if r.URL.Path == setupPath || strings.HasPrefix(r.URL.Path, setupPath+"/") {
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, h.config.APIBasePath()) || strings.Contains(r.Header.Get("Accept"), "application/json") {
+		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+		return false
+	}
+	redirect(w, r, setupPath)
+	return false
 }
 
 // parseForm reads a bounded form body.
@@ -1858,20 +2639,42 @@ func formValue(r *http.Request, name string) string {
 }
 
 type settingsData struct {
-	ApplicationName string
-	Tagline         string
+	ApplicationName                         string
+	ApplicationNameSource                   string
+	ApplicationNameReadOnly                 bool
+	Tagline                                 string
+	TaglineSource                           string
+	TaglineReadOnly                         bool
+	PXEMaxUploadBytes                       string
+	PXEMaxUploadSource                      string
+	PXEMaxUploadReadOnly                    bool
+	AllowPrivateDNSMigrationTargets         bool
+	AllowPrivateDNSMigrationTargetsSource   string
+	AllowPrivateDNSMigrationTargetsReadOnly bool
+	RecursionAllowedCIDRs                   string
+	RecursionAllowedCIDRsSource             string
+	RecursionAllowedCIDRsReadOnly           bool
+	RecursionAllowAny                       bool
+	RecursionAllowAnySource                 string
+	RecursionAllowAnyReadOnly               bool
+	DNSNegativeTrustAnchors                 string
+	DNSNegativeTrustAnchorsSource           string
+	DNSNegativeTrustAnchorsReadOnly         bool
 }
 
 type adminTokenRow struct {
-	ID          int64
-	Name        string
-	Masked      string
-	Scope       string
-	CreatedAt   string
-	ExpiresAt   string
-	Revoked     bool
-	Expired     bool
-	RotationDue bool
+	ID             int64
+	Name           string
+	Masked         string
+	Scope          string
+	CreatedAtValue time.Time
+	ExpiresAtValue time.Time
+	CreatedAt      adminAgentTimeView
+	ExpiresAt      adminAgentTimeView
+	HasExpiresAt   bool
+	Revoked        bool
+	Expired        bool
+	RotationDue    bool
 }
 
 type adminTokensData struct {

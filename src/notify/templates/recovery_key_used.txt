@@ -1,0 +1,11 @@
+Subject: Recovery Key Used - {app_name}
+---
+Hello {recipient_username},
+
+A recovery key was used to access the account associated with {recipient_email}.
+{keys_remaining} recovery keys remain unused.
+
+If you did not make this change, contact {admin_email} immediately.
+
+- The {app_name} Team
+{year} {app_name}

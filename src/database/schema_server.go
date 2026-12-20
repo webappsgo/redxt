@@ -5,7 +5,7 @@ import "slices"
 // serverTables is the full server.db object list: the core server state from
 // PART 5, PART 10, PART 11, and PART 12, followed by the instance-wide DNS
 // policy objects from IDEA.md.
-var serverTables = slices.Concat(serverCoreTables, serverDNSTables)
+var serverTables = slices.Concat(serverCoreTables, serverDNSTables, serverPXETables)
 
 // serverUpdates is the full server.db additive update list.
 //
@@ -13,7 +13,7 @@ var serverTables = slices.Concat(serverCoreTables, serverDNSTables)
 // every added column must carry a DEFAULT or be nullable, nothing is ever
 // renamed or dropped, and a comment above each entry names the version that
 // introduced it.
-var serverUpdates = slices.Concat(serverCoreUpdates, serverDNSUpdates)
+var serverUpdates = slices.Concat(serverCoreUpdates, serverDNSUpdates, serverPXEUpdates)
 
 // serverCoreTables holds server and instance state. Per the PART 5 "Full
 // Database Schema Summary" rule, everything that describes the running server
@@ -64,50 +64,71 @@ var serverCoreTables = []string{
 		revoked_at TIMESTAMP NOT NULL,
 		PRIMARY KEY (name, version, node_id)
 	)`,
-
-	// config is the database-driven configuration store from PART 5
-	// "Database Schema for Configuration". value holds JSON; type records the
-	// declared value type so a reader can decode without a schema lookup;
-	// updated_by is a node id or "admin".
-	`CREATE TABLE IF NOT EXISTS config (
-		key        TEXT PRIMARY KEY,
-		value      TEXT NOT NULL,
-		type       TEXT NOT NULL DEFAULT 'string',
-		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		updated_by TEXT NOT NULL DEFAULT 'admin'
+	// Server Admin web sessions are server state; authentication tables remain
+	// in users.db while these hashed, short-lived credentials live in server.db.
+	`CREATE TABLE IF NOT EXISTS admin_sessions (
+		id              INTEGER PRIMARY KEY,
+		session_hash    TEXT NOT NULL UNIQUE,
+		admin_id        INTEGER NOT NULL,
+		ip_address      TEXT NOT NULL DEFAULT '',
+		user_agent      TEXT NOT NULL DEFAULT '',
+		two_factor_ok   INTEGER NOT NULL DEFAULT 0,
+		source          TEXT NOT NULL DEFAULT 'local',
+		idp_sid         TEXT NOT NULL DEFAULT '',
+		idp_sub         TEXT NOT NULL DEFAULT '',
+		created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		last_active_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		expires_at      TIMESTAMP NOT NULL
 	)`,
-
-	// config_meta carries the per-key metadata the admin UI needs: the
-	// default value, whether changing the key requires a restart, and where
-	// the key belongs in the settings tree.
-	`CREATE TABLE IF NOT EXISTS config_meta (
-		key             TEXT PRIMARY KEY,
-		default_value   TEXT NOT NULL DEFAULT '',
-		value_type      TEXT NOT NULL DEFAULT 'string',
-		category        TEXT NOT NULL DEFAULT '',
-		description     TEXT NOT NULL DEFAULT '',
-		requires_restart INTEGER NOT NULL DEFAULT 0
+	`CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at)`,
+	`CREATE TABLE IF NOT EXISTS external_auth_transactions (
+		state_hash TEXT PRIMARY KEY,
+		kind TEXT NOT NULL,
+		provider TEXT NOT NULL,
+		nonce TEXT NOT NULL,
+		code_verifier TEXT NOT NULL,
+		request_hash TEXT NOT NULL DEFAULT '',
+		api_status TEXT NOT NULL DEFAULT '',
+		api_result TEXT NOT NULL DEFAULT '',
+		api_code_hash TEXT NOT NULL DEFAULT '',
+		state_used INTEGER NOT NULL DEFAULT 0,
+		created_at TIMESTAMP NOT NULL,
+		expires_at TIMESTAMP NOT NULL
 	)`,
-
-	// cluster_state is the PART 5 cluster state table. The empty node_id is
-	// reserved for values that are global to the cluster; per-node values
-	// such as tor.onion_address carry the owning node ID.
-	`CREATE TABLE IF NOT EXISTS cluster_state (
-		key        TEXT NOT NULL,
-		node_id    TEXT NOT NULL DEFAULT '',
-		value      TEXT NOT NULL,
-		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		PRIMARY KEY (key, node_id)
+	`CREATE INDEX IF NOT EXISTS idx_external_auth_transactions_expires ON external_auth_transactions(expires_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_external_auth_transactions_request ON external_auth_transactions(request_hash)`,
+	`CREATE TABLE IF NOT EXISTS external_auth_pending (
+		preauth_hash TEXT PRIMARY KEY,
+		payload TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL,
+		expires_at TIMESTAMP NOT NULL
 	)`,
-	// srv_cluster_state is the shared-database cluster state table. It uses
-	// the required server prefix so cluster bootstrap and API-key state have
-	// the same name on local and remote database backends.
-	`CREATE TABLE IF NOT EXISTS srv_cluster_state (
-		key        TEXT NOT NULL,
-		node_id    TEXT NOT NULL DEFAULT '',
-		value      TEXT NOT NULL,
-		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		PRIMARY KEY (key, node_id)
+	`CREATE INDEX IF NOT EXISTS idx_external_auth_pending_expires ON external_auth_pending(expires_at)`,
+	// PART 17 Token Fields keeps short-lived encrypted disclosures available to
+	// the creating account across cluster nodes until their one-time page read.
+	`CREATE TABLE IF NOT EXISTS delivery_views (
+		id_hash    TEXT PRIMARY KEY,
+		owner_type TEXT NOT NULL,
+		owner_id   INTEGER NOT NULL,
+		value_enc  TEXT NOT NULL,
+		page_path  TEXT NOT NULL,
+		expires_at INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_delivery_views_expires ON delivery_views(expires_at)`,
+
+	// Restore reauthentication is a one-time server-state marker. The proof
+	// token itself is kept in app_secrets and consumed independently.
+	`CREATE TABLE IF NOT EXISTS restore_reauth_state (
+		id         INTEGER PRIMARY KEY CHECK (id = 1),
+		pending    INTEGER NOT NULL DEFAULT 0,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
+	// PART 17 API-managed allowlist entries retain their administrator and creation time.
+	`CREATE TABLE IF NOT EXISTS allowlist_entries (
+		cidr        TEXT PRIMARY KEY,
+		description TEXT NOT NULL DEFAULT '(no description)',
+		added_by    TEXT NOT NULL,
+		added_at    TIMESTAMP NOT NULL
 	)`,
 
 	// cluster_nodes is the heartbeat table from PART 10 "Cluster Heartbeat &
@@ -120,8 +141,10 @@ var serverCoreTables = []string{
 	// window.
 	`CREATE TABLE IF NOT EXISTS cluster_nodes (
 		node_id                                TEXT PRIMARY KEY,
+		display_name                           TEXT NOT NULL DEFAULT '',
 		hostname                               TEXT NOT NULL DEFAULT '',
 		address                                TEXT NOT NULL DEFAULT '',
+		public_url                             TEXT NOT NULL DEFAULT '',
 		app_version                            TEXT NOT NULL DEFAULT '',
 		commit_hash                            TEXT NOT NULL DEFAULT '',
 		installation_secret_version            INTEGER NOT NULL DEFAULT 0,
@@ -129,11 +152,32 @@ var serverCoreTables = []string{
 		cookie_signing_key_version             INTEGER NOT NULL DEFAULT 0,
 		csrf_token_secret_version              INTEGER NOT NULL DEFAULT 0,
 		learned_origins_version                INTEGER NOT NULL DEFAULT 0,
+		uptime_seconds                         INTEGER NOT NULL DEFAULT 0,
+		system_info                            TEXT NOT NULL DEFAULT '{}',
+		database_info                          TEXT NOT NULL DEFAULT '{}',
+		tor_info                               TEXT NOT NULL DEFAULT '{}',
+		telemetry_at                           TIMESTAMP,
 		state                                  TEXT NOT NULL DEFAULT 'healthy',
 		last_seen                              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		joined_at                              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_cluster_nodes_last_seen ON cluster_nodes(last_seen)`,
+	// cluster_join_tokens stores only the hash of each short-lived, one-use
+	// enrollment token. The hostname binding is checked before atomic consume.
+	`CREATE TABLE IF NOT EXISTS cluster_join_tokens (
+		id           TEXT PRIMARY KEY,
+		token_hash   TEXT NOT NULL UNIQUE,
+		hostname     TEXT NOT NULL,
+		label        TEXT NOT NULL DEFAULT '',
+		created_by   TEXT NOT NULL DEFAULT '',
+		created_on   TEXT NOT NULL DEFAULT '',
+		created_at   TIMESTAMP NOT NULL,
+		expires_at   TIMESTAMP NOT NULL,
+		used_at      TIMESTAMP,
+		used_by      TEXT,
+		lockout_until TIMESTAMP
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_cluster_join_tokens_expiry ON cluster_join_tokens(expires_at, used_at)`,
 
 	// cluster_locks is the sentinel table behind the PART 10 anti-split-brain
 	// advisory lock. On SQLite a rotation takes a BEGIN IMMEDIATE transaction
@@ -146,16 +190,23 @@ var serverCoreTables = []string{
 		expires_at TIMESTAMP
 	)`,
 
-	// learned_origins records the request origins the server has observed, so
-	// a cluster node can report the newest observed_at it has read in its
-	// heartbeat and detect that it is behind.
+	// learned_origins records normalized hosts and schemes observed only from
+	// trusted reverse proxies, as required by PART 8 and PART 12.
 	`CREATE TABLE IF NOT EXISTS learned_origins (
-		origin      TEXT PRIMARY KEY,
-		first_seen  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		observed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		hits        INTEGER NOT NULL DEFAULT 1
+		host        TEXT PRIMARY KEY,
+		scheme      TEXT NOT NULL DEFAULT 'https' CHECK (scheme IN ('http', 'https')),
+		first_seen  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		observed_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		source      TEXT NOT NULL DEFAULT 'trusted_proxy'
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_learned_origins_observed ON learned_origins(observed_at)`,
+	// trusted_proxy_scheme stores the last valid scheme reported by a trusted
+	// reverse proxy. The singleton is shared by cluster nodes using a remote DB.
+	`CREATE TABLE IF NOT EXISTS srv_trusted_proxy_scheme (
+		id          INTEGER PRIMARY KEY CHECK (id = 1),
+		scheme      TEXT NOT NULL DEFAULT '',
+		observed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
 
 	// rate_limits holds the per-identifier sliding-window counters. The
 	// identifier is an IP, a login name, or an API token fingerprint; bucket
@@ -179,11 +230,51 @@ var serverCoreTables = []string{
 		cidr       TEXT NOT NULL UNIQUE,
 		reason     TEXT NOT NULL DEFAULT '',
 		source     TEXT NOT NULL DEFAULT 'auto',
+		block_type TEXT NOT NULL DEFAULT 'temporary',
+		offense_count INTEGER NOT NULL DEFAULT 0,
 		created_by TEXT NOT NULL DEFAULT '',
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		expires_at TIMESTAMP
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_ip_blocks_expires ON ip_blocks(expires_at)`,
+	`CREATE TABLE IF NOT EXISTS ip_block_history (
+		id             INTEGER PRIMARY KEY,
+		cidr           TEXT NOT NULL,
+		reason         TEXT NOT NULL DEFAULT '',
+		source         TEXT NOT NULL DEFAULT 'auto',
+		block_type     TEXT NOT NULL DEFAULT 'temporary',
+		offense_count  INTEGER NOT NULL DEFAULT 0,
+		created_by     TEXT NOT NULL DEFAULT '',
+		created_at     TIMESTAMP NOT NULL,
+		expires_at     TIMESTAMP,
+		released_at    TIMESTAMP,
+		released_by    TEXT NOT NULL DEFAULT ''
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_ip_block_history_created ON ip_block_history(created_at)`,
+
+	// failed_login_attempts keeps the short rolling windows required by PART 11.
+	// Account identifiers are SHA-256 digests; unfinished requests are deleted.
+	`CREATE TABLE IF NOT EXISTS failed_login_attempts (
+		id              TEXT PRIMARY KEY,
+		ip_address      TEXT NOT NULL,
+		identifier_hash TEXT NOT NULL DEFAULT '',
+		created_at      TIMESTAMP NOT NULL,
+		failed_at       TIMESTAMP
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_failed_login_ip_time ON failed_login_attempts(ip_address, failed_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_failed_login_identifier_time ON failed_login_attempts(identifier_hash, failed_at)`,
+	`CREATE TABLE IF NOT EXISTS login_throttles (
+		ip_address TEXT PRIMARY KEY,
+		expires_at TIMESTAMP NOT NULL,
+		updated_at TIMESTAMP NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS login_detection_events (
+		id             TEXT PRIMARY KEY,
+		ip_address     TEXT NOT NULL,
+		detection_type TEXT NOT NULL,
+		detected_at    TIMESTAMP NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_login_detection_events_time ON login_detection_events(detected_at)`,
 
 	// audit_log is the append-only record of admin actions, configuration
 	// changes, and security events. It is written, never updated and never
@@ -314,6 +405,14 @@ var serverCoreTables = []string{
 		last_rotated_at TIMESTAMP,
 		revoked INTEGER NOT NULL DEFAULT 0
 	)`,
+	// PART 11 persists sensitive CLI action attempts so limits survive restarts.
+	`CREATE TABLE IF NOT EXISTS security_sensitive_attempts (
+		id INTEGER PRIMARY KEY,
+		actor TEXT NOT NULL,
+		action TEXT NOT NULL,
+		attempted_at TIMESTAMP NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_security_sensitive_attempts_actor_action ON security_sensitive_attempts(actor, action, attempted_at)`,
 	`CREATE TABLE IF NOT EXISTS captcha_challenges (
 		id TEXT PRIMARY KEY,
 		answer_hash TEXT NOT NULL,
@@ -322,7 +421,31 @@ var serverCoreTables = []string{
 	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
 }
 
-// serverCoreUpdates holds the additive server.db schema changes. It is empty
-// at the initial schema version: every column above is part of the base
-// CREATE TABLE. New columns append here with a comment naming their version.
-var serverCoreUpdates = []string{}
+// serverCoreUpdates holds the additive server.db schema changes.
+var serverCoreUpdates = []string{
+	// PART 14 OIDC API-mode binds the browser callback to a native client poll.
+	`ALTER TABLE external_auth_transactions ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE external_auth_transactions ADD COLUMN api_status TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE external_auth_transactions ADD COLUMN api_result TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE external_auth_transactions ADD COLUMN api_code_hash TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE external_auth_transactions ADD COLUMN state_used INTEGER NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS idx_external_auth_transactions_request ON external_auth_transactions(request_hash)`,
+	`ALTER TABLE admin_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE admin_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE admin_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE ip_blocks ADD COLUMN block_type TEXT NOT NULL DEFAULT 'temporary'`,
+	`ALTER TABLE ip_blocks ADD COLUMN offense_count INTEGER NOT NULL DEFAULT 0`,
+	// PART 34: expose node identity in cluster listings without rebuilding rows.
+	`ALTER TABLE cluster_nodes ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE cluster_nodes ADD COLUMN public_url TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE cluster_nodes ADD COLUMN uptime_seconds INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE cluster_nodes ADD COLUMN system_info TEXT NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE cluster_nodes ADD COLUMN database_info TEXT NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE cluster_nodes ADD COLUMN tor_info TEXT NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE cluster_nodes ADD COLUMN telemetry_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`,
+	// PART 8: preserve the earlier observed-origin columns while adding the
+	// canonical host, scheme, and source fields without rebuilding the table.
+	`ALTER TABLE learned_origins ADD COLUMN host TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE learned_origins ADD COLUMN scheme TEXT NOT NULL DEFAULT 'https'`,
+	`ALTER TABLE learned_origins ADD COLUMN source TEXT NOT NULL DEFAULT 'trusted_proxy'`,
+}

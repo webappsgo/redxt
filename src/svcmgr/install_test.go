@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -37,6 +38,7 @@ func newTestManager(t *testing.T, goos string) (*Manager, *fakeRunner) {
 			ProjectOrg:   "webappsgo",
 			InternalOrg:  "webappsgo",
 			InternalName: "redxt",
+			UserHome:     "/home/operator",
 			BinaryPath:   filepath.Join(root, "bin", "redxt"),
 			ConfigDir:    filepath.Join(root, "config"),
 			DataDir:      filepath.Join(root, "data"),
@@ -56,6 +58,56 @@ func newTestManager(t *testing.T, goos string) (*Manager, *fakeRunner) {
 	}, runner
 }
 
+func TestManagerInstallUserSystemd(t *testing.T) {
+	m, runner := newTestManager(t, "linux")
+	m.Elevated = false
+	m.Ctx.UserHome = "/home/operator"
+	if err := m.Install(); err != nil {
+		t.Fatalf("Install user service: %v", err)
+	}
+	unitPath := m.Root + m.Ctx.UserHome + "/.config/systemd/user/redxt.service"
+	content, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatalf("user unit file not written: %v", err)
+	}
+	if !strings.Contains(string(content), "ExecStart="+m.Ctx.BinaryPath) || strings.Contains(string(content), "ProtectHome=yes") {
+		t.Fatalf("user unit does not use the user's binary and paths: %s", content)
+	}
+	assertCommandsEqual(t, runner.calls, [][]string{
+		{"systemctl", "--user", "enable", "redxt"},
+		{"systemctl", "--user", "start", "redxt"},
+	})
+}
+
+func TestManagerInstallUserLaunchAgent(t *testing.T) {
+	m, runner := newTestManager(t, "darwin")
+	m.Ctx.UserHome = "/Users/operator"
+	if err := m.Install(); err != nil {
+		t.Fatalf("Install user LaunchAgent: %v", err)
+	}
+	plist := m.Root + m.Ctx.UserHome + "/Library/LaunchAgents/org.webappsgo.redxt.plist"
+	content, err := os.ReadFile(plist)
+	if err != nil {
+		t.Fatalf("LaunchAgent not written: %v", err)
+	}
+	if !strings.Contains(string(content), "<string>"+m.Ctx.BinaryPath+"</string>") || !strings.Contains(string(content), m.Ctx.LogDir+"/stdout.log") {
+		t.Fatalf("LaunchAgent does not use user paths: %s", content)
+	}
+	assertCommandsEqual(t, runner.calls, [][]string{
+		{"launchctl", "load", plist},
+		{"launchctl", "load", plist},
+	})
+}
+
+func TestManagerInstallUserServiceUnavailable(t *testing.T) {
+	m, _ := newTestManager(t, "linux")
+	m.Elevated = false
+	m.FileLU = newFakeFileLookup("/sbin/openrc-run")
+	if err := m.Install(); !errors.Is(err, ErrNoUserServiceAvailable) {
+		t.Fatalf("Install on host without user service manager = %v, want ErrNoUserServiceAvailable", err)
+	}
+}
+
 func TestManagerInstallSystemd(t *testing.T) {
 	m, runner := newTestManager(t, "linux")
 
@@ -63,13 +115,13 @@ func TestManagerInstallSystemd(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 
-	unitPath := m.Root + "/etc/systemd/system/redxt.service"
+	unitPath := m.Root + m.Ctx.UserHome + "/.config/systemd/user/redxt.service"
 	if _, err := os.Stat(unitPath); err != nil {
 		t.Fatalf("unit file not written: %v", err)
 	}
 	wantCalls := [][]string{
-		{"systemctl", "enable", "redxt"},
-		{"systemctl", "start", "redxt"},
+		{"systemctl", "--user", "enable", "redxt"},
+		{"systemctl", "--user", "start", "redxt"},
 	}
 	assertCommandsEqual(t, runner.calls, wantCalls)
 }
@@ -105,9 +157,39 @@ func TestManagerInstallNoInitDetected(t *testing.T) {
 
 func TestManagerInstallWindowsSCM(t *testing.T) {
 	m, _ := newTestManager(t, "windows")
+	m.Elevated = true
 	err := m.Install()
 	if err == nil || !strings.Contains(err.Error(), "GOOS=windows") {
 		t.Fatalf("Install: got %v, want the win-stub GOOS=windows error", err)
+	}
+}
+
+func TestManagerInstallWindowsUserTask(t *testing.T) {
+	m, runner := newTestManager(t, "windows")
+	command := `"` + m.Ctx.BinaryPath + `"`
+	if err := m.Install(); err != nil {
+		t.Fatalf("Install user task: %v", err)
+	}
+	assertCommandsEqual(t, runner.calls, [][]string{{
+		"schtasks", "/Create", "/SC", "ONLOGON", "/TN", "redxt", "/TR", command, "/F",
+	}})
+	runner.calls = nil
+	if err := m.Start(); err != nil {
+		t.Fatalf("Start user task: %v", err)
+	}
+	assertCommandsEqual(t, runner.calls, [][]string{{"schtasks", "/Run", "/TN", "redxt"}})
+}
+
+func TestManagerStatusWindowsUserTask(t *testing.T) {
+	m, runner := newTestManager(t, "windows")
+	runner.outputs["schtasks /Query /TN redxt"] = []byte("TaskName: redxt\nStatus: Ready")
+	runner.outputs["schtasks /Query /TN redxt /FO LIST /V"] = []byte("TaskName: redxt\nStatus: Running")
+	status, err := m.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !status.Installed || !status.AutoStart || !status.Running {
+		t.Fatalf("user-task status = %#v", status)
 	}
 }
 
@@ -172,6 +254,7 @@ func TestManagerUninstallSystemd(t *testing.T) {
 
 func TestManagerUninstallWindowsSCM(t *testing.T) {
 	m, _ := newTestManager(t, "windows")
+	m.Elevated = true
 	_, err := m.Uninstall()
 	if err == nil || !strings.Contains(err.Error(), "GOOS=windows") {
 		t.Fatalf("Uninstall: got %v, want the win-stub GOOS=windows error", err)
@@ -180,6 +263,7 @@ func TestManagerUninstallWindowsSCM(t *testing.T) {
 
 func TestManagerDisable(t *testing.T) {
 	m, runner := newTestManager(t, "linux")
+	m.Elevated = true
 	if err := m.Disable(); err != nil {
 		t.Fatalf("Disable: %v", err)
 	}
@@ -192,6 +276,7 @@ func TestManagerDisable(t *testing.T) {
 
 func TestManagerDisableWindowsSCM(t *testing.T) {
 	m, _ := newTestManager(t, "windows")
+	m.Elevated = true
 	err := m.Disable()
 	if err == nil || !strings.Contains(err.Error(), "GOOS=windows") {
 		t.Fatalf("Disable: got %v, want the win-stub GOOS=windows error", err)
@@ -220,6 +305,7 @@ func TestManagerLifecycleSystemd(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.action, func(t *testing.T) {
 			m, runner := newTestManager(t, "linux")
+			m.Elevated = true
 			if err := tc.call(m); err != nil {
 				t.Fatalf("%s: %v", tc.action, err)
 			}
@@ -239,6 +325,7 @@ func TestManagerLifecycleLaunchdFallsBackOnRestartAndReload(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.action, func(t *testing.T) {
 			m, runner := newTestManager(t, "darwin")
+			m.Elevated = true
 			plist := m.Root + "/Library/LaunchDaemons/org.webappsgo.redxt.plist"
 			want := [][]string{
 				{"launchctl", "unload", plist},
@@ -273,6 +360,7 @@ func TestManagerLifecycleWindowsSCM(t *testing.T) {
 	}
 	for _, call := range cases {
 		m, _ := newTestManager(t, "windows")
+		m.Elevated = true
 		if err := call(m); err == nil || !strings.Contains(err.Error(), "GOOS=windows") {
 			t.Fatalf("got %v, want the win-stub GOOS=windows error", err)
 		}
@@ -323,6 +411,7 @@ func TestManagerStatusNotInstalled(t *testing.T) {
 
 func TestManagerStatusWindowsSCM(t *testing.T) {
 	m, _ := newTestManager(t, "windows")
+	m.Elevated = true
 	_, err := m.Status()
 	if err == nil || !strings.Contains(err.Error(), "GOOS=windows") {
 		t.Fatalf("Status: got %v, want the win-stub GOOS=windows error", err)

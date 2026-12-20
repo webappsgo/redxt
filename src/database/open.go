@@ -58,6 +58,51 @@ func OpenServer(cfg config.Database, dir string) (*DB, error) {
 	return Open(cfg, dir, ServerDBFile, "server")
 }
 
+// OpenReadOnlyServer opens the existing server store without creating its
+// directory or file. SQLite is opened with mode=ro; remote drivers receive
+// only the connection's normal read-only operations from the caller.
+func OpenReadOnlyServer(cfg config.Database, dir string) (*DB, error) {
+	driver := config.NormalizeDatabaseDriver(cfg.Type)
+	if driver == "" {
+		driver = DriverSQLite
+	}
+	if driver != DriverSQLite {
+		return Open(cfg, dir, ServerDBFile, "server")
+	}
+	path := filepath.Join(dir, ServerDBFile)
+	if cfg.URL != "" {
+		var err error
+		path, err = configuredSQLitePath(cfg.URL)
+		if err != nil {
+			return nil, err
+		}
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("database: inspect existing server database: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("database: existing server database is not a regular file")
+	}
+	query := url.Values{}
+	query.Set("mode", "ro")
+	query.Add("_pragma", "foreign_keys(1)")
+	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", SQLiteBusyTimeout))
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
+	handle, err := sql.Open(DriverSQLite, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("database: open existing server database: %w", err)
+	}
+	applyPool(handle, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), PingTimeout)
+	defer cancel()
+	if err := handle.PingContext(ctx); err != nil {
+		_ = handle.Close()
+		return nil, fmt.Errorf("database: ping existing server database: %w", err)
+	}
+	return &DB{DB: handle, driver: DriverSQLite, name: "server", path: path}, nil
+}
+
 // OpenUsers opens users.db inside dir: the accounts, organizations, and
 // org-owned DNS data store.
 func OpenUsers(cfg config.Database, dir string) (*DB, error) {
@@ -163,7 +208,7 @@ func openLibSQL(cfg config.Database, name string) (*DB, error) {
 	if err != nil {
 		return nil, errors.New("database: cannot configure libSQL connection")
 	}
-	handle := sql.OpenDB(connector)
+	handle := sql.OpenDB(sharedTableNameConnector{Connector: connector})
 	applyPool(handle, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), PingTimeout)
 	defer cancel()

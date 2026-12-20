@@ -131,7 +131,8 @@ type Service struct {
 	rdr       readers
 	refreshMu sync.Mutex
 
-	warnOnce sync.Once
+	warnMu       sync.Mutex
+	lastWarnTime time.Time
 }
 
 // SetPolicy updates the live operator policy without replacing open readers.
@@ -358,12 +359,15 @@ func (s *Service) Lookup(ip net.IP) Result {
 	s.mu.RUnlock()
 
 	var res Result
+	unavailable := rdr.asn == nil && rdr.country == nil && rdr.city4 == nil && rdr.city6 == nil
 
 	if rdr.asn != nil {
 		var rec ASN
 		if err := rdr.asn.Lookup(ip, &rec); err == nil {
 			res.ASNNumber = rec.Number
 			res.ASNOrganization = rec.Organization
+		} else {
+			unavailable = true
 		}
 	}
 
@@ -371,6 +375,8 @@ func (s *Service) Lookup(ip net.IP) Result {
 		var rec Country
 		if err := rdr.country.Lookup(ip, &rec); err == nil {
 			res.CountryCode = rec.Country.ISOCode
+		} else {
+			unavailable = true
 		}
 	}
 
@@ -391,10 +397,48 @@ func (s *Service) Lookup(ip net.IP) Result {
 			if res.CountryCode == "" {
 				res.CountryCode = rec.CountryCode
 			}
+		} else {
+			unavailable = true
 		}
+	}
+	if unavailable {
+		s.warnUnavailable(time.Now())
 	}
 
 	return res
+}
+
+// LookupCountry returns the country code and whether a fresh country
+// database completed this request's lookup. An empty code with true means
+// the address is UNKNOWN; false means GeoIP must fail open for this request.
+func (s *Service) LookupCountry(ip net.IP) (string, bool) {
+	if s.HealthStatus("country", time.Now().UTC()) != "ok" {
+		return "", false
+	}
+	if !urlvars.IsPublicIP(ip) {
+		return "", true
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.rdr.country == nil {
+		return "", false
+	}
+	var record Country
+	if err := s.rdr.country.Lookup(ip, &record); err != nil {
+		return "", false
+	}
+	return record.Country.ISOCode, true
+}
+
+func (s *Service) warnUnavailable(now time.Time) {
+	s.warnMu.Lock()
+	defer s.warnMu.Unlock()
+	if !s.lastWarnTime.IsZero() && now.Sub(s.lastWarnTime) < time.Minute {
+		return
+	}
+	s.lastWarnTime = now
+	s.log.Warnf("geoip_unavailable: lookup data unavailable; continuing without GeoIP")
 }
 
 // Blocked implements the AI.md PART 20 country-blocking precedence
@@ -421,14 +465,16 @@ func (s *Service) Blocked(ip net.IP) bool {
 	s.mu.RUnlock()
 
 	if rdr == nil {
-		s.warnOnce.Do(func() {
-			s.log.Warnf("geoip: country blocking configured but the country database is not loaded yet; failing open")
-		})
+		s.warnUnavailable(time.Now())
 		return false
 	}
 
 	var rec Country
-	if err := rdr.Lookup(ip, &rec); err != nil || rec.Country.ISOCode == "" {
+	if err := rdr.Lookup(ip, &rec); err != nil {
+		s.warnUnavailable(time.Now())
+		return false
+	}
+	if rec.Country.ISOCode == "" {
 		return false
 	}
 

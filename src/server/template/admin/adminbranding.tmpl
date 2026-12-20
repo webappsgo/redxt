@@ -1,0 +1,50 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Branding and SEO</h1><p>Manage the public identity, search metadata, and default theme.</p></header>
+<form method="post" action="{{.Base}}/branding" enctype="multipart/form-data" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <fieldset><legend>Branding</legend>
+    <label for="branding-title">Title</label><input id="branding-title" name="title" maxlength="120" required value="{{.Data.Title}}">
+    <label for="branding-tagline">Tagline (default language)</label><input id="branding-tagline" name="tagline" maxlength="4096" value="{{.Data.Tagline}}">
+    <label for="branding-tagline-translations">Tagline translations (JSON object by language)</label><textarea id="branding-tagline-translations" name="tagline_translations" spellcheck="false">{{.Data.TaglineTranslations}}</textarea>
+    <label for="branding-description">Description (default language)</label><textarea id="branding-description" name="description" maxlength="4096">{{.Data.Description}}</textarea>
+    <label for="branding-description-translations">Description translations (JSON object by language)</label><textarea id="branding-description-translations" name="description_translations" spellcheck="false">{{.Data.DescriptionTranslations}}</textarea>
+    <label for="branding-logo">Logo URL, data URI, or asset name</label><input id="branding-logo" name="logo" value="{{.Data.Logo}}">
+    <label for="branding-logo-file">Upload logo</label><input id="branding-logo-file" name="logo_file" type="file" accept="image/svg+xml,image/png,image/x-icon,image/webp,image/jpeg">
+    <label for="branding-favicon">Favicon URL, data URI, or asset name</label><input id="branding-favicon" name="favicon" value="{{.Data.Favicon}}">
+    <label for="branding-favicon-file">Upload favicon</label><input id="branding-favicon-file" name="favicon_file" type="file" accept="image/svg+xml,image/png,image/x-icon,image/webp,image/jpeg">
+    <label for="branding-theme">Default theme</label><select id="branding-theme" name="theme"><option value="dark" {{if eq .Data.Theme "dark"}}selected{{end}}>Dark</option><option value="light" {{if eq .Data.Theme "light"}}selected{{end}}>Light</option><option value="auto" {{if eq .Data.Theme "auto"}}selected{{end}}>Automatic</option></select>
+    <label for="branding-accent">Accent color (#RRGGBB; empty uses the built-in color)</label><input id="branding-accent" name="accent" maxlength="7" pattern="^#[0-9A-Fa-f]{6}$" value="{{.Data.Accent}}">
+  </fieldset>
+  <fieldset><legend>Search metadata</legend>
+    <label for="seo-keywords">Keywords (comma separated)</label><input id="seo-keywords" name="keywords" value="{{.Data.Keywords}}">
+    <label for="seo-author">Author</label><input id="seo-author" name="author" value="{{.Data.Author}}">
+    <label for="seo-og-image">OpenGraph image URL, data URI, or asset name</label><input id="seo-og-image" name="og_image" value="{{.Data.OGImage}}">
+    <label for="seo-og-image-file">Upload OpenGraph image</label><input id="seo-og-image-file" name="og_image_file" type="file" accept="image/svg+xml,image/png,image/x-icon,image/webp,image/jpeg">
+    <label for="seo-twitter-handle">Twitter handle</label><input id="seo-twitter-handle" name="twitter_handle" value="{{.Data.TwitterHandle}}">
+    <label for="seo-title-separator">Title separator (up to 8 characters)</label><input id="seo-title-separator" name="title_separator" maxlength="8" value="{{.Data.TitleSeparator}}">
+    <label for="seo-canonical">Canonical HTTPS base URL</label><input id="seo-canonical" name="canonical" type="url" value="{{.Data.Canonical}}">
+    <label for="seo-meta-tags">Extra meta tags (JSON object)</label><textarea id="seo-meta-tags" name="meta_tags" spellcheck="false">{{.Data.MetaTags}}</textarea>
+    <label><input type="checkbox" name="noindex" {{if .Data.Noindex}}checked{{end}}> Mark every page noindex</label>
+  </fieldset>
+  <fieldset><legend>OpenGraph</legend>
+    <label><input type="checkbox" name="opengraph_enabled" {{if .Data.OpenGraphEnabled}}checked{{end}}> Enable OpenGraph tags</label>
+    <label for="seo-og-type">Type</label><select id="seo-og-type" name="opengraph_type"><option value="website" {{if eq .Data.OpenGraphType "website"}}selected{{end}}>Website</option><option value="article" {{if eq .Data.OpenGraphType "article"}}selected{{end}}>Article</option></select>
+    <label for="seo-og-site-name">Site name</label><input id="seo-og-site-name" name="opengraph_site_name" value="{{.Data.SiteName}}">
+  </fieldset>
+  <fieldset><legend>Twitter cards</legend>
+    <label><input type="checkbox" name="twitter_enabled" {{if .Data.TwitterEnabled}}checked{{end}}> Enable Twitter cards</label>
+    <label for="seo-twitter-card">Card</label><select id="seo-twitter-card" name="twitter_card"><option value="summary" {{if eq .Data.TwitterCard "summary"}}selected{{end}}>Summary</option><option value="summary_large_image" {{if eq .Data.TwitterCard "summary_large_image"}}selected{{end}}>Summary with large image</option></select>
+    <label for="seo-twitter-creator">Creator handle</label><input id="seo-twitter-creator" name="twitter_creator" value="{{.Data.TwitterCreator}}">
+  </fieldset>
+  <fieldset><legend>Site verification</legend>
+    <label for="verify-google">Google Search Console</label><input id="verify-google" name="verify_google" value="{{.Data.Google}}">
+    <label for="verify-bing">Bing Webmaster</label><input id="verify-bing" name="verify_bing" value="{{.Data.Bing}}">
+    <label for="verify-yandex">Yandex Webmaster</label><input id="verify-yandex" name="verify_yandex" value="{{.Data.Yandex}}">
+    <label for="verify-baidu">Baidu Webmaster</label><input id="verify-baidu" name="verify_baidu" value="{{.Data.Baidu}}">
+    <label for="verify-pinterest">Pinterest</label><input id="verify-pinterest" name="verify_pinterest" value="{{.Data.Pinterest}}">
+    <label for="verify-facebook">Facebook</label><input id="verify-facebook" name="verify_facebook" value="{{.Data.Facebook}}">
+    <label for="verify-custom">Custom verification tags (JSON array)</label><textarea id="verify-custom" name="verify_custom" spellcheck="false">{{.Data.CustomVerification}}</textarea>
+  </fieldset>
+  <button type="submit">Save branding</button>
+</form>
+{{end}}

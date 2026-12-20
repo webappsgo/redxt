@@ -1,0 +1,23 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Domain.Domain}}</h1></header>
+<p>{{t "domain_pages.verification_label"}}: {{.Data.Domain.VerificationStatusDisplay}} · {{t "domain_pages.ssl_label"}}: {{.Data.Domain.SSLStatusDisplay}}</p>
+{{if .Data.Record.Value}}
+<h2>{{t "domain_pages.ownership_title"}}</h2>
+<p>{{t "domain_pages.ownership_instruction"}}</p>
+<dl><dt>{{t "domain_pages.record_name"}}</dt><dd>{{.Data.Record.Name}}</dd><dt>{{t "domain_pages.record_type"}}</dt><dd>{{.Data.Record.Type}}</dd><dt>{{t "domain_pages.record_value"}}</dt><dd>{{.Data.Record.Value}}</dd></dl>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}/verify">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "domain_pages.verify_domain"}}</button>
+</form>
+{{end}}
+<h2>{{t "domain_pages.purpose_title"}}</h2>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "domain_pages.purpose_label"}}<select name="purpose"><option value="ui" {{if eq .Data.Domain.Purpose "ui"}}selected{{end}}>{{t "domain_pages.purpose_ui"}}</option><option value="ddns" {{if eq .Data.Domain.Purpose "ddns"}}selected{{end}}>{{t "domain_pages.purpose_ddns"}}</option><option value="redirect" {{if eq .Data.Domain.Purpose "redirect"}}selected{{end}}>{{t "domain_pages.purpose_redirect"}}</option><option value="parking" {{if eq .Data.Domain.Purpose "parking"}}selected{{end}}>{{t "domain_pages.purpose_parking"}}</option><option value="gateway" {{if eq .Data.Domain.Purpose "gateway"}}selected{{end}}>{{t "domain_pages.purpose_gateway"}}</option></select></label>
+  <button type="submit">{{t "domain_pages.save_purpose"}}</button>
+</form>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}/dns">{{t "domain_pages.dns_instructions"}}</a></p>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}/ssl">{{t "domain_pages.configure_ssl"}}</a></p>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}/delete">{{t "domain_pages.delete_domain"}}</a></p>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/domains">{{t "domain_pages.back_to_domains"}}</a></p>
+{{end}}

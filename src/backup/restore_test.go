@@ -12,7 +12,7 @@ import (
 
 func TestNewServerRestoreStoresOnlySetupTokenHash(t *testing.T) {
 	source := newTestPaths(t)
-	svc := &Service{Project: "redxt", Paths: source}
+	svc := newTestBackupService(source)
 	created, err := svc.CreateManual(CreateOptions{CreatedBy: "tester"})
 	if err != nil {
 		t.Fatalf("CreateManual: %v", err)
@@ -37,7 +37,7 @@ func TestNewServerRestoreStoresOnlySetupTokenHash(t *testing.T) {
 		t.Fatalf("open restored server database: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	stored, _, _, err := database.GetSecret(t.Context(), db, security.SecretSetupToken)
+	stored, _, _, err := database.GetSecret(t.Context(), db, security.SecretRestoreReauthToken)
 	if err != nil {
 		t.Fatalf("read restored setup token hash: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestNewServerRestoreStoresOnlySetupTokenHash(t *testing.T) {
 
 func TestEncryptedRestoreRequiresSeparateScheduledBackupPassword(t *testing.T) {
 	source := newTestPaths(t)
-	service := &Service{Project: "redxt", Paths: source}
+	service := newTestBackupService(source)
 	created, err := service.CreateManual(CreateOptions{Password: "archive-secret", CreatedBy: "test"})
 	if err != nil {
 		t.Fatal(err)

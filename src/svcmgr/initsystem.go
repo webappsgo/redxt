@@ -77,6 +77,18 @@ func UnitPath(init InitSystem, root, name, plistName string) string {
 	}
 }
 
+// UserUnitPath returns a supported per-user service definition path.
+func UserUnitPath(init InitSystem, root, home, name, plistName string) string {
+	switch init {
+	case InitSystemd:
+		return root + home + "/.config/systemd/user/" + name + ".service"
+	case InitLaunchd:
+		return root + home + "/Library/LaunchAgents/" + plistName + ".plist"
+	default:
+		return ""
+	}
+}
+
 // RunitPaths returns the run script and log/run script paths for the
 // runit service directory /etc/sv/{name}/.
 func RunitPaths(root, name string) (runScript, logRunScript string) {

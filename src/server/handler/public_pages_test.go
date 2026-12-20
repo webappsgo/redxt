@@ -6,14 +6,56 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/net/html"
 
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/server/middleware"
+	"github.com/webappsgo/redxt/src/service"
+	"github.com/webappsgo/redxt/src/urlvars"
 )
+
+func TestPXEGuideIsServedAtSubdomainRootAndInProcessAlias(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.publicURLs = urlvars.New(urlvars.Options{Domain: "example.com", ProjectName: "redxt"})
+	if !ts.handler.isPXEHost("pxe.example.com") {
+		t.Fatalf("PXE host was not recognized; startup FQDN=%q", ts.handler.publicURLs.StartupFQDN())
+	}
+
+	pxeRoot := httptest.NewRecorder()
+	rootRequest := httptest.NewRequest(http.MethodGet, "http://pxe.example.com/", nil)
+	ts.handler.Index().ServeHTTP(pxeRoot, rootRequest)
+	if pxeRoot.Code != http.StatusOK || pxeRoot.Header().Get("Location") != "" {
+		t.Fatalf("PXE host root status=%d Location=%q, want direct 200", pxeRoot.Code, pxeRoot.Header().Get("Location"))
+	}
+
+	alias := httptest.NewRecorder()
+	aliasRequest := httptest.NewRequest(http.MethodGet, "http://example.com/pxeboot", nil)
+	ts.handler.Web().ServeHTTP(alias, aliasRequest)
+	if alias.Code != http.StatusOK || alias.Header().Get("Location") != "" {
+		t.Fatalf("/pxeboot status=%d Location=%q, want direct 200", alias.Code, alias.Header().Get("Location"))
+	}
+	pxeAlias := httptest.NewRecorder()
+	pxeAliasRequest := httptest.NewRequest(http.MethodGet, "http://pxe.example.com/pxeboot", nil)
+	ts.handler.Web().ServeHTTP(pxeAlias, pxeAliasRequest)
+	if pxeAlias.Code != http.StatusOK || pxeAlias.Header().Get("Location") != "" {
+		t.Fatalf("pxe host /pxeboot status=%d Location=%q, want direct 200", pxeAlias.Code, pxeAlias.Header().Get("Location"))
+	}
+	for _, response := range []*httptest.ResponseRecorder{pxeRoot, alias, pxeAlias} {
+		for _, want := range []string{"PXE network boot", "TFTP access", "HTTP(S) downloads"} {
+			if !strings.Contains(response.Body.String(), want) {
+				t.Errorf("PXE guide omits %q", want)
+			}
+		}
+	}
+}
 
 func TestPublicAboutPageUsesProjectContent(t *testing.T) {
 	ts := newTestServer(t)
@@ -63,6 +105,578 @@ func TestPublicAboutPageUsesProjectContent(t *testing.T) {
 	}
 }
 
+func TestDefaultFooterPageLinksUseRequiredSingleRowOrder(t *testing.T) {
+	ts := newTestServer(t)
+	page := ts.do(t, http.MethodGet, "/server/about", nil)
+	body := page.Body.String()
+	start := strings.Index(body, `<footer class="site-footer">`)
+	end := strings.Index(body, `</footer>`)
+	if page.Code != http.StatusOK || start < 0 || end <= start {
+		t.Fatalf("GET /server/about did not render the public footer: status=%d", page.Code)
+	}
+	footer := body[start:end]
+	linksStart := strings.Index(footer, `href="/server/about"`)
+	if linksStart < 0 {
+		t.Fatal("footer page-link row omits the About link")
+	}
+	pageLinks := footer[linksStart:]
+	rowEnd := strings.Index(pageLinks, `</p>`)
+	if rowEnd < 0 {
+		t.Fatal("footer page-link row is not a paragraph")
+	}
+	pageLinks = pageLinks[:rowEnd]
+	paths := []string{
+		"/server/about", "/server/privacy", "/server/terms", "/server/help",
+		"/server/docs/swagger", "/server/preferences", "/server/preferences#language",
+	}
+	previous := -1
+	for _, path := range paths {
+		position := strings.Index(pageLinks, `href="`+path+`"`)
+		if position <= previous {
+			t.Errorf("footer page links do not contain %q in the required single-row order", path)
+		}
+		previous = position
+	}
+}
+
+func TestPublicSitemapPagesUseSharedShellAndSubpageBreadcrumbs(t *testing.T) {
+	ts := newTestServer(t)
+	paths := ts.handler.PublicSitemapPages()
+	if len(paths) == 0 {
+		t.Fatal("PublicSitemapPages returned no pages")
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			page := ts.do(t, http.MethodGet, path, nil)
+			if page.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want %d", path, page.Code, http.StatusOK)
+			}
+			body := page.Body.String()
+			assertPublicPageConformance(t, path, body)
+			for _, marker := range []string{
+				`<header class="site-header">`,
+				`<main id="main-content" class="site-main"`,
+				`<footer class="site-footer">`,
+			} {
+				if !strings.Contains(body, marker) {
+					t.Errorf("%s omits shared shell marker %q", path, marker)
+				}
+			}
+			if count := strings.Count(body, `class="page-title"`); count != 1 {
+				t.Errorf("%s has %d page titles, want exactly one", path, count)
+			}
+			if strings.HasPrefix(path, "/server/help/") || strings.HasPrefix(path, "/server/preferences/") && path != "/server/preferences/" {
+				if !strings.Contains(body, `class="breadcrumb"`) {
+					t.Errorf("%s is a public subpage without a hub breadcrumb", path)
+				}
+			}
+		})
+	}
+}
+
+func TestPublicSitemapInternalLinksResolve(t *testing.T) {
+	ts := newTestServer(t)
+	paths := ts.handler.PublicSitemapPages()
+	links := make(map[string]string)
+	for _, pagePath := range paths {
+		page := ts.do(t, http.MethodGet, pagePath, nil)
+		if page.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want %d", pagePath, page.Code, http.StatusOK)
+		}
+		root, err := html.Parse(strings.NewReader(page.Body.String()))
+		if err != nil {
+			t.Fatalf("parse %s: %v", pagePath, err)
+		}
+		var walk func(*html.Node)
+		walk = func(node *html.Node) {
+			if node.Type == html.ElementNode && node.Data == "a" {
+				for _, attr := range node.Attr {
+					if attr.Key != "href" {
+						continue
+					}
+					target, ok := publicInternalLink(pagePath, attr.Val)
+					if ok {
+						if _, exists := links[target]; !exists {
+							links[target] = pagePath
+						}
+					}
+				}
+			}
+			for child := node.FirstChild; child != nil; child = child.NextSibling {
+				walk(child)
+			}
+		}
+		walk(root)
+	}
+	targets := make([]string, 0, len(links))
+	for target := range links {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	for _, target := range targets {
+		if target == "/server/docs/swagger" || target == "/server/docs/graphql" || target == "/server/healthz" {
+			continue
+		}
+		t.Run(target, func(t *testing.T) {
+			response := ts.do(t, http.MethodGet, target, nil)
+			if response.Code >= http.StatusBadRequest {
+				t.Errorf("link on %s resolves to %s with status %d", links[target], target, response.Code)
+			}
+		})
+	}
+}
+
+func publicInternalLink(pagePath, href string) (string, bool) {
+	href = strings.TrimSpace(href)
+	if href == "" || strings.HasPrefix(href, "#") {
+		return "", false
+	}
+	parsed, err := url.Parse(href)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || strings.HasPrefix(href, "//") {
+		return "", false
+	}
+	base, err := url.Parse(pagePath)
+	if err != nil {
+		return "", false
+	}
+	resolved := base.ResolveReference(parsed)
+	resolved.Fragment = ""
+	target := resolved.EscapedPath()
+	if target == "" {
+		target = "/"
+	}
+	if resolved.RawQuery != "" {
+		target += "?" + resolved.RawQuery
+	}
+	return target, true
+}
+
+func assertPublicPageConformance(t *testing.T, path, source string) {
+	t.Helper()
+	root, err := html.Parse(strings.NewReader(source))
+	if err != nil {
+		t.Fatalf("parse rendered page: %v", err)
+	}
+	counts := map[string]int{}
+	ids := map[string]int{}
+	skipLinks := map[string]int{}
+	var bodyNode *html.Node
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node.Type == html.ElementNode {
+			if node.Data == "body" {
+				bodyNode = node
+			}
+			counts[node.Data]++
+			attrs := make(map[string]string, len(node.Attr))
+			for _, attr := range node.Attr {
+				attrs[attr.Key] = attr.Val
+				if attr.Key == "id" {
+					ids[attr.Val]++
+				}
+				if strings.EqualFold(attr.Key, "style") || strings.HasPrefix(strings.ToLower(attr.Key), "on") {
+					t.Errorf("%s contains forbidden %s attribute on <%s>", path, attr.Key, node.Data)
+				}
+			}
+			if node.Data == "a" && (attrs["href"] == "#main-content" || attrs["href"] == "#navigation") {
+				skipLinks[attrs["href"]]++
+			}
+			if node.Data == "img" {
+				if _, ok := attrs["alt"]; !ok {
+					t.Errorf("%s contains an image without alt", path)
+				}
+			}
+			if node.Data == "input" || node.Data == "select" || node.Data == "textarea" {
+				if !htmlControlHasLabel(node) {
+					t.Errorf("%s contains an unlabeled <%s>", path, node.Data)
+				}
+			}
+			if node.Data == "table" {
+				if !htmlSubtreeHasElement(node, "thead") {
+					t.Errorf("%s contains a table without thead", path)
+				}
+				if !hasClassAncestor(node, "table-wrapper") {
+					t.Errorf("%s contains a table outside .table-wrapper", path)
+				}
+			}
+			if node.Data == "form" && strings.EqualFold(attrs["method"], http.MethodPost) {
+				if !htmlSubtreeHasInput(node, "csrf_token") {
+					t.Errorf("%s contains a POST form without csrf_token", path)
+				}
+			}
+			if node.Data == "style" {
+				t.Errorf("%s contains an inline style element", path)
+			}
+			if node.Data == "script" && attrs["type"] != "application/ld+json" && node.FirstChild != nil && strings.TrimSpace(node.FirstChild.Data) != "" {
+				t.Errorf("%s contains an inline executable script", path)
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(root)
+	assertPublicBodyOrder(t, path, bodyNode)
+	assertPublicHeaderConformance(t, path, bodyNode)
+	if counts["main"] != 1 || counts["h1"] != 1 {
+		t.Errorf("%s has %d main elements and %d h1 elements, want one each", path, counts["main"], counts["h1"])
+	}
+	for _, target := range []string{"#main-content", "#navigation"} {
+		id := strings.TrimPrefix(target, "#")
+		if skipLinks[target] != 1 || ids[id] != 1 {
+			t.Errorf("%s skip link %q count=%d and target count=%d, want one each", path, target, skipLinks[target], ids[id])
+		}
+	}
+}
+
+func assertPublicHeaderConformance(t *testing.T, path string, body *html.Node) {
+	t.Helper()
+	var header *html.Node
+	for child := body.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && child.Data == "header" && nodeHasClass(child, "site-header") {
+			header = child
+			break
+		}
+	}
+	if header == nil {
+		t.Fatalf("%s has no direct public site header", path)
+	}
+	assertPublicNavigationConformance(t, path, header)
+	var children []*html.Node
+	for child := header.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode {
+			children = append(children, child)
+		}
+	}
+	index := 0
+	consume := func(predicate func(*html.Node) bool, label string) {
+		if index >= len(children) || !predicate(children[index]) {
+			t.Errorf("%s header child %d should be %s", path, index+1, label)
+			return
+		}
+		index++
+	}
+	consume(func(n *html.Node) bool {
+		return n.Data == "a" && nodeHasClass(n, "site-brand") && hasAttr(n, "href", "/")
+	}, "the brand link to /")
+	consume(func(n *html.Node) bool {
+		return n.Data == "nav" && nodeHasClass(n, "nav-links") && hasAttr(n, "id", "navigation")
+	}, "the navigation")
+	if index < len(children) && children[index].Data == "label" && nodeHasClass(children[index], "nav-toggle") {
+		index++
+	}
+	consume(func(n *html.Node) bool { return n.Data == "div" && nodeHasClass(n, "site-header-actions") }, ".site-header-actions")
+	if index != len(children) {
+		t.Errorf("%s header has unexpected <%s> child at position %d", path, children[index].Data, index+1)
+	}
+	var actions *html.Node
+	for child := header.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && nodeHasClass(child, "site-header-actions") {
+			actions = child
+			break
+		}
+	}
+	if actions == nil {
+		return
+	}
+	var actionChildren []*html.Node
+	for child := actions.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode {
+			actionChildren = append(actionChildren, child)
+		}
+	}
+	if len(actionChildren) == 0 || actionChildren[0].Data != "a" || !nodeHasClass(actionChildren[0], "site-header-link") || !strings.HasPrefix(attrValue(actionChildren[0], "href"), "/server/preferences") {
+		t.Errorf("%s guest header actions do not begin with the Preferences link", path)
+	}
+	if path == "/server/preferences" {
+		if len(actionChildren) != 1 {
+			t.Errorf("preferences hub has %d header actions, want only Preferences", len(actionChildren))
+		}
+		return
+	}
+	if len(actionChildren) != 2 || actionChildren[1].Data != "form" || !nodeHasClass(actionChildren[1], "theme-toggle-form") {
+		t.Errorf("%s guest header actions should contain Preferences then the theme form", path)
+		return
+	}
+	form := actionChildren[1]
+	if !hasAttr(form, "method", "post") || attrValue(form, "action") != "/server/preferences" {
+		t.Errorf("%s theme form must POST to /server/preferences", path)
+	}
+	if got := htmlInputNames(form); strings.Join(got, ",") != "csrf_token,theme" {
+		t.Errorf("%s theme form fields = %v, want csrf_token and theme only", path, got)
+	}
+}
+
+func assertPublicNavigationConformance(t *testing.T, path string, header *html.Node) {
+	t.Helper()
+	var navigation *html.Node
+	for child := header.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && child.Data == "nav" && nodeHasClass(child, "nav-links") {
+			navigation = child
+			break
+		}
+	}
+	if navigation == nil {
+		t.Fatalf("%s public header has no navigation", path)
+	}
+	currentCount := 0
+	linkCount := 0
+	for child := navigation.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode {
+			continue
+		}
+		linkCount++
+		if child.Data != "a" || !nodeHasClass(child, "nav-link") {
+			t.Errorf("%s navigation contains <%s> instead of a plain .nav-link anchor", path, child.Data)
+			continue
+		}
+		if nodeHasClass(child, "active") {
+			t.Errorf("%s navigation uses the forbidden active class", path)
+		}
+		if childAttr := attrValue(child, "aria-current"); childAttr != "" {
+			if childAttr != "page" {
+				t.Errorf("%s navigation aria-current = %q, want page", path, childAttr)
+			}
+			currentCount++
+		}
+		linkPath := attrValue(child, "href")
+		parsed, err := url.Parse(linkPath)
+		if err != nil {
+			t.Errorf("%s navigation link has invalid href %q", path, linkPath)
+		} else {
+			switch parsed.Path {
+			case "/server/about", "/server/help", "/server/privacy", "/server/terms", "/server/preferences", "/server/docs/swagger", "/server/docs/graphql", "/server/contact":
+				t.Errorf("%s footer-only path %q appears in navigation", path, parsed.Path)
+			}
+		}
+		for nested := child.FirstChild; nested != nil; nested = nested.NextSibling {
+			if nested.Type == html.ElementNode {
+				t.Errorf("%s navigation link %q contains nested <%s>", path, linkPath, nested.Data)
+			}
+		}
+		words := strings.Fields(htmlNodeText(child))
+		if len(words) == 0 || len(words) > 2 {
+			t.Errorf("%s navigation label %q has %d words, want one or two", path, htmlNodeText(child), len(words))
+		}
+		if strings.Contains(strings.ToLower(htmlNodeText(child)), "install") {
+			t.Errorf("%s navigation contains install wording", path)
+		}
+	}
+	if currentCount > 1 {
+		t.Errorf("%s navigation has %d current-page links, want at most one", path, currentCount)
+	}
+	if path == "/" && linkCount == 1 && attrValue(navigation.FirstChild, "href") == "/" {
+		t.Error("homepage navigation renders Home as its only link")
+	}
+}
+
+func htmlNodeText(node *html.Node) string {
+	var text strings.Builder
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if current.Type == html.TextNode {
+			text.WriteString(current.Data)
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return strings.TrimSpace(text.String())
+}
+
+func attrValue(node *html.Node, key string) string {
+	for _, attr := range node.Attr {
+		if attr.Key == key {
+			return attr.Val
+		}
+	}
+	return ""
+}
+
+func htmlInputNames(node *html.Node) []string {
+	var names []string
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if current.Type == html.ElementNode && current.Data == "input" {
+			if name := attrValue(current, "name"); name != "" {
+				names = append(names, name)
+			}
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return names
+}
+
+func assertPublicBodyOrder(t *testing.T, path string, body *html.Node) {
+	t.Helper()
+	if body == nil {
+		t.Fatalf("%s has no body element", path)
+	}
+	var children []*html.Node
+	for child := body.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode {
+			children = append(children, child)
+		}
+	}
+	index := 0
+	consume := func(predicate func(*html.Node) bool, label string, optional bool) {
+		if index < len(children) && predicate(children[index]) {
+			index++
+			return
+		}
+		if !optional {
+			t.Errorf("%s body child %d should be %s", path, index+1, label)
+		}
+	}
+	classIs := func(node *html.Node, class string) bool { return nodeHasClass(node, class) }
+	consume(func(n *html.Node) bool { return n.Data == "a" && hasAttr(n, "href", "#main-content") }, "skip-to-main link", false)
+	consume(func(n *html.Node) bool { return n.Data == "a" && hasAttr(n, "href", "#navigation") }, "skip-to-navigation link", false)
+	for index < len(children) && classIs(children[index], "site-banner") {
+		index++
+	}
+	consume(func(n *html.Node) bool { return classIs(n, "banner-dock") }, ".banner-dock", false)
+	consume(func(n *html.Node) bool { return n.Data == "input" && hasAttr(n, "id", "nav-toggle") }, "nav-toggle checkbox", true)
+	consume(func(n *html.Node) bool { return n.Data == "header" && classIs(n, "site-header") }, "site header", false)
+	consume(func(n *html.Node) bool {
+		return n.Data == "main" && hasAttr(n, "id", "main-content") && classIs(n, "site-main")
+	}, "site main", false)
+	consume(func(n *html.Node) bool { return n.Data == "footer" && classIs(n, "site-footer") }, "site footer", false)
+	consume(func(n *html.Node) bool { return n.Data == "nav" && classIs(n, "nav-panel") }, ".nav-panel", true)
+	consume(func(n *html.Node) bool { return n.Data == "label" && classIs(n, "nav-overlay") }, ".nav-overlay", true)
+	consume(func(n *html.Node) bool { return n.Data == "div" && hasAttr(n, "id", "toast-container") }, "toast region", false)
+	consume(func(n *html.Node) bool { return n.Data == "dialog" && classIs(n, "confirm-dialog") }, "confirmation dialog", true)
+	consume(func(n *html.Node) bool { return n.Data == "noscript" }, "tracking noscript pixel", true)
+	consume(func(n *html.Node) bool { return n.Data == "script" }, "final script", false)
+	if index != len(children) {
+		t.Errorf("%s has unexpected body child <%s> at position %d", path, children[index].Data, index+1)
+	}
+	for _, attr := range body.Attr {
+		if attr.Key != "class" {
+			t.Errorf("%s body has unexpected %q attribute", path, attr.Key)
+		}
+	}
+}
+
+func nodeHasClass(node *html.Node, class string) bool {
+	for _, attr := range node.Attr {
+		if attr.Key == "class" {
+			for _, candidate := range strings.Fields(attr.Val) {
+				if candidate == class {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasAttr(node *html.Node, key, value string) bool {
+	for _, attr := range node.Attr {
+		if attr.Key == key && attr.Val == value {
+			return true
+		}
+	}
+	return false
+}
+
+func htmlControlHasLabel(node *html.Node) bool {
+	id, controlType := "", ""
+	for _, attr := range node.Attr {
+		switch attr.Key {
+		case "id":
+			id = attr.Val
+		case "type":
+			controlType = strings.ToLower(attr.Val)
+		case "aria-label", "aria-labelledby":
+			if strings.TrimSpace(attr.Val) != "" {
+				return true
+			}
+		}
+	}
+	if node.Data == "input" && (controlType == "hidden" || controlType == "submit" || controlType == "button" || controlType == "reset" || controlType == "image") {
+		return true
+	}
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type == html.ElementNode && parent.Data == "label" {
+			return true
+		}
+	}
+	return id != "" && htmlDocumentHasLabelFor(node, id)
+}
+
+func htmlDocumentHasLabelFor(node *html.Node, id string) bool {
+	for root := node; root.Parent != nil; root = root.Parent {
+		node = root
+	}
+	var found bool
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if current.Type == html.ElementNode && current.Data == "label" {
+			for _, attr := range current.Attr {
+				if attr.Key == "for" && attr.Val == id {
+					found = true
+					return
+				}
+			}
+		}
+		for child := current.FirstChild; child != nil && !found; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return found
+}
+
+func htmlSubtreeHasElement(node *html.Node, name string) bool {
+	if node.Type == html.ElementNode && node.Data == name {
+		return true
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if htmlSubtreeHasElement(child, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasClassAncestor(node *html.Node, class string) bool {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type != html.ElementNode {
+			continue
+		}
+		for _, attr := range parent.Attr {
+			if attr.Key == "class" {
+				for _, candidate := range strings.Fields(attr.Val) {
+					if candidate == class {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func htmlSubtreeHasInput(node *html.Node, name string) bool {
+	if node.Type == html.ElementNode && node.Data == "input" {
+		for _, attr := range node.Attr {
+			if attr.Key == "name" && attr.Val == name {
+				return true
+			}
+		}
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if htmlSubtreeHasInput(child, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestOperatorFooterExtendsDefaultApplicationFooter(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.config.Server.Branding.Content = map[string]config.BrandingContent{
@@ -78,7 +692,7 @@ func TestOperatorFooterExtendsDefaultApplicationFooter(t *testing.T) {
 	}
 }
 
-func TestHomepageUsesDeclaredLinkedSectionsWithoutFeatureList(t *testing.T) {
+func TestHomepageUsesDeclaredSectionsAndSharedComponents(t *testing.T) {
 	ts := newTestServer(t)
 	page := httptest.NewRecorder()
 	ts.handler.Index().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -86,12 +700,14 @@ func TestHomepageUsesDeclaredLinkedSectionsWithoutFeatureList(t *testing.T) {
 		t.Fatalf("GET / status = %d, want %d (%s)", page.Code, http.StatusOK, page.Body.String())
 	}
 	body := page.Body.String()
+	assertPublicPageConformance(t, "/", body)
 	for _, want := range []string{
 		`class="site-main page-home"`,
-		`class="page-header text-center"`,
+		`class="page-header page-header--hero text-center stack"`,
 		`id="homepage-action-login"`,
-		`id="homepage-action-documentation"`,
 		`id="homepage-section-getting-started"`,
+		`class="stack" id="homepage-section-getting-started"`,
+		`class="text-muted text-center"`,
 		`id="homepage-item-getting-started-about"`,
 		`id="homepage-item-getting-started-help"`,
 	} {
@@ -99,8 +715,28 @@ func TestHomepageUsesDeclaredLinkedSectionsWithoutFeatureList(t *testing.T) {
 			t.Errorf("homepage is missing %q", want)
 		}
 	}
-	if strings.Contains(body, `home-features`) || strings.Contains(body, `"Features"`) {
-		t.Fatal("homepage must not render the about page's feature list")
+	if strings.Contains(body, "readthedocs.io") || strings.Contains(body, `id="homepage-action-documentation"`) {
+		t.Fatal("homepage links to an unconfigured documentation host")
+	}
+}
+
+func TestHomepageRendersUnlinkedItemsAsCards(t *testing.T) {
+	ts := newTestServer(t)
+	payload := ts.handler.homePage("en")
+	payload.Sections[0].Items[0].URL = ""
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	page := ts.handler.page(rec, req, payload.Title, payload)
+	if err := ts.handler.templates.Render(rec, http.StatusOK, "home", page); err != nil {
+		t.Fatalf("render homepage: %v", err)
+	}
+	body := rec.Body.String()
+	card := `<div class="hub-link" id="homepage-item-getting-started-about"><span class="hub-title">About</span>`
+	if !strings.Contains(body, card) {
+		t.Fatalf("homepage omitted unlinked card markup: %s", body)
+	}
+	if strings.Contains(body, `id="homepage-item-getting-started-about" href=`) {
+		t.Fatal("unlinked homepage item rendered as a link")
 	}
 }
 
@@ -159,6 +795,15 @@ func TestTermsPageAndAPIUseBuiltInAndOperatorSource(t *testing.T) {
 			t.Fatalf("built-in Terms page missing %q: status=%d body=%s", want, page.Code, page.Body.String())
 		}
 	}
+	page = ts.do(t, http.MethodGet, "/server/terms?lang=de", nil)
+	for _, want := range []string{"Nutzungsbedingungen", "Zulässige Nutzung", "Vereinigten Staaten"} {
+		if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), want) {
+			t.Errorf("German built-in Terms page missing %q: status=%d", want, page.Code)
+		}
+	}
+	if strings.Contains(page.Body.String(), "Terms of Service") {
+		t.Fatal("German built-in Terms page contains the English title")
+	}
 	var builtIn struct {
 		Data termsResponse `json:"data"`
 	}
@@ -193,9 +838,6 @@ func TestPublicLandingPageUsesProjectContentAndSharedShell(t *testing.T) {
 			t.Errorf("Landing page omits %q", want)
 		}
 	}
-	if strings.Contains(rec.Body.String(), `home-features`) {
-		t.Error("Landing page renders the about page's feature list")
-	}
 }
 
 func TestServerRootRedirectsToAbout(t *testing.T) {
@@ -220,6 +862,86 @@ func TestConsentBannerHonorsGlobalPrivacyControl(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, "Global Privacy Control was detected") || strings.Contains(body, `value="accept"`) {
 		t.Fatalf("GPC banner does not preserve opt-out: %s", body)
+	}
+}
+
+func TestConsentBannerIsOmittedFromPreferencesPage(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.config.Server.Privacy.Consent.ShowUntilAcknowledged = true
+	response := ts.do(t, http.MethodGet, "/server/preferences", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /server/preferences status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if strings.Contains(response.Body.String(), `class="cookie-banner consent-banner"`) {
+		t.Fatal("preferences page rendered the consent banner despite having its own consent controls")
+	}
+}
+
+func TestPreferencesCookieHeadingUsesRequestLanguage(t *testing.T) {
+	ts := newTestServer(t)
+	response := ts.do(t, http.MethodGet, "/server/preferences?lang=de", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET German preferences page status = %d", response.Code)
+	}
+	if !strings.Contains(response.Body.String(), "Cookie-Einstellungen") {
+		t.Fatal("preferences cookie heading was not translated for the request language")
+	}
+}
+
+func TestPrivacyPageUsesRequestLanguageForBuiltInCopy(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.config.Server.Privacy.Data.Sold = true
+	response := ts.do(t, http.MethodGet, "/server/privacy?lang=de", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET German privacy page status = %d", response.Code)
+	}
+	body := response.Body.String()
+	for _, want := range []string{"Datenschutz", "Erfasste Daten", "Datenschutzrechte in Kalifornien", "E-Mail-Adresse", "Kontoinformationen"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German privacy page omits translated text %q", want)
+		}
+	}
+	if strings.Contains(body, "Data We Collect") {
+		t.Fatal("German privacy page contains the English built-in data heading")
+	}
+}
+
+func TestTemporaryLockoutMessageLocalizesMinuteCount(t *testing.T) {
+	ts := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/server/auth/login?lang=de", nil)
+	response := httptest.NewRecorder()
+	ts.handler.renderErr(response, req, "message", "Login", messageData{}, &service.AccountLockedError{RetryAfter: 1234 * time.Minute})
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "1.234 Minuten") {
+		t.Fatalf("localized account lockout message = %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestBuildDatesUseLocaleAndServerTimezone(t *testing.T) {
+	t.Setenv("TZ", "America/New_York")
+	previousEpoch, previousSite := version.BuildEpoch(), version.OfficialSite()
+	t.Cleanup(func() {
+		version.Set("", "", strconv.FormatInt(previousEpoch, 10), previousSite)
+	})
+	version.Set("", "", strconv.FormatInt(time.Date(2025, time.December, 5, 1, 5, 13, 0, time.UTC).Unix(), 10), previousSite)
+
+	ts := newTestServer(t)
+	ts.handler.config.Server.Branding.Content = map[string]config.BrandingContent{
+		"footer": {Format: "html", Body: config.LocalizedBody{Text: "{build_datetime} {current_year}", Present: true}},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/server/privacy?lang=de", nil)
+	format, operatorFooter, ok := ts.handler.operatorSource(req, "footer")
+	if !ok || format != "html" || !strings.Contains(operatorFooter, "04.12.2025 20:05:13 EST 2026") {
+		t.Fatalf("operator footer placeholders = (%q, %q, %v)", format, operatorFooter, ok)
+	}
+	response := httptest.NewRecorder()
+	ts.mux.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET German privacy page status = %d", response.Code)
+	}
+	for _, want := range []string{"04.12.2025", "04.12.2025 20:05:13 EST"} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("localized build date output is missing %q", want)
+		}
 	}
 }
 
@@ -547,6 +1269,14 @@ func TestPrivacyAPIReflectsConfigurationAndCCPAState(t *testing.T) {
 	if envelope.Data.CCPA != nil || envelope.Data.Summary.DataSold || !strings.Contains(envelope.Data.Content.DataUsage, "NEVER") {
 		t.Fatalf("not-sold Privacy API data = %+v", envelope.Data)
 	}
+	ts.handler.config.Server.Privacy.Data.Sold = true
+	api = ts.do(t, http.MethodGet, ts.base+"/server/privacy?lang=fr", nil)
+	if err := json.Unmarshal(api.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode French Privacy API response: %v", err)
+	}
+	if !strings.Contains(envelope.Data.Content.DataUsage, "Vos données peuvent être utilisées") {
+		t.Fatalf("Privacy API content did not use the resolved French language: %q", envelope.Data.Content.DataUsage)
+	}
 }
 
 func TestTrackingTagsAndScriptRequireConsentAndClearnet(t *testing.T) {
@@ -619,6 +1349,7 @@ func TestPrivacyPageUsesConfiguredFactsAndOffersConsentControls(t *testing.T) {
 	}
 	for _, want := range []string{
 		"We respect your privacy", "Summary", "Data We Collect", "How We Use Your Data", "Data Security", "without TLS", "Your Rights", "when requested", "Retain for 30 days after deletion.",
+		"Required for the site to function: the owner cookie", "Remember your settings, such as theme, language, and interface preferences.",
 		"Email address (for account recovery and notifications)", "Password (stored securely hashed, never in plain text)", "Third-party sharing:",
 		"Mail provider", `action="/server/ccpa"`, `action="/server/consent"`,
 		`name="csrf_token"`, "Do Not Sell or Share My Personal Information",
@@ -641,6 +1372,16 @@ func TestPrivacyPageUsesConfiguredFactsAndOffersConsentControls(t *testing.T) {
 	if rightsIndex < 0 || rightsIndex >= operatorIndex || operatorIndex >= contactIndex {
 		t.Fatalf("privacy extension is not between rights/consent and contact: %s", body)
 	}
+	api := ts.do(t, http.MethodGet, ts.base+"/server/privacy", nil)
+	var envelope struct {
+		Data privacyResponse `json:"data"`
+	}
+	if err := json.Unmarshal(api.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode privacy API extension: %v", err)
+	}
+	if api.Code != http.StatusOK || !strings.Contains(envelope.Data.Extension, "Operator privacy extension") || strings.Contains(envelope.Data.Extension, "<script") {
+		t.Fatalf("privacy API extension is not sanitized HTML: status=%d extension=%q", api.Code, envelope.Data.Extension)
+	}
 	ts.handler.config.Server.Privacy.Data.Sold = false
 	page = ts.do(t, http.MethodGet, "/server/privacy", nil)
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Your data is NEVER:") || strings.Contains(page.Body.String(), "Third-party sharing:") {
@@ -651,11 +1392,11 @@ func TestPrivacyPageUsesConfiguredFactsAndOffersConsentControls(t *testing.T) {
 func TestPrivacyConsentAndCCPAFormsPersistChoices(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.config.Server.Privacy.Data.Sold = true
-	ts.handler.config.Server.Privacy.Cookies.Preferences.Enabled = true
-	ts.handler.config.Server.Privacy.Cookies.Analytics.Enabled = true
+	ts.handler.config.Server.Privacy.Cookies.PreferencesEnabled = true
+	ts.handler.config.Server.Privacy.Cookies.AnalyticsEnabled = true
 
 	consent := ts.do(t, http.MethodPost, "/server/consent", url.Values{
-		"choice": {"save"}, "preferences": {"on"},
+		"choice": {"save"}, "consent_preferences": {"on"},
 	})
 	if consent.Code != http.StatusSeeOther {
 		t.Fatalf("POST /server/consent status = %d, want %d", consent.Code, http.StatusSeeOther)
@@ -690,12 +1431,12 @@ func TestPrivacyConsentAndCCPAFormsPersistChoices(t *testing.T) {
 
 func TestDisabledCookieCategoryIgnoresSubmissionAndPreservesStoredChoice(t *testing.T) {
 	ts := newTestServer(t)
-	ts.handler.config.Server.Privacy.Cookies.Preferences.Enabled = false
-	ts.handler.config.Server.Privacy.Cookies.Analytics.Enabled = true
+	ts.handler.config.Server.Privacy.Cookies.PreferencesEnabled = false
+	ts.handler.config.Server.Privacy.Cookies.AnalyticsEnabled = true
 	prior := httptest.NewRequest(http.MethodGet, "/", nil)
 	prior.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"analytics":false,"timestamp":1}`)})
 	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader(url.Values{
-		"choice": {"save"}, "preferences": {"off"}, "analytics": {"on"},
+		"choice": {"save"}, "consent_preferences": {"off"}, "consent_analytics": {"on"},
 	}.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for _, cookie := range prior.Cookies() {
@@ -733,8 +1474,8 @@ func TestDisabledCookieCategoryIgnoresSubmissionAndPreservesStoredChoice(t *test
 
 func TestGlobalPrivacyControlPreventsConsentOptIn(t *testing.T) {
 	ts := newTestServer(t)
-	ts.handler.config.Server.Privacy.Cookies.Preferences.Enabled = true
-	ts.handler.config.Server.Privacy.Cookies.Analytics.Enabled = true
+	ts.handler.config.Server.Privacy.Cookies.PreferencesEnabled = true
+	ts.handler.config.Server.Privacy.Cookies.AnalyticsEnabled = true
 	var audit []PrivacyAuditRecord
 	ts.handler.privacyAudit = func(_ context.Context, record PrivacyAuditRecord) error {
 		audit = append(audit, record)
@@ -925,6 +1666,20 @@ func TestPreferencesConsentGateAndReset(t *testing.T) {
 	resetRequest.AddCookie(languageCookie)
 	resetRequest.AddCookie(consentCookie)
 	resetRequest.AddCookie(&http.Cookie{Name: "redxt_pref_sort", Value: "name"})
+	resetRequest.AddCookie(&http.Cookie{Name: dismissedAnnouncementsCookie, Value: "maintenance"})
+	resetRequest.AddCookie(&http.Cookie{Name: "admin_theme", Value: "light", Path: ts.handler.config.AdminBasePath()})
+	for _, cookie := range []*http.Cookie{
+		{Name: ts.handler.SessionCookieName(), Value: "user-session"},
+		{Name: ts.handler.config.Server.Session.Admin.CookieName, Value: "admin-session"},
+		{Name: partialSessionCookieName, Value: "partial-session"},
+		{Name: tokenViewCookieName, Value: "token-view"},
+		{Name: userAgentTokenViewCookieName, Value: "user-agent-view"},
+		{Name: "redxt_admin_recovery_view", Value: "recovery-view", Path: ts.handler.config.AdminBasePath()},
+		{Name: "redxt_admin_profile_token_view", Value: "profile-view", Path: ts.handler.config.AdminBasePath()},
+		{Name: "owner_token", Value: "owner-token"},
+	} {
+		resetRequest.AddCookie(cookie)
+	}
 	resetResponse := httptest.NewRecorder()
 	ts.mux.ServeHTTP(resetResponse, resetRequest)
 	if resetResponse.Code != http.StatusSeeOther || resetResponse.Header().Get("Clear-Site-Data") != `"storage"` || resetResponse.Header().Get("Cache-Control") != "no-store" {
@@ -935,17 +1690,30 @@ func TestPreferencesConsentGateAndReset(t *testing.T) {
 		if cookie.MaxAge < 0 {
 			deleted[cookie.Name] = true
 		}
+		if cookie.Name == "admin_theme" && (cookie.Path != ts.handler.config.AdminBasePath() || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode) {
+			t.Errorf("admin theme deletion attributes = %+v", cookie)
+		}
 		if cookie.Name == middleware.DefaultCSRFCookie && cookie.MaxAge < 0 {
 			t.Fatal("reset deleted the CSRF cookie")
 		}
 	}
-	for _, name := range []string{"theme", ts.handler.config.Server.I18n.CookieName, "cookie_consent", "ccpa_opt_out", "redxt_build"} {
+	for _, name := range []string{"theme", ts.handler.config.Server.I18n.CookieName, "cookie_consent", "ccpa_opt_out", "redxt_build", dismissedAnnouncementsCookie, "admin_theme"} {
 		if !deleted[name] {
 			t.Errorf("reset did not delete %q", name)
 		}
 	}
 	if !deleted["redxt_pref_sort"] {
 		t.Fatal("reset did not delete the app-specific preference cookie")
+	}
+	for _, name := range []string{
+		ts.handler.SessionCookieName(), ts.handler.config.Server.Session.Admin.CookieName,
+		partialSessionCookieName, middleware.DefaultCSRFCookie, tokenViewCookieName,
+		userAgentTokenViewCookieName, "redxt_admin_recovery_view",
+		"redxt_admin_profile_token_view", "owner_token",
+	} {
+		if deleted[name] {
+			t.Errorf("reset deleted credential cookie %q", name)
+		}
 	}
 }
 
@@ -972,6 +1740,27 @@ func TestHelpPageIncludesOnlyLiveOverlayAddresses(t *testing.T) {
 	for _, want := range []string{"liveexampleonion.onion", "liveexample.b32.i2p"} {
 		if !strings.Contains(envelope.Data.Content, want) {
 			t.Errorf("Help API omits active overlay detail %q", want)
+		}
+	}
+}
+
+func TestFooterOverlayAddressesUseSingleLineScrollingClasses(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.config.Server.Tor.Expose = true
+	ts.handler.config.Server.I2P.Enabled = true
+	ts.handler.SetOverlayAddresses(func() (string, string) {
+		return "liveexampleonion.onion", "liveexample.b32.i2p"
+	})
+
+	page := ts.do(t, http.MethodGet, "/server/about", nil)
+	for _, addressClass := range []string{`class="onion-address"`, `class="i2p-address"`} {
+		if !strings.Contains(page.Body.String(), addressClass) {
+			t.Errorf("footer omits overlay address class %q", addressClass)
+		}
+	}
+	for _, wrappingClass := range []string{`class="onion-address long-string"`, `class="i2p-address long-string"`} {
+		if strings.Contains(page.Body.String(), wrappingClass) {
+			t.Errorf("footer overlay address uses wrapping class %q", wrappingClass)
 		}
 	}
 }

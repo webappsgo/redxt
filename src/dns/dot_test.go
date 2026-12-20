@@ -1,12 +1,15 @@
 package dns
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"math/big"
 	"net"
 	"strconv"
@@ -49,6 +52,48 @@ func TestDoTServesDNSOverTLSAndKeepsTLSConfigIsolated(t *testing.T) {
 	}
 	if len(httpsConfig.NextProtos) != 2 || httpsConfig.NextProtos[0] != "h2" {
 		t.Fatalf("source TLS ALPN = %v, want HTTPS protocols unchanged", httpsConfig.NextProtos)
+	}
+}
+
+func TestDoTMatchesRegisteredClientCertificateFingerprint(t *testing.T) {
+	port, err := availableTCPPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCertificate := testTLSCertificate(t)
+	clientCertificate := testTLSCertificate(t)
+	fingerprintBytes := sha256.Sum256(clientCertificate.Certificate[0])
+	fingerprint := hex.EncodeToString(fingerprintBytes[:])
+	authoritative := testAuthoritative(Record{Name: "www", Type: "A", Class: "IN", TTL: 30, RData: "192.0.2.10", Healthy: true})
+	var authenticated string
+	authoritative.SetDNSClientCertificateAuthenticator(func(_ context.Context, presented string) (string, bool, error) {
+		if presented != fingerprint {
+			return "", false, nil
+		}
+		authenticated = presented
+		return "dns_client_1", true, nil
+	})
+	service, err := StartDoT("127.0.0.1", port, authoritative.Handler(), &tls.Config{Certificates: []tls.Certificate{serverCertificate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Shutdown() })
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	queryWithCertificate := func(certificate tls.Certificate) *mdns.Msg {
+		client := &mdns.Client{Net: "tcp-tls", Timeout: time.Second, TLSConfig: &tls.Config{
+			InsecureSkipVerify: true, NextProtos: []string{"dot"}, Certificates: []tls.Certificate{certificate},
+		}}
+		response, _, err := client.Exchange(query("www.example.com", mdns.TypeA), address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	if response := queryWithCertificate(clientCertificate); response.Rcode != mdns.RcodeSuccess || authenticated != fingerprint {
+		t.Fatalf("registered DoT certificate response = %+v; authenticated fingerprint=%q", response, authenticated)
+	}
+	if response := queryWithCertificate(testTLSCertificate(t)); response.Rcode != mdns.RcodeRefused {
+		t.Fatalf("unregistered DoT certificate response rcode = %d, want REFUSED", response.Rcode)
 	}
 }
 

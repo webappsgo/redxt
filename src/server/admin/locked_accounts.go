@@ -11,16 +11,31 @@ import (
 	"github.com/webappsgo/redxt/src/server/store"
 )
 
+type lockedAccountPageEntry struct {
+	store.LockedAccount
+	LockedUntilDisplay string
+	LockedUntilRFC3339 string
+}
+
 func (h *Handler) lockedAccountsPage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	admin, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	accounts, err := store.New(h.svc.store.db).ListLockedAccounts(r.Context(), time.Now().UTC())
 	if err != nil {
-		h.renderErr(w, r, http.StatusInternalServerError, "adminlockedaccounts", "Locked accounts", nil, "Could not load locked accounts")
+		h.renderErr(w, r, http.StatusInternalServerError, "adminlockedaccounts", h.translate(w, r, "admin_security.locked_accounts"), nil, h.translate(w, r, "admin_security.locked_accounts_load_error"))
 		return
 	}
-	h.render(w, r, http.StatusOK, "adminlockedaccounts", "Locked accounts", map[string]any{"Accounts": accounts})
+	lang, zone, dateFormat, timeFormat := h.adminDisplaySettings(w, r, admin.ID)
+	entries := make([]lockedAccountPageEntry, 0, len(accounts))
+	for _, account := range accounts {
+		view := formatAdminAgentTime(account.LockedUntil, lang, zone, dateFormat, timeFormat)
+		entries = append(entries, lockedAccountPageEntry{
+			LockedAccount: account, LockedUntilDisplay: view.Display, LockedUntilRFC3339: view.RFC3339,
+		})
+	}
+	h.render(w, r, http.StatusOK, "adminlockedaccounts", h.translate(w, r, "admin_security.locked_accounts"), map[string]any{"Accounts": entries})
 }
 
 func (h *Handler) unlockAccountPage(w http.ResponseWriter, r *http.Request) {
@@ -29,24 +44,24 @@ func (h *Handler) unlockAccountPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := parseForm(r); err != nil {
-		http.Error(w, "Invalid form", http.StatusBadRequest)
+		http.Error(w, h.translate(w, r, "admin_security.invalid_form"), http.StatusBadRequest)
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		http.Error(w, "Invalid account id", http.StatusBadRequest)
+		http.Error(w, h.translate(w, r, "admin_security.invalid_account_id"), http.StatusBadRequest)
 		return
 	}
 	if err := store.New(h.svc.store.db).UnlockAccount(r.Context(), r.PathValue("kind"), id, time.Now().UTC()); err != nil {
 		if errors.Is(err, store.ErrInvalidAccountKind) {
-			h.renderErr(w, r, http.StatusBadRequest, "adminlockedaccounts", "Locked accounts", nil, "Invalid account kind")
+			h.renderErr(w, r, http.StatusBadRequest, "adminlockedaccounts", h.translate(w, r, "admin_security.locked_accounts"), nil, h.translate(w, r, "admin_security.invalid_account_kind"))
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
-			h.renderErr(w, r, http.StatusNotFound, "adminlockedaccounts", "Locked accounts", nil, "Could not unlock account")
+			h.renderErr(w, r, http.StatusNotFound, "adminlockedaccounts", h.translate(w, r, "admin_security.locked_accounts"), nil, h.translate(w, r, "admin_security.unlock_account_error"))
 			return
 		}
-		h.renderErr(w, r, http.StatusInternalServerError, "adminlockedaccounts", "Locked accounts", nil, "Could not unlock account")
+		h.renderErr(w, r, http.StatusInternalServerError, "adminlockedaccounts", h.translate(w, r, "admin_security.locked_accounts"), nil, h.translate(w, r, "admin_security.unlock_account_error"))
 		return
 	}
 	if h.audit != nil {
@@ -107,15 +122,13 @@ func (h *Handler) apiUnlockAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	actor := ""
+	actor := "operator"
 	if !auth.operator {
 		if account, err := h.svc.store.AdminByID(r.Context(), auth.adminID); err == nil {
 			actor = account.Username
 		}
 	}
-	if h.audit != nil {
-		h.audit("security.account_unlocked", actor, map[string]any{"kind": kind, "id": id}, true)
-	}
+	h.auditAPI(r.Context(), "security.account_unlocked", actor, map[string]any{"kind": kind, "id": id}, true)
 	if h.securityEvent != nil {
 		h.securityEvent("security.account_unlocked", map[string]any{"kind": kind, "id": id, "unlocked_by": "admin_unlock"})
 	}

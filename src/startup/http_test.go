@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	mdns "github.com/miekg/dns"
+	"github.com/webappsgo/redxt/src/blocklist"
+	"github.com/webappsgo/redxt/src/cache"
 	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/metrics"
 	"github.com/webappsgo/redxt/src/server/middleware"
@@ -46,6 +49,7 @@ func getURL(t *testing.T, url string, headers map[string]string) *http.Response 
 // TestStartBindsTheHTTPListener covers step 18: once Start returns, the
 // listener is bound and the PART 13 health document is being served.
 func TestStartBindsTheHTTPListener(t *testing.T) {
+	t.Setenv("DOMAIN", "node.example.com")
 	server, _ := startForTest(t, testArgs(t))
 
 	urls := server.listenURLs()
@@ -74,8 +78,26 @@ func TestStartBindsTheHTTPListener(t *testing.T) {
 	if doc.Checks.DNSListener != health.CheckOK {
 		t.Errorf("checks.dns_listener = %q, want %q", doc.Checks.DNSListener, health.CheckOK)
 	}
+	if doc.Checks.Forwarders == "" {
+		t.Error("checks.forwarders is empty despite the configured default forwarder pair")
+	}
 	if doc.Checks.Scheduler != health.CheckOK {
 		t.Errorf("checks.scheduler = %q, want %q", doc.Checks.Scheduler, health.CheckOK)
+	}
+	if doc.Features.Authoritative != (server.DNS != nil) {
+		t.Errorf("features.authoritative = %t, want listener state %t", doc.Features.Authoritative, server.DNS != nil)
+	}
+	if doc.Features.DoT != (server.DoT != nil) {
+		t.Errorf("features.dot = %t, want listener state %t", doc.Features.DoT, server.DoT != nil)
+	}
+	if doc.Features.DoH != (server.DNSQuery != nil && server.SSL != nil && server.Config.HTTPSPort() > 0) {
+		t.Errorf("features.doh = %t, want active HTTPS DNS route state", doc.Features.DoH)
+	}
+	if doc.Features.DoQ != (server.DoQ != nil) {
+		t.Errorf("features.doq = %t, want listener state %t", doc.Features.DoQ, server.DoQ != nil)
+	}
+	if doc.Features.Filtering != (server.Blocklists != nil && server.Config.Server.Security.Blocklists.Enabled) {
+		t.Errorf("features.filtering = %t, want configured filter state", doc.Features.Filtering)
 	}
 	if doc.Features.Tor.State == "" || doc.Features.Tor.Status == "" {
 		t.Errorf("Tor lifecycle fields = (%q, %q), want public state and status", doc.Features.Tor.State, doc.Features.Tor.Status)
@@ -102,7 +124,11 @@ func TestStartBindsTheHTTPListener(t *testing.T) {
 	if _, ok := openAPI.Paths[server.Config.APIBasePath()+server.Config.AdminBasePath()+"/{admin_username}/profile/security"]; !ok {
 		t.Error("served OpenAPI document is missing the configured admin profile security route")
 	}
-	if len(openAPI.Servers) != 1 || openAPI.Servers[0].URL == "" {
+	if host := server.URLVars.StartupFQDN(); host == "" {
+		if len(openAPI.Servers) != 0 {
+			t.Errorf("served OpenAPI servers = %+v, want no guessed server URL", openAPI.Servers)
+		}
+	} else if len(openAPI.Servers) != 1 || openAPI.Servers[0].URL == "" {
 		t.Errorf("served OpenAPI servers = %+v, want the resolved request origin", openAPI.Servers)
 	}
 	graphqlURL := urls[0] + server.Config.APIBasePath() + "/server/graphql"
@@ -135,6 +161,52 @@ func TestStartBindsTheHTTPListener(t *testing.T) {
 	}
 	if got := adminAPI.Header.Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
 		t.Errorf("admin SSL API content type = %q, want application/json", got)
+	}
+}
+
+func TestHealthRoutesShareTheCanonicalSnapshot(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	base := server.listenURLs()[0]
+	apiBase := server.Config.APIBasePath()
+	paths := []string{
+		"/server/healthz",
+		"/api/healthz",
+		apiBase + "/server/healthz",
+	}
+	var canonical health.Response
+	for index, path := range paths {
+		response := getURL(t, base+path, map[string]string{"Accept": "application/json"})
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, response.StatusCode)
+		}
+		var got health.Response
+		if err := json.NewDecoder(response.Body).Decode(&got); err != nil {
+			t.Fatalf("decode %s health response: %v", path, err)
+		}
+		if index == 0 {
+			canonical = got
+			continue
+		}
+		if got.Status != canonical.Status || got.Version != canonical.Version ||
+			!reflect.DeepEqual(got.Cluster, canonical.Cluster) ||
+			!reflect.DeepEqual(got.Features, canonical.Features) ||
+			!reflect.DeepEqual(got.Checks, canonical.Checks) {
+			t.Errorf("GET %s disagrees with /server/healthz: status/version/cluster/features/checks differ", path)
+		}
+	}
+
+	apiText := getURL(t, base+apiBase+"/server/healthz.txt", map[string]string{"Accept": "text/plain"})
+	if apiText.StatusCode != http.StatusOK {
+		t.Fatalf("GET API health text status = %d, want 200", apiText.StatusCode)
+	}
+	body, err := io.ReadAll(apiText.Body)
+	if err != nil {
+		t.Fatalf("read API health text: %v", err)
+	}
+	for _, required := range []string{"status: " + canonical.Status, "version: " + canonical.Version, "checks.database: ok", "stats.requests_total:"} {
+		if !strings.Contains(string(body), required) {
+			t.Errorf("API health text is missing %q", required)
+		}
 	}
 }
 
@@ -248,6 +320,36 @@ func TestHealthProbeReportsTheDatabases(t *testing.T) {
 	}
 }
 
+func TestHealthSnapshotReportsEnabledOptionalFeatures(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	tests := []struct {
+		name              string
+		users             bool
+		organizations     bool
+		wantMultiUser     bool
+		wantOrganizations bool
+		wantCustomDomains bool
+	}{
+		{name: "disabled", wantMultiUser: false, wantOrganizations: false, wantCustomDomains: false},
+		{name: "users enabled", users: true, wantMultiUser: true},
+		{name: "organizations enabled", users: true, organizations: true, wantMultiUser: true, wantOrganizations: true, wantCustomDomains: true},
+		{name: "users without organizations", users: true, wantMultiUser: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server.Config.Server.Users.Enabled = tt.users
+			server.Config.Server.Orgs.Enabled = tt.organizations
+			server.refreshHealthSnapshot(context.Background())
+			got := server.healthProbe(context.Background()).Features
+			if got.MultiUser != tt.wantMultiUser || got.Organizations != tt.wantOrganizations || got.CustomDomains != tt.wantCustomDomains {
+				t.Errorf("optional feature health = (users %t, organizations %t, custom domains %t), want (%t, %t, %t)",
+					got.MultiUser, got.Organizations, got.CustomDomains,
+					tt.wantMultiUser, tt.wantOrganizations, tt.wantCustomDomains)
+			}
+		})
+	}
+}
+
 func TestHealthProbeUsesLiveRequestAndDNSCounters(t *testing.T) {
 	server, _ := startForTest(t, testArgs(t))
 	for range 3 {
@@ -276,6 +378,47 @@ func TestHealthProbeUsesLiveRequestAndDNSCounters(t *testing.T) {
 	persisted := server.healthProbe(context.Background()).Stats
 	if persisted.RequestsTotal != 3 || persisted.Requests24h != 3 {
 		t.Errorf("reloaded HTTP stats = (total %d, 24h %d), want persisted (3, 3)", persisted.RequestsTotal, persisted.Requests24h)
+	}
+}
+
+func TestHealthSnapshotReportsApplicationCacheHitRatio(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	ctx := context.Background()
+	if _, _, err := server.healthCache.Get(ctx, "health-stat-miss"); err != nil {
+		t.Fatalf("cache miss: %v", err)
+	}
+	if err := server.healthCache.Set(ctx, "health-stat-hit", []byte("value"), time.Minute); err != nil {
+		t.Fatalf("cache Set: %v", err)
+	}
+	if _, found, err := server.healthCache.Get(ctx, "health-stat-hit"); err != nil || !found {
+		t.Fatalf("cache hit = (found %t, err %v), want (true, nil)", found, err)
+	}
+	wantRatio := cache.HitRatio()
+	readsBeforeRefresh := cache.Usage()
+
+	server.refreshHealthSnapshot(ctx)
+	snapshot := server.healthProbe(ctx)
+	if snapshot.Stats.CacheHitRatio != wantRatio {
+		t.Fatalf("stats.cache_hit_ratio = %v, want %v", snapshot.Stats.CacheHitRatio, wantRatio)
+	}
+	if got := cache.Usage(); got != readsBeforeRefresh {
+		t.Fatalf("health probe changed application cache usage: before=%+v after=%+v", readsBeforeRefresh, got)
+	}
+}
+
+func TestHealthSnapshotIncludesRecentlyBlockedRequests(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	manager, err := blocklist.NewManager(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	manager.RecordBlocked()
+	manager.RecordBlocked()
+	server.Blocklists = manager
+
+	server.refreshHealthSnapshot(context.Background())
+	if got := server.healthProbe(context.Background()).Stats.Blocked24h; got != 2 {
+		t.Fatalf("stats.blocked_24h = %d, want 2", got)
 	}
 }
 

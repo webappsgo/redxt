@@ -31,10 +31,10 @@ func TestDetectShell(t *testing.T) {
 	}
 }
 
-// TestCompletionsCoverEveryShell asserts that every advertised shell has
-// a generator, so --shell help can never promise an unusable shell.
+// TestCompletionsCoverEveryShell asserts that each completion-capable shell
+// has a generator, matching the built-in shell support contract.
 func TestCompletionsCoverEveryShell(t *testing.T) {
-	for _, shell := range SupportedShells() {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell", "pwsh"} {
 		t.Run(shell, func(t *testing.T) {
 			script, err := Completions(shell, "redxt")
 			if err != nil {
@@ -53,10 +53,35 @@ func TestCompletionsCoverEveryShell(t *testing.T) {
 	}
 }
 
+func TestRunShellRejectsPOSIXCompletions(t *testing.T) {
+	for _, shell := range []string{"sh", "dash", "ksh"} {
+		t.Run(shell, func(t *testing.T) {
+			var out, errOut strings.Builder
+			if code := RunShell("completions", shell, "redxt", &out, &errOut); code != 2 {
+				t.Fatalf("RunShell(completions, %q) = %d, want 2", shell, code)
+			}
+			if out.Len() != 0 || !strings.Contains(errOut.String(), "Usage: redxt --shell completions") {
+				t.Fatalf("RunShell(completions, %q) stdout/stderr = %q/%q", shell, out.String(), errOut.String())
+			}
+		})
+	}
+}
+
+func TestRunShellUsageUsesRequestedLanguage(t *testing.T) {
+	var out, errOut strings.Builder
+	code := RunShell("completions", "sh", "redxt", &out, &errOut, "fr")
+	if code != 2 || out.Len() != 0 {
+		t.Fatalf("RunShell(completions, sh) = %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "ne prend pas en charge la complétion programmable") || !strings.Contains(errOut.String(), "Utilisation :") {
+		t.Fatalf("stderr = %q, want French error and usage", errOut.String())
+	}
+}
+
 // TestCompletionsUseTheInvokedName covers the renaming rule: a renamed
 // binary must generate completions bound to its own name.
 func TestCompletionsUseTheInvokedName(t *testing.T) {
-	for _, shell := range SupportedShells() {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell", "pwsh"} {
 		script, err := Completions(shell, "mydns")
 		if err != nil {
 			t.Fatalf("Completions(%q) error = %v", shell, err)
@@ -97,9 +122,9 @@ func TestInit(t *testing.T) {
 		{name: "bash", shell: "bash", want: "source <(redxt --shell completions bash)"},
 		{name: "zsh", shell: "zsh", want: "source <(redxt --shell completions zsh)"},
 		{name: "fish", shell: "fish", want: "redxt --shell completions fish | source"},
-		{name: "sh", shell: "sh", want: `eval "$(redxt --shell completions sh)"`},
-		{name: "dash", shell: "dash", want: `eval "$(redxt --shell completions dash)"`},
-		{name: "ksh", shell: "ksh", want: `eval "$(redxt --shell completions ksh)"`},
+		{name: "sh", shell: "sh", want: "# sh has no programmable completions."},
+		{name: "dash", shell: "dash", want: "# dash has no programmable completions."},
+		{name: "ksh", shell: "ksh", want: "# ksh has no programmable completions."},
 		{name: "powershell", shell: "powershell", want: "Invoke-Expression (& redxt --shell completions powershell)"},
 		{name: "pwsh", shell: "pwsh", want: "Invoke-Expression (& redxt --shell completions powershell)"},
 	}
@@ -132,12 +157,13 @@ func TestRunShell(t *testing.T) {
 		wantOut    string
 		wantErrOut string
 	}{
-		{name: "help", subcommand: "help", wantCode: 0, wantOut: "shell integration"},
+		{name: "help", subcommand: "help", wantCode: 0, wantOut: "Shell integration"},
 		{name: "completions", subcommand: "completions", shellName: "bash", wantCode: 0, wantOut: "complete -F"},
 		{name: "init", subcommand: "init", shellName: "fish", wantCode: 0, wantOut: "| source"},
-		{name: "bad shell", subcommand: "completions", shellName: "tcsh", wantCode: 1, wantErrOut: "unsupported shell"},
-		{name: "bad init shell", subcommand: "init", shellName: "tcsh", wantCode: 1, wantErrOut: "unsupported shell"},
-		{name: "unknown command", subcommand: "explode", wantCode: 1, wantErrOut: "unknown --shell command"},
+		{name: "POSIX init", subcommand: "init", shellName: "sh", wantCode: 0, wantOut: "# sh has no programmable completions."},
+		{name: "bad shell", subcommand: "completions", shellName: "tcsh", wantCode: 2, wantErrOut: "redxt: Unsupported shell \"tcsh\"."},
+		{name: "bad init shell", subcommand: "init", shellName: "tcsh", wantCode: 2, wantErrOut: "redxt: Unsupported shell \"tcsh\"."},
+		{name: "unknown command", subcommand: "explode", wantCode: 2, wantErrOut: "redxt: Unknown --shell command"},
 	}
 
 	for _, tt := range tests {
@@ -153,6 +179,12 @@ func TestRunShell(t *testing.T) {
 			}
 			if tt.wantErrOut != "" && !strings.Contains(errOut.String(), tt.wantErrOut) {
 				t.Fatalf("stderr = %q, want it to contain %q", errOut.String(), tt.wantErrOut)
+			}
+			if tt.wantCode == 2 && !strings.Contains(errOut.String(), "Usage:") {
+				t.Fatalf("stderr = %q, want usage hint for exit code 2", errOut.String())
+			}
+			if tt.wantCode != 0 && out.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty on failure", out.String())
 			}
 		})
 	}

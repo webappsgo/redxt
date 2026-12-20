@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	outputcolor "github.com/webappsgo/redxt/src/common/color"
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/serverresolve"
 	"github.com/webappsgo/redxt/src/common/shellcomp"
 	"github.com/webappsgo/redxt/src/common/version"
@@ -48,7 +50,7 @@ func RunContext(ctx context.Context, args []string, io IO) int {
 	}
 
 	if opts.Help {
-		_, _ = fmt.Fprint(io.Out, Help(name))
+		_, _ = fmt.Fprint(io.Out, Help(name, agentOutputLanguage(opts)))
 		return 0
 	}
 	if opts.Version {
@@ -57,27 +59,57 @@ func RunContext(ctx context.Context, args []string, io IO) int {
 	}
 	if opts.Shell != "" {
 		if opts.Shell == "help" {
-			_, _ = fmt.Fprint(io.Out, ShellHelp(name))
+			_, _ = fmt.Fprint(io.Out, ShellHelp(name, agentOutputLanguage(opts)))
 			return 0
 		}
-		return runShell(opts, name, io)
+		return runShell(opts, name, io, agentOutputLanguage(opts))
+	}
+	if opts.Service != "" {
+		return runService(opts, name, io, agentHelpLanguage(args))
 	}
 	if len(opts.Args) > 1 || len(opts.Args) == 1 && opts.Args[0] != "status" && opts.Args[0] != "test" && opts.Args[0] != "register" {
-		_, _ = fmt.Fprintln(io.Err, "agent commands accept one subcommand: status, test, or register")
+		lang := agentHelpLanguage(args)
+		message := i18n.Translate(lang, "cli.agent_subcommand_error")
+		usage := i18n.TranslateFormat(lang, "cli.agent_usage", map[string]string{"program": name})
+		_, _ = fmt.Fprintf(io.Err, "%s: %s\n%s\n", i18n.Translate(lang, "common.error"), message, usage)
 		return 2
+	}
+	lang := i18n.ResolveOutputLanguage(opts.Lang, "")
+	var relaySockets agentDHCPRelaySockets
+	var relayBindErrors []error
+	if opts.Update != "yes" {
+		var privilegeErr error
+		relaySockets, relayBindErrors, privilegeErr = prepareAgentPrivileges(opts, len(opts.Args) == 0 && !opts.Status && opts.Update == "")
+		if privilegeErr != nil {
+			_ = relaySockets.Close()
+			_, _ = fmt.Fprintln(io.Err, formatAgentStartupError(lang, "agent_status.startup_privilege_failed", privilegeErr))
+			return 1
+		}
+		defer func() {
+			if closeErr := relaySockets.Close(); closeErr != nil {
+				_, _ = fmt.Fprintln(io.Err, i18n.TranslateFormat(lang, "agent_status.startup_listener_close_failed", map[string]string{"error": closeErr.Error()}))
+			}
+		}()
 	}
 
 	cfg, cfgErr := LoadConfig(ConfigPath(opts.Config))
 	if cfgErr != nil {
-		_, _ = fmt.Fprintf(io.Err, "load config: %s\n", cfgErr)
+		_, _ = fmt.Fprintln(io.Err, formatAgentStartupError(lang, "agent_status.startup_config_load_failed", cfgErr))
 		return 1
 	}
+	if opts.Org != "" {
+		cfg.Auth.Org = opts.Org
+	}
+	lang = i18n.ResolveOutputLanguage(opts.Lang, cfg.Lang)
 	forceColor, colorFlagErr := outputcolor.ParseColorFlag(opts.Color)
 	if colorFlagErr != nil {
-		_, _ = fmt.Fprintf(io.Err, "invalid --color value: %s\n", colorFlagErr)
+		_, _ = fmt.Fprintln(io.Err, i18n.TranslateFormat(lang, "agent_status.startup_color_invalid", map[string]string{"error": colorFlagErr.Error()}))
 		return 2
 	}
 	configuredColor, _ := outputcolor.ParseOutputColor(cfg.Output.Color)
+	if len(opts.Args) == 1 && opts.Args[0] == "status" {
+		return RunAgentDetailStatus(cfg, agentDataDir(opts.Data), opts.Server, lang, io.Out, io.Err)
+	}
 
 	if io.In == nil {
 		io.In = os.Stdin
@@ -89,8 +121,12 @@ func RunContext(ctx context.Context, args []string, io IO) int {
 	token, tokenErr := ResolveToken(opts.TokenFile, envToken, io.In, cfg)
 	_ = os.Unsetenv("REDXT_AGENT_TOKEN")
 	if tokenErr != nil {
-		_, _ = fmt.Fprintf(io.Err, "read token file: %s\n", tokenErr)
+		_, _ = fmt.Fprintln(io.Err, i18n.TranslateFormat(lang, "agent_status.startup_token_read_failed", map[string]string{"error": tokenErr.Error()}))
 		return 1
+	}
+	if strings.HasPrefix(token, "org_") && strings.TrimSpace(cfg.Auth.Org) == "" {
+		_, _ = fmt.Fprintln(io.Err, i18n.Translate(lang, "agent_status.startup_org_flag_required"))
+		return 2
 	}
 
 	var candidates []serverresolve.Candidate
@@ -103,7 +139,7 @@ func RunContext(ctx context.Context, args []string, io IO) int {
 	if os.Getenv("REDXT_AGENT_SERVER_PRIMARY") == "" {
 		domainURL, domainErr := serverresolve.DomainURL(os.Getenv("DOMAIN"), os.Getenv("PORT"))
 		if domainErr != nil {
-			_, _ = fmt.Fprintf(io.Err, "invalid DOMAIN/PORT server candidate: %s\n", domainErr)
+			_, _ = fmt.Fprintln(io.Err, i18n.TranslateFormat(lang, "agent_status.startup_domain_candidate_invalid", map[string]string{"error": domainErr.Error()}))
 			return 2
 		}
 		if domainURL != "" {
@@ -120,25 +156,26 @@ func RunContext(ctx context.Context, args []string, io IO) int {
 		candidates = append(candidates, serverresolve.Candidate{URL: site, Source: "OfficialSite"})
 	}
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, 30*time.Second)
-	server, tried, resolveErr := serverresolve.Resolve(resolveCtx, candidates, paths.ProjectName(), nil)
+	server, tried, resolveErr := serverresolve.ResolveWithLanguage(resolveCtx, candidates, paths.ProjectName(), nil, lang)
 	resolveCancel()
 	if resolveErr != nil {
-		_, _ = fmt.Fprintln(io.Err, resolveErr)
+		_, _ = fmt.Fprintln(io.Err, i18n.TranslateFormat(lang, "agent_status.startup_server_resolution_failed", map[string]string{"error": resolveErr.Error()}))
 		return 1
 	}
 	if server == "" {
 		if len(tried) == 0 {
-			_, _ = fmt.Fprintln(io.Err, "no server configured (use --server or set server.primary in agent.yml)")
+			_, _ = fmt.Fprintln(io.Err, i18n.Translate(lang, "agent_status.startup_no_server"))
 		} else {
-			_, _ = fmt.Fprintf(io.Err, "no reachable redxt server; checked %s\n", strings.Join(tried, ", "))
+			_, _ = fmt.Fprintln(io.Err, i18n.TranslateFormat(lang, "agent_status.startup_no_reachable_server", map[string]string{"servers": strings.Join(tried, ", ")}))
 		}
 		return 1
 	}
 
 	client := NewHTTPClient(server, token)
+	client.Language = lang
 
 	if opts.Status {
-		return RunStatusWithOutputPolicy(client, io.Out, io.Err, forceColor, configuredColor, cfg.Output.Emoji)
+		return RunStatusWithOutputPolicy(client, io.Out, io.Err, forceColor, configuredColor, cfg.Output.Emoji, lang)
 	}
 	if opts.Update != "" {
 		return maybeUpdateAgent(client, opts.Update, io.Out, io.Err)
@@ -147,20 +184,28 @@ func RunContext(ctx context.Context, args []string, io IO) int {
 	if len(opts.Args) > 0 {
 		switch opts.Args[0] {
 		case "status":
-			return RunStatusWithOutputPolicy(client, io.Out, io.Err, forceColor, configuredColor, cfg.Output.Emoji)
+			return RunStatusWithOutputPolicy(client, io.Out, io.Err, forceColor, configuredColor, cfg.Output.Emoji, lang)
 		case "test":
-			return testAgent(ctx, client, cfg, io.Out, io.Err)
+			return testAgent(ctx, client, cfg, lang, io.Out, io.Err)
 		case "register":
 			if err := registerAgent(ctx, client, cfg, ConfigPath(opts.Config)); err != nil {
-				_, _ = fmt.Fprintln(io.Err, err)
+				_, _ = fmt.Fprintf(io.Err, "%s: %s\n", i18n.Translate(lang, "common.error"), i18n.TranslateFormat(lang, "agent_status.register_error", map[string]string{"error": err.Error()}))
 				return 1
 			}
-			_, _ = fmt.Fprintln(io.Out, "Agent registered and configuration saved")
+			_, _ = fmt.Fprintln(io.Out, i18n.Translate(lang, "agent_status.register_saved"))
 			return 0
 		}
 	}
 
-	return runAgent(ctx, client, cfg, agentModeState(opts, cfg), forceColor, ConfigPath(opts.Config), agentDataDir(opts.Data), io.Out, io.Err)
+	return runAgent(ctx, client, cfg, agentModeState(opts, cfg), lang, forceColor, ConfigPath(opts.Config), agentDataDir(opts.Data), relaySockets, relayBindErrors, io.Out, io.Err)
+}
+
+func formatAgentStartupError(lang, key string, err error) string {
+	var diagnostic *agentConfigDiagnostic
+	if errors.As(err, &diagnostic) {
+		err = errors.New(i18n.TranslateFormat(lang, diagnostic.key, diagnostic.values))
+	}
+	return i18n.TranslateFormat(lang, key, map[string]string{"error": err.Error()})
 }
 
 func agentModeState(opts *Options, cfg *Config) mode.State {
@@ -177,7 +222,7 @@ func agentModeState(opts *Options, cfg *Config) mode.State {
 }
 
 // runShell executes the --shell completions/init subcommand.
-func runShell(opts *Options, name string, io IO) int {
+func runShell(opts *Options, name string, io IO, lang string) int {
 	shellName := opts.ShellName
 	if shellName == "" {
 		shellName = shellcomp.DetectShell()
@@ -187,21 +232,55 @@ func runShell(opts *Options, name string, io IO) int {
 	case "completions":
 		script, err := shellcomp.Completions(shellSpec, shellName, name)
 		if err != nil {
-			_, _ = fmt.Fprintf(io.Err, "%s\n", err)
-			return 1
+			messageKey := "cli.shell_unsupported"
+			if shellcomp.IsPOSIXShell(shellName) {
+				messageKey = "cli.shell_completion_unavailable"
+			}
+			message := i18n.TranslateFormat(lang, messageKey, map[string]string{"shell": shellName})
+			usage := i18n.TranslateFormat(lang, "cli.shell_usage_completions", map[string]string{"program": name})
+			_, _ = fmt.Fprintf(io.Err, "%s: %s\n%s\n", i18n.Translate(lang, "common.error"), message, usage)
+			return 2
 		}
 		_, _ = fmt.Fprint(io.Out, script)
 		return 0
 	case "init":
 		line, err := shellcomp.Init(shellName, name)
 		if err != nil {
-			_, _ = fmt.Fprintf(io.Err, "%s\n", err)
-			return 1
+			message := i18n.TranslateFormat(lang, "cli.shell_unsupported", map[string]string{"shell": shellName})
+			usage := i18n.TranslateFormat(lang, "cli.shell_usage_init", map[string]string{"program": name})
+			_, _ = fmt.Fprintf(io.Err, "%s: %s\n%s\n", i18n.Translate(lang, "common.error"), message, usage)
+			return 2
 		}
 		_, _ = fmt.Fprint(io.Out, line)
 		return 0
 	default:
-		_, _ = fmt.Fprintf(io.Err, "unknown --shell command %q (use completions, init, or help)\n", opts.Shell)
-		return 1
+		message := i18n.TranslateFormat(lang, "cli.shell_unknown_command", map[string]string{"command": opts.Shell})
+		usage := i18n.TranslateFormat(lang, "cli.shell_usage_command", map[string]string{"program": name})
+		_, _ = fmt.Fprintf(io.Err, "%s: %s\n%s\n", i18n.Translate(lang, "common.error"), message, usage)
+		return 2
 	}
+}
+
+func agentHelpLanguage(args []string) string {
+	opts := &Options{}
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--lang=") {
+			opts.Lang = strings.TrimPrefix(arg, "--lang=")
+		} else if arg == "--lang" && i+1 < len(args) {
+			opts.Lang = args[i+1]
+		} else if strings.HasPrefix(arg, "--config=") {
+			opts.Config = strings.TrimPrefix(arg, "--config=")
+		} else if arg == "--config" && i+1 < len(args) {
+			opts.Config = args[i+1]
+		}
+	}
+	return agentOutputLanguage(opts)
+}
+
+func agentOutputLanguage(opts *Options) string {
+	configured := ""
+	if cfg, err := LoadConfig(ConfigPath(opts.Config)); err == nil {
+		configured = cfg.Lang
+	}
+	return i18n.ResolveOutputLanguage(opts.Lang, configured)
 }

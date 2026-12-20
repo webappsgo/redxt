@@ -41,10 +41,15 @@ func (h *Handler) apiMux() *http.ServeMux {
 		endpoint := rt.handler(h)
 		operation := rt.op
 		mux.HandleFunc(operation.Method+" "+operation.FullPath(base), func(w http.ResponseWriter, r *http.Request) {
-			if info, ok := middleware.AuthFromContext(r.Context()); ok && info.SessionID == "" && info.TokenOwnerType != "" && !tokenScopeAllows(operation, info) {
-				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
-				_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
-				return
+			if info, ok := middleware.AuthFromContext(r.Context()); ok && info.SessionID == "" && info.TokenOwnerType != "" {
+				if info.TokenOwnerType == "user" {
+					r = r.WithContext(service.WithTokenRole(r.Context(), info.TokenRole))
+				}
+				if !tokenScopeAllows(operation, info) {
+					w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+					_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+					return
+				}
 			}
 			endpoint.ServeHTTP(w, r)
 		})
@@ -60,6 +65,34 @@ func (h *Handler) apiMux() *http.ServeMux {
 func tokenScopeAllows(operation swagger.Operation, info middleware.AuthInfo) bool {
 	if operation.Path == "/server/auth/check" {
 		return true
+	}
+	if operation.ID == "orgs.dhcp.leases.list" && info.TokenCapability != service.CapabilityDHCPLeasesRead {
+		return false
+	}
+	if operation.RequiredTokenScope != "" && info.TokenScope != operation.RequiredTokenScope {
+		return false
+	}
+	if info.TokenScope == "agent" {
+		switch info.TokenOwnerType {
+		case "org":
+			switch operation.ID {
+			case "orgs.agents.register", "orgs.agents.heartbeat", "orgs.agents.report":
+				return operation.Method == http.MethodPost
+			case "orgs.agents.policy":
+				return operation.Method == http.MethodGet
+			}
+		case "user":
+			switch operation.ID {
+			case "users.agents.register", "users.agents.heartbeat", "users.agents.report":
+				return operation.Method == http.MethodPost
+			case "users.agents.policy":
+				return operation.Method == http.MethodGet
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(info.TokenCapability, "ddns:update:") {
+		return operation.ID == "ddns.update" && operation.Method == http.MethodPost && info.HasScope("records:write")
 	}
 	switch info.TokenScope {
 	case "read":
@@ -108,6 +141,7 @@ func (h *Handler) APIPrefixes() []string {
 // listed so a single trailing segment that is not one of them can be
 // recognized as a vanity username.
 var userSubResources = map[string]bool{
+	"agents":   true,
 	"settings": true,
 	"security": true,
 	"sessions": true,
@@ -152,6 +186,9 @@ func (h *Handler) IsPublicPath(path string) bool {
 	// sign-in page it cannot fill in. Only the authentication flows and
 	// the public vanity profiles are open.
 	if strings.HasPrefix(clean, base+"/") {
+		if strings.HasPrefix(clean, base+"/data/") {
+			return true
+		}
 		if clean == base+"/server/about" || clean == base+"/server/help" || clean == base+"/server/help/mcp" || clean == base+"/server/privacy" || clean == base+"/server/terms" || clean == base+"/server/dpo" || clean == base+"/server/security" || clean == base+"/server/security/policy" || clean == base+"/server/security/thanks" || clean == base+"/server/preferences" || clean == base+"/server/preferences/sync" || strings.HasPrefix(clean, base+"/server/preferences/sync/") {
 			return true
 		}
@@ -224,14 +261,14 @@ func (h *Handler) passwordChangeAccess(w http.ResponseWriter, r *http.Request, u
 		return true
 	}
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	if r.Method == http.MethodPost && strings.HasSuffix(path, "/users/security/password") {
+	if r.Method == http.MethodPost && strings.HasSuffix(path, "/server/auth/password/change-required") {
 		return true
 	}
-	if web && r.Method == http.MethodGet && path == "/users/security" {
+	if web && r.Method == http.MethodGet && path == "/server/auth/password/change-required" {
 		return true
 	}
 	if web {
-		redirect(w, r, "/users/security?force_password_change=1")
+		redirect(w, r, "/server/auth/password/change-required")
 	} else {
 		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
 	}
@@ -488,20 +525,28 @@ func tokenViews(list []model.Token) []tokenView {
 
 // domainView is the JSON shape of a custom domain.
 type domainView struct {
-	ID                 int64     `json:"id"`
-	OrgID              int64     `json:"org_id"`
-	Domain             string    `json:"domain"`
-	Purpose            string    `json:"purpose"`
-	IsApex             bool      `json:"is_apex"`
-	IsWildcard         bool      `json:"is_wildcard"`
-	VerificationStatus string    `json:"verification_status"`
-	VerifiedAt         time.Time `json:"verified_at,omitempty"`
-	SSLEnabled         bool      `json:"ssl_enabled"`
-	SSLStatus          string    `json:"ssl_status"`
-	SSLExpiresAt       time.Time `json:"ssl_expires_at,omitempty"`
-	Status             string    `json:"status"`
-	SuspendReason      string    `json:"suspend_reason,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
+	ID                        int64     `json:"id"`
+	OwnerType                 string    `json:"owner_type"`
+	OwnerID                   int64     `json:"owner_id"`
+	OrgID                     int64     `json:"org_id"`
+	Domain                    string    `json:"domain"`
+	Purpose                   string    `json:"purpose"`
+	IsApex                    bool      `json:"is_apex"`
+	IsWildcard                bool      `json:"is_wildcard"`
+	VerificationStatus        string    `json:"verification_status"`
+	VerifiedAt                time.Time `json:"verified_at,omitempty"`
+	SSLEnabled                bool      `json:"ssl_enabled"`
+	SSLStatus                 string    `json:"ssl_status"`
+	SSLChallenge              string    `json:"-"`
+	SSLExpiresAt              time.Time `json:"ssl_expires_at,omitempty"`
+	Status                    string    `json:"status"`
+	SuspendReason             string    `json:"suspend_reason,omitempty"`
+	CreatedAt                 time.Time `json:"created_at"`
+	StatusDisplay             string    `json:"-"`
+	VerificationStatusDisplay string    `json:"-"`
+	SSLStatusDisplay          string    `json:"-"`
+	SSLChallengeDisplay       string    `json:"-"`
+	PurposeDisplay            string    `json:"-"`
 }
 
 // newDomainView renders a custom domain.
@@ -513,6 +558,8 @@ type domainView struct {
 func newDomainView(d model.Domain) domainView {
 	return domainView{
 		ID:                 d.ID,
+		OwnerType:          d.OwnerType,
+		OwnerID:            d.OwnerID,
 		OrgID:              d.OrgID,
 		Domain:             d.Name,
 		Purpose:            d.Purpose,
@@ -522,6 +569,7 @@ func newDomainView(d model.Domain) domainView {
 		VerifiedAt:         d.VerifiedAt,
 		SSLEnabled:         d.SSLEnabled,
 		SSLStatus:          d.SSLStatus,
+		SSLChallenge:       d.SSLChallenge,
 		SSLExpiresAt:       d.SSLExpiresAt,
 		Status:             d.Status,
 		SuspendReason:      d.SuspendReason,
@@ -616,20 +664,43 @@ func (h *Handler) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if h.admin != nil {
 			if token, account, requires2FA, adminErr := h.admin.LoginAPI(r.Context(), body.Identifier, body.Password, h.clientIP(r), r.UserAgent()); adminErr == nil {
+				middleware.MarkLoginAttempt(r, middleware.LoginAttemptSucceeded)
+				if h.config.Server.Security.MFA.Enabled {
+					allowed, policyErr := h.adminHasAllowedMFAMethod(r.Context(), account.ID)
+					if policyErr != nil {
+						_ = h.admin.RevokeAdminLoginToken(r.Context(), account.ID)
+						_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+						return
+					}
+					if !allowed {
+						if !requires2FA {
+							if revokeErr := h.admin.RevokeAdminLoginToken(r.Context(), account.ID); revokeErr != nil {
+								_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+								return
+							}
+						}
+						_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+						return
+					}
+				}
 				if requires2FA {
 					sendOK(w, map[string]any{"requires_2fa": true, "partial_token": token})
 					return
 				}
-				sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false})
+				sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false, "password_change_required": account.MustChangePassword})
 				return
 			} else if !errors.Is(adminErr, admin.ErrInvalidCredentials) {
 				sendErr(w, adminErr)
 				return
 			}
 		}
+		if errors.Is(err, service.ErrInvalidCredentials) {
+			middleware.MarkLoginAttempt(r, middleware.LoginAttemptFailed)
+		}
 		sendErr(w, err)
 		return
 	}
+	middleware.MarkLoginAttempt(r, middleware.LoginAttemptSucceeded)
 	if result.TwoFactorPending {
 		sendOK(w, map[string]any{"requires_2fa": true, "partial_token": result.PartialToken})
 		return
@@ -639,6 +710,7 @@ func (h *Handler) apiLogin(w http.ResponseWriter, r *http.Request) {
 		sendErr(w, err)
 		return
 	}
+	h.svc.NotifyUserAPILoginIfNew(r.Context(), result.User.ID, h.clientIP(r), r.UserAgent())
 	sendOK(w, map[string]any{"token": issued.Secret, "user": h.requestUserView(r, result.User), "requires_2fa": false, "password_change_required": result.User.MustChangePassword})
 }
 
@@ -668,14 +740,18 @@ func (h *Handler) apiTwoFactorChallenge(w http.ResponseWriter, r *http.Request) 
 			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
 			return
 		}
+		if !h.adminMFAMethodAllowed("totp") {
+			_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+			return
+		}
 		token, account, completeErr := h.admin.CompleteLoginAPITwoFactor(r.Context(), body.PartialToken, body.Code)
 		if completeErr != nil {
 			sendErr(w, completeErr)
 			return
 		}
-		sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false})
+		sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false, "password_change_required": account.MustChangePassword})
 	case "user":
-		_, account, completeErr := h.svc.CompletePartialTwoFactor(r.Context(), body.PartialToken, body.Code)
+		partial, account, completeErr := h.svc.CompletePartialTwoFactor(r.Context(), body.PartialToken, body.Code)
 		if completeErr != nil {
 			sendErr(w, completeErr)
 			return
@@ -685,6 +761,7 @@ func (h *Handler) apiTwoFactorChallenge(w http.ResponseWriter, r *http.Request) 
 			sendErr(w, issueErr)
 			return
 		}
+		h.svc.NotifyUserAPILoginIfNew(r.Context(), account.ID, partial.IP, partial.UserAgent)
 		sendOK(w, map[string]any{"token": issued.Secret, "user": h.requestUserView(r, account), "requires_2fa": false})
 	default:
 		_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
@@ -717,6 +794,17 @@ func (h *Handler) apiUseLoginRecovery(w http.ResponseWriter, r *http.Request) {
 			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
 			return
 		}
+		if h.config.Server.Security.MFA.Enabled {
+			allowed, policyErr := h.adminHasAllowedMFAMethod(r.Context(), partial.AccountID)
+			if policyErr != nil {
+				_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+				return
+			}
+			if !allowed {
+				_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+				return
+			}
+		}
 		token, account, remaining, completeErr := h.admin.CompleteLoginAPIRecovery(r.Context(), body.PartialToken, body.RecoveryKey)
 		if completeErr != nil {
 			sendErr(w, completeErr)
@@ -725,7 +813,7 @@ func (h *Handler) apiUseLoginRecovery(w http.ResponseWriter, r *http.Request) {
 		securityURL := h.config.APIBasePath() + "/server/" + strings.TrimPrefix(h.config.AdminBasePath(), "/server/") + "/" + account.Username + "/profile/security"
 		sendOK(w, map[string]any{"token": token, "admin": map[string]any{"id": account.ID, "username": account.Username}, "requires_2fa": false, "remaining_keys": remaining, "security_url": securityURL})
 	case "user":
-		_, account, remaining, completeErr := h.svc.CompletePartialRecovery(r.Context(), body.PartialToken, body.RecoveryKey)
+		partial, account, remaining, completeErr := h.svc.CompletePartialRecovery(r.Context(), body.PartialToken, body.RecoveryKey)
 		if completeErr != nil {
 			sendErr(w, completeErr)
 			return
@@ -735,6 +823,7 @@ func (h *Handler) apiUseLoginRecovery(w http.ResponseWriter, r *http.Request) {
 			sendErr(w, issueErr)
 			return
 		}
+		h.svc.NotifyUserAPILoginIfNew(r.Context(), account.ID, partial.IP, partial.UserAgent)
 		sendOK(w, map[string]any{"token": issued.Secret, "user": h.requestUserView(r, account), "requires_2fa": false, "remaining_keys": remaining, "security_url": "/users/security"})
 	default:
 		_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
@@ -743,6 +832,31 @@ func (h *Handler) apiUseLoginRecovery(w http.ResponseWriter, r *http.Request) {
 
 // apiLogout ends the current session.
 func (h *Handler) apiLogout(w http.ResponseWriter, r *http.Request) {
+	if info, ok := middleware.AuthFromContext(r.Context()); ok && info.Kind == middleware.SubjectAdmin {
+		if h.admin == nil {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		parts := strings.Fields(r.Header.Get("Authorization"))
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			if err := h.admin.LogoutAdminAPIToken(r.Context(), parts[1]); err != nil {
+				sendErr(w, err)
+				return
+			}
+		}
+		sendOK(w, map[string]any{"signed_out": true})
+		return
+	}
+	providerName, logoutURL := h.oidcLogoutURL(r, h.oidcSessionSource(r))
+	if h.admin != nil {
+		if cookie, err := r.Cookie(admin.SessionCookieName(h.config)); err == nil && cookie.Value != "" {
+			if err := h.admin.Logout(r.Context(), cookie.Value); err != nil {
+				sendErr(w, err)
+				return
+			}
+			admin.ClearSessionCookie(w, r, h.config, h.isHTTPS)
+		}
+	}
 	if token := h.sessionToken(r); token != "" {
 		if err := h.svc.Logout(r.Context(), token); err != nil {
 			sendErr(w, err)
@@ -750,7 +864,14 @@ func (h *Handler) apiLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.clearSession(w, r)
-	sendOK(w, map[string]any{"signed_out": true})
+	if providerName != "" {
+		h.auditOIDCLogout(r, providerName, logoutURL != "")
+	}
+	response := map[string]any{"signed_out": true}
+	if logoutURL != "" {
+		response["logout_url"] = logoutURL
+	}
+	sendOK(w, response)
 }
 
 // apiPasswordForgot issues a reset token.
@@ -793,7 +914,7 @@ func (h *Handler) apiPasswordReset(w http.ResponseWriter, r *http.Request) {
 		body.Password = r.PostFormValue("password")
 	}
 
-	if err = h.svc.CompletePasswordReset(r.Context(), body.Token, body.Password); err != nil {
+	if err = h.svc.CompletePasswordReset(r.Context(), body.Token, body.Password, h.clientIP(r)); err != nil {
 		sendErr(w, err)
 		return
 	}
@@ -899,6 +1020,27 @@ type prefsView struct {
 	TimeFormat    string `json:"time_format"`
 }
 
+func canonicalDateFormat(value string) string {
+	if value == "iso" {
+		return "YYYY-MM-DD"
+	}
+	return value
+}
+
+func validDateTimePreferences(dateFormat, timeFormat string) bool {
+	switch canonicalDateFormat(dateFormat) {
+	case "auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY":
+	default:
+		return false
+	}
+	switch timeFormat {
+	case "auto", "12h", "24h":
+		return true
+	default:
+		return false
+	}
+}
+
 // newPrefsView renders stored preferences.
 func newPrefsView(p model.Preferences) prefsView {
 	return prefsView{
@@ -912,7 +1054,7 @@ func newPrefsView(p model.Preferences) prefsView {
 		Theme:         p.Theme,
 		FontSize:      p.FontSize,
 		ReduceMotion:  p.ReduceMotion,
-		DateFormat:    p.DateFormat,
+		DateFormat:    canonicalDateFormat(p.DateFormat),
 		TimeFormat:    p.TimeFormat,
 	}
 }
@@ -990,6 +1132,10 @@ func (h *Handler) apiSavePreferences(w http.ResponseWriter, r *http.Request) {
 			TimeFormat:    formValue(r, "time_format"),
 		}
 	}
+	if !validDateTimePreferences(body.DateFormat, body.TimeFormat) {
+		badRequest(w)
+		return
+	}
 
 	if err = h.svc.SavePreferences(r.Context(), body.apply(stored)); err != nil {
 		sendErr(w, err)
@@ -1057,7 +1203,7 @@ func (h *Handler) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 		body.Next = r.PostFormValue("new_password")
 	}
 
-	if err = h.svc.ChangePassword(r.Context(), c.UserID, body.Current, body.Next); err != nil {
+	if err = h.svc.ChangePassword(r.Context(), c.UserID, body.Current, body.Next, h.clientIP(r)); err != nil {
 		sendErr(w, err)
 		return
 	}
@@ -1066,6 +1212,57 @@ func (h *Handler) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 	// the one that made this request.
 	h.clearSession(w, r)
 	sendOK(w, map[string]any{"updated": true})
+}
+
+func (h *Handler) apiRequiredPassword(w http.ResponseWriter, r *http.Request) {
+	if info, ok := middleware.AuthFromContext(r.Context()); ok && info.Kind == middleware.SubjectAdmin {
+		adminID, err := strconv.ParseInt(info.Subject, 10, 64)
+		if err != nil || adminID <= 0 || h.admin == nil {
+			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+			return
+		}
+		var body struct {
+			NewPassword string `json:"new_password"`
+		}
+		form, err := bind(r, &body)
+		if err != nil {
+			badRequest(w)
+			return
+		}
+		if form {
+			body.NewPassword = r.PostFormValue("new_password")
+		}
+		if _, err := h.admin.CompleteRequiredPasswordChange(r.Context(), adminID, body.NewPassword, false, h.clientIP(r), r.UserAgent()); err != nil {
+			sendErr(w, err)
+			return
+		}
+		sendOK(w, map[string]any{"changed": true})
+		return
+	}
+	c, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		NewPassword string `json:"new_password"`
+	}
+	form, err := bind(r, &body)
+	if err != nil {
+		badRequest(w)
+		return
+	}
+	if form {
+		body.NewPassword = r.PostFormValue("new_password")
+	}
+	token, err := h.svc.CompleteRequiredPasswordChange(r.Context(), c.UserID, body.NewPassword, !c.Token, h.clientIP(r), r.UserAgent())
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	if !c.Token {
+		h.setSession(w, r, token)
+	}
+	sendOK(w, map[string]any{"changed": true})
 }
 
 // apiStartEmailVerification issues a verification token for an address.
@@ -1232,7 +1429,7 @@ func (h *Handler) apiTwoFactorAcknowledge(w http.ResponseWriter, r *http.Request
 		badRequest(w)
 		return
 	}
-	if err := h.svc.AcknowledgeTwoFactor(r.Context(), c.UserID, body.AcknowledgementID); err != nil {
+	if err := h.svc.AcknowledgeTwoFactorFromIP(r.Context(), c.UserID, body.AcknowledgementID, h.clientIP(r)); err != nil {
 		sendErr(w, err)
 		return
 	}
@@ -1258,7 +1455,7 @@ func (h *Handler) apiTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		body.Password = r.PostFormValue("password")
 	}
 
-	if err = h.svc.DisableTwoFactor(r.Context(), c.UserID, body.Password); err != nil {
+	if err = h.svc.DisableTwoFactorFromIP(r.Context(), c.UserID, body.Password, h.clientIP(r)); err != nil {
 		sendErr(w, err)
 		return
 	}

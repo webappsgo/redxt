@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -62,6 +63,17 @@ func TestParseBasicFlags(t *testing.T) {
 	}
 }
 
+func TestParseUsageUsesBootstrapLanguage(t *testing.T) {
+	var errOut bytes.Buffer
+	_, err := Parse("redxt-cli", []string{"--unknown", "--lang", "ja"}, &errOut)
+	if err == nil {
+		t.Fatal("Parse() succeeded with an unknown flag")
+	}
+	if !strings.Contains(errOut.String(), "使用法:") {
+		t.Fatalf("usage = %q, want Japanese help", errOut.String())
+	}
+}
+
 func TestParseShellPositional(t *testing.T) {
 	var errBuf bytes.Buffer
 	got, err := Parse("redxt-cli", []string{"--shell", "completions", "bash"}, &errBuf)
@@ -81,8 +93,19 @@ func TestParseRejectsInvalidUpdateMode(t *testing.T) {
 	if _, err := Parse("redxt-cli", []string{"--update", "later"}, &errBuf); err == nil {
 		t.Fatal("Parse() accepted an invalid --update value")
 	}
-	if !bytes.Contains(errBuf.Bytes(), []byte("use check or yes")) {
-		t.Fatalf("invalid update mode error = %q", errBuf.String())
+	if !strings.Contains(errBuf.String(), `Error: Invalid --update value "later"; use check or yes.`) ||
+		!strings.Contains(errBuf.String(), "Usage: redxt-cli [flags] [health|dns update]") {
+		t.Fatalf("invalid update mode error = %q, want diagnostic and usage hint", errBuf.String())
+	}
+}
+
+func TestParseInvalidUpdateModeUsesRequestedLanguage(t *testing.T) {
+	var errBuf bytes.Buffer
+	if _, err := Parse("redxt-cli", []string{"--lang", "ja", "--update", "later"}, &errBuf); err == nil {
+		t.Fatal("Parse() accepted an invalid --update value")
+	}
+	if !strings.Contains(errBuf.String(), "エラー:") || !strings.Contains(errBuf.String(), "使用法:") || strings.Contains(errBuf.String(), "Invalid --update") {
+		t.Fatalf("invalid update mode error = %q, want Japanese diagnostic and usage hint", errBuf.String())
 	}
 }
 
@@ -111,6 +134,24 @@ func TestParseInvalidFlag(t *testing.T) {
 	var errBuf bytes.Buffer
 	if _, err := Parse("redxt-cli", []string{"--nope"}, &errBuf); err == nil {
 		t.Fatal("Parse() expected error for unknown flag")
+	}
+	if !strings.HasPrefix(errBuf.String(), "Error: ") {
+		t.Fatalf("stderr = %q, want an Error: diagnostic", errBuf.String())
+	}
+}
+
+func TestBooleanFlagsUseSharedAliasesAndConfigFallback(t *testing.T) {
+	var errBuf bytes.Buffer
+	set, err := Parse("redxt-cli", []string{"--debug=affirmative"}, &errBuf)
+	if err != nil || set.DebugFlag() == nil || !*set.DebugFlag() {
+		t.Fatalf("extended debug flag = %#v, error = %v", set, err)
+	}
+	unset, err := Parse("redxt-cli", []string{"--debug=invalid"}, &errBuf)
+	if err != nil || unset.DebugFlag() != nil {
+		t.Fatalf("invalid config debug flag did not fall through: %#v, error = %v", unset, err)
+	}
+	if _, err := Parse("redxt-cli", []string{"--help=none"}, &errBuf); err == nil {
+		t.Fatal("strict help flag accepted an invalid boolean")
 	}
 }
 

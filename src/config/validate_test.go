@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -31,6 +33,81 @@ func TestNormalizeBaseURL(t *testing.T) {
 				t.Fatalf("NormalizeBaseURL(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestValidateCORS(t *testing.T) {
+	for _, value := range []string{"", "*", "fqdn", "remote", "https://example.test", "https://example.test:8443,http://xn--bcher-kva.example"} {
+		if err := ValidateCORS(value); err != nil {
+			t.Errorf("ValidateCORS(%q) = %v", value, err)
+		}
+	}
+	for _, value := range []string{"https://", "https://example.test/path", "https://user@example.test", "https://example.test:70000", "https://a.test,,https://b.test", "*,https://a.test"} {
+		if err := ValidateCORS(value); err == nil {
+			t.Errorf("ValidateCORS(%q) succeeded", value)
+		}
+	}
+}
+
+func TestValidPublicOrigin(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{"https://example.com", true},
+		{"https://example.com:8443", true},
+		{"http://127.0.0.1:8080", true},
+		{"http://10.0.0.10:8080", true},
+		{"https://8.8.8.8", false},
+		{"http://8.8.8.8", false},
+		{"https://[2001:4860:4860::8888]", false},
+		{"http://private.example", false},
+		{"https://example.com/path", false},
+		{"https://user@example.com", false},
+		{"https://example.com?query", false},
+		{"ftp://example.com", false},
+		{"https://singlelabel", false},
+		{"https://bad..example.com", false},
+		{"https://-bad.example.com", false},
+		{"https://bad-.example.com", false},
+		{"https://bad_label.example.com", false},
+		{"https://example.com.", true},
+		{"https://localhost", true},
+		{"http://service.localhost", true},
+		{"https://node.onion", true},
+		{"http://node.onion", true},
+		{"http://node.i2p", true},
+		{"http://node.exit", true},
+		{"https://example.com:70000", false},
+	}
+	for _, test := range tests {
+		t.Run(test.value, func(t *testing.T) {
+			if got := ValidPublicOrigin(test.value); got != test.want {
+				t.Fatalf("ValidPublicOrigin(%q) = %v, want %v", test.value, got, test.want)
+			}
+		})
+	}
+}
+
+func TestValidPublicOriginAllowsNodeOwnedPublicIP(t *testing.T) {
+	ownIP := net.ParseIP("8.8.8.8")
+	if !validPublicOrigin("https://8.8.8.8", []net.IP{ownIP}) {
+		t.Fatal("HTTPS origin using a node-owned public IP was rejected")
+	}
+	if validPublicOrigin("http://8.8.8.8", []net.IP{ownIP}) {
+		t.Fatal("HTTP origin using a node-owned public IP was accepted")
+	}
+}
+
+func TestValidateInvalidPublicOriginFallsBackToUnset(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.PublicOrigin = "https://example.com/path"
+	cfg.Validate()
+	if cfg.Server.PublicOrigin != "" {
+		t.Fatalf("server.public_origin = %q, want empty", cfg.Server.PublicOrigin)
+	}
+	if len(cfg.Warnings()) == 0 {
+		t.Fatal("invalid server.public_origin did not produce a warning")
 	}
 }
 
@@ -86,7 +163,7 @@ func TestGeoIPConfigUsesAlwaysOnPolicySchema(t *testing.T) {
 		AllowCountries:      []string{"us"},
 		UnknownBehavior:     "reject",
 		TorBehavior:         "block",
-		ContentRestrictions: map[string][]string{"us": {"article:post_1", "bad id"}, "invalid": {"page:about"}},
+		ContentRestrictions: map[string][]string{"us": {"dataset:42", "article:post_1", "bad id"}, "invalid": {"dataset:about"}},
 		Presets:             map[string][]string{"Office": {"us", "US", "bad"}},
 	}
 	defaults.Validate()
@@ -97,7 +174,7 @@ func TestGeoIPConfigUsesAlwaysOnPolicySchema(t *testing.T) {
 	if policy.UnknownBehavior != "allow" || policy.TorBehavior != "block" {
 		t.Errorf("unknown/tor behavior = %q/%q", policy.UnknownBehavior, policy.TorBehavior)
 	}
-	if !reflect.DeepEqual(policy.ContentRestrictions, map[string][]string{"US": {"article:post_1"}}) {
+	if !reflect.DeepEqual(policy.ContentRestrictions, map[string][]string{"US": {"dataset:42"}}) {
 		t.Errorf("content restrictions = %v", policy.ContentRestrictions)
 	}
 	if !reflect.DeepEqual(policy.Presets, map[string][]string{"Office": {"US"}}) {
@@ -161,6 +238,7 @@ func TestValidateDNSListener(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DNS.Address = "not-an-address"
 	cfg.DNS.Port = 70000
+	cfg.DNS.QueryLogRetentionDays = 0
 	cfg.DNS.DoT.Address = "not-an-address"
 	cfg.DNS.DoT.Port = 70000
 	cfg.DNS.DoQ.Address = "not-an-address"
@@ -173,6 +251,9 @@ func TestValidateDNSListener(t *testing.T) {
 	}
 	if cfg.DNS.Port != 53 {
 		t.Fatalf("DNS port = %d, want standard port 53", cfg.DNS.Port)
+	}
+	if cfg.DNS.QueryLogRetentionDays != 30 {
+		t.Fatalf("DNS query-log retention = %d days, want default 30", cfg.DNS.QueryLogRetentionDays)
 	}
 	if cfg.DNS.DoT.Address != "" || cfg.DoTAddress() != cfg.DNSAddress() {
 		t.Fatalf("invalid DoT address fallback = %q, want inherited DNS address %q", cfg.DoTAddress(), cfg.DNSAddress())
@@ -193,6 +274,30 @@ func TestValidateDNSListener(t *testing.T) {
 	cfg.Validate()
 	if cfg.DNSAddress() != "::1" {
 		t.Fatalf("bracketed DNS address = %q, want normalized IPv6 address ::1", cfg.DNSAddress())
+	}
+}
+
+func TestValidateTFTPListenerAndSourcePolicy(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.TFTP.Address = "not-an-address"
+	cfg.TFTP.Port = 70000
+	cfg.TFTP.AccessCIDRs = []string{"all", "192.168.4.0/24"}
+	if !cfg.Validate() {
+		t.Fatal("Validate() did not report invalid TFTP settings")
+	}
+	if cfg.TFTP.Address != "" || cfg.TFTPAddress() != cfg.Server.Listen {
+		t.Fatalf("invalid TFTP address fallback = %q, want server listen address %q", cfg.TFTPAddress(), cfg.Server.Listen)
+	}
+	if cfg.TFTP.Port != 69 {
+		t.Fatalf("TFTP port = %d, want standard port 69", cfg.TFTP.Port)
+	}
+	if len(cfg.TFTP.AccessCIDRs) != 0 {
+		t.Fatalf("invalid TFTP policy = %v, want default private policy", cfg.TFTP.AccessCIDRs)
+	}
+	cfg.TFTP.AccessCIDRs = []string{"192.168.4.0/24", "2001:db8:1234:5678::/64"}
+	cfg.Validate()
+	if len(cfg.TFTP.AccessCIDRs) != 2 {
+		t.Fatalf("valid TFTP policy = %v, want both dual-stack CIDRs", cfg.TFTP.AccessCIDRs)
 	}
 }
 
@@ -608,6 +713,23 @@ func TestDefaultConfigValidatesClean(t *testing.T) {
 	}
 }
 
+func TestValidateLLMSCustomSections(t *testing.T) {
+	c := DefaultConfig()
+	sections := []LLMSSection{{Title: "valid", Content: "kept"}, {Title: strings.Repeat("x", 81), Content: "invalid"}}
+	for i := 0; i < 10; i++ {
+		sections = append(sections, LLMSSection{Title: fmt.Sprintf("section %d", i)})
+	}
+	c.Web.LLMS.CustomSections = sections
+	c.Validate()
+	if len(c.Web.LLMS.CustomSections) != 9 || c.Web.LLMS.CustomSections[0].Title != "valid" {
+		t.Fatalf("validated sections = %+v, want only valid entries within the ten-item input limit", c.Web.LLMS.CustomSections)
+	}
+	warnings := strings.Join(c.Warnings(), "\n")
+	if strings.Count(warnings, "invalid web.llms.custom_sections item") != 3 {
+		t.Fatalf("warnings = %q, want one warning for each dropped section", warnings)
+	}
+}
+
 func TestValidateI18nUsesLocaleRegistry(t *testing.T) {
 	c := DefaultConfig()
 	c.Server.I18n.Supported = []string{"it", "unknown", "it"}
@@ -870,6 +992,43 @@ func TestValidateNeverFailsStartup(t *testing.T) {
 	}
 	if c.Server.Limits.ReadTimeout <= 0 {
 		t.Fatal("zero-value limits were not repaired")
+	}
+}
+
+func TestActiveRequestLimitUsesOptionalCPUScaledDefault(t *testing.T) {
+	if got := defaultActiveRequestLimit(1); got != 64 {
+		t.Fatalf("one CPU active request default = %d, want 64", got)
+	}
+	if got := defaultActiveRequestLimit(0); got != 32 {
+		t.Fatalf("minimum active request default = %d, want 32", got)
+	}
+	if got := defaultActiveRequestLimit(100); got != 4096 {
+		t.Fatalf("maximum active request default = %d, want 4096", got)
+	}
+	c := DefaultConfig()
+	if c.Limit.MaxActiveRequests != nil {
+		t.Fatal("default config must omit the optional active request override")
+	}
+	c.Validate()
+	for _, warning := range c.Warnings() {
+		if strings.Contains(warning, "limit.max_active_requests") {
+			t.Fatalf("omitted active request override warned: %v", c.Warnings())
+		}
+	}
+	if c.ActiveRequestLimit() != DefaultMaxActiveRequests() {
+		t.Fatalf("active request limit = %d, want CPU default %d", c.ActiveRequestLimit(), DefaultMaxActiveRequests())
+	}
+}
+
+func TestValidateInvalidActiveRequestLimitFallsBackWithoutPersistingOverride(t *testing.T) {
+	c := DefaultConfig()
+	invalid := 65537
+	c.Limit.MaxActiveRequests = &invalid
+	if !c.Validate() {
+		t.Fatal("invalid active request override produced no warning")
+	}
+	if c.Limit.MaxActiveRequests != nil || c.ActiveRequestLimit() != DefaultMaxActiveRequests() {
+		t.Fatalf("invalid override survived validation: %+v, effective %d", c.Limit.MaxActiveRequests, c.ActiveRequestLimit())
 	}
 }
 

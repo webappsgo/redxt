@@ -192,6 +192,127 @@ func ReadPGPPrivateEncrypted(configDir string) (string, error) {
 	return string(content), nil
 }
 
+// StagePGPPrivateKeyRotation re-encrypts the installed private key into a
+// synced owner-only sibling file without replacing the active ciphertext.
+func StagePGPPrivateKeyRotation(configDir string, previous, current Secret) (bool, error) {
+	_, publicPath, privatePath := PGPKeyPaths(configDir)
+	active, err := os.ReadFile(privatePath)
+	if os.IsNotExist(err) {
+		if _, publicErr := os.Stat(publicPath); publicErr == nil {
+			return false, fmt.Errorf("security: OpenPGP keypair is incomplete")
+		} else if !os.IsNotExist(publicErr) {
+			return false, publicErr
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(publicPath); err != nil {
+		return false, fmt.Errorf("security: OpenPGP keypair is incomplete: %w", err)
+	}
+	stagedPath := privatePath + ".new"
+	if _, err := os.Lstat(stagedPath); err == nil {
+		return false, fmt.Errorf("security: staged OpenPGP private key already exists")
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	private, err := DecryptPGPPrivateKey(string(active), previous)
+	if err != nil {
+		return false, err
+	}
+	staged, err := EncryptPGPPrivateKey(private, current)
+	if err != nil {
+		return false, err
+	}
+	if err := atomicPrivateFile(stagedPath, []byte(staged), 0o600); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ActivatePGPPrivateKeyRotation atomically installs the staged ciphertext.
+func ActivatePGPPrivateKeyRotation(configDir string) error {
+	_, _, privatePath := PGPKeyPaths(configDir)
+	return replacePGPPrivateKeyStage(privatePath)
+}
+
+// RecoverPGPPrivateKeyRotation finishes a valid new-key stage or re-encrypts
+// an active old-key file after a crash between database and file updates.
+func RecoverPGPPrivateKeyRotation(configDir string, current Secret, previous *Secret) (bool, error) {
+	_, _, privatePath := PGPKeyPaths(configDir)
+	stagedPath := privatePath + ".new"
+	staged, err := os.ReadFile(stagedPath)
+	if err == nil {
+		if _, err := DecryptPGPPrivateKey(string(staged), current); err != nil {
+			if previous == nil {
+				if cleanupErr := DiscardPGPPrivateKeyRotation(configDir); cleanupErr != nil {
+					return false, cleanupErr
+				}
+				return false, nil
+			}
+			return false, fmt.Errorf("security: staged OpenPGP private key does not match the current installation secret")
+		}
+		if err := replacePGPPrivateKeyStage(privatePath); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if !os.IsNotExist(err) {
+		return false, err
+	}
+	active, err := os.ReadFile(privatePath)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := DecryptPGPPrivateKey(string(active), current); err == nil {
+		return false, nil
+	}
+	if previous == nil || previous.Expired(time.Now().UTC()) {
+		return false, fmt.Errorf("security: OpenPGP private key cannot be opened with active installation secret")
+	}
+	private, err := DecryptPGPPrivateKey(string(active), *previous)
+	if err != nil {
+		return false, fmt.Errorf("security: OpenPGP private key cannot be opened with current or previous installation secret")
+	}
+	replacement, err := EncryptPGPPrivateKey(private, current)
+	if err != nil {
+		return false, err
+	}
+	if err := atomicPrivateFile(privatePath, []byte(replacement), 0o600); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// DiscardPGPPrivateKeyRotation removes only the pending encrypted sibling.
+func DiscardPGPPrivateKeyRotation(configDir string) error {
+	_, _, privatePath := PGPKeyPaths(configDir)
+	if err := os.Remove(privatePath + ".new"); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func replacePGPPrivateKeyStage(privatePath string) error {
+	stagedPath := privatePath + ".new"
+	if err := os.Rename(stagedPath, privatePath); err != nil {
+		return fmt.Errorf("security: activate staged OpenPGP private key: %w", err)
+	}
+	directory, err := os.Open(filepath.Dir(privatePath))
+	if err != nil {
+		return err
+	}
+	if err := directory.Sync(); err != nil {
+		_ = directory.Close()
+		return err
+	}
+	return directory.Close()
+}
+
 // PGPFingerprint parses an ASCII-armored public key and returns its v4
 // fingerprint as uppercase hexadecimal without spaces.
 func PGPFingerprint(armored string) (string, error) {
@@ -435,6 +556,23 @@ func ImportPGPKeyPair(armoredPrivate, expectedIdentity string, allowMismatch boo
 	}
 	fingerprint := strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint))
 	return PGPKeyPair{Public: public.String(), PrivateEncrypted: encryptedPrivate, Fingerprint: fingerprint, CreatedAt: createdAt, ExpiresAt: expiresAt}, identityMatches, nil
+}
+
+// ImportedPGPIdentity returns the primary user identity from one armored
+// private key. It does not unlock or persist the key.
+func ImportedPGPIdentity(armoredPrivate string, now time.Time) (string, error) {
+	entities, err := openpgp.ReadArmoredKeyRing(strings.NewReader(armoredPrivate))
+	if err != nil || len(entities) != 1 {
+		return "", fmt.Errorf("security: invalid imported OpenPGP private key")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	_, identity := entities[0].PrimaryIdentity(now, &packet.Config{Time: func() time.Time { return now }})
+	if identity == nil {
+		return "", fmt.Errorf("security: imported OpenPGP private key has no valid identity")
+	}
+	return identity.Name, nil
 }
 
 // EncryptPGPPrivateKey seals an armored OpenPGP private key using

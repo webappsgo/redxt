@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/webappsgo/redxt/src/config"
@@ -50,34 +52,102 @@ func (e *AccountLockedError) Error() string { return ErrAccountLocked.Error() }
 func (e *AccountLockedError) Unwrap() error { return ErrAccountLocked }
 
 // Service implements the PART 17 admin account lifecycle and appearance
-// preferences. Admin accounts, sessions, and preferences live in
-// users.db; the first-run setup-token hash is minted at startup into
-// server.db's app_secrets table alongside the other installation
-// secrets, so the service needs both handles.
+// preferences. Admin accounts and preferences live in users.db; admin
+// sessions and other server state live in server.db.
 type Service struct {
-	store             *Store
-	serverDB          *database.DB
-	lockout           config.AccountLockout
-	password          config.PasswordPolicy
-	partialSessionTTL time.Duration
-	mfaCipher         *security.Cipher
-	securityEvent     func(string, map[string]any)
+	store                     *Store
+	serverDB                  *database.DB
+	setupTokenPath            string
+	lockout                   config.AccountLockout
+	password                  config.PasswordPolicy
+	sessionPolicy             config.SessionScope
+	sessionExtendOnActivity   bool
+	sessionMu                 sync.RWMutex
+	partialSessionTTL         time.Duration
+	mfaCipher                 *security.KeyRing
+	securityEvent             func(string, map[string]any)
+	notificationEmail         func(context.Context, string, string, map[string]string) error
+	emailVerificationRequired func() bool
+	smtpAvailable             func(context.Context) bool
+	notificationDefaults      map[string]bool
+	notificationRetention     int
+	adminBasePath             string
 }
 
-// NewService returns a Service backed by an open users.db handle (for
-// admin accounts/sessions) and an open server.db handle (to read the
-// first-run setup-token hash).
+// PublishedBootAsset returns safe metadata only when an asset is currently published and verified.
+func (s *Service) PublishedBootAsset(ctx context.Context, assetID int64) (BootAsset, error) {
+	if s == nil || s.store == nil || assetID < 1 {
+		return BootAsset{}, ErrNotFound
+	}
+	asset, err := s.store.BootAssetByID(ctx, assetID, false)
+	if err != nil {
+		return BootAsset{}, err
+	}
+	if asset.State != "published" || asset.VerificationStatus != "verified" {
+		return BootAsset{}, ErrNotFound
+	}
+	return asset, nil
+}
+
+// ListPublishedBootAssets returns a bounded catalog page suitable for profile selectors.
+func (s *Service) ListPublishedBootAssets(ctx context.Context, limit, offset int) ([]BootAsset, error) {
+	if s == nil || s.store == nil {
+		return nil, ErrNotFound
+	}
+	assets, err := s.store.ListBootAssets(ctx, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	published := make([]BootAsset, 0, len(assets))
+	for _, asset := range assets {
+		if asset.State == "published" && asset.VerificationStatus == "verified" {
+			published = append(published, asset)
+		}
+	}
+	return published, nil
+}
+
+// NewService returns a Service backed by users.db for admin accounts and
+// server.db for admin sessions and app state.
 func NewService(usersDB, serverDB *database.DB, policies ...config.AccountLockout) *Service {
 	policy := config.DefaultConfig().Server.Security.AccountLockout
 	if len(policies) > 0 {
 		policy = policies[0]
 	}
 	defaults := config.DefaultConfig()
-	return &Service{store: NewStore(usersDB), serverDB: serverDB, lockout: policy, password: defaults.Server.Security.Password, partialSessionTTL: defaults.Server.Auth.PartialSessionTTL.Duration()}
+	return &Service{store: NewStoreWithSessionDB(usersDB, serverDB), serverDB: serverDB, setupTokenPath: filepath.Join(filepath.Dir(serverDB.Path()), security.SetupTokenFilename), lockout: policy, password: defaults.Server.Security.Password, sessionPolicy: defaults.Server.Session.Admin, sessionExtendOnActivity: defaults.Server.Session.ExtendOnActivity, partialSessionTTL: defaults.Server.Auth.PartialSessionTTL.Duration()}
 }
+
+// ServerDB returns the server-state database used for queued agent policy.
+func (s *Service) ServerDB() *database.DB {
+	if s == nil {
+		return nil
+	}
+	return s.serverDB
+}
+
+// SetSetupTokenPath sets the config-directory location of the first-run token hash.
+func (s *Service) SetSetupTokenPath(path string) { s.setupTokenPath = path }
 
 // SetPasswordPolicy configures the shared password rules for admin accounts.
 func (s *Service) SetPasswordPolicy(policy config.PasswordPolicy) { s.password = policy }
+
+// SetSessionPolicy applies configured session expiry and activity behavior.
+func (s *Service) SetSessionPolicy(policy config.Session) {
+	admin := policy.Admin
+	if admin.MaxAge > 0 && admin.IdleTimeout > 0 && admin.IdleTimeout <= admin.MaxAge {
+		s.sessionMu.Lock()
+		s.sessionPolicy = admin
+		s.sessionExtendOnActivity = policy.ExtendOnActivity
+		s.sessionMu.Unlock()
+	}
+}
+
+func (s *Service) ExtendSessionOnActivity() bool {
+	s.sessionMu.RLock()
+	defer s.sessionMu.RUnlock()
+	return s.sessionExtendOnActivity
+}
 
 // SetPartialSessionTTL applies the shared login challenge lifetime.
 func (s *Service) SetPartialSessionTTL(ttl time.Duration) {
@@ -122,8 +192,9 @@ func (s *Service) VerifyBinaryBearer(ctx context.Context, presented, requiredSco
 }
 
 // ChangePassword verifies the current credential, enforces the configured
-// policy, changes the Argon2id hash, and ends all existing browser sessions.
-func (s *Service) ChangePassword(ctx context.Context, adminID int64, current, next string) error {
+// policy, changes the Argon2id hash, and revokes all sessions except an
+// optional authenticated current browser session.
+func (s *Service) ChangePassword(ctx context.Context, adminID int64, current, next string, keepSessionHash ...string) error {
 	admin, err := s.store.AdminByID(ctx, adminID)
 	if err != nil {
 		return ErrInvalidCredentials
@@ -143,29 +214,115 @@ func (s *Service) ChangePassword(ctx context.Context, adminID int64, current, ne
 	if err := policy.ValidatePassword(next); err != nil {
 		return err
 	}
+	if s.password.HistoryCount > 0 {
+		history, err := s.store.PasswordHistory(ctx, adminID, s.password.HistoryCount)
+		if err != nil {
+			return err
+		}
+		for _, previous := range append(history, admin.PasswordHash) {
+			used, verifyErr := security.VerifyPassword(next, previous)
+			if verifyErr == nil && used {
+				return user.ErrPasswordRecentlyUsed
+			}
+		}
+	}
 	hash, err := security.HashPassword(next)
 	if err != nil {
 		return err
 	}
-	if err := s.store.UpdateAdminPassword(ctx, adminID, hash); err != nil {
+	if err := s.store.UpdateAdminPassword(ctx, adminID, hash, s.password.HistoryCount, keepSessionHash...); err != nil {
 		return err
 	}
+	s.notifyAdminEvent(ctx, adminID, "password_changed", "Admin password changed", "The password for your admin account was changed.", "/security", "password_changed", map[string]string{
+		"method": "password", "timestamp": time.Now().UTC().Format(time.RFC1123),
+	})
 	return database.RotateSecret(ctx, s.serverDB, security.SecretCSRF, security.GenerateSecret, time.Hour)
+}
+
+// PasswordChangeRequired reports whether the account is currently restricted
+// to the forced password-change flow.
+func (s *Service) PasswordChangeRequired(ctx context.Context, adminID int64) (bool, error) {
+	admin, err := s.store.AdminByID(ctx, adminID)
+	if err != nil {
+		return false, err
+	}
+	return admin.MustChangePassword, nil
+}
+
+// CompleteRequiredPasswordChange applies the full password policy and history
+// check, updates the account atomically, and optionally replaces its browser
+// session. Bearer credentials remain valid and become unrestricted in place.
+func (s *Service) CompleteRequiredPasswordChange(ctx context.Context, adminID int64, next string, rotateSession bool, ip, agent string) (string, error) {
+	account, err := s.store.AdminByID(ctx, adminID)
+	if err != nil {
+		return "", ErrInvalidCredentials
+	}
+	if !account.MustChangePassword {
+		return "", ErrInvalidCredentials
+	}
+	if next == "" || next != strings.TrimSpace(next) {
+		return "", user.ErrPasswordWhitespace
+	}
+	policy := user.PasswordPolicy{
+		MinLength: s.password.MinLength, RequireUppercase: s.password.RequireUppercase,
+		RequireLowercase: s.password.RequireLowercase, RequireNumber: s.password.RequireNumber,
+		RequireSpecial: s.password.RequireSpecial,
+	}
+	if err := policy.ValidatePassword(next); err != nil {
+		return "", err
+	}
+	if s.password.HistoryCount > 0 {
+		history, err := s.store.PasswordHistory(ctx, adminID, s.password.HistoryCount)
+		if err != nil {
+			return "", err
+		}
+		for _, previous := range append(history, account.PasswordHash) {
+			used, verifyErr := security.VerifyPassword(next, previous)
+			if verifyErr == nil && used {
+				return "", user.ErrPasswordRecentlyUsed
+			}
+		}
+	}
+	hash, err := security.HashPassword(next)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.UpdateAdminPassword(ctx, adminID, hash, s.password.HistoryCount); err != nil {
+		return "", err
+	}
+	if s.securityEvent != nil {
+		s.securityEvent("audit.admin_password_changed", map[string]any{"account_type": "admin"})
+	}
+	if rotateSession {
+		return s.openSessionWithFactor(ctx, adminID, ip, agent, true)
+	}
+	return "", nil
 }
 
 func (s *Service) SetSecurityEvent(record func(string, map[string]any)) {
 	s.securityEvent = record
 }
 
+// SetNotificationDelivery configures event mail and storage policy for admin notifications.
+func (s *Service) SetNotificationDelivery(basePath string, retention int, defaults map[string]bool, email func(context.Context, string, string, map[string]string) error) {
+	s.adminBasePath = strings.TrimRight(basePath, "/")
+	s.notificationRetention = retention
+	s.notificationDefaults = cloneBoolMap(defaults)
+	s.notificationEmail = email
+}
+
 // NeedsSetup reports whether no Server Admin exists yet, meaning the
 // first-run setup wizard must run before the admin panel accepts a
 // login.
 func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
-	n, err := s.store.CountAdmins(ctx)
+	var complete int
+	err := database.QueryRowContext(ctx, s.store.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&complete) },
+		`SELECT setup_complete FROM admin_setup_state WHERE id = 1`)
 	if err != nil {
 		return false, err
 	}
-	return n == 0, nil
+	return complete == 0, nil
 }
 
 // CompleteSetup verifies the one-time setup token against the hash
@@ -181,7 +338,7 @@ func (s *Service) CompleteSetup(ctx context.Context, token, username, email, pas
 		return Admin{}, ErrSetupComplete
 	}
 
-	storedHash, _, _, err := database.GetSecret(ctx, s.serverDB, security.SecretSetupToken)
+	storedHash, err := security.ReadSetupTokenHash(s.setupTokenPath)
 	if err != nil {
 		return Admin{}, ErrInvalidSetupToken
 	}
@@ -205,25 +362,38 @@ func (s *Service) CompleteSetup(ctx context.Context, token, username, email, pas
 		return Admin{}, err
 	}
 
-	return s.store.CreateAdmin(ctx, Admin{
+	account, err := s.store.CreateAdmin(ctx, Admin{
 		Username:     username,
 		Email:        email,
 		PasswordHash: hash,
 	})
+	if err != nil {
+		return Admin{}, err
+	}
+	if _, err := database.ExecContext(ctx, s.store.db, database.TimeoutWrite,
+		`UPDATE admin_setup_state SET setup_complete = 1, admin_id = ?, account_done = 1,
+			config_done = 1, security_done = 1, services_done = 1, token_acknowledged = 1,
+			updated_at = CURRENT_TIMESTAMP WHERE id = 1`, account.ID); err != nil {
+		return Admin{}, err
+	}
+	if err := security.RemoveSetupTokenHash(s.setupTokenPath); err != nil {
+		return Admin{}, err
+	}
+	return account, nil
 }
 
 // ReauthenticatePrimary consumes the one-time token created by a restore and
 // opens a session for the preserved Primary Admin without changing any
 // account credentials or settings.
 func (s *Service) ReauthenticatePrimary(ctx context.Context, token, ip, agent string) (string, Admin, error) {
-	var pending string
+	var pending int
 	err := database.QueryRowContext(ctx, s.serverDB, database.TimeoutSimple,
 		func(row *sql.Row) error { return row.Scan(&pending) },
-		`SELECT value FROM config WHERE key = 'restore.reauth_pending'`)
-	if err != nil || pending != "true" {
+		`SELECT pending FROM restore_reauth_state WHERE id = 1`)
+	if err != nil || pending != 1 {
 		return "", Admin{}, ErrInvalidSetupToken
 	}
-	storedHash, storedVersion, _, err := database.GetSecret(ctx, s.serverDB, security.SecretSetupToken)
+	storedHash, storedVersion, _, err := database.GetSecret(ctx, s.serverDB, security.SecretRestoreReauthToken)
 	if err != nil || !security.VerifyTokenHash(token, storedHash) {
 		return "", Admin{}, ErrInvalidSetupToken
 	}
@@ -246,8 +416,8 @@ func (s *Service) ReauthenticatePrimary(ctx context.Context, token, ip, agent st
 	now := database.FormatTime(time.Now().UTC())
 	err = database.WithTransaction(ctx, s.serverDB, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx,
-			`UPDATE config SET value = 'false', updated_at = ?, updated_by = 'system'
-			 WHERE key = 'restore.reauth_pending' AND value = 'true'`, now)
+			`UPDATE restore_reauth_state SET pending = 0, updated_at = ?
+			 WHERE id = 1 AND pending = 1`, now)
 		if err != nil {
 			return err
 		}
@@ -260,12 +430,12 @@ func (s *Service) ReauthenticatePrimary(ctx context.Context, token, ip, agent st
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE app_secrets SET expires_at = ? WHERE name = ? AND version = ?`,
-			now, security.SecretSetupToken, storedVersion); err != nil {
+			now, security.SecretRestoreReauthToken, storedVersion); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO app_secrets (name, version, value, created_at) VALUES (?, ?, ?, ?)`,
-			security.SecretSetupToken, storedVersion+1, security.HashToken(consumedToken), now)
+			security.SecretRestoreReauthToken, storedVersion+1, security.HashToken(consumedToken), now)
 		return err
 	})
 	if err != nil {
@@ -328,6 +498,12 @@ func (s *Service) Login(ctx context.Context, username, password, ip, agent strin
 		}
 		return "", Admin{}, ErrInvalidCredentials
 	}
+	if s.password.MaxAgeDays > 0 && (found.PasswordChangedAt.IsZero() || !time.Now().UTC().Before(found.PasswordChangedAt.AddDate(0, 0, s.password.MaxAgeDays))) {
+		if err := s.store.RequirePasswordChange(ctx, found.ID); err != nil {
+			return "", Admin{}, err
+		}
+		found.MustChangePassword = true
+	}
 
 	if err := s.store.RecordLoginSuccess(ctx, found.ID); err != nil {
 		return "", Admin{}, err
@@ -349,6 +525,7 @@ func (s *Service) Login(ctx context.Context, username, password, ip, agent strin
 	if err != nil {
 		return "", Admin{}, err
 	}
+	s.notifyAdminLoginIfNew(ctx, found.ID, security.HashToken(token), ip, agent)
 	return token, found, nil
 }
 
@@ -376,8 +553,45 @@ func (s *Service) LoginAPI(ctx context.Context, username, password, ip, agent st
 	return secret, account, false, nil
 }
 
+// RevokeAdminLoginToken removes the short-lived API login token when a
+// second-factor policy prevents the password-only login from completing.
+func (s *Service) RevokeAdminLoginToken(ctx context.Context, adminID int64) error {
+	if s == nil || s.store == nil || adminID < 1 {
+		return ErrInvalidCredentials
+	}
+	_, err := database.ExecContext(ctx, s.store.db, database.TimeoutWrite,
+		`UPDATE tokens SET revoked_at = ? WHERE owner_type = ? AND owner_id = ? AND name = 'login' AND revoked_at IS NULL`,
+		database.FormatTime(time.Now().UTC()), string(security.OwnerAdmin), adminID)
+	return err
+}
+
+// RevokeAdminSession invalidates a session that cannot satisfy the current
+// authentication policy.
+func (s *Service) RevokeAdminSession(ctx context.Context, token string) error {
+	if s == nil || s.store == nil || token == "" {
+		return ErrInvalidCredentials
+	}
+	return s.store.DeleteSession(ctx, security.HashToken(token))
+}
+
 // openSession issues a session token and stores its hash.
 func (s *Service) openSession(ctx context.Context, adminID int64, ip, agent string) (string, error) {
+	return s.openSessionWithFactor(ctx, adminID, ip, agent, false)
+}
+
+func (s *Service) openSessionWithFactor(ctx context.Context, adminID int64, ip, agent string, twoFactorOK bool) (string, error) {
+	return s.openSessionWithIdentity(ctx, adminID, ip, agent, twoFactorOK, "local", "", "")
+}
+
+// OpenExternalSession creates a Server Admin session attributed to its provider.
+func (s *Service) OpenExternalSession(ctx context.Context, adminID int64, ip, agent, source, idpSID, idpSub string, twoFactorOK bool) (string, error) {
+	if source == "" || source == "local" || adminID < 1 {
+		return "", ErrInvalidCredentials
+	}
+	return s.openSessionWithIdentity(ctx, adminID, ip, agent, twoFactorOK, source, idpSID, idpSub)
+}
+
+func (s *Service) openSessionWithIdentity(ctx context.Context, adminID int64, ip, agent string, twoFactorOK bool, source, idpSID, idpSub string) (string, error) {
 	token, err := security.RandomString(security.RandomLength)
 	if err != nil {
 		return "", err
@@ -385,13 +599,17 @@ func (s *Service) openSession(ctx context.Context, adminID int64, ip, agent stri
 
 	now := time.Now().UTC().Truncate(time.Second)
 	_, err = s.store.CreateSession(ctx, Session{
-		AdminID:    adminID,
-		Hash:       security.HashToken(token),
-		IP:         ip,
-		UserAgent:  agent,
-		CreatedAt:  now,
-		LastActive: now,
-		ExpiresAt:  now.Add(SessionLifetime),
+		AdminID:     adminID,
+		Hash:        security.HashToken(token),
+		IP:          ip,
+		UserAgent:   agent,
+		Source:      source,
+		IDPSID:      idpSID,
+		IDPSub:      idpSub,
+		TwoFactorOK: twoFactorOK,
+		CreatedAt:   now,
+		LastActive:  now,
+		ExpiresAt:   now.Add(s.adminSessionMaxAge()),
 	})
 	if err != nil {
 		return "", err
@@ -402,11 +620,27 @@ func (s *Service) openSession(ctx context.Context, adminID int64, ip, agent stri
 // CurrentAdmin resolves a session token to its admin, or reports
 // ErrInvalidCredentials if the token is unknown or expired.
 func (s *Service) CurrentAdmin(ctx context.Context, token string) (Admin, error) {
+	return s.currentAdmin(ctx, token, true)
+}
+
+// CurrentAdminReadOnly resolves a session without updating its activity
+// timestamp.
+func (s *Service) CurrentAdminReadOnly(ctx context.Context, token string) (Admin, error) {
+	return s.currentAdmin(ctx, token, false)
+}
+
+func (s *Service) currentAdmin(ctx context.Context, token string, touch bool) (Admin, error) {
 	sess, err := s.store.SessionByHash(ctx, security.HashToken(token))
 	if err != nil {
 		return Admin{}, ErrInvalidCredentials
 	}
-	if sess.Expired(time.Now().UTC()) {
+	now := time.Now().UTC()
+	sessionPolicy := s.sessionPolicySnapshot()
+	lastActive := sess.LastActive
+	if lastActive.IsZero() {
+		lastActive = sess.CreatedAt
+	}
+	if sess.Expired(now) || (sessionPolicy.IdleTimeout > 0 && now.Sub(lastActive) >= sessionPolicy.IdleTimeout.Duration()) {
 		return Admin{}, ErrInvalidCredentials
 	}
 	found, err := s.store.AdminByID(ctx, sess.AdminID)
@@ -416,16 +650,48 @@ func (s *Service) CurrentAdmin(ctx context.Context, token string) (Admin, error)
 	if found.Disabled {
 		return Admin{}, ErrAccountDisabled
 	}
-	_ = s.store.TouchSession(ctx, sess.Hash)
+	if touch {
+		_ = s.store.TouchSession(ctx, sess.Hash)
+	}
 	return found, nil
+}
+
+func (s *Service) adminSessionMaxAge() time.Duration {
+	policy := s.sessionPolicySnapshot()
+	if policy.MaxAge > 0 {
+		return policy.MaxAge.Duration()
+	}
+	return SessionLifetime
+}
+
+func (s *Service) sessionPolicySnapshot() config.SessionScope {
+	s.sessionMu.RLock()
+	defer s.sessionMu.RUnlock()
+	return s.sessionPolicy
 }
 
 // Logout ends one session.
 func (s *Service) Logout(ctx context.Context, token string) error {
-	err := s.store.DeleteSession(ctx, security.HashToken(token))
+	hash := security.HashToken(token)
+	session, sessionErr := s.store.SessionByHash(ctx, hash)
+	err := s.store.DeleteSession(ctx, hash)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
+	if err == nil && sessionErr == nil {
+		s.notifyOtherAdmins(ctx, session.AdminID, "admin_logout", "Another admin logged out", "Another server administrator signed out.")
+	}
+	return err
+}
+
+// LogoutAdminAPIToken revokes the presented Server Admin bearer credential.
+func (s *Service) LogoutAdminAPIToken(ctx context.Context, token string) error {
+	if s == nil || s.store == nil || token == "" {
+		return ErrInvalidCredentials
+	}
+	_, err := database.ExecContext(ctx, s.store.db, database.TimeoutWrite,
+		`UPDATE tokens SET revoked_at = ? WHERE owner_type = ? AND token_hash = ? AND revoked_at IS NULL`,
+		database.FormatTime(time.Now().UTC()), string(security.OwnerAdmin), security.HashToken(token))
 	return err
 }
 
@@ -446,8 +712,8 @@ func (s *Service) SavePreferences(ctx context.Context, adminID int64, prefs Pref
 	}
 	if !validPreference(prefs.Theme, "dark", "light", "auto") ||
 		!validPreference(prefs.FontSize, "small", "medium", "large") ||
-		!validPreference(prefs.DateFormat, "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY") ||
-		!validPreference(prefs.TimeFormat, "12h", "24h") {
+		!validPreference(prefs.DateFormat, "auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY") ||
+		!validPreference(prefs.TimeFormat, "auto", "12h", "24h") {
 		return ErrInvalidPreferences
 	}
 	prefs.AdminID = adminID
@@ -455,6 +721,30 @@ func (s *Service) SavePreferences(ctx context.Context, adminID int64, prefs Pref
 		return err
 	}
 	return s.store.SaveAdminPreferences(ctx, prefs)
+}
+
+// NotificationPreferences returns one administrator's merged event preferences.
+func (s *Service) NotificationPreferences(ctx context.Context, adminID int64, emailDefaults map[string]bool) (NotificationPreferences, error) {
+	if _, err := s.store.AdminByID(ctx, adminID); err != nil {
+		return NotificationPreferences{}, err
+	}
+	raw, err := s.store.AdminNotificationPreferences(ctx, adminID)
+	if err != nil {
+		return NotificationPreferences{}, err
+	}
+	return MergeAdminNotificationPreferences(raw, emailDefaults)
+}
+
+// SaveNotificationPreferences validates and persists one administrator's event preferences.
+func (s *Service) SaveNotificationPreferences(ctx context.Context, adminID int64, prefs NotificationPreferences) error {
+	if _, err := s.store.AdminByID(ctx, adminID); err != nil {
+		return err
+	}
+	raw, err := PersistedAdminNotificationPreferences(prefs)
+	if err != nil {
+		return err
+	}
+	return s.store.SaveAdminNotificationPreferences(ctx, adminID, raw)
 }
 
 func validPreference(value string, allowed ...string) bool {

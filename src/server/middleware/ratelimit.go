@@ -1,16 +1,60 @@
 package middleware
 
 import (
+	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/cache"
 	"github.com/webappsgo/redxt/src/config"
 )
+
+// CacheRateLimitStore enforces request budgets with a backend-wide atomic
+// sliding window so every server node shares the same decision.
+type CacheRateLimitStore struct {
+	Counter cache.WindowCounter
+	Timeout time.Duration
+}
+
+// NewCacheRateLimitStore creates a distributed rate-limit adapter.
+func NewCacheRateLimitStore(counter cache.WindowCounter) *CacheRateLimitStore {
+	return &CacheRateLimitStore{Counter: counter, Timeout: time.Second}
+}
+
+// Allow counts one request in the cache backend.
+func (s *CacheRateLimitStore) Allow(identifier, bucket string, limit int, window time.Duration, now time.Time) (Decision, error) {
+	if s == nil || s.Counter == nil {
+		return Decision{}, fmt.Errorf("rate limit cache counter is unavailable")
+	}
+	if limit <= 0 || window <= 0 {
+		return Decision{}, fmt.Errorf("rate limit window must have positive limit and duration")
+	}
+	timeout := s.Timeout
+	if timeout <= 0 {
+		timeout = time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	identity := sha256.Sum256([]byte(identifier))
+	key := fmt.Sprintf("rate:v1:{%x}:%s:%d", identity, bucket, window.Milliseconds())
+	result, err := s.Counter.AllowWindow(ctx, key, limit, window, now)
+	if err != nil {
+		return Decision{}, err
+	}
+	remaining := limit - result.Count
+	if remaining < 0 {
+		remaining = 0
+	}
+	return Decision{Allowed: result.Allowed, Bucket: bucket, Limit: limit, Remaining: remaining, RetryAfter: result.RetryAfter}, nil
+}
 
 // Rate-limit bucket names. They are stored verbatim in the bucket column
 // of the rate_limits table, so a cluster shares one budget per client
@@ -31,6 +75,10 @@ const (
 	BucketPasswordReset = "password_reset"
 	// BucketRegistration limits account registrations.
 	BucketRegistration = "registration"
+	// BucketFileUpload limits multipart file transfers.
+	BucketFileUpload = "file_upload"
+	// BucketStrict limits sensitive token and restore actions.
+	BucketStrict = "strict"
 )
 
 // PART 12 rate-limit defaults, applied when server.yml leaves a bucket
@@ -104,6 +152,17 @@ type RateLimitOptions struct {
 	// Config carries the server.rate_limit.* settings. Buckets left at
 	// zero fall back to the PART 12 defaults.
 	Config config.RateLimit
+	// CurrentConfig returns the active settings when they can change without
+	// rebuilding the middleware chain.
+	CurrentConfig func() config.RateLimit
+	// StrictLimit contains the sensitive-action budget.
+	StrictLimit config.LimitBucket
+	// CurrentStrictLimit returns the active sensitive-action budget.
+	CurrentStrictLimit func() config.LimitBucket
+	// IsStrictRequest identifies token and restore actions.
+	IsStrictRequest func(*http.Request) bool
+	// ResolveIdentity performs a read-only credential lookup before the auth stage.
+	ResolveIdentity func(*http.Request) (AuthInfo, bool)
 
 	// Store records the sliding windows. Nil selects an in-process store.
 	Store RateLimitStore
@@ -181,7 +240,6 @@ func RateLimit(opts RateLimitOptions) Middleware {
 	if len(healthPaths) == 0 {
 		healthPaths = defaultHealthPaths
 	}
-	global := globalBucket(opts.Config)
 	fallback := opts.FallbackStore
 	if fallback == nil {
 		fallback = NewMemoryStore()
@@ -197,45 +255,63 @@ func RateLimit(opts RateLimitOptions) Middleware {
 			}
 
 			identifier := clientIP(req)
+			globalIdentifier := identifier
 			at := now()
-			bucket, limit, window, isAuth := classify(opts, healthPaths, req)
+			current := opts
+			if opts.CurrentConfig != nil {
+				current.Config = opts.CurrentConfig()
+			}
+			global := globalBucket(current.Config)
+			if current.CurrentStrictLimit != nil {
+				current.StrictLimit = current.CurrentStrictLimit()
+			}
+			bucket, limit, window, isAuth := classify(current, healthPaths, req)
+			if bucket == BucketStrict && current.ResolveIdentity != nil {
+				if info, ok := current.ResolveIdentity(req); ok && info.Subject != "" {
+					owner := info.TokenOwnerType
+					if owner == "" {
+						owner = info.Kind
+					}
+					identifier = "owner:" + owner + ":" + info.Subject
+				}
+			}
 			usedFallback := false
 			defer func() {
 				if usedFallback {
 					fallbackActive.Store(true)
-					if opts.OnFallback != nil {
-						opts.OnFallback(true)
+					if current.OnFallback != nil {
+						current.OnFallback(true)
 					}
 					return
 				}
-				if fallbackActive.Swap(false) && opts.OnFallback != nil {
-					opts.OnFallback(false)
+				if fallbackActive.Swap(false) && current.OnFallback != nil {
+					current.OnFallback(false)
 				}
 			}()
-			allow := func(bucket string, limit int, window time.Duration) Decision {
-				decision, err := opts.Store.Allow(identifier, bucket, limit, window, at)
+			allow := func(identity, bucket string, limit int, window time.Duration) Decision {
+				decision, err := current.Store.Allow(identity, bucket, limit, window, at)
 				if err == nil {
 					if !primaryIsMemory && decision.Allowed {
-						_, _ = fallback.Allow(identifier, bucket, limit, window, at)
+						_, _ = fallback.Allow(identity, bucket, limit, window, at)
 					}
 					return decision
 				}
 				usedFallback = true
 				if !fallbackActive.Swap(true) {
-					reportRateLimitError(opts, req, err)
+					reportRateLimitError(current, req, err)
 				}
-				local, _ := fallback.Allow(identifier, bucket, limit, window, at)
+				local, _ := fallback.Allow(identity, bucket, limit, window, at)
 				return local
 			}
 
-			decision := allow(bucket, limit, window)
+			decision := allow(identifier, bucket, limit, window)
 			if !decision.Allowed {
 				writeRateLimited(w, decision)
 				return
 			}
 
 			if !isAuth && global.Requests > 0 {
-				globalDecision := allow(BucketGlobal, global.Requests, global.Window.Duration())
+				globalDecision := allow(globalIdentifier, BucketGlobal, global.Requests, global.Window.Duration())
 				if !globalDecision.Allowed {
 					writeRateLimited(w, globalDecision)
 					return
@@ -251,6 +327,16 @@ func RateLimit(opts RateLimitOptions) Middleware {
 // budget. Authentication paths win over the method-based classes: a
 // login POST is a login attempt first and a write second.
 func classify(opts RateLimitOptions, healthPaths []string, req *http.Request) (bucket string, limit int, window time.Duration, isAuth bool) {
+	if opts.IsStrictRequest != nil && opts.IsStrictRequest(req) {
+		strict := opts.StrictLimit
+		if strict.Requests < 1 {
+			strict.Requests = 10
+		}
+		if strict.Window < 1 {
+			strict.Window = 900
+		}
+		return BucketStrict, strict.Requests, time.Duration(strict.Window) * time.Second, false
+	}
 	for _, rule := range opts.AuthRules {
 		if matchesPathPrefix(req.URL.Path, rule.Prefix) {
 			b := authBucket(opts.Config.Auth, rule.Bucket)
@@ -294,7 +380,7 @@ func globalBucket(cfg config.RateLimit) config.RateBucket {
 }
 
 // RateLimitWindows returns the active duration for every persisted bucket.
-func RateLimitWindows(cfg config.RateLimit) map[string]time.Duration {
+func RateLimitWindows(cfg config.RateLimit, settings ...config.LimitSettings) map[string]time.Duration {
 	read := resolveBucket(cfg.Read, DefaultReadRequests, DefaultWindow)
 	write := resolveBucket(cfg.Write, DefaultWriteRequests, DefaultWindow)
 	health := resolveBucket(cfg.Health, DefaultHealthRequests, DefaultWindow)
@@ -302,6 +388,24 @@ func RateLimitWindows(cfg config.RateLimit) map[string]time.Duration {
 	passwordReset := authBucket(cfg.Auth, BucketPasswordReset)
 	registration := authBucket(cfg.Auth, BucketRegistration)
 	global := globalBucket(cfg)
+	fileUpload := config.LimitBucket{Requests: 10, Window: 3600}
+	strict := config.LimitBucket{Requests: 10, Window: 900}
+	if len(settings) > 0 {
+		fileUpload = settings[0].FileUpload
+		strict = settings[0].Strict
+	}
+	if fileUpload.Requests <= 0 {
+		fileUpload.Requests = 10
+	}
+	if fileUpload.Window <= 0 {
+		fileUpload.Window = 3600
+	}
+	if strict.Requests <= 0 {
+		strict.Requests = 10
+	}
+	if strict.Window <= 0 {
+		strict.Window = 900
+	}
 	return map[string]time.Duration{
 		BucketRead:          read.Window.Duration(),
 		BucketWrite:         write.Window.Duration(),
@@ -310,6 +414,56 @@ func RateLimitWindows(cfg config.RateLimit) map[string]time.Duration {
 		BucketLogin:         login.Window.Duration(),
 		BucketPasswordReset: passwordReset.Window.Duration(),
 		BucketRegistration:  registration.Window.Duration(),
+		BucketFileUpload:    time.Duration(fileUpload.Window) * time.Second,
+		BucketStrict:        time.Duration(strict.Window) * time.Second,
+	}
+}
+
+// StrictActionRequest reports whether a request can issue, reveal, rotate, or
+// revoke a token, or restore a backup. It recognizes both API and web routes.
+func StrictActionRequest(r *http.Request, apiBase, adminBase string) bool {
+	if r == nil {
+		return false
+	}
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	if strictTokenAction(path, r.Method) {
+		return true
+	}
+	if apiBase != "" && strings.HasPrefix(path, apiBase+"/") {
+		path = strings.TrimPrefix(path, apiBase)
+		if strictTokenAction(path, r.Method) {
+			return true
+		}
+	}
+	if r.Method == http.MethodPost && (path == adminBase+"/backup/restore" || path == apiBase+adminBase+"/backup/restore") {
+		return true
+	}
+	return false
+}
+
+func strictTokenAction(path, method string) bool {
+	if method != http.MethodPost && method != http.MethodDelete && method != http.MethodGet {
+		return false
+	}
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	hasTokenSegment := false
+	for _, segment := range segments {
+		if segment == "token" || segment == "tokens" {
+			hasTokenSegment = true
+			break
+		}
+	}
+	if !hasTokenSegment {
+		return false
+	}
+	last := segments[len(segments)-1]
+	switch method {
+	case http.MethodPost, http.MethodDelete:
+		return true
+	case http.MethodGet:
+		return last == "reveal"
+	default:
+		return false
 	}
 }
 

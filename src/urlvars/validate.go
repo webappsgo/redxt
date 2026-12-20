@@ -41,7 +41,7 @@ func IsValidHost(host string, devMode bool, projectName string) bool {
 	}
 
 	// Handle localhost.
-	if lower == FallbackFQDN {
+	if lower == "localhost" {
 		return devMode
 	}
 

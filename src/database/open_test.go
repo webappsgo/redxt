@@ -59,6 +59,31 @@ func TestOpenSQLite(t *testing.T) {
 	}
 }
 
+func TestOpenReadOnlyServerRequiresExistingDatabaseAndRejectsWrites(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := OpenReadOnlyServer(sqliteConfig(), dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenReadOnlyServer() for a missing store = %v, want not-exist", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("read-only open removed or changed the existing directory: %v", err)
+	}
+	created, err := OpenServer(sqliteConfig(), dir)
+	if err != nil {
+		t.Fatalf("OpenServer() setup: %v", err)
+	}
+	if err := created.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenReadOnlyServer(sqliteConfig(), dir)
+	if err != nil {
+		t.Fatalf("OpenReadOnlyServer(): %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`CREATE TABLE forbidden_write (id INTEGER)`); err == nil {
+		t.Fatal("read-only server database accepted a write")
+	}
+}
+
 // TestOpenCreatesDirectory covers the mkdir -p behaviour: a nested data
 // directory that does not exist yet must be created rather than failing the
 // first start.

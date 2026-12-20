@@ -13,17 +13,22 @@ func TestPasskeyChallengeIsSingleUseAndReplaced(t *testing.T) {
 	account := makeUser(t, s, "passkey-challenge", "passkey-challenge@example.test")
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	first := PasskeyChallenge{
-		UserID: account.ID, ChallengeIDHash: "first-hash", Challenge: "first-challenge",
+		UserID: account.ID, ChallengeIDHash: "first-hash", ChallengeIDEncrypted: "first-encrypted-id",
+		OptionsJSON: `{"publicKey":{"challenge":"first-public-challenge"}}`, Challenge: "first-challenge",
 		Origin: "https://example.test", RPID: "example.test", Name: "Work key",
 		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
 	}
-	if err := s.SavePasskeyChallenge(ctx, first); err != nil {
+	if _, err := s.SavePasskeyChallenge(ctx, first); err != nil {
 		t.Fatalf("save first challenge: %v", err)
 	}
 	second := first
 	second.ChallengeIDHash = "second-hash"
+	second.ChallengeIDEncrypted = "second-encrypted-id"
+	second.OptionsJSON = `{"publicKey":{"challenge":"second-public-challenge"}}`
 	second.Challenge = "second-challenge"
-	if err := s.SavePasskeyChallenge(ctx, second); err != nil {
+	second.Origin = "https://other.example.test"
+	second.RPID = "other.example.test"
+	if _, err := s.SavePasskeyChallenge(ctx, second); err != nil {
 		t.Fatalf("replace challenge: %v", err)
 	}
 	if _, err := s.ConsumePasskeyChallenge(ctx, account.ID, "first-hash", now); !errors.Is(err, ErrNotFound) {
@@ -36,7 +41,7 @@ func TestPasskeyChallengeIsSingleUseAndReplaced(t *testing.T) {
 	if _, err := s.ConsumePasskeyChallenge(ctx, account.ID, "second-hash", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("replayed challenge error = %v, want ErrNotFound", err)
 	}
-	if err := s.SavePasskeyChallenge(ctx, first); err != nil {
+	if _, err := s.SavePasskeyChallenge(ctx, first); err != nil {
 		t.Fatalf("save challenge for expiry test: %v", err)
 	}
 	if _, err := s.ConsumePasskeyChallenge(ctx, account.ID, "first-hash", first.ExpiresAt); !errors.Is(err, ErrNotFound) {

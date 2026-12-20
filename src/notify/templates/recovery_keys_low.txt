@@ -1,0 +1,11 @@
+Subject: Recovery Keys Running Low - {app_name}
+---
+Hello {recipient_username},
+
+Only {keys_remaining} recovery keys remain for the account associated with {recipient_email}.
+Generate a replacement set from Security → Recovery in {app_name}.
+
+If you did not use a recovery key, contact {admin_email} immediately.
+
+- The {app_name} Team
+{year} {app_name}

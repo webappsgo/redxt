@@ -40,6 +40,7 @@ the setup token in the setup wizard to create the Primary Admin account.
 - BIND configuration analysis, zone-file imports, and bounded live AXFR
   previews with explicit private-network opt-in
 - Backup administration, DNS query diagnostics, and installable PWA support
+- Authorized maintenance CLI commands for PGP key management and encrypted security-report export
 - `redxt-cli` and `redxt-agent`; agents can serve assigned secondary zones and
   relay DHCP for managed network sites
 - Cluster identity and enrollment APIs for multi-node operation

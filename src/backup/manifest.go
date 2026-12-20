@@ -141,7 +141,7 @@ func collectEntries(p paths.Paths, opts CollectOptions) (entries []fileEntry, co
 	}
 	for _, area := range []struct{ dir, prefix string }{
 		{dir: dropInDir, prefix: "server.d/"},
-		{dir: filepath.Join(p.Config, "assets"), prefix: "assets/"},
+		{dir: filepath.Join(p.Data, "assets"), prefix: "assets/"},
 	} {
 		areaEntries, err := collectDir(area.dir, area.prefix)
 		if err != nil {

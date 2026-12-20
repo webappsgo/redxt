@@ -2,18 +2,21 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"regexp"
 	"sort"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/security"
 )
 
 // createTableRE and createIndexRE extract object names from the DDL slices, so
 // the tests assert against the schema as written rather than against a
 // hand-maintained duplicate list that would drift the moment a table is added.
 var (
-	createTableRE = regexp.MustCompile(`(?i)CREATE TABLE IF NOT EXISTS ([a-z_]+)`)
-	createIndexRE = regexp.MustCompile(`(?i)CREATE INDEX IF NOT EXISTS ([a-z_]+)`)
+	createTableRE = regexp.MustCompile(`(?i)CREATE TABLE IF NOT EXISTS ([a-z_][a-z_0-9]*)`)
+	createIndexRE = regexp.MustCompile(`(?i)CREATE INDEX IF NOT EXISTS ([a-z_][a-z_0-9]*)`)
 )
 
 // declaredNames returns the object names the given DDL statements create.
@@ -71,6 +74,12 @@ func TestEnsureServerSchema(t *testing.T) {
 			t.Errorf("server.db missing index %s", want)
 		}
 	}
+	if tables["config"] || tables["config_meta"] || tables["srv_config"] || tables["srv_config_meta"] {
+		t.Fatal("single-instance SQLite schema must not contain cluster config tables")
+	}
+	if tables["cluster_state"] || tables["srv_cluster_state"] {
+		t.Fatal("single-instance SQLite schema must not contain cluster state tables")
+	}
 }
 
 func TestAgentTablesLiveInServerDB(t *testing.T) {
@@ -94,7 +103,7 @@ func TestAgentTablesLiveInServerDB(t *testing.T) {
 	}
 	serverTables := existingObjects(t, serverDB, "table")
 	usersTables := existingObjects(t, usersDB, "table")
-	for _, name := range []string{"agents", "agent_metrics"} {
+	for _, name := range []string{"agents", "agent_metrics", "agent_policy_state", "agent_instructions"} {
 		if !serverTables[name] {
 			t.Errorf("server.db missing %s", name)
 		}
@@ -149,6 +158,329 @@ func TestEnsureUsersSchema(t *testing.T) {
 	}
 }
 
+func TestEnsureUsersSchemaAddsQueryAnswerColumnToExistingDatabase(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("initial EnsureUsersSchema: %v", err)
+	}
+	if _, err := db.Exec(`DROP TABLE query_logs`); err != nil {
+		t.Fatalf("drop query_logs for legacy schema setup: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE query_logs (
+		id INTEGER PRIMARY KEY, org_id INTEGER, zone_id INTEGER, client_ip TEXT NOT NULL DEFAULT '',
+		client_group_id INTEGER, transport TEXT NOT NULL DEFAULT 'do53', qname TEXT NOT NULL,
+		qtype TEXT NOT NULL, qclass TEXT NOT NULL DEFAULT 'IN', rcode TEXT NOT NULL DEFAULT 'NOERROR',
+		answer_count INTEGER NOT NULL DEFAULT 0, policy_hit TEXT NOT NULL DEFAULT '', blocklist_id INTEGER,
+		dnssec_status TEXT NOT NULL DEFAULT '', upstream TEXT NOT NULL DEFAULT '',
+		cache_hit INTEGER NOT NULL DEFAULT 0, latency_us INTEGER NOT NULL DEFAULT 0,
+		node_id TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		retention_until TIMESTAMP)`); err != nil {
+		t.Fatalf("create legacy query_logs: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO query_logs (qname, qtype) VALUES ('www.example.test.', 'A')`); err != nil {
+		t.Fatalf("insert legacy query log: %v", err)
+	}
+	for range 2 {
+		if err := EnsureUsersSchema(ctx, db); err != nil {
+			t.Fatalf("EnsureUsersSchema upgrade: %v", err)
+		}
+	}
+	var answer string
+	if err := db.QueryRow(`SELECT answer_json FROM query_logs WHERE qname = 'www.example.test.'`).Scan(&answer); err != nil {
+		t.Fatalf("read upgraded query answer: %v", err)
+	}
+	if answer != `[]` {
+		t.Fatalf("upgraded answer_json = %q, want empty JSON array", answer)
+	}
+}
+
+func TestEnsureUsersSchemaBackfillsCustomDomainOwner(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("initial EnsureUsersSchema: %v", err)
+	}
+	user, err := db.Exec(`INSERT INTO users (username, email, password_hash) VALUES ('legacy-owner', 'legacy@example.test', 'hash')`)
+	if err != nil {
+		t.Fatalf("insert organization owner: %v", err)
+	}
+	userID, err := user.LastInsertId()
+	if err != nil {
+		t.Fatalf("organization owner ID: %v", err)
+	}
+	org, err := db.Exec(`INSERT INTO organizations (name, slug, owner_id, created_at, updated_at) VALUES ('Legacy Org', 'legacy-org', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, userID)
+	if err != nil {
+		t.Fatalf("insert organization: %v", err)
+	}
+	orgID, err := org.LastInsertId()
+	if err != nil {
+		t.Fatalf("organization ID: %v", err)
+	}
+	domain, err := db.Exec(`INSERT INTO custom_domains (owner_type, owner_id, org_id, domain) VALUES ('org', 0, ?, 'legacy.example.test')`, orgID)
+	if err != nil {
+		t.Fatalf("insert legacy domain ownership row: %v", err)
+	}
+	domainID, err := domain.LastInsertId()
+	if err != nil {
+		t.Fatalf("domain ID: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("migrate custom domain owner: %v", err)
+	}
+	var ownerType string
+	var ownerID int64
+	if err := db.QueryRow(`SELECT owner_type, owner_id FROM custom_domains WHERE id = ?`, domainID).Scan(&ownerType, &ownerID); err != nil {
+		t.Fatalf("read migrated domain owner: %v", err)
+	}
+	if ownerType != "org" || ownerID != orgID {
+		t.Fatalf("migrated owner = %q/%d, want org/%d", ownerType, ownerID, orgID)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("repeat EnsureUsersSchema: %v", err)
+	}
+	var repeatOwnerID int64
+	if err := db.QueryRow(`SELECT owner_id FROM custom_domains WHERE id = ?`, domainID).Scan(&repeatOwnerID); err != nil {
+		t.Fatalf("read owner after repeated migration: %v", err)
+	}
+	if repeatOwnerID != orgID {
+		t.Fatalf("owner after repeated migration = %d, want %d", repeatOwnerID, orgID)
+	}
+}
+
+func TestEnsureUsersSchemaMigratesLegacyPasswordHistory(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`CREATE TABLE password_history (
+		id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, hash TEXT NOT NULL, created_at TIMESTAMP NOT NULL
+	)`); err != nil {
+		t.Fatalf("create legacy password history: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO password_history (id, user_id, hash, created_at) VALUES (3, 41, 'legacy-hash', '2025-02-03 04:05:06')`); err != nil {
+		t.Fatalf("insert legacy password history: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	var kind string
+	var accountID int64
+	var hash string
+	var createdAt int64
+	if err := db.QueryRow(`SELECT account_kind, account_id, hash, created_at FROM password_history WHERE account_kind = 'user' AND account_id = 41`).Scan(&kind, &accountID, &hash, &createdAt); err != nil {
+		t.Fatalf("read migrated password history: %v", err)
+	}
+	if kind != "user" || accountID != 41 || hash != "legacy-hash" || createdAt <= 0 {
+		t.Fatalf("migrated history = (%q, %d, %q, %d), want user/41/legacy hash/epoch", kind, accountID, hash, createdAt)
+	}
+	if _, err := db.Exec(`INSERT INTO password_history (account_kind, account_id, hash) VALUES ('admin', 41, 'admin-hash')`); err != nil {
+		t.Fatalf("insert admin history with colliding account id: %v", err)
+	}
+	if objects := existingObjects(t, db, "table"); objects[legacyUserPasswordHistoryTable] {
+		t.Fatal("legacy password-history table remains after migration")
+	}
+}
+
+func TestEnsureUsersSchemaMigratesStablePrivacySubjects(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`CREATE TABLE privacy_requests (
+		id TEXT PRIMARY KEY,
+		user_id INTEGER REFERENCES users(id) ON DELETE NO ACTION,
+		subject_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		status TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		available_at INTEGER NOT NULL,
+		claimed_at INTEGER,
+		claimed_by TEXT NOT NULL DEFAULT '',
+		attempts INTEGER NOT NULL DEFAULT 0,
+		error_code TEXT NOT NULL DEFAULT '',
+		export_path TEXT NOT NULL DEFAULT '',
+		export_size INTEGER NOT NULL DEFAULT 0,
+		ready_at INTEGER,
+		terminal_at INTEGER,
+		status_capability_hash TEXT NOT NULL DEFAULT '',
+		status_capability_expires_at INTEGER,
+		status_capability_used_at INTEGER
+	)`); err != nil {
+		t.Fatalf("create legacy privacy request table: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("initial EnsureUsersSchema: %v", err)
+	}
+	result, err := db.Exec(`INSERT INTO users (username, email, password_hash) VALUES ('privacy-migration', 'privacy-migration@example.test', 'hash')`)
+	if err != nil {
+		t.Fatalf("insert legacy privacy subject account: %v", err)
+	}
+	userID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatalf("read privacy account ID: %v", err)
+	}
+	for _, request := range []struct {
+		id        string
+		subjectID string
+		createdAt int64
+		path      string
+	}{
+		{id: "privacy-old-a", subjectID: "opaque-old-a", createdAt: 100, path: "exports/old-a.enc"},
+		{id: "privacy-old-b", subjectID: "opaque-old-b", createdAt: 200},
+	} {
+		if _, err := db.Exec(`INSERT INTO privacy_requests
+			(id, user_id, subject_id, kind, status, created_at, updated_at, available_at, active_key, export_path, export_size, terminal_at)
+			VALUES (?, ?, ?, 'export', 'failed', ?, ?, ?, ?, ?, 7, ?)`,
+			request.id, userID, request.subjectID, request.createdAt, request.createdAt, request.createdAt, "legacy-"+request.id, request.path, request.createdAt+30); err != nil {
+			t.Fatalf("insert legacy privacy request %s: %v", request.id, err)
+		}
+	}
+	if _, err := db.Exec(`DELETE FROM privacy_subjects WHERE user_id = ?`, userID); err != nil {
+		t.Fatalf("clear subject mapping before migration: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("migrate privacy subjects: %v", err)
+	}
+	var subjectRef string
+	if err := db.QueryRow(`SELECT subject_ref FROM privacy_subjects WHERE user_id = ?`, userID).Scan(&subjectRef); err != nil || subjectRef != "opaque-old-a" {
+		t.Fatalf("migrated subject reference = %q, %v", subjectRef, err)
+	}
+	var distinctRefs int
+	if err := db.QueryRow(`SELECT COUNT(DISTINCT subject_ref) FROM privacy_requests WHERE user_id = ?`, userID).Scan(&distinctRefs); err != nil || distinctRefs != 1 {
+		t.Fatalf("normalized legacy subject reference count = %d, %v", distinctRefs, err)
+	}
+	var legacyDataCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM privacy_requests WHERE id IN ('privacy-old-a', 'privacy-old-b') AND subject_id <> '' AND active_key <> ''`).Scan(&legacyDataCount); err != nil || legacyDataCount != 2 {
+		t.Fatalf("preserved legacy request rows = %d, %v", legacyDataCount, err)
+	}
+	var filePath string
+	var fileSize, runAfter, finishedAt int64
+	var activeKey string
+	if err := db.QueryRow(`SELECT file_path, file_size, run_after, finished_at, active_key FROM privacy_requests WHERE id = 'privacy-old-a'`).Scan(&filePath, &fileSize, &runAfter, &finishedAt, &activeKey); err != nil {
+		t.Fatal(err)
+	}
+	if filePath != "exports/old-a.enc" || fileSize != 7 || runAfter != 100 || finishedAt != 130 || activeKey != "opaque-old-a:export:privacy-old-a" {
+		t.Fatalf("migrated canonical privacy request fields = path %q size %d run_after %d finished_at %d active_key %q", filePath, fileSize, runAfter, finishedAt, activeKey)
+	}
+}
+
+func TestFreshPrivacyRequestSchemaUsesCanonicalFieldsWithoutUserForeignKey(t *testing.T) {
+	db := openTestDB(t)
+	if err := EnsureUsersSchema(context.Background(), db); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	columns, err := db.Query(`PRAGMA table_info(privacy_requests)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = columns.Close() }()
+	want := map[string]bool{"subject_ref": false, "active_key": false, "run_after": false, "file_path": false, "file_size": false, "finished_at": false, "status_hash": false, "status_expires_at": false, "status_used_at": false}
+	for columns.Next() {
+		var cid, notNull, primary int
+		var name, columnType string
+		var defaultValue any
+		if err := columns.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primary); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := want[name]; ok {
+			want[name] = true
+		}
+	}
+	if err := columns.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for name, found := range want {
+		if !found {
+			t.Errorf("canonical privacy_requests column %q is missing", name)
+		}
+	}
+	fks, err := db.Query(`PRAGMA foreign_key_list(privacy_requests)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fks.Close() }()
+	for fks.Next() {
+		var id, seq int
+		var table, from, to, onUpdate, onDelete, match string
+		if err := fks.Scan(&id, &seq, &table, &from, &to, &onUpdate, &onDelete, &match); err != nil {
+			t.Fatal(err)
+		}
+		if table == "users" {
+			t.Fatal("fresh privacy_requests schema has a foreign key to users")
+		}
+	}
+}
+
+func TestEnsureUsersSchemaAddsNotificationPreferencesToExistingRows(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`CREATE TABLE user_preferences (user_id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatalf("create legacy preferences table: %v", err)
+	}
+	if err := EnsureUsersSchema(context.Background(), db); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	columns, err := db.Query(`PRAGMA table_info(user_preferences)`)
+	if err != nil {
+		t.Fatalf("inspect user preferences columns: %v", err)
+	}
+	defer func() { _ = columns.Close() }()
+	found := false
+	for columns.Next() {
+		var cid, notNull, primary int
+		var name, columnType string
+		var defaultValue any
+		if err := columns.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primary); err != nil {
+			t.Fatalf("scan user preferences column: %v", err)
+		}
+		if name == "notifications" {
+			found = true
+			if defaultValue != "'{}'" {
+				t.Errorf("notifications default = %v, want '{}'", defaultValue)
+			}
+		}
+	}
+	if err := columns.Err(); err != nil {
+		t.Fatalf("read user preferences columns: %v", err)
+	}
+	if !found {
+		t.Fatal("additive migration did not create the notifications column")
+	}
+}
+
+func TestEnsureUsersSchemaAddsAdminNotificationPreferencesToExistingRows(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`CREATE TABLE admin_preferences (admin_id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatalf("create legacy admin preferences table: %v", err)
+	}
+	if err := EnsureUsersSchema(context.Background(), db); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	columns, err := db.Query(`PRAGMA table_info(admin_preferences)`)
+	if err != nil {
+		t.Fatalf("inspect admin preferences columns: %v", err)
+	}
+	defer func() { _ = columns.Close() }()
+	found := false
+	for columns.Next() {
+		var cid, notNull, primary int
+		var name, columnType string
+		var defaultValue any
+		if err := columns.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primary); err != nil {
+			t.Fatalf("scan admin preferences column: %v", err)
+		}
+		if name == "notifications" {
+			found = true
+			if defaultValue != "'{}'" {
+				t.Errorf("notifications default = %v, want '{}'", defaultValue)
+			}
+		}
+	}
+	if err := columns.Err(); err != nil {
+		t.Fatalf("read admin preferences columns: %v", err)
+	}
+	if !found {
+		t.Fatal("additive migration did not create admin_preferences.notifications")
+	}
+}
+
 func TestAdminMFAStorageBelongsToServerAdmins(t *testing.T) {
 	db := openTestDB(t)
 	if err := EnsureUsersSchema(context.Background(), db); err != nil {
@@ -157,7 +489,7 @@ func TestAdminMFAStorageBelongsToServerAdmins(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash) VALUES (71, 'mfa-admin', 'hash')`); err != nil {
 		t.Fatalf("insert admin: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO admin_totp_secrets (admin_id, secret_encrypted) VALUES (71, 'ciphertext')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES ('admin', 71, 'enc:v1:ciphertext', 'active')`); err != nil {
 		t.Fatalf("insert admin TOTP enrollment: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO admin_recovery_codes (admin_id, code_hash) VALUES (71, 'hash')`); err != nil {
@@ -172,7 +504,7 @@ func TestAdminMFAStorageBelongsToServerAdmins(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM admins WHERE id = 71`); err != nil {
 		t.Fatalf("delete admin: %v", err)
 	}
-	for _, table := range []string{"admin_totp_secrets", "admin_recovery_codes", "admin_passkeys", "admin_passkey_challenges"} {
+	for _, table := range []string{"admin_recovery_codes", "admin_passkeys", "admin_passkey_challenges"} {
 		var count int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE admin_id = 71`).Scan(&count); err != nil {
 			t.Fatalf("count %s: %v", table, err)
@@ -215,8 +547,14 @@ func TestEnsureUsersSchemaMigratesLegacyRecoveryHashesOnce(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash) VALUES (7, 'legacy-admin', 'hash')`); err != nil {
 		t.Fatalf("insert admin: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO admin_totp_secrets (admin_id, secret_encrypted, confirmed) VALUES (7, 'ciphertext', 1)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE admin_totp_secrets (admin_id INTEGER PRIMARY KEY, secret_encrypted TEXT, confirmed INTEGER, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatalf("create legacy admin TOTP table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_totp_secrets (admin_id, secret_encrypted, confirmed) VALUES (7, 'enc:v1:ciphertext', 1)`); err != nil {
 		t.Fatalf("insert admin TOTP: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_totp_secrets (admin_id, secret_encrypted, confirmed) VALUES (8, 'enc:v1:unfinished', 0)`); err != nil {
+		t.Fatalf("insert pending admin TOTP: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO admin_recovery_codes (admin_id, code_hash, used_at) VALUES
 		(7, 'admin-unused', NULL), (7, 'admin-used', CURRENT_TIMESTAMP)`); err != nil {
@@ -229,8 +567,11 @@ func TestEnsureUsersSchemaMigratesLegacyRecoveryHashesOnce(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (9, 'legacy-user', 'legacy@example.test', 'hash')`); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO totp_secrets (user_id, secret_encrypted, confirmed, recovery_codes)
-		VALUES (9, 'ciphertext', 1, '["user-a","user-b"]')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE legacy_totp_secrets_v1 (user_id INTEGER PRIMARY KEY, secret_encrypted TEXT, confirmed INTEGER, recovery_codes TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatalf("create legacy user TOTP table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO legacy_totp_secrets_v1 (user_id, secret_encrypted, confirmed, recovery_codes)
+		VALUES (9, 'enc:v1:ciphertext', 1, '["user-a","user-b"]')`); err != nil {
 		t.Fatalf("insert legacy user TOTP recovery keys: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO passkeys (user_id, credential_id, public_key, confirmed, recovery_codes)
@@ -239,6 +580,28 @@ func TestEnsureUsersSchemaMigratesLegacyRecoveryHashesOnce(t *testing.T) {
 	}
 	if err := EnsureUsersSchema(ctx, db); err != nil {
 		t.Fatalf("migrate legacy recovery keys: %v", err)
+	}
+	for _, owner := range []struct {
+		userType string
+		userID   int64
+	}{
+		{userType: "admin", userID: 7},
+		{userType: "user", userID: 9},
+	} {
+		var secret, state string
+		if err := db.QueryRow(`SELECT secret, state FROM totp_secrets WHERE user_type = ? AND user_id = ?`, owner.userType, owner.userID).Scan(&secret, &state); err != nil {
+			t.Fatalf("read migrated %s TOTP: %v", owner.userType, err)
+		}
+		if secret != "enc:v1:ciphertext" || state != "active" {
+			t.Errorf("migrated %s TOTP = (%q, %q)", owner.userType, secret, state)
+		}
+	}
+	var pendingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM totp_secrets WHERE user_type = 'admin' AND user_id = 8`).Scan(&pendingCount); err != nil {
+		t.Fatalf("count pending legacy TOTP: %v", err)
+	}
+	if pendingCount != 0 {
+		t.Fatalf("pending legacy TOTP created %d active rows", pendingCount)
 	}
 	var count int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM recovery_keys`).Scan(&count); err != nil {
@@ -381,6 +744,118 @@ func TestEnsureSchemaAppliesUpdates(t *testing.T) {
 	}
 }
 
+func TestEnsureServerSchemaMigratesAgentPolicyState(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`CREATE TABLE agents (
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL, owner_id TEXT,
+		token_id INTEGER NOT NULL, interval_seconds INTEGER NOT NULL DEFAULT 60,
+		update_available TEXT NOT NULL DEFAULT '', update_required INTEGER NOT NULL DEFAULT 0,
+		update_required_version TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+		last_seen_at TIMESTAMP
+	)`); err != nil {
+		t.Fatalf("create legacy agents table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO agents (id, name, scope, token_id) VALUES ('legacy-agent', 'legacy', 'admin', 1)`); err != nil {
+		t.Fatalf("insert legacy agent: %v", err)
+	}
+	if err := EnsureServerSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureServerSchema: %v", err)
+	}
+	var policyState, networkAddresses, publicAddresses string
+	if err := db.QueryRow(`SELECT policy_state, network_addresses, public_addresses FROM agents WHERE id = 'legacy-agent'`).Scan(&policyState, &networkAddresses, &publicAddresses); err != nil {
+		t.Fatalf("read migrated agent policy state: %v", err)
+	}
+	if policyState != "ok" {
+		t.Fatalf("migrated policy_state = %q, want ok", policyState)
+	}
+	if networkAddresses != "[]" {
+		t.Fatalf("migrated network_addresses = %q, want []", networkAddresses)
+	}
+	if publicAddresses != "[]" {
+		t.Fatalf("migrated public_addresses = %q, want []", publicAddresses)
+	}
+}
+
+func TestEnsureUsersSchemaAddsExternalIdentityFields(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureUsersSchema: %v", err)
+	}
+	for _, account := range []struct {
+		table string
+		id    int
+	}{
+		{table: "admins", id: 701},
+		{table: "users", id: 702},
+	} {
+		var source, externalID, groups string
+		var lastSync any
+		query := "SELECT source, external_id, groups, last_sync FROM " + account.table + " WHERE id = ?"
+		if account.table == "admins" {
+			if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash) VALUES (?, ?, ?)`, account.id, "admin-identity", "hash"); err != nil {
+				t.Fatalf("insert admin: %v", err)
+			}
+		} else if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, ?)`, account.id, "user-identity", "identity@example.test", "hash"); err != nil {
+			t.Fatalf("insert user: %v", err)
+		}
+		if err := db.QueryRow(query, account.id).Scan(&source, &externalID, &groups, &lastSync); err != nil {
+			t.Fatalf("read %s identity defaults: %v", account.table, err)
+		}
+		if source != "local" || externalID != "" || groups != "[]" || lastSync != nil {
+			t.Errorf("%s identity defaults = (%q, %q, %q, %v)", account.table, source, externalID, groups, lastSync)
+		}
+	}
+	for _, insert := range []string{
+		`INSERT INTO admins (id, username, password_hash, source, external_id) VALUES (703, 'external-admin-1', 'hash', 'oidc:main', 'subject-1')`,
+		`INSERT INTO users (id, username, email, password_hash, source, external_id) VALUES (704, 'external-user-1', 'external1@example.test', 'hash', 'saml:main', 'subject-1')`,
+	} {
+		if _, err := db.Exec(insert); err != nil {
+			t.Fatalf("insert external identity: %v", err)
+		}
+	}
+	for _, duplicate := range []string{
+		`INSERT INTO admins (id, username, password_hash, source, external_id) VALUES (705, 'external-admin-2', 'hash', 'oidc:main', 'subject-1')`,
+		`INSERT INTO users (id, username, email, password_hash, source, external_id) VALUES (706, 'external-user-2', 'external2@example.test', 'hash', 'saml:main', 'subject-1')`,
+	} {
+		if _, err := db.Exec(duplicate); err == nil {
+			t.Errorf("duplicate provider identity unexpectedly succeeded: %s", duplicate)
+		}
+	}
+}
+
+func TestEnsureUsersSchemaMarksIncompleteSetupAdminAsPending(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("initial EnsureUsersSchema: %v", err)
+	}
+	result, err := db.Exec(`INSERT INTO admins (username, email, password_hash, disabled)
+		VALUES ('setup-draft', 'setup@example.test', 'hash', 1)`)
+	if err != nil {
+		t.Fatalf("insert draft admin: %v", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		t.Fatalf("read draft admin id: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE admin_setup_state SET admin_id = ?, account_done = 1,
+		setup_complete = 0 WHERE id = 1`, id); err != nil {
+		t.Fatalf("mark setup as incomplete: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureUsersSchema migration: %v", err)
+	}
+	var source string
+	if err := db.QueryRow(`SELECT source FROM admins WHERE id = ?`, id).Scan(&source); err != nil {
+		t.Fatalf("read migrated admin source: %v", err)
+	}
+	if source != "setup_pending" {
+		t.Fatalf("draft admin source = %q, want setup_pending", source)
+	}
+}
+
 func TestEnsureUsersSchemaMigratesLegacyAPITokens(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
@@ -456,6 +931,187 @@ func TestEnsureUsersSchemaMigratesLegacyAPITokens(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("duplicate legacy token name was migrated %d time(s)", count)
+	}
+}
+
+func TestEnsureUsersSchemaMigratesLegacyTOTPColumns(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("initial EnsureUsersSchema: %v", err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE admins ADD COLUMN totp_secret TEXT`,
+		`ALTER TABLE admins ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN two_factor_secret TEXT`,
+		`ALTER TABLE users ADD COLUMN totp_key_version INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE admins ADD COLUMN totp_recovery_codes TEXT`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("add legacy TOTP column: %v", err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash, totp_secret, totp_enabled, totp_recovery_codes)
+		VALUES (501, 'legacy-admin', 'hash', 'enc:v1:admin-secret', 1, 'legacy-codes')`); err != nil {
+		t.Fatalf("insert legacy admin: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash, totp_secret, totp_enabled)
+		VALUES (504, 'legacy-disabled-admin', 'hash', 'unfinished-secret', 0)`); err != nil {
+		t.Fatalf("insert disabled legacy admin: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash, two_factor_enabled, two_factor_secret, totp_key_version)
+		VALUES (501, 'legacy-user', 'legacy@example.test', 'hash', 1, 'enc:v1:user-secret', 3)`); err != nil {
+		t.Fatalf("insert legacy user: %v", err)
+	}
+	for run := range 2 {
+		if err := EnsureUsersSchema(ctx, db); err != nil {
+			t.Fatalf("EnsureUsersSchema run %d: %v", run+1, err)
+		}
+	}
+	var adminSecret string
+	var adminState string
+	if err := db.QueryRow(`SELECT secret, state FROM totp_secrets WHERE user_type = 'admin' AND user_id = 501`).Scan(&adminSecret, &adminState); err != nil {
+		t.Fatalf("read migrated admin TOTP: %v", err)
+	}
+	if adminSecret != "enc:v1:admin-secret" || adminState != "active" {
+		t.Fatalf("migrated admin TOTP = (%q, %q)", adminSecret, adminState)
+	}
+	var userSecret string
+	var userState string
+	if err := db.QueryRow(`SELECT secret, state FROM totp_secrets WHERE user_type = 'user' AND user_id = 501`).Scan(&userSecret, &userState); err != nil {
+		t.Fatalf("read migrated user TOTP: %v", err)
+	}
+	if userSecret != "enc:v1:user-secret" || userState != "active" {
+		t.Fatalf("migrated user TOTP = (%q, %q)", userSecret, userState)
+	}
+	for _, source := range []struct {
+		table string
+		query string
+		args  []any
+	}{
+		{table: "admins", query: `SELECT totp_secret, totp_enabled FROM admins WHERE id = 501`},
+		{table: "users", query: `SELECT two_factor_secret, two_factor_enabled FROM users WHERE id = 501`},
+	} {
+		var secret any
+		var flag int
+		if err := db.QueryRow(source.query, source.args...).Scan(&secret, &flag); err != nil {
+			t.Fatalf("read emptied legacy TOTP columns from %s: %v", source.table, err)
+		}
+		if secret != nil || flag != 0 {
+			t.Errorf("legacy TOTP columns on %s were not emptied: (%v, %d)", source.table, secret, flag)
+		}
+	}
+	var recoveryCodes string
+	if err := db.QueryRow(`SELECT totp_recovery_codes FROM admins WHERE id = 501`).Scan(&recoveryCodes); err != nil {
+		t.Fatalf("read legacy recovery codes: %v", err)
+	}
+	if recoveryCodes != "legacy-codes" {
+		t.Fatalf("legacy recovery codes = %q, want preserved value", recoveryCodes)
+	}
+	var disabledSecrets int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM totp_secrets WHERE user_type = 'admin' AND user_id = 504`).Scan(&disabledSecrets); err != nil {
+		t.Fatalf("count disabled TOTP credentials: %v", err)
+	}
+	if disabledSecrets != 0 {
+		t.Fatalf("disabled TOTP setup created %d credential rows", disabledSecrets)
+	}
+	var disabledSecret sql.NullString
+	if err := db.QueryRow(`SELECT totp_secret FROM admins WHERE id = 504`).Scan(&disabledSecret); err != nil {
+		t.Fatalf("read emptied disabled secret: %v", err)
+	}
+	if disabledSecret.Valid && disabledSecret.String != "" {
+		t.Fatalf("disabled legacy secret = %q, want empty", disabledSecret.String)
+	}
+}
+
+func TestEnsureUsersSchemaEncryptsPlaintextLegacyTOTPValues(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("initial EnsureUsersSchema: %v", err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE admins ADD COLUMN two_factor_secret TEXT`,
+		`ALTER TABLE admins ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("add legacy TOTP column: %v", err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash, two_factor_secret, two_factor_enabled)
+		VALUES (505, 'legacy-plaintext-admin', 'hash', 'plaintext-seed', 1)`); err != nil {
+		t.Fatalf("insert plaintext legacy TOTP: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err == nil {
+		t.Fatal("EnsureUsersSchema migrated a plaintext TOTP seed without an encryption key")
+	}
+	var preserved string
+	if err := db.QueryRow(`SELECT two_factor_secret FROM admins WHERE id = 505`).Scan(&preserved); err != nil {
+		t.Fatalf("read preserved plaintext legacy TOTP: %v", err)
+	}
+	if preserved != "plaintext-seed" {
+		t.Fatalf("legacy plaintext seed = %q, want it preserved after failed migration", preserved)
+	}
+
+	key, err := security.GenerateEncryptionKey()
+	if err != nil {
+		t.Fatalf("generate encryption key: %v", err)
+	}
+	cipher, err := security.NewCipher(key, 4)
+	if err != nil {
+		t.Fatalf("create encryption cipher: %v", err)
+	}
+	encrypt := func(value string) (string, int, error) {
+		encoded, err := cipher.EncryptString(value)
+		return encoded, cipher.Version(), err
+	}
+	if err := EnsureUsersSchema(ctx, db, encrypt); err != nil {
+		t.Fatalf("EnsureUsersSchema with encryption key: %v", err)
+	}
+	var encoded string
+	var state string
+	if err := db.QueryRow(`SELECT secret, state FROM totp_secrets WHERE user_type = 'admin' AND user_id = 505`).Scan(&encoded, &state); err != nil {
+		t.Fatalf("read encrypted TOTP: %v", err)
+	}
+	if state != "active" {
+		t.Fatalf("TOTP state = %q, want active", state)
+	}
+	decoded, err := cipher.DecryptString(DecodeTOTPSecret(encoded))
+	if err != nil || decoded != "plaintext-seed" {
+		t.Fatalf("decrypt migrated TOTP = %q, %v", decoded, err)
+	}
+}
+
+func TestEnsureUsersSchemaKeepsUnrecognizedLegacyTOTPValues(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("initial EnsureUsersSchema: %v", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE admins ADD COLUMN totp_unrecognized TEXT`); err != nil {
+		t.Fatalf("add unrecognized legacy TOTP column: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash, totp_unrecognized)
+		VALUES (503, 'legacy-unrecognized', 'hash', 'preserve-me')`); err != nil {
+		t.Fatalf("insert legacy admin: %v", err)
+	}
+	if err := EnsureUsersSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureUsersSchema with an unrecognized populated TOTP column: %v", err)
+	}
+	var legacyValue string
+	if err := db.QueryRow(`SELECT totp_unrecognized FROM admins WHERE id = 503`).Scan(&legacyValue); err != nil {
+		t.Fatalf("read retained legacy TOTP value: %v", err)
+	}
+	if legacyValue != "preserve-me" {
+		t.Fatalf("legacy TOTP value = %q, want preserved value", legacyValue)
+	}
+	var migrated int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM totp_secrets WHERE user_type = 'admin' AND user_id = 503`).Scan(&migrated); err != nil {
+		t.Fatalf("count migrated credentials: %v", err)
+	}
+	if migrated != 0 {
+		t.Fatalf("unrecognized TOTP fields created %d credential rows", migrated)
 	}
 }
 

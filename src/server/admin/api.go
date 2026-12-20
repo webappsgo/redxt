@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
@@ -19,6 +21,7 @@ import (
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/security"
+	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/model"
 	serverstore "github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/ssl"
@@ -35,9 +38,12 @@ type apiTokenAuth struct {
 }
 
 type apiAdminProfileView struct {
-	Username     string `json:"username"`
-	Email        string `json:"email"`
-	PGPPublicKey string `json:"pgp_public_key"`
+	Username                  string  `json:"username"`
+	Email                     string  `json:"email"`
+	EmailVerified             bool    `json:"email_verified"`
+	NotificationEmail         *string `json:"notification_email"`
+	NotificationEmailVerified bool    `json:"notification_email_verified"`
+	PGPPublicKey              string  `json:"pgp_public_key"`
 }
 
 type apiAdminProfileUpdate struct {
@@ -81,13 +87,83 @@ type apiSSLUpdate struct {
 // API serves the bearer-authenticated operator and Server Admin endpoints
 // required by AI.md PART 17.
 func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
-	base := h.config.APIBasePath() + "/server/" + strings.TrimPrefix(h.config.AdminBasePath(), "/server/")
-	operatorTokenHash := security.HashToken(h.config.Server.Token)
+	var mu sync.Mutex
+	var mountedBase, mountedTokenHash string
+	var mounted http.Handler
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := h.config.APIBasePath() + "/server/" + strings.TrimPrefix(h.config.AdminBasePath(), "/server/")
+		tokenHash := security.HashToken(h.config.Server.Token)
+		identityPath := h.config.APIBasePath() + "/server/cluster/identity"
+		if r.URL.Path != identityPath && !strings.HasPrefix(r.URL.Path, base+"/") {
+			_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+			return
+		}
+		mu.Lock()
+		if mounted == nil || mountedBase != base || mountedTokenHash != tokenHash {
+			mountedBase, mountedTokenHash = base, tokenHash
+			mounted = h.apiForBase(tlsManager, base, tokenHash)
+		}
+		current := mounted
+		mu.Unlock()
+		current.ServeHTTP(w, r)
+	})
+}
+
+func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash string) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc(h.config.APIBasePath()+"/server/cluster/identity", h.apiClusterIdentity)
+	mux.HandleFunc(base+"/setup", h.apiSetup)
+	mux.HandleFunc(base+"/setup/verify", h.apiSetup)
+	mux.HandleFunc(base+"/setup/account", h.apiSetup)
+	mux.HandleFunc(base+"/setup/token", h.apiSetup)
+	mux.HandleFunc(base+"/setup/config", h.apiSetup)
+	mux.HandleFunc(base+"/setup/security", h.apiSetup)
+	mux.HandleFunc(base+"/setup/services", h.apiSetup)
+	mux.HandleFunc(base+"/setup/complete", h.apiSetup)
+	mux.HandleFunc(base+"/setup/totp/setup", h.apiSetup)
+	mux.HandleFunc(base+"/setup/totp/verify", h.apiSetup)
+	mux.HandleFunc(base+"/setup/totp/recovery-keys/ack", h.apiSetup)
+	if h.regularUsers != nil {
+		mux.HandleFunc("GET "+base+"/users", h.apiListRegularUsers)
+		mux.HandleFunc("POST "+base+"/users", h.apiCreateUserForActivation)
+		mux.HandleFunc("GET "+base+"/domains", h.apiCustomDomains)
+		mux.HandleFunc("GET "+base+"/domains/{domain}", h.apiCustomDomain)
+		mux.HandleFunc("DELETE "+base+"/domains/{domain}", h.apiCustomDomainDelete)
+		mux.HandleFunc("POST "+base+"/domains/{domain}/suspend", h.apiCustomDomainSuspend)
+		mux.HandleFunc("POST "+base+"/domains/{domain}/unsuspend", h.apiCustomDomainUnsuspend)
+		mux.HandleFunc("POST "+base+"/domains/{domain}/ssl/renew", h.apiCustomDomainRenewSSL)
+	}
+	mux.HandleFunc(base+"/email", func(w http.ResponseWriter, r *http.Request) {
+		h.apiEmail(w, r, operatorTokenHash)
+	})
+	mux.HandleFunc(base+"/email/test", func(w http.ResponseWriter, r *http.Request) {
+		h.apiEmailTest(w, r, operatorTokenHash)
+	})
+	mux.HandleFunc(base+"/updates", func(w http.ResponseWriter, r *http.Request) {
+		h.apiUpdateSettings(w, r, operatorTokenHash)
+	})
+	mux.HandleFunc(base+"/updates/check", func(w http.ResponseWriter, r *http.Request) {
+		h.apiUpdateCheck(w, r, operatorTokenHash)
+	})
+	mux.HandleFunc(base+"/updates/apply", func(w http.ResponseWriter, r *http.Request) {
+		h.apiUpdateApply(w, r, operatorTokenHash)
+	})
 	mux.HandleFunc(base+"/network/blocklists", h.apiBlocklists)
 	mux.HandleFunc(base+"/network/blocklists/", h.apiBlocklists)
+	mux.HandleFunc(base+"/boot-assets", h.apiBootAssets)
+	mux.HandleFunc(base+"/boot-assets/import", h.apiImportBootAsset)
+	mux.HandleFunc(base+"/boot-assets/{asset_id}/content", h.apiBootAssetContent)
+	mux.HandleFunc(base+"/boot-assets/{asset_id}", h.apiBootAsset)
+	mux.HandleFunc(base+"/tftp/access", h.apiTFTPAccess)
+	mux.HandleFunc(base+"/dns/conditional-forwards", h.apiDNSConditionalForwarders)
+	mux.HandleFunc(base+"/dns/client-groups", h.apiDNSClientGroups)
+	mux.HandleFunc(base+"/dns/client-credentials", h.apiDNSClientCredentials)
+	mux.HandleFunc(base+"/dns/client-credentials/", h.apiDNSClientCredential)
+	mux.HandleFunc(base+"/branding", h.apiBranding)
+	mux.HandleFunc(base+"/url/settings", h.apiURLSettings)
+	mux.HandleFunc(base+"/announcements", h.apiAnnouncements)
 	mux.HandleFunc(base+"/pages", h.apiPages)
-	for _, page := range []string{"about", "privacy", "terms", "contact"} {
+	for _, page := range []string{"about", "privacy", "terms", "contact", "help"} {
 		page := page
 		mux.HandleFunc(base+"/pages/"+page, func(w http.ResponseWriter, r *http.Request) {
 			r.SetPathValue("page", page)
@@ -96,27 +172,54 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 	}
 	mux.HandleFunc(base+"/pages/{page}/preview", h.apiPagePreview)
 	mux.HandleFunc(base+"/agents", h.apiAgents)
+	mux.HandleFunc(base+"/agents/signing-key/rotate", func(w http.ResponseWriter, r *http.Request) {
+		h.apiRotateAgentSigningKey(w, r, operatorTokenHash)
+	})
+	mux.HandleFunc(base+"/agents/signing-key/revoke", func(w http.ResponseWriter, r *http.Request) {
+		h.apiRevokeAgentSigningKey(w, r, operatorTokenHash)
+	})
 	mux.HandleFunc(base+"/agents/{agent_id}/metrics", h.apiAgentMetrics)
 	mux.HandleFunc(base+"/agents/register", h.apiRegisterAdminAgent)
 	mux.HandleFunc(base+"/agents/heartbeat", h.apiHeartbeatAdminAgent)
 	mux.HandleFunc(base+"/agents/report", h.apiReportAdminAgent)
+	mux.HandleFunc(base+"/agents/policy", h.apiAgentPolicy)
 	mux.HandleFunc(base+"/nodes/api-key", h.apiClusterAPIKey)
+	mux.HandleFunc(base+"/nodes", h.apiClusterNodes)
+	mux.HandleFunc(base+"/nodes/{node}", h.apiClusterNodeDetail)
+	mux.HandleFunc(base+"/nodes/settings", h.apiClusterNodeSettings)
+	mux.HandleFunc(base+"/nodes/tokens", h.apiClusterJoinTokens)
+	mux.HandleFunc(base+"/nodes/join", h.apiClusterJoin)
 	mux.HandleFunc(base+"/security/locked-accounts", h.apiLockedAccounts)
 	mux.HandleFunc(base+"/security/locked-accounts/{kind}/{id}", h.apiUnlockAccount)
 	mux.HandleFunc(base+"/security/settings", h.apiSecuritySettings)
-	mux.HandleFunc(base+"/security/auth", h.apiSecuritySettings)
+	mux.HandleFunc(base+"/security/auth", h.apiSecurityAuth)
+	mux.HandleFunc(base+"/security/auth/{kind}/providers", h.apiExternalAuthProviders)
+	mux.HandleFunc(base+"/security/auth/{kind}/providers/{provider}", h.apiExternalAuthProvider)
+	mux.HandleFunc(base+"/security/policy", h.apiSecurityPolicy)
+	mux.HandleFunc(base+"/security/blocked-ips", h.apiBlockedIPs)
+	mux.HandleFunc(base+"/security/blocked-ips/", h.apiBlockedIPs)
+	mux.HandleFunc(base+"/security/allowlist", h.apiAllowlist)
+	mux.HandleFunc(base+"/security/allowlist/{id}", h.apiAllowlist)
+	mux.HandleFunc(base+"/security/allowlist/check/{ip}", func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("check", "1")
+		h.apiAllowlist(w, r)
+	})
 	notificationAPI := func(w http.ResponseWriter, r *http.Request) {
 		h.apiNotifications(w, r, operatorTokenHash)
 	}
+	notificationPreferencesAPI := func(w http.ResponseWriter, r *http.Request) {
+		h.apiNotificationPreferences(w, r, operatorTokenHash)
+	}
+	mux.HandleFunc(base+"/{admin_username}/notifications/preferences", notificationPreferencesAPI)
 	mfaAPI := func(w http.ResponseWriter, r *http.Request) {
 		h.apiProfileMFA(w, r, operatorTokenHash)
 	}
 	mux.HandleFunc(base+"/{admin_username}/profile/security", mfaAPI)
 	mux.HandleFunc(base+"/{admin_username}/profile/security/totp/setup", mfaAPI)
 	mux.HandleFunc(base+"/{admin_username}/profile/security/passkey/setup", mfaAPI)
+	mux.HandleFunc(base+"/{admin_username}/profile/security/passkey/reauth/challenge", mfaAPI)
 	mux.HandleFunc(base+"/{admin_username}/profile/security/passkey/register", mfaAPI)
 	mux.HandleFunc(base+"/{admin_username}/profile/security/passkey/{passkey_id}", mfaAPI)
-	mux.HandleFunc(base+"/{admin_username}/profile/security/totp/enable", mfaAPI)
 	mux.HandleFunc(base+"/{admin_username}/profile/security/totp/verify", mfaAPI)
 	mux.HandleFunc(base+"/{admin_username}/profile/security/totp/disable", mfaAPI)
 	mux.HandleFunc(base+"/{admin_username}/profile/security/totp/recovery-keys", mfaAPI)
@@ -159,7 +262,9 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 		switch r.Method {
 		case http.MethodGet:
 			_ = apierror.SendOK(w, apiAdminProfileView{
-				Username: admin.Username, Email: admin.Email, PGPPublicKey: admin.PGPPublicKey,
+				Username: admin.Username, Email: admin.Email, EmailVerified: admin.EmailVerified,
+				NotificationEmail:         optionalEmail(admin.NotificationEmail),
+				NotificationEmailVerified: admin.NotificationEmailVerified, PGPPublicKey: admin.PGPPublicKey,
 			})
 		case http.MethodPatch:
 			if auth.scope == string(security.ScopeRead) {
@@ -173,12 +278,16 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 				return
 			}
 			var input struct {
-				Username     *string `json:"username"`
-				PGPPublicKey *string `json:"pgp_public_key"`
+				Username          *string         `json:"username"`
+				Email             *string         `json:"email"`
+				NotificationEmail json.RawMessage `json:"notification_email"`
+				CurrentPassword   string          `json:"current_password"`
+				TOTPCode          string          `json:"totp_code"`
+				PGPPublicKey      *string         `json:"pgp_public_key"`
 			}
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAdminAPIBody))
 			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&input); err != nil || (input.Username == nil && input.PGPPublicKey == nil) {
+			if err := decoder.Decode(&input); err != nil || (input.Username == nil && input.Email == nil && input.NotificationEmail == nil && input.PGPPublicKey == nil) {
 				_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 				return
 			}
@@ -188,9 +297,18 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 			}
 			username := admin.Username
 			if input.Username != nil {
-				username, err = user.ValidateAdminName(*input.Username)
-				if err != nil {
-					_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
+				username = *input.Username
+			}
+			email := admin.Email
+			if input.Email != nil {
+				email = *input.Email
+			}
+			notificationEmail := optionalEmail(admin.NotificationEmail)
+			if input.NotificationEmail != nil {
+				if string(input.NotificationEmail) == "null" {
+					notificationEmail = nil
+				} else if err := json.Unmarshal(input.NotificationEmail, &notificationEmail); err != nil || notificationEmail == nil {
+					_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 					return
 				}
 			}
@@ -202,21 +320,46 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 				_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 				return
 			}
-			_, err = database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
-				`UPDATE admins SET username = ?, pgp_public_key = ?, updated_at = ? WHERE id = ?`,
-				username, publicKey, database.FormatTime(time.Now()), admin.ID)
-			if isUniqueViolation(err) {
+			changedAddress := email != admin.Email || !sameOptionalEmail(notificationEmail, admin.NotificationEmail)
+			verificationActive := changedAddress && h.svc.EmailVerificationActive(r.Context())
+			if verificationActive && h.emailVerificationLink(r, "origin-check") == "" {
+				_ = apierror.SendErrorCode(w, apierror.CodePublicOriginRequired)
+				return
+			}
+			pending, err := h.svc.UpdateProfile(r.Context(), admin.ID, username, email, notificationEmail, input.CurrentPassword, input.TOTPCode)
+			if errors.Is(err, ErrConflict) {
 				_ = apierror.SendErrorCode(w, apierror.CodeConflict)
 				return
 			}
 			if err != nil {
-				slog.Error("admin profile PGP key update failed", "error", err)
+				if errors.Is(err, ErrInvalidCredentials) {
+					_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
+				} else if strings.Contains(err.Error(), "invalid") || strings.Contains(err.Error(), "required") {
+					_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
+				} else {
+					slog.Error("admin profile update failed", "error", err)
+					_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+				}
+				return
+			}
+			if input.PGPPublicKey != nil {
+				if _, err := database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
+					`UPDATE admins SET pgp_public_key = ?, updated_at = ? WHERE id = ?`, publicKey, database.FormatTime(time.Now()), admin.ID); err != nil {
+					slog.Error("admin profile PGP key update failed", "error", err)
+					_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+					return
+				}
+			}
+			if err := h.deliverEmailVerifications(r, pending, username); err != nil {
+				slog.Error("admin profile verification delivery failed", "error", err)
 				_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 				return
 			}
 			if h.audit != nil {
 				h.audit("admin.profile.updated", admin.Username, map[string]any{
-					"username_changed": username != admin.Username, "pgp_public_key_configured": publicKey != "",
+					"username_changed": username != admin.Username, "account_email_changed": email != admin.Email,
+					"notification_email_changed": !sameOptionalEmail(notificationEmail, admin.NotificationEmail),
+					"pgp_public_key_configured":  publicKey != "",
 				}, true)
 			}
 			_ = apierror.SendOK(w, apiAdminProfileUpdate{Username: username, PGPPublicKeyConfigured: publicKey != ""})
@@ -263,7 +406,7 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 		if err := h.svc.ChangePassword(r.Context(), admin.ID, input.CurrentPassword, input.NewPassword); err != nil {
 			if errors.Is(err, ErrInvalidCredentials) {
 				_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
-			} else if errors.Is(err, user.ErrPasswordLength) || errors.Is(err, user.ErrPasswordComposition) || errors.Is(err, user.ErrPasswordWhitespace) {
+			} else if errors.Is(err, user.ErrPasswordLength) || errors.Is(err, user.ErrPasswordComposition) || errors.Is(err, user.ErrPasswordWhitespace) || errors.Is(err, user.ErrPasswordRecentlyUsed) {
 				_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 			} else {
 				slog.Error("admin password change failed", "error", err)
@@ -279,7 +422,7 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 			h.audit("admin.password_changed", admin.Username, map[string]any{"ip": ip}, true)
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		_ = apierror.SendOK(w, map[string]bool{"updated": true})
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc(base+"/ssl", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -473,6 +616,11 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 				notificationAPI(w, r)
 				return
 			}
+			if len(parts) == 3 && parts[1] == "notifications" && parts[2] == "ws" {
+				r.SetPathValue("admin_username", parts[0])
+				notificationAPI(w, r)
+				return
+			}
 			if len(parts) == 4 && parts[1] == "notifications" && parts[3] == "read" {
 				r.SetPathValue("admin_username", parts[0])
 				r.SetPathValue("notification_id", parts[2])
@@ -523,8 +671,10 @@ type apiBackupCreate struct {
 }
 
 type apiBackupRestore struct {
-	BackupFile string `json:"backup_file"`
-	Password   string `json:"password"`
+	BackupFile              string `json:"backup_file"`
+	Password                string `json:"password"`
+	ScheduledBackupPassword string `json:"scheduled_backup_password"`
+	Confirm                 string `json:"confirm"`
 }
 
 type apiBackupTest struct {
@@ -626,9 +776,20 @@ func (h *Handler) apiRestoreBackup(w http.ResponseWriter, r *http.Request, auth 
 		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 		return
 	}
+	if input.Confirm != "RESTORE" {
+		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
+		return
+	}
 	if strings.HasSuffix(input.BackupFile, ".enc") && input.Password == "" {
 		_ = apierror.SendError(w, &apierror.Error{
 			Code: apierror.CodeValidationFailed, Message: "Encrypted backup requires password",
+			HTTPStatusCode: http.StatusBadRequest,
+		})
+		return
+	}
+	if strings.HasSuffix(input.BackupFile, ".enc") && input.ScheduledBackupPassword == "" {
+		_ = apierror.SendError(w, &apierror.Error{
+			Code: "SCHEDULED_BACKUP_PASSWORD_REQUIRED", Message: "A scheduled-backup password is required for an encrypted restore",
 			HTTPStatusCode: http.StatusBadRequest,
 		})
 		return
@@ -651,7 +812,7 @@ func (h *Handler) apiRestoreBackup(w http.ResponseWriter, r *http.Request, auth 
 		return
 	}
 	queued := h.afterRestore(func() error {
-		_, err := h.backups.RestoreNamed(input.BackupFile, input.Password, actor, backup.RestoreAuthContext{
+		_, err := h.backups.RestoreNamed(input.BackupFile, input.Password, input.ScheduledBackupPassword, actor, requestAuditSource(r.Context()), backup.RestoreAuthContext{
 			IsServiceUser: true, AdminAuthenticated: true,
 		})
 		return err
@@ -732,12 +893,14 @@ func (h *Handler) apiCreateBackup(w http.ResponseWriter, r *http.Request, auth a
 		}
 		actor = admin.Username
 	}
-	result, err := h.backups.CreateManual(backup.CreateOptions{Filename: input.Filename, Password: input.Password, IncludeSSL: input.IncludeSSL, IncludeData: input.IncludeData, CreatedBy: actor})
+	result, err := h.backups.CreateManual(backup.CreateOptions{Filename: input.Filename, Password: input.Password, IncludeSSL: input.IncludeSSL, IncludeData: input.IncludeData, CreatedBy: actor, AuditSource: requestAuditSource(r.Context())})
 	if err != nil {
+		h.svc.NotifyBackupResult(r.Context(), false, "")
 		slog.Error("admin API backup creation failed", "error", err)
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
+	h.svc.NotifyBackupResult(r.Context(), true, result.Filename)
 	w.Header().Set("Cache-Control", "no-store")
 	_ = apierror.SendOK(w, map[string]any{"backup": backup.BackupFile{Filename: result.Filename, SizeBytes: result.SizeBytes, CreatedAt: result.CreatedAt, Encrypted: result.Encrypted}})
 }
@@ -756,15 +919,31 @@ func (h *Handler) apiDeleteBackup(w http.ResponseWriter, r *http.Request, auth a
 		}
 		actor = admin.Username
 	}
-	if err := h.backups.Delete(r.PathValue("id"), actor); err != nil {
+	dependents, err := h.backups.DeleteWithDetailsSource(r.PathValue("id"), actor, requestAuditSource(r.Context()))
+	if err != nil {
 		if errors.Is(err, backup.ErrBackupBaseInUse) {
-			_ = apierror.SendErrorCode(w, apierror.CodeConflict)
+			_ = apierror.SendError(w, &apierror.Error{
+				Code: "BACKUP_BASE_IN_USE", Message: "Backup is required by retained incremental backups",
+				HTTPStatusCode: http.StatusConflict, Details: map[string]any{"dependent_incrementals": dependents},
+			})
 			return
 		}
-		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+		if errors.Is(err, backup.ErrBackupNotFound) {
+			_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+			return
+		}
+		slog.Error("admin API backup deletion failed", "error", err)
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
 	_ = apierror.SendOK(w, map[string]any{"deleted": true})
+}
+
+func requestAuditSource(ctx context.Context) string {
+	if identity, ok := middleware.AuthFromContext(ctx); ok && identity.Source == "mcp" {
+		return "mcp"
+	}
+	return "api"
 }
 
 func (h *Handler) apiDownloadBackup(w http.ResponseWriter, r *http.Request) {
@@ -1017,10 +1196,12 @@ func (h *Handler) authorizeAdminAPI(w http.ResponseWriter, r *http.Request, oper
 			if scope != string(security.ScopeGlobal) && scope != string(security.ScopeReadWrite) && scope != string(security.ScopeRead) {
 				return h.rejectAdminAPIToken(w)
 			}
-			_, err = database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
-				`UPDATE tokens SET last_used_at = ? WHERE id = ?`, database.FormatTime(time.Now()), tokenID)
-			if err != nil {
-				slog.Error("admin API token use timestamp update failed", "error", err)
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+				_, err = database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
+					`UPDATE tokens SET last_used_at = ? WHERE id = ?`, database.FormatTime(time.Now()), tokenID)
+				if err != nil {
+					slog.Error("admin API token use timestamp update failed", "error", err)
+				}
 			}
 			return apiTokenAuth{adminID: ownerID, scope: scope}, true
 		}
@@ -1044,7 +1225,7 @@ func (h *Handler) apiGetAdminToken(w http.ResponseWriter, r *http.Request, admin
 	var prefix, last4, scope string
 	err := database.QueryRowContext(r.Context(), h.svc.store.db, database.TimeoutSimple,
 		func(row *sql.Row) error { return row.Scan(&prefix, &last4, &scope) },
-		`SELECT token_prefix, token_last4, scope FROM tokens WHERE owner_type = ? AND owner_id = ? AND name = 'default' AND revoked_at IS NULL`,
+		`SELECT token_prefix, token_last4, scope FROM tokens WHERE owner_type = ? AND owner_id = ? AND name = 'profile' AND revoked_at IS NULL`,
 		string(security.OwnerAdmin), adminID)
 	if errors.Is(err, sql.ErrNoRows) || database.IsNotFound(err) {
 		_ = apierror.SendOK(w, map[string]any{"configured": false})
@@ -1069,18 +1250,28 @@ func (h *Handler) apiRegenerateAdminToken(w http.ResponseWriter, r *http.Request
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
+	scope := string(security.ScopeGlobal)
 	var expiresAt any
-	if expiry := h.config.Server.Security.Tokens.DefaultExpiry.Duration(); expiry > 0 {
-		expiresAt = database.FormatTime(time.Now().Add(expiry))
+	err = database.QueryRowContext(r.Context(), h.svc.store.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&scope, &expiresAt) },
+		`SELECT scope, expires_at FROM tokens WHERE owner_type = ? AND owner_id = ? AND name = 'profile'`,
+		string(security.OwnerAdmin), adminID)
+	if errors.Is(err, sql.ErrNoRows) || database.IsNotFound(err) {
+		if expiry := h.config.Server.Security.Tokens.DefaultExpiry.Duration(); expiry > 0 {
+			expiresAt = database.FormatTime(time.Now().Add(expiry))
+		}
+	} else if err != nil {
+		slog.Error("admin API token profile lookup failed", "error", err)
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
 	}
 	_, err = database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
 		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at)
-		 VALUES (?, ?, 'default', ?, ?, ?, ?, ?)
+		 VALUES (?, ?, 'profile', ?, ?, ?, ?, ?)
 		 ON CONFLICT(owner_type, owner_id, name) DO UPDATE SET
 		 token_hash = excluded.token_hash, token_prefix = excluded.token_prefix, token_last4 = excluded.token_last4,
-		 scope = excluded.scope, last_used_at = NULL, revoked_at = NULL,
-		 expires_at = excluded.expires_at, created_at = excluded.created_at`,
-		string(security.OwnerAdmin), adminID, security.HashToken(secret), security.TokenPrefixDisplay(secret), security.TokenLast4(secret), string(security.ScopeGlobal), expiresAt)
+		 last_used_at = NULL, revoked_at = NULL, created_at = excluded.created_at`,
+		string(security.OwnerAdmin), adminID, security.HashToken(secret), security.TokenPrefixDisplay(secret), security.TokenLast4(secret), scope, expiresAt)
 	if err != nil {
 		slog.Error("admin API token regeneration failed", "error", err)
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
@@ -1098,8 +1289,11 @@ func (h *Handler) apiRegenerateAdminToken(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		slog.Error("admin API token regeneration audit write failed", "error", err)
 	}
+	h.svc.notifyAdminEvent(r.Context(), adminID, "token_regenerated", "Admin API token regenerated", "Your profile API token was regenerated.", "/profile", "token_regenerated", map[string]string{
+		"token_name": "profile", "ip": ip, "timestamp": time.Now().UTC().Format(time.RFC1123),
+	})
 	w.Header().Set("Cache-Control", "no-store")
-	_ = apierror.SendOK(w, map[string]any{"token": secret, "name": "default", "scope": string(security.ScopeGlobal)})
+	_ = apierror.SendOK(w, map[string]any{"token": secret, "name": "profile", "scope": scope})
 }
 
 func (h *Handler) rejectAdminAPIToken(w http.ResponseWriter) (apiTokenAuth, bool) {

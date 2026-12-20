@@ -1,10 +1,14 @@
 package middleware
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/urlvars"
 )
 
 // corsRequest builds a request carrying an Origin, optionally arriving
@@ -48,30 +52,30 @@ func TestResolveCORSTiers(t *testing.T) {
 			reason:      "a blank value is an empty value once trimmed",
 		},
 		{
-			name:        "explicit config wins over every later source",
+			name:        "explicit config includes domain and trusted proxy sources",
 			opts:        CORSOptions{Configured: "https://a.test, https://b.test", Domains: []string{"ignored.test"}, IsTrustedProxy: trustAll},
 			forwarded:   "learned.test",
 			wantEnabled: true,
-			wantTier:    CORSTierConfig,
-			wantOrigins: []string{"https://a.test", "https://b.test"},
-			reason:      "an operator who names origins must not have them widened by DOMAIN or a proxy",
+			wantTier:    CORSTierLearned,
+			wantOrigins: []string{"https://a.test", "https://b.test", "https://ignored.test", "https://learned.test"},
+			reason:      "named origins start the list and the documented DOMAIN and trusted-proxy sources extend it",
 		},
 		{
-			name:        "domain expands to https origins",
+			name:        "wildcard ignores domain origins",
 			opts:        CORSOptions{Configured: CORSWildcard, Domains: []string{"example.test", "alt.example.test"}},
 			wantEnabled: true,
-			wantTier:    CORSTierDomain,
-			wantOrigins: []string{"https://example.test", "https://alt.example.test"},
-			reason:      "tier 2 turns each DOMAIN entry into one https origin",
+			wantTier:    CORSTierWildcard,
+			wantOrigins: []string{CORSWildcard},
+			reason:      "the wildcard default allows every origin without narrowing from DOMAIN",
 		},
 		{
-			name:        "trusted proxy host is learned",
+			name:        "wildcard ignores trusted proxy hosts",
 			opts:        CORSOptions{Configured: CORSWildcard, IsTrustedProxy: trustAll},
 			forwarded:   "Proxy.Example.Test",
 			wantEnabled: true,
-			wantTier:    CORSTierLearned,
-			wantOrigins: []string{"https://proxy.example.test"},
-			reason:      "tier 3 learns the public host from a proxy we trust",
+			wantTier:    CORSTierWildcard,
+			wantOrigins: []string{CORSWildcard},
+			reason:      "the wildcard default allows every origin without narrowing from a proxy",
 		},
 		{
 			name:        "untrusted peer's forwarded host is ignored",
@@ -100,16 +104,39 @@ func TestResolveCORSTiers(t *testing.T) {
 			reason:      "the shipped default must work with zero configuration",
 		},
 		{
-			name: "stored learned origins join the domain list",
+			name: "wildcard is not narrowed by stored learned origins",
 			opts: CORSOptions{
 				Configured:     CORSWildcard,
 				Domains:        []string{"example.test"},
 				LearnedOrigins: func() []string { return []string{"https://edge.example.test", "https://example.test"} },
 			},
 			wantEnabled: true,
+			wantTier:    CORSTierWildcard,
+			wantOrigins: []string{CORSWildcard},
+			reason:      "the wildcard default stops before learned or DOMAIN origins are consulted",
+		},
+		{
+			name: "fqdn keyword permits current origin and DOMAIN origins",
+			opts: CORSOptions{
+				Configured: "fqdn", Domains: []string{"example.test"},
+				FQDNOrigin:     func(*http.Request) string { return "https://current.example.test" },
+				LearnedOrigins: func() []string { return []string{"https://edge.example.test"} },
+			},
+			wantEnabled: true,
+			wantTier:    CORSTierDomain,
+			wantOrigins: []string{"https://current.example.test", "https://example.test"},
+			reason:      "the fqdn keyword uses the resolved origin and DOMAIN entries only",
+		},
+		{
+			name: "remote keyword permits learned origins only",
+			opts: CORSOptions{
+				Configured: "remote", Domains: []string{"example.test"},
+				LearnedOrigins: func() []string { return []string{"https://edge.example.test"} },
+			},
+			wantEnabled: true,
 			wantTier:    CORSTierLearned,
-			wantOrigins: []string{"https://example.test", "https://edge.example.test"},
-			reason:      "previously learned origins extend the list without duplicating a DOMAIN entry",
+			wantOrigins: []string{"https://edge.example.test"},
+			reason:      "the remote keyword selects trusted-proxy-learned origins without DOMAIN entries",
 		},
 	}
 
@@ -180,6 +207,23 @@ func TestCORSDecisionAllows(t *testing.T) {
 				t.Errorf("Allows(%q) = (%q, %v), want (%q, %v): %s", tc.origin, value, ok, tc.wantValue, tc.wantOK, tc.reason)
 			}
 		})
+	}
+}
+
+func TestDefaultOptionsResolveFQDNAndLearnedProxyOrigins(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Web.CORS = "fqdn,remote"
+	resolver := urlvars.New(urlvars.Options{Domain: "example.com", Hostname: "example.com"})
+	resolver.SetLearnedOrigins([]urlvars.LearnedOrigin{{Host: "edge.example.com", Scheme: "http"}})
+	options := DefaultOptions(cfg, resolver)
+
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+	req.Host = "example.com"
+	req.TLS = &tls.ConnectionState{}
+	decision := ResolveCORS(options.CORS, req)
+	want := []string{"https://example.com", "http://edge.example.com"}
+	if got := strings.Join(decision.Origins, ","); got != strings.Join(want, ",") {
+		t.Fatalf("resolved origins = %q, want %q", got, strings.Join(want, ","))
 	}
 }
 
@@ -300,6 +344,23 @@ func TestCORSPreflightWhenDisabled(t *testing.T) {
 	}
 }
 
+func TestCORSUsesLiveConfiguredValue(t *testing.T) {
+	cfg := config.DefaultConfig()
+	opts := DefaultOptions(cfg, nil).CORS
+	handler := CORS(opts)(okHandler)
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, corsRequest(http.MethodGet, "https://a.test", ""))
+	if got := first.Header().Get(HeaderACAOrigin); got != CORSWildcard {
+		t.Fatalf("initial allow origin = %q", got)
+	}
+	cfg.Web.CORS = ""
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, corsRequest(http.MethodGet, "https://a.test", ""))
+	if got := second.Header().Get(HeaderACAOrigin); got != "" {
+		t.Fatalf("allow origin after live disable = %q", got)
+	}
+}
+
 func TestCORSOptionsWithoutRequestMethodIsNotAPreflight(t *testing.T) {
 	reached := false
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -322,33 +383,21 @@ func TestCORSAllowHeadersIsExplicit(t *testing.T) {
 		t.Fatalf("value = %q: a wildcard excludes Authorization and is invalid on a credentialed response", value)
 	}
 
-	required := []string{
-		"Authorization",
-		"X-API-Key",
-		"X-Api-Key",
-		"API-Key",
-		"ApiKey",
-		"X-Auth-Token",
-		"X-Access-Token",
-		"X-Token",
-		"Token",
-		"X-CSRF-Token",
-		"X-XSRF-Token",
-		"X-Session-ID",
-		"X-Service-Token",
-		"X-Internal-Token",
+	want := []string{
 		"Content-Type",
 		"Accept",
 		"X-Requested-With",
+		"Authorization",
+		"X-CSRF-Token",
+		"X-XSRF-Token",
+		"MCP-Protocol-Version",
+		"Mcp-Method",
+		"Mcp-Name",
 	}
-
-	present := map[string]bool{}
-	for _, name := range strings.Split(value, ", ") {
-		present[name] = true
+	if got, expected := value, strings.Join(want, ", "); got != expected {
+		t.Errorf("CORSAllowHeaders() = %q, want the PART 16 list %q", got, expected)
 	}
-	for _, name := range required {
-		if !present[name] {
-			t.Errorf("%q missing from %q: a header the client may send must be advertised or the browser drops it", name, value)
-		}
+	if CORSAllowMethods != "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" {
+		t.Errorf("CORSAllowMethods = %q, want the PART 16 method list", CORSAllowMethods)
 	}
 }

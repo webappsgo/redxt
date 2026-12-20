@@ -24,13 +24,15 @@
 //  3. PathSecurity   — traversal, null bytes, encoded separators
 //  4. SecurityHeaders
 //  5. CORS           — preflight answered here, before any auth work
-//  6. CSRF           — cookie-authed state change guard
-//  7. Allowlist      — sets the bypass flag for 8, 9 and 10
-//  8. Blocklist
-//  9. RateLimit
-//  10. GeoIP          — annotates; gates only when deny/allow lists are set
-//  11. Auth
-//  12. Logging
+//  6. FormGuard      — coalesces identical in-flight POSTs
+//  7. CSRF           — cookie-authed state change guard
+//  8. Allowlist      — sets the bypass flag for 9, 10 and 11
+//  9. LoginAttempts  — starts auth-failure accounting before RateLimit
+//  10. Blocklist
+//  11. RateLimit
+//  12. GeoIP         — annotates; gates only when deny/allow lists are set
+//  13. Auth
+//  14. Logging
 //
 // CORS and CSRF are the two PART 16 stages PART 12's numbered list does
 // not name. CORS sits directly after SecurityHeaders so a preflight is
@@ -48,6 +50,7 @@ import (
 	"net/http"
 
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/server/formguard"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
@@ -81,17 +84,22 @@ func Chain(middlewares ...Middleware) Middleware {
 // chain. DefaultOptions fills it from a *config.Config; callers override
 // individual stages afterwards.
 type Options struct {
-	URLNormalize URLNormalizeOptions
-	PathSecurity PathSecurityOptions
-	Headers      HeadersOptions
-	CORS         CORSOptions
-	CSRF         CSRFOptions
-	Allowlist    AllowlistOptions
-	Blocklist    BlocklistOptions
-	RateLimit    RateLimitOptions
-	GeoIP        GeoIPOptions
-	Auth         AuthOptions
-	Logging      LoggingOptions
+	URLNormalize       URLNormalizeOptions
+	PathSecurity       PathSecurityOptions
+	Headers            HeadersOptions
+	CORS               CORSOptions
+	CSRF               CSRFOptions
+	Allowlist          AllowlistOptions
+	LoginAttempts      LoginAttemptOptions
+	Blocklist          BlocklistOptions
+	RateLimit          RateLimitOptions
+	FileUploadLimit    FileUploadRateLimitOptions
+	GeoIP              GeoIPOptions
+	Auth               AuthOptions
+	Logging            LoggingOptions
+	ClientIP           func(*http.Request) string
+	RequestBodyLimit   int64
+	ActiveRequestLimit func() int
 }
 
 // New builds the complete PART 12 middleware chain from opts.
@@ -101,19 +109,33 @@ type Options struct {
 // request ID contract (accept a client-supplied UUID, otherwise mint
 // one) belongs to urlvars and has one owner.
 func New(opts Options) Middleware {
+	rateLimit := opts.RateLimit
+	if rateLimit.ResolveIdentity == nil {
+		rateLimit.ResolveIdentity = func(req *http.Request) (AuthInfo, bool) {
+			return resolveIdentityReadOnly(opts.Auth, req)
+		}
+	}
 	return Chain(
 		URLNormalize(opts.URLNormalize),
 		Middleware(urlvars.RequestIDMiddleware),
 		PathSecurity(opts.PathSecurity),
 		SecurityHeaders(opts.Headers),
+		ActiveRequestLimit(opts.ActiveRequestLimit),
 		CORS(opts.CORS),
+		func(next http.Handler) http.Handler {
+			cookies := append([]string(nil), opts.CSRF.SessionCookieNames...)
+			cookies = append(cookies, opts.Auth.SessionCookieNames...)
+			return formguard.Middleware(next, cookies, opts.ClientIP, opts.RequestBodyLimit)
+		},
 		CSRF(opts.CSRF),
 		Allowlist(opts.Allowlist),
+		LoginAttempts(opts.LoginAttempts),
 		Blocklist(opts.Blocklist),
-		RateLimit(opts.RateLimit),
+		RateLimit(rateLimit),
 		GeoIP(opts.GeoIP),
 		Auth(opts.Auth),
 		Logging(opts.Logging),
+		FileUploadRateLimit(opts.FileUploadLimit),
 	)
 }
 
@@ -128,29 +150,61 @@ func New(opts Options) Middleware {
 // The rate limiter is left with no store: the caller must set
 // Options.RateLimit.Store to a SQLStore over server.db (or a MemoryStore
 // for a single-process deployment) before the chain enforces limits.
-func DefaultOptions(cfg *config.Config, res *urlvars.Resolver) Options {
+func DefaultOptions(cfg *config.Config, res *urlvars.Resolver, allowlist ...*AllowlistLookup) Options {
 	clientIP := ClientIPFunc(res)
 	apiBase := cfg.APIBasePath()
+	allowlistCIDRs := make([]string, 0, len(cfg.Server.Security.Allowlist))
+	for _, entry := range cfg.Server.Security.Allowlist {
+		allowlistCIDRs = append(allowlistCIDRs, entry.CIDR)
+	}
+	allowlistMatcher, _ := NewCIDRMatcher(allowlistCIDRs)
+	if len(allowlist) > 0 && allowlist[0] != nil {
+		allowlistMatcher = allowlist[0].Contains
+	}
 
 	return Options{
 		URLNormalize: URLNormalizeOptions{},
 		PathSecurity: PathSecurityOptions{},
 		Headers:      DefaultHeadersOptions(cfg),
 		CORS: CORSOptions{
-			Configured:     cfg.Web.CORS,
-			Domains:        SplitDomains(config.Domain()),
+			Configured:        cfg.Web.CORS,
+			CurrentConfigured: func() string { return cfg.Web.CORS },
+			FQDNOrigin: func(req *http.Request) string {
+				if res == nil {
+					return ""
+				}
+				return res.BuildURL(req, "")
+			},
+			Domains: SplitDomains(config.Domain()),
+			LearnedOrigins: func() []string {
+				if res == nil {
+					return nil
+				}
+				learned := res.LearnedOrigins()
+				origins := make([]string, 0, len(learned))
+				for _, origin := range learned {
+					origins = append(origins, origin.Scheme+"://"+origin.Host)
+				}
+				return origins
+			},
 			IsTrustedProxy: TrustedProxyFunc(res),
 		},
 		CSRF: CSRFOptions{
-			Enabled:     cfg.Server.CSRF.Enabled,
-			ExemptPaths: cfg.Server.CSRF.ExemptPaths,
+			Enabled:          cfg.Server.CSRF.Enabled,
+			InitialSetupPath: cfg.AdminBasePath() + "/setup",
+			ExemptPaths:      cfg.Server.CSRF.ExemptPaths,
 			SessionCookieNames: []string{
 				cfg.Server.Session.Admin.CookieName,
 				cfg.Server.Session.User.CookieName,
 			},
 			SessionSameSiteStrict: isSameSiteStrict(cfg.Server.Session.SameSite),
 		},
-		Allowlist: AllowlistOptions{ClientIP: clientIP},
+		Allowlist: AllowlistOptions{Enabled: true, ClientIP: clientIP, Contains: allowlistMatcher},
+		LoginAttempts: LoginAttemptOptions{
+			ClientIP: clientIP,
+			Paths:    []string{"/server/auth/login", apiBase + "/server/auth/login"},
+			Limit:    50,
+		},
 		Blocklist: BlocklistOptions{
 			Enabled:       cfg.Server.Security.Blocklists.Enabled,
 			Action:        cfg.Server.Security.Blocklists.Action,
@@ -159,19 +213,32 @@ func DefaultOptions(cfg *config.Config, res *urlvars.Resolver) Options {
 			ClientIP:      clientIP,
 		},
 		RateLimit: RateLimitOptions{
-			Config:   cfg.Server.RateLimit,
-			ClientIP: clientIP,
+			Config:             cfg.Server.RateLimit,
+			ClientIP:           clientIP,
+			StrictLimit:        cfg.Limit.Strict,
+			CurrentStrictLimit: func() config.LimitBucket { return cfg.Limit.Strict },
+			IsStrictRequest: func(req *http.Request) bool {
+				return StrictActionRequest(req, cfg.APIBasePath(), cfg.AdminBasePath())
+			},
 			AuthRules: []AuthRateRule{
 				{Prefix: apiBase + "/server/auth/login", Bucket: BucketLogin},
+				{Prefix: apiBase + "/server/auth/passkey/primary", Bucket: BucketLogin},
 				{Prefix: apiBase + "/server/auth/password-reset", Bucket: BucketPasswordReset},
 				{Prefix: apiBase + "/server/auth/register", Bucket: BucketRegistration},
 			},
+		},
+		FileUploadLimit: FileUploadRateLimitOptions{
+			CurrentLimit: func() config.LimitBucket { return cfg.Limit.FileUpload },
+			ClientIP:     clientIP,
 		},
 		GeoIP: GeoIPOptions{ClientIP: clientIP},
 		Auth:  AuthOptions{},
 		Logging: LoggingOptions{
 			ClientIP: clientIP,
 		},
+		ClientIP:           clientIP,
+		RequestBodyLimit:   cfg.Server.Limits.MaxBodySize.Bytes(),
+		ActiveRequestLimit: cfg.ActiveRequestLimit,
 	}
 }
 

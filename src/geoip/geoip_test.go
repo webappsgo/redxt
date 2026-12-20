@@ -2,11 +2,32 @@ package geoip
 
 import (
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 )
+
+type warningRecorder struct {
+	mu       sync.Mutex
+	warnings []string
+}
+
+func (r *warningRecorder) Infof(string, ...any)  {}
+func (r *warningRecorder) Errorf(string, ...any) {}
+func (r *warningRecorder) Warnf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.warnings = append(r.warnings, strings.TrimSpace(format))
+}
+
+func (r *warningRecorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.warnings)
+}
 
 // TestLookupPrivateIPsShortCircuit checks that every private/internal
 // range AI.md PART 20 lists is never looked up: Lookup must return an
@@ -44,10 +65,14 @@ func TestLookupPrivateIPsShortCircuit(t *testing.T) {
 // loaded yet (first run, before any Refresh) resolves to an empty
 // Result rather than panicking.
 func TestLookupNoReadersLoaded(t *testing.T) {
-	s := &Service{cfg: config.GeoIP{}}
+	recorder := &warningRecorder{}
+	s := &Service{cfg: config.GeoIP{}, log: recorder}
 	got := s.Lookup(net.ParseIP("8.8.8.8"))
 	if got != (Result{}) {
 		t.Fatalf("Lookup with no readers = %+v, want empty Result", got)
+	}
+	if recorder.count() != 1 {
+		t.Fatalf("warnings = %d, want one geoip_unavailable warning", recorder.count())
 	}
 }
 
@@ -103,6 +128,22 @@ func TestBlockedFailsOpenWithoutCountryDatabase(t *testing.T) {
 			t.Fatal("Blocked() = true with no lists configured, want false")
 		}
 	})
+}
+
+func TestGeoIPUnavailableWarningIsRateLimited(t *testing.T) {
+	recorder := &warningRecorder{}
+	s := &Service{log: recorder}
+	start := time.Date(2026, time.December, 13, 12, 0, 0, 0, time.UTC)
+
+	s.warnUnavailable(start)
+	s.warnUnavailable(start.Add(59 * time.Second))
+	if got := recorder.count(); got != 1 {
+		t.Fatalf("warnings before one minute = %d, want 1", got)
+	}
+	s.warnUnavailable(start.Add(time.Minute))
+	if got := recorder.count(); got != 2 {
+		t.Fatalf("warnings at one minute = %d, want 2", got)
+	}
 }
 
 // TestBlockedNeverBlocksPrivateIPs checks that country blocking never

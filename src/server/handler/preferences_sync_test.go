@@ -200,6 +200,37 @@ func TestPreferenceSyncBadInputsAreIgnoredOnWebAndCodeIsNotAWebPreference(t *tes
 	}
 }
 
+func TestPreferenceRedirectFollowsDocumentedPrecedenceAndOriginRules(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.resolveOrigin = func(*http.Request) (string, string) { return "http", "http://app.example" }
+	cases := []struct {
+		name     string
+		redirect string
+		referer  string
+		fallback string
+		want     string
+	}{
+		{name: "explicit local path wins", redirect: "/server/about?from=preferences", referer: "http://app.example/server/help", fallback: "/", want: "/server/about?from=preferences"},
+		{name: "same-origin referer is the fallback", referer: "http://app.example/server/help?topic=privacy", fallback: "/", want: "/server/help?topic=privacy"},
+		{name: "forbidden save target falls through to referer", redirect: "/server/preferences?theme=dark", referer: "http://app.example/server/help", fallback: "/", want: "/server/help"},
+		{name: "external referer is rejected", referer: "https://evil.example/steal", fallback: "/", want: "/"},
+		{name: "wrong-scheme referer is rejected", referer: "https://app.example/server/help", fallback: "/", want: "/"},
+		{name: "sync post defaults to sync page", fallback: preferenceSyncPath, want: preferenceSyncPath},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "http://app.example/server/preferences/sync", nil)
+			request.URL.RawQuery = url.Values{"redirect": {tc.redirect}}.Encode()
+			if tc.referer != "" {
+				request.Header.Set("Referer", tc.referer)
+			}
+			if got := ts.handler.preferenceRedirect(request, tc.fallback); got != tc.want {
+				t.Errorf("preferenceRedirect() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPreferenceSyncCodeDecodingAndInputLimits(t *testing.T) {
 	query := "theme=light&lang=fr"
 	code := base64.RawURLEncoding.EncodeToString([]byte(query))
@@ -215,6 +246,28 @@ func TestPreferenceSyncCodeDecodingAndInputLimits(t *testing.T) {
 	values := preferenceSyncInput(url.Values{"theme": {"auto"}}, nil, base64.RawURLEncoding.EncodeToString([]byte("theme=dark&lang=fr")))
 	if values.Get("theme") != "auto" || values.Get("lang") != "fr" {
 		t.Fatalf("direct request values did not override code values: %v", values)
+	}
+}
+
+func TestOversizedSyncCodeDoesNotDiscardDirectPreferences(t *testing.T) {
+	ts := newTestServer(t)
+	consent := preferenceConsentCookie(t)
+	oversizedCode := strings.Repeat("a", 2049)
+	request := ts.do(t, http.MethodGet, ts.base+"/server/preferences/sync/import?code="+url.QueryEscape(oversizedCode)+"&theme=light", nil, consent)
+	if request.Code != http.StatusOK {
+		t.Fatalf("oversized-code import status = %d, body=%s", request.Code, request.Body.String())
+	}
+	var result struct {
+		Data preferenceSyncData `json:"data"`
+	}
+	if err := json.Unmarshal(request.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Data.Applied) != 1 || result.Data.Applied[0] != "theme" || contains(result.Data.Ignored, "code") {
+		t.Fatalf("oversized-code import result = %+v, want direct theme applied without code in ignored", result.Data)
+	}
+	if cookies := request.Result().Cookies(); len(cookies) != 1 || cookies[0].Name != "theme" || cookies[0].Value != "light" {
+		t.Fatalf("oversized-code import cookies = %v, want theme=light", cookies)
 	}
 }
 

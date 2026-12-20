@@ -1,9 +1,8 @@
 // Package shellcomp implements the shared "--shell completions/init"
 // behavior AI.md PART 33 requires of every binary (server, client,
-// agent): built-in, byte-stable completion scripts for bash, zsh,
-// fish, the POSIX shells, and PowerShell, generated from a single flag
-// table so a binary can never ship completions that drift from its own
-// flag set.
+// agent): built-in, byte-stable completion scripts for bash, zsh, fish,
+// and PowerShell, generated from a single flag table so a binary can
+// never ship completions that drift from its own flag set.
 package shellcomp
 
 import (
@@ -14,8 +13,8 @@ import (
 	"strings"
 )
 
-// Spec describes one binary's completable surface: its full flag list
-// (used verbatim for the POSIX and PowerShell word lists), which flags
+// Spec describes one binary's completable surface: its full flag list,
+// which flags
 // take a directory argument, which take a file argument, and which take
 // one of a small fixed set of values.
 type Spec struct {
@@ -29,15 +28,36 @@ type Spec struct {
 	EnumFlags map[string][]string
 }
 
-// shells lists every shell a binary can emit integration for, in the
-// order AI.md PART 33 documents them.
+// shells lists every shell accepted by --shell init, in the order AI.md
+// PART 33 documents them.
 var shells = []string{"bash", "zsh", "fish", "sh", "dash", "ksh", "powershell", "pwsh"}
 
-// Shells returns the shells Completions and Init accept.
+// Shells returns the shells accepted by Init.
 func Shells() []string {
 	out := make([]string, len(shells))
 	copy(out, shells)
 	return out
+}
+
+// SupportsCompletions reports whether shell has a programmable completion
+// generator. POSIX shells remain valid for the safe --shell init operation.
+func SupportsCompletions(shell string) bool {
+	switch strings.ToLower(shell) {
+	case "bash", "zsh", "fish", "powershell", "pwsh":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsPOSIXShell reports whether shell has no programmable completion support.
+func IsPOSIXShell(shell string) bool {
+	switch strings.ToLower(shell) {
+	case "sh", "dash", "ksh":
+		return true
+	default:
+		return false
+	}
 }
 
 // DetectShell resolves the shell name from $SHELL, falling back to bash
@@ -76,11 +96,11 @@ func Completions(spec Spec, shell, name string) (string, error) {
 	case "fish":
 		return fishCompletions(spec, name), nil
 	case "sh", "dash", "ksh":
-		return posixCompletions(spec, name), nil
+		return "", fmt.Errorf("shell %q does not support programmable completions", shell)
 	case "powershell", "pwsh":
 		return powershellCompletions(spec, name), nil
 	default:
-		return "", fmt.Errorf("unsupported shell %q (supported: %s)", shell, strings.Join(shells, ", "))
+		return "", fmt.Errorf("unsupported shell %q", shell)
 	}
 }
 
@@ -94,11 +114,11 @@ func Init(shell, name string) (string, error) {
 	case "fish":
 		return fmt.Sprintf("%s --shell completions fish | source\n", name), nil
 	case "sh", "dash", "ksh":
-		return fmt.Sprintf("eval \"$(%s --shell completions %s)\"\n", name, lower), nil
+		return fmt.Sprintf("# %s has no programmable completions.\n", lower), nil
 	case "powershell", "pwsh":
 		return fmt.Sprintf("Invoke-Expression (& %s --shell completions powershell)\n", name), nil
 	default:
-		return "", fmt.Errorf("unsupported shell %q (supported: %s)", shell, strings.Join(shells, ", "))
+		return "", fmt.Errorf("unsupported shell %q", shell)
 	}
 }
 
@@ -194,20 +214,6 @@ func fishCompletions(spec Spec, name string) string {
 			fmt.Fprintf(&b, "complete -c %s -l %s\n", name, long)
 		}
 	}
-	return b.String()
-}
-
-// posixCompletions generates the basic completion supported by POSIX
-// shells, which offer word lists but no per-flag context.
-func posixCompletions(spec Spec, name string) string {
-	fn := "_" + functionName(name) + "_completions"
-	var b strings.Builder
-
-	fmt.Fprintf(&b, "# POSIX completions for %s\n", name)
-	fmt.Fprintf(&b, "%s() {\n", fn)
-	fmt.Fprintf(&b, "  echo \"%s\"\n", strings.Join(spec.Flags, " "))
-	b.WriteString("}\n")
-	fmt.Fprintf(&b, "%s_FLAGS=\"%s\"\n", strings.ToUpper(functionName(name)), strings.Join(spec.Flags, " "))
 	return b.String()
 }
 

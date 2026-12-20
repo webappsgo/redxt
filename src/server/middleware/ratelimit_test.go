@@ -1,17 +1,48 @@
 package middleware
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/webappsgo/redxt/src/cache"
 	"github.com/webappsgo/redxt/src/config"
 	_ "modernc.org/sqlite"
 )
+
+type testWindowCounter struct {
+	key      string
+	limit    int
+	window   time.Duration
+	decision cache.WindowDecision
+	err      error
+}
+
+func (c *testWindowCounter) AllowWindow(_ context.Context, key string, limit int, window time.Duration, _ time.Time) (cache.WindowDecision, error) {
+	c.key, c.limit, c.window = key, limit, window
+	return c.decision, c.err
+}
+
+func TestCacheRateLimitStoreHashesClientIdentity(t *testing.T) {
+	counter := &testWindowCounter{decision: cache.WindowDecision{Allowed: true, Count: 2}}
+	store := NewCacheRateLimitStore(counter)
+	decision, err := store.Allow("203.0.113.9", BucketWrite, 10, time.Minute, rateClock)
+	if err != nil {
+		t.Fatalf("Allow: %v", err)
+	}
+	if !decision.Allowed || decision.Remaining != 8 || counter.limit != 10 || counter.window != time.Minute {
+		t.Fatalf("decision = %+v, counter = %+v", decision, counter)
+	}
+	if strings.Contains(counter.key, "203.0.113.9") || !strings.HasPrefix(counter.key, "rate:v1:{") || !strings.HasSuffix(counter.key, ":write:60000") {
+		t.Fatalf("cache key exposes identity or omits bucket/window: %q", counter.key)
+	}
+}
 
 // rateClock is a fixed instant every rate-limit test measures from. A
 // literal is used rather than time.Now so a window boundary is exact
@@ -438,6 +469,24 @@ func TestRateLimitNilStoreStillEnforces(t *testing.T) {
 	}
 }
 
+func TestRateLimitReadsUpdatedConfigurationPerRequest(t *testing.T) {
+	store := &recordingStore{}
+	current := config.RateLimit{Write: config.RateBucket{Requests: 9, Window: config.Duration(time.Minute)}}
+	opts := rateOptions(store)
+	opts.CurrentConfig = func() config.RateLimit { return current }
+	handler := RateLimit(opts)(okHandler)
+
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, rateRequest(http.MethodPost, "/api/v1/records"))
+	current.Write.Requests = 2
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, rateRequest(http.MethodPost, "/api/v1/records"))
+
+	if len(store.calls) != 4 || store.calls[0] != "203.0.113.9|write|9|1m0s" || store.calls[2] != "203.0.113.9|write|2|1m0s" {
+		t.Fatalf("rate-limit calls = %v, want request limits 9 then 2", store.calls)
+	}
+}
+
 func TestRateLimitStoreFailureUsesLocalLimitsAndReportsRecovery(t *testing.T) {
 	failure := errors.New("counter unavailable")
 	store := &recordingStore{err: failure}
@@ -560,5 +609,70 @@ func TestRateLimitConfiguredBucketsOverrideTheDefaults(t *testing.T) {
 	}
 	if len(store.calls) != len(want) || store.calls[0] != want[0] || store.calls[1] != want[1] {
 		t.Errorf("charges = %v, want %v: a configured bucket must win over the shipped default", store.calls, want)
+	}
+}
+
+func TestStrictActionRequestMatchesCredentialActionsAndRestore(t *testing.T) {
+	cases := []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPost, "/api/v1/users/tokens", true},
+		{http.MethodDelete, "/api/v1/users/tokens/42", true},
+		{http.MethodPost, "/api/v1/users/tokens/42/rotate", true},
+		{http.MethodPost, "/server/administration/security/tokens/42/revoke", true},
+		{http.MethodPost, "/api/v1/server/administration/backup/restore", true},
+		{http.MethodGet, "/api/v1/users/tokens", false},
+		{http.MethodPost, "/api/v1/records", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if got := StrictActionRequest(req, "/api/v1", "/server/administration"); got != tc.want {
+			t.Errorf("StrictActionRequest(%s %s) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestStrictRateLimitUsesOwnerAndIPForUnauthenticatedAttempts(t *testing.T) {
+	store := NewMemoryStore()
+	opts := RateLimitOptions{
+		Config:      config.RateLimit{GlobalBurst: 240},
+		StrictLimit: config.LimitBucket{Requests: 1, Window: 900},
+		IsStrictRequest: func(*http.Request) bool {
+			return true
+		},
+		ResolveIdentity: func(r *http.Request) (AuthInfo, bool) {
+			owner := r.Header.Get("X-Test-Owner")
+			if owner == "" {
+				return AuthInfo{}, false
+			}
+			return AuthInfo{Kind: SubjectAdmin, Subject: owner}, true
+		},
+		ClientIP: func(r *http.Request) string { return r.Header.Get("X-Test-IP") },
+		Store:    store,
+		Now:      func() time.Time { return rateClock },
+	}
+	handler := RateLimit(opts)(okHandler)
+	request := func(ip, owner string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/sensitive", nil)
+		req.Header.Set("X-Test-IP", ip)
+		if owner != "" {
+			req.Header.Set("X-Test-Owner", owner)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+	if got := request("203.0.113.1", "admin-1"); got.Code != http.StatusOK {
+		t.Fatalf("first owner request = %d, want 200", got.Code)
+	}
+	if got := request("203.0.113.2", "admin-1"); got.Code != http.StatusTooManyRequests {
+		t.Fatalf("second owner request from another IP = %d, want 429", got.Code)
+	}
+	if got := request("203.0.113.1", ""); got.Code != http.StatusOK {
+		t.Fatalf("first anonymous request = %d, want 200", got.Code)
+	}
+	if got := request("203.0.113.1", ""); got.Code != http.StatusTooManyRequests {
+		t.Fatalf("second anonymous request from same IP = %d, want 429", got.Code)
 	}
 }

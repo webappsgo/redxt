@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,9 +119,11 @@ func (h *Handler) authorizeAdminAgent(w http.ResponseWriter, r *http.Request) (a
 			credential.Registered = !database.ScanTime(connected).IsZero()
 		}
 	}
-	if _, err := database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
-		`UPDATE tokens SET last_used_at = ? WHERE id = ?`, database.FormatTime(time.Now().UTC()), credential.TokenID); err != nil {
-		return h.rejectAdminAgentToken(w)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if _, err := database.ExecContext(r.Context(), h.svc.store.db, database.TimeoutWrite,
+			`UPDATE tokens SET last_used_at = ? WHERE id = ?`, database.FormatTime(time.Now().UTC()), credential.TokenID); err != nil {
+			return h.rejectAdminAgentToken(w)
+		}
 	}
 	return credential, true
 }
@@ -154,15 +157,19 @@ func (h *Handler) apiRegisterAdminAgent(w http.ResponseWriter, r *http.Request) 
 		writeAgentError(w, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	if h.audit != nil {
-		h.audit("agent.connected", fmt.Sprint(credential.OwnerID), map[string]any{
-			"agent_id": agent.ID, "agent_name": agent.Name, "scope": "admin",
-		}, true)
+	publicKey, kid, err := security.AgentSigningPublicKey(h.config.Server.Agents.SigningKey)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.auditAPI(r.Context(), "agent.connected", fmt.Sprint(credential.OwnerID), map[string]any{
+		"agent_id": agent.ID, "agent_name": agent.Name, "scope": "admin",
+	}, true)
 	_ = apierror.SendOK(w, map[string]any{
 		"agent_id": agent.ID, "name": agent.Name, "scope": "admin",
 		"server_time": time.Now().UTC().Format(time.RFC3339),
+		"signing_key": map[string]string{"kid": kid, "public_key": base64.RawURLEncoding.EncodeToString(publicKey)},
 	})
 }
 
@@ -190,6 +197,62 @@ func (h *Handler) apiHeartbeatAdminAgent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_ = apierror.SendOK(w, map[string]any{"agent_id": agent.ID, "status": agent.Status, "last_seen_at": agent.LastSeenAt})
+}
+
+// apiAgentPolicy returns signed instructions after the requested sequence.
+func (h *Handler) apiAgentPolicy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		_ = apierror.SendErrorCode(w, apierror.CodeMethodNotAllowed)
+		return
+	}
+	credential, ok := h.authorizeAdminAgent(w, r)
+	if !ok {
+		return
+	}
+	if !credential.Registered {
+		h.rejectAdminAgentToken(w)
+		return
+	}
+	if !credential.AgentID.Valid {
+		h.rejectAdminAgentToken(w)
+		return
+	}
+	afterSequence := uint64(0)
+	if values, exists := r.URL.Query()["after_seq"]; exists {
+		if len(values) != 1 {
+			_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+			return
+		}
+		parsed, err := strconv.ParseUint(values[0], 10, 64)
+		if err != nil || int64(parsed) < 0 {
+			_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+			return
+		}
+		afterSequence = parsed
+	}
+	if err := h.svc.SyncAdminAgentDNSZonePolicy(r.Context(), credential.AgentID.String, h.config.Server.Agents.SigningKey); err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
+	}
+	stored, err := database.ReadAgentInstructions(r.Context(), h.svc.serverDB, credential.AgentID.String, afterSequence)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
+	}
+	instructions := make([]json.RawMessage, len(stored))
+	for i, envelope := range stored {
+		instructions[i] = json.RawMessage(envelope)
+	}
+	publicKey, kid, err := security.AgentSigningPublicKey(h.config.Server.Agents.SigningKey)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Redxt-Agent-Signing-Key-ID", kid)
+	w.Header().Set("X-Redxt-Agent-Signing-Public-Key", base64.RawURLEncoding.EncodeToString(publicKey))
+	_ = apierror.SendOK(w, instructions)
 }
 
 func (h *Handler) apiReportAdminAgent(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +422,7 @@ func (h *Handler) agentClientIP(r *http.Request) string {
 }
 
 func (h *Handler) auditAgentEvent(ctx context.Context, event string, auth apiTokenAuth, details map[string]any) {
-	if h.audit == nil {
+	if h.audit == nil && h.auditContext == nil {
 		return
 	}
 	actor := "operator"
@@ -369,7 +432,7 @@ func (h *Handler) auditAgentEvent(ctx context.Context, event string, auth apiTok
 			actor = admin.Username
 		}
 	}
-	h.audit(event, actor, details, true)
+	h.auditAPI(ctx, event, actor, details, true)
 }
 
 func decodeAgentJSON(w http.ResponseWriter, r *http.Request, target any) bool {

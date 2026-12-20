@@ -36,6 +36,9 @@ func TestClusterAPIKeyStorageLifecycle(t *testing.T) {
 	db := openServerDB(t)
 	ctx := context.Background()
 	key := repeatedKey('k', 64)
+	if exists, err := HasClusterAPIKey(ctx, db); err != nil || exists {
+		t.Fatalf("HasClusterAPIKey() before initialization = %v, %v; want false", exists, err)
+	}
 
 	if ok, err := VerifyClusterAPIKey(ctx, db, key); err != nil || ok {
 		t.Fatalf("uninitialized key verified: %v, %v", ok, err)
@@ -50,6 +53,9 @@ func TestClusterAPIKeyStorageLifecycle(t *testing.T) {
 	}
 	if ok, err := VerifyClusterAPIKey(ctx, db, key); err != nil || !ok {
 		t.Fatalf("stored key did not verify: %v, %v", ok, err)
+	}
+	if exists, err := HasClusterAPIKey(ctx, db); err != nil || !exists {
+		t.Fatalf("HasClusterAPIKey() with stored key = %v, %v; want true", exists, err)
 	}
 	if ok, err := VerifyClusterAPIKey(ctx, db, repeatedKey('x', 64)); err != nil || ok {
 		t.Fatalf("different key verified: %v, %v", ok, err)
@@ -76,6 +82,15 @@ func TestClusterAPIKeyStorageLifecycle(t *testing.T) {
 	}
 	if ok, err := VerifyClusterAPIKey(ctx, db, newKey); err != nil || ok {
 		t.Fatalf("removed key verified: %v, %v", ok, err)
+	}
+	if exists, err := HasClusterAPIKey(ctx, db); err != nil || exists {
+		t.Fatalf("HasClusterAPIKey() after removal = %v, %v; want false", exists, err)
+	}
+	if initialized, err := InitializeClusterAPIKey(ctx, db, key); err != nil || initialized {
+		t.Fatalf("environment initialization after removal = %v, %v; want no reinitialization", initialized, err)
+	}
+	if ok, err := VerifyClusterAPIKey(ctx, db, key); err != nil || ok {
+		t.Fatalf("removed key was recreated from environment: %v, %v", ok, err)
 	}
 }
 

@@ -1,0 +1,14 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">DHCP scopes</h1></header>
+{{if .Data.Editable}}<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/dhcp/scopes/add">Add a DHCP scope</a></p>{{end}}
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/dhcp/leases">View leases</a></p>
+{{if .Data.Scopes}}
+<ul>
+  {{range .Data.Scopes}}
+  <li><a href="{{$.Base}}/orgs/{{$.Data.Slug}}/dhcp/scopes/{{.ID}}">{{.Subnet}}</a> — {{.Family}}, {{.PoolStart}}–{{.PoolEnd}}, {{if .Enabled}}enabled{{else}}disabled{{end}}</li>
+  {{end}}
+</ul>
+{{else}}
+<p>No DHCP scopes are configured for this organization.</p>
+{{end}}
+{{end}}

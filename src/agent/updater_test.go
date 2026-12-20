@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
+
 	"github.com/webappsgo/redxt/src/common/version"
 )
 
@@ -98,6 +100,33 @@ func TestMaybeUpdateAgentCheckUsesAuthenticatedAutodiscovery(t *testing.T) {
 	}
 }
 
+func TestMaybeUpdateAgentOutputUsesConfiguredLanguage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"api":            map[string]string{"current_version": "v1"},
+				"agent_versions": map[string]agentRelease{},
+			},
+		})
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(server.URL, "agent-test-token")
+	client.Language = "ja"
+	var out, errOut bytes.Buffer
+	if code := maybeUpdateAgent(client, "check", &out, &errOut); code != 1 {
+		t.Fatalf("check code = %d, want 1", code)
+	}
+	want := i18n.TranslateFormat("ja", "update.agent.no_release", map[string]string{"platform": runtime.GOOS + "-" + runtime.GOARCH, "current": version.Version()})
+	if !strings.Contains(errOut.String(), want) {
+		t.Fatalf("stderr = %q, want localized message %q", errOut.String(), want)
+	}
+	if !strings.HasPrefix(errOut.String(), i18n.Translate("ja", "common.error")+": ") {
+		t.Fatalf("stderr = %q, want localized error prefix", errOut.String())
+	}
+}
+
 func TestMaybeUpdateAgentRequiresToken(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := maybeUpdateAgent(NewHTTPClient("https://example.com", ""), "check", &out, &errOut); code != 1 {
@@ -105,5 +134,62 @@ func TestMaybeUpdateAgentRequiresToken(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "require an agent token") {
 		t.Fatalf("stderr = %q", errOut.String())
+	}
+	if !strings.HasPrefix(errOut.String(), "Error: ") {
+		t.Fatalf("stderr = %q, want an Error: diagnostic", errOut.String())
+	}
+}
+
+func TestMaybeUpdateAgentMissingReleaseIsAnErrorOnStderr(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"api":            map[string]string{"current_version": "v1"},
+				"agent_versions": map[string]agentRelease{},
+			},
+		})
+	}))
+	defer server.Close()
+
+	var out, errOut bytes.Buffer
+	if code := maybeUpdateAgent(NewHTTPClient(server.URL, "agent-test-token"), "check", &out, &errOut); code != 1 {
+		t.Fatalf("check code = %d, want 1 (stderr %q)", code, errOut.String())
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty on failure", out.String())
+	}
+	message := i18n.TranslateFormat("en", "update.agent.no_release", map[string]string{"platform": runtime.GOOS + "-" + runtime.GOARCH, "current": version.Version()})
+	if !strings.Contains(errOut.String(), i18n.Translate("en", "common.error")+": "+message) {
+		t.Fatalf("stderr = %q, want a prefixed missing-release error", errOut.String())
+	}
+}
+
+func TestMaybeUpdateAgentRequiredMinimumWritesFailureToStderr(t *testing.T) {
+	current := version.Version()
+	version.Set("1.0.0", "", "", "")
+	t.Cleanup(func() { version.Set(current, "", "", "") })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"api":               map[string]string{"current_version": "v1"},
+				"agent_versions":    map[string]agentRelease{},
+				"agent_min_version": "1.1.0",
+			},
+		})
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	if code := maybeUpdateAgent(NewHTTPClient(server.URL, "agent-test-token"), "yes", &stdout, &stderr); code != 1 {
+		t.Fatalf("update code = %d, want 1 (stderr %q)", code, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	message := i18n.TranslateFormat("en", "update.agent.below_minimum", map[string]string{"current": "1.0.0", "minimum": "1.1.0"})
+	if !strings.Contains(stderr.String(), i18n.Translate("en", "common.error")+": "+message) {
+		t.Fatalf("stderr = %q, want a prefixed minimum-version failure", stderr.String())
 	}
 }

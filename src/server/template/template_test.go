@@ -13,11 +13,370 @@ import (
 // asserted rather than derived, so a page deleted or renamed out of the
 // set fails here instead of at the first request for it.
 var pageNames = []string{
-	"about", "help", "login", "register", "twofactor", "forgot", "reset", "message",
+	"about", "help", "login", "register", "twofactor", "forgot", "reset", "passwordchange", "message",
 	"account", "settings", "security", "publicsecurity", "secret", "orgs", "org",
-	"domain", "zone", "audit", "profile", "orgprofile",
+	"userdomaindns", "orgdomaindns", "zone", "audit", "profile", "orgprofile",
 	"notifications", "adminnotifications",
-	"adminsetup", "admindashboard", "adminprofile", "adminpreferences", "adminmaintenance", "adminlockedaccounts",
+	"adminsetup", "admindashboard", "adminprofile", "adminpreferences", "adminnotificationpreferences", "adminmaintenance", "adminlockedaccounts", "adminagents", "adminagentdetail", "adminagentadd", "adminsecuritythanks", "adminsecurityreports", "adminsecurityreport", "adminsecuritypolicy", "adminsecuritykeypair", "adminsecurityencryption", "adminmfasecurity",
+}
+
+func TestAdminShellSkipLinksTargetTheirLandmarks(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{
+		Title: "Security acknowledgments", AppName: "redxt", Language: "en",
+		Base: "/server/administration", Admin: true, AdminName: "operator",
+		Data: []struct{}{},
+	}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminsecuritythanks", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<a class="skip-link" href="#main-content">`) || !strings.Contains(body, `<a class="skip-link" href="#navigation">`) {
+		t.Fatalf("admin skip links do not target the main and navigation landmarks: %s", body)
+	}
+	if strings.Contains(body, `href="#admin-main"`) || strings.Contains(body, `href="#admin-navigation"`) || !strings.Contains(body, `<nav id="navigation"`) {
+		t.Fatalf("admin landmark IDs do not match their skip links: %s", body)
+	}
+}
+
+func TestMaintenanceShellUsesReducedAdminChrome(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{
+		Title: "Maintenance", AppName: "redxt", Language: "en",
+		Admin: true, Maintenance: true,
+		Data: map[string]any{
+			"Reason": "database_connection", "Message": "Database connection failed",
+			"Since":           map[string]string{"Display": "December 16, 2026", "RFC3339": "2026-12-16T12:00:00Z"},
+			"AttemptsDisplay": "1", "SelfHealingEnabled": true,
+			"MissingAdminContact": true,
+			"LastAttempt":         map[string]string{}, "NextAttempt": map[string]string{},
+		},
+	}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusServiceUnavailable, "adminmaintenance", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("maintenance status = %d, want 503", rec.Code)
+	}
+	if strings.Count(body, `<a class="skip-link"`) != 1 || !strings.Contains(body, `<a class="skip-link" href="#main-content">`) {
+		t.Fatalf("maintenance shell must expose only its working main-content skip link: %s", body)
+	}
+	for _, required := range []string{
+		`<header class="admin-header">`, `class="admin-brand"`, `Maintenance`,
+		`<main id="main-content" class="admin-main site-main"`, `<footer class="admin-footer">`,
+		`<h1 class="page-title">`, `class="section-card"`,
+		`The administrator contact email is not configured; maintenance email notices cannot be sent.`,
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("maintenance shell is missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{`id="navigation"`, `admin-navigation`, `<form`, `admin.js`, `logout`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("maintenance shell contains forbidden session/navigation control %q", forbidden)
+		}
+	}
+	page.Data.(map[string]any)["MissingAdminContact"] = false
+	rec = httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusServiceUnavailable, "adminmaintenance", page); err != nil {
+		t.Fatalf("Render configured-contact page: %v", err)
+	}
+	if strings.Contains(rec.Body.String(), "administrator contact email") {
+		t.Fatal("maintenance shell exposed the missing-contact notice while contact email is configured")
+	}
+}
+
+func TestCustomDomainDNSPagesRenderOwnershipAndRoutingInstructions(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		base string
+		page string
+	}{
+		{name: "personal", base: "/users/domains/dns.example.test", page: "userdomaindns"},
+		{name: "organization", base: "/orgs/example/domains/dns.example.test", page: "orgdomaindns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := map[string]any{
+				"Slug":   "example",
+				"Domain": map[string]any{"Domain": "dns.example.test", "VerificationStatus": "pending"},
+				"DNS": map[string]any{
+					"Verification": map[string]string{"Name": "_verify.dns.example.test", "Type": "TXT", "Value": "verify-token"},
+					"Routing":      map[string]any{"Target": "redxt.example.test", "TargetIPs": []string{"192.0.2.10"}, "Instructions": "Add a CNAME or address records."},
+				},
+			}
+			rec := httptest.NewRecorder()
+			page := Page{Title: "DNS configuration", AppName: "redxt", Language: "en", Base: tc.base, CSRF: "csrf-token", Data: data}
+			if err := set.Render(rec, http.StatusOK, tc.page, page); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			body := rec.Body.String()
+			for _, want := range []string{"_verify.dns.example.test", "verify-token", "redxt.example.test", "192.0.2.10", "Check DNS records", "csrf-token"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("DNS page is missing %q", want)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminAgentDetailDisplaysLocalizedTimeAndDuration(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "edge", AppName: "redxt", Language: "de", Base: "/server/administration", AdminName: "admin", Admin: true, CSRF: "csrf", RequestPath: "/server/administration/agents/edge", Data: map[string]any{
+		"Agent":     map[string]any{"Name": "edge", "Status": "online", "Hostname": "edge.example.test", "OS": "linux", "Arch": "amd64", "Version": "1.2.3", "Tags": []string{"production"}, "IPAddress": "192.0.2.10"},
+		"Connected": map[string]string{"Display": "05.01.2026 14:04:07 EST", "RFC3339": "2026-01-05T19:04:07Z"},
+		"LastSeen":  map[string]string{"Display": "05.01.2026 14:05:07 EST", "RFC3339": "2026-01-05T19:05:07Z"},
+		"Uptime":    "2 Stunden 5 Minuten", "Metrics": []any{},
+	}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminagentdetail", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"2 Stunden 5 Minuten", "05.01.2026 14:04:07 EST", "datetime=\"2026-01-05T19:04:07Z\"", "Systeminformationen", "Verbindung"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German agent detail is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"173", "Uptime (seconds)", "2026-01-05 19:04:07 +0000 UTC"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("German agent detail contains raw value %q", unwanted)
+		}
+	}
+}
+
+func TestAdminProfileTokenUsesRequestLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "Profil", AppName: "redxt", Language: "de", Base: "/server/administration", AdminName: "admin", Admin: true, CSRF: "csrf", Data: map[string]any{
+		"Username": "admin", "MinLength": 12, "CreatedToken": "", "ProfileToken": map[string]any{"Exists": true, "Prefix": "adm_1234", "Last4": "abcd", "ScopeLabel": "Globaler Zugriff"},
+	}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminprofile", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Kontosicherheit", "Profil-API-Token", "Aktives Token:", "Globaler Zugriff", "Authentifizierungscode oder Wiederherstellungsschlüssel", "Vorhandenes Token verwenden", "Vorhandenes Admin-Token", "Dieses Token verwenden"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German admin profile is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{">Account security<", ">Profile API token<", "This token is shown once", ">Active token:<", ">Issue or regenerate profile token<", ">Use an existing token<", ">Existing admin token<", ">Use this token<"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("German admin profile contains English text %q", unwanted)
+		}
+	}
+}
+
+func TestAdminMFAProfileUsesRequestLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	status := struct {
+		TOTPEnabled       bool
+		PasskeyCount      int
+		RecoveryKeysCount int
+	}{TOTPEnabled: false, PasskeyCount: 1, RecoveryKeysCount: 4}
+	page := Page{Title: "Kontosicherheit", AppName: "redxt", Language: "de", Base: "/server/administration", AdminName: "admin", Admin: true, CSRF: "csrf", Data: map[string]any{
+		"Status": status,
+		"Passkeys": []struct {
+			Passkey       struct{ Name, PublicID string }
+			CreatedAt     struct{ Display, RFC3339 string }
+			LastUsedAt    struct{ Display, RFC3339 string }
+			HasLastUsedAt bool
+		}{{Passkey: struct{ Name, PublicID string }{Name: "Laptop", PublicID: "passkey-id"}, CreatedAt: struct{ Display, RFC3339 string }{Display: "03.02.2026", RFC3339: "2026-02-03T00:00:00Z"}}},
+		"Secret": "JBSWY3DPEHPK3PXP", "QRImage": "/qr", "RecoveryKeys": []string{"abcd-1234"},
+		"Pending": true, "AcknowledgementID": "ack-id",
+	}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminmfasecurity", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Kontosicherheit", "Zwei-Faktor-Authentifizierung", "Passkey registrieren", "Passkey-Name", "Wiederherstellungsschlüssel neu erstellen", "Authentifizierungs-App einrichten", "QR-Code zur Einrichtung der Authentifizierung", "Wiederherstellungsschlüssel sichern", "Ich habe meine Wiederherstellungsschlüssel gespeichert", "data-passkey-unsupported=\"Dieser Browser unterstützt keine Passkeys.\"", "data-registration-failed=\"Der Passkey konnte nicht registriert werden."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German admin MFA page is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{">Account security<", ">Register passkey<", ">Regenerate recovery keys<", ">Save your recovery keys<", ">Continue<"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("German admin MFA page contains English text %q", unwanted)
+		}
+	}
+}
+
+func TestAdminSecurityKeypairUsesRequestLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	created := time.Date(2025, 2, 3, 4, 5, 6, 0, time.UTC)
+	expires := time.Date(2027, 2, 3, 4, 5, 6, 0, time.UTC)
+	for _, test := range []struct {
+		name string
+		data map[string]any
+		want []string
+	}{
+		{name: "active", data: map[string]any{"Active": true, "Fingerprint": "ABCD1234", "CreatedAt": created, "ExpiresAt": expires, "ImportWarning": true}, want: []string{"Schlüsselpaar für Sicherheitsberichte", "Aktives Schlüsselpaar", "Fingerabdruck", "Öffentlichen Schlüssel herunterladen", "Schlüsselpaar rotieren", "ROTATE PGP KEY", "Privaten Schlüssel exportieren", "DELETE PGP KEY", "PGP-verschlüsselte Berichte", "Die Identität des importierten Schlüssels"}},
+		{name: "not generated", data: map[string]any{"Active": false}, want: []string{"Es ist kein Schlüsselpaar", "Schlüsselpaar erzeugen", "Privaten Schlüssel importieren", "IMPORT PGP KEY"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			page := Page{Title: "Schlüsselpaar für Sicherheitsberichte", AppName: "redxt", Language: "de", Base: "/server/administration", Admin: true, CSRF: "csrf", Data: test.data}
+			rec := httptest.NewRecorder()
+			if err := set.Render(rec, http.StatusOK, "adminsecuritykeypair", page); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			body := rec.Body.String()
+			for _, want := range test.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("German keypair page is missing %q", want)
+				}
+			}
+			for _, unwanted := range []string{">Active keypair<", ">Administrator password<", ">Import private key<", ">Generate keypair<"} {
+				if strings.Contains(body, unwanted) {
+					t.Errorf("German keypair page contains English text %q", unwanted)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminSecurityPolicyUsesRequestLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "Richtlinie zur Offenlegung von Sicherheitslücken", AppName: "redxt", Language: "de", Base: "/server/administration", Admin: true, CSRF: "csrf", Data: map[string]string{"Policy": "# Richtlinie"}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminsecuritypolicy", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Richtlinie zur Offenlegung von Sicherheitslücken", "Sicherheitsberichte", "Richtlinie", "Danksagungen", "Lassen Sie dieses Feld leer", "{app_name}", "{fqdn}", "Richtlinie als Markdown", "Richtlinie speichern", "Auf Standard zurücksetzen"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German security policy page is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{">Reports<", ">Policy Markdown<", ">Save policy<", ">Reset to default<"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("German security policy page contains English text %q", unwanted)
+		}
+	}
+}
+
+func TestAdminSecurityReportDetailUsesRequestLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "Sicherheitsbericht", AppName: "redxt", Language: "de", Base: "/server/administration", Admin: true, CSRF: "csrf", Data: map[string]any{
+		"TrackingID": "report-1", "Severity": "critical", "Component": "api", "Status": "triaged",
+		"Body": "Report details", "Contact": "researcher@example.test", "CreditPreference": "anonymous",
+		"CreditName": "", "Comment": "Needs review", "DisclosureDate": "2026-06-01", "CVERequested": true,
+		"CreatedAt":        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		"CreatedAtDisplay": "02.01.2026 04:04:05 CET", "CreatedAtRFC3339": "2026-01-02T03:04:05Z",
+	}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminsecurityreport", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Sicherheitsbericht report-1", "Kritisch", "In Prüfung", "Details des verschlüsselten Berichts", "Kontakt der meldenden Person", "Anonym", "CVE angefordert", "Kommentar der meldenden Person", "Voraussichtliches Offenlegungsdatum", "Änderung speichern"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German security report detail page is missing %q", want)
+		}
+	}
+	if !strings.Contains(body, `<time datetime="2026-01-02T03:04:05Z">02.01.2026 04:04:05 CET</time>`) {
+		t.Errorf("German security report timestamp is not localized with a machine-readable datetime: %s", body)
+	}
+	for _, unwanted := range []string{">Received<", ">Triaged<", ">Critical<", ">Save update<", ">Researcher comment<"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("German security report detail page contains English text %q", unwanted)
+		}
+	}
+}
+
+func TestAdminSecurityReportsUseRequestLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "Sicherheitsberichte", AppName: "redxt", Language: "de", Base: "/server/administration", Admin: true, Data: map[string]any{
+		"Status": "received",
+		"Reports": []struct {
+			TrackingID       string
+			Summary          string
+			Severity         string
+			Status           string
+			CreatedAt        time.Time
+			CreatedAtDisplay string
+			CreatedAtRFC3339 string
+		}{{TrackingID: "report-1", Summary: "Verschlüsselter Bericht", Severity: "critical", Status: "received", CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), CreatedAtDisplay: "02.01.2026 04:04:05 CET", CreatedAtRFC3339: "2026-01-02T03:04:05Z"}},
+	}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminsecurityreports", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Sicherheitsberichte", "Status", "Empfangen", "Filtern", "Verschlüsselt", "Kritisch", "Eingegangen"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German security reports page is missing %q", want)
+		}
+	}
+	if !strings.Contains(body, `<time datetime="2026-01-02T03:04:05Z">02.01.2026 04:04:05 CET</time>`) {
+		t.Errorf("German security reports timestamp is not localized with a machine-readable datetime: %s", body)
+	}
+	for _, unwanted := range []string{">Filter<", ">All<", ">No reports<", ">Tracking ID<"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("German security reports page contains English text %q", unwanted)
+		}
+	}
+}
+
+func TestAdminSecurityAcknowledgmentsUseRequestLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	data := []struct {
+		TrackingID, Credit, Severity, DisclosedOn, DisclosedOnISO string
+		Visible                                                   bool
+		SortOrder                                                 int
+	}{{TrackingID: "report-1", Credit: "Researcher", Severity: "high", DisclosedOn: "02.01.2025", DisclosedOnISO: "2025-01-02", Visible: true}}
+	page := Page{Title: "Sicherheitsdanksagungen", AppName: "redxt", Language: "de", Base: "/server/administration", CSRF: "csrf", Admin: true, Data: data}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminsecuritythanks", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Display name"} {
+		if strings.Contains(body, want) {
+			t.Fatalf("German acknowledgments page contains English text %q", want)
+		}
+	}
+	for _, want := range []string{"Sicherheitsdanksagungen", "Anzeigename", "Schweregrad", "Hoch", "Auf der öffentlichen Anerkennungsseite anzeigen"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German acknowledgments page is missing %q", want)
+		}
+	}
 }
 
 func TestRelativeTimeUsesTheActiveLocale(t *testing.T) {
@@ -27,6 +386,10 @@ func TestRelativeTimeUsesTheActiveLocale(t *testing.T) {
 	}
 	if got := RelativeTime("fr", created); got != "Il y a 3 minutes" {
 		t.Fatalf("French relative time = %q", got)
+	}
+	old := time.Date(2025, time.December, 4, 13, 5, 13, 0, time.UTC)
+	if got, want := RelativeTime("de", old), "04.12.2025"; got != want {
+		t.Errorf("German absolute notification date = %q, want %q", got, want)
 	}
 	if got := RelativeTime("en", time.Now()); got != "Just now" {
 		t.Fatalf("recent relative time = %q", got)
@@ -64,12 +427,155 @@ func TestTrackingNoscriptFollowsToastRegionAndPrecedesFinalScript(t *testing.T) 
 	}
 }
 
+func TestSubmitLoadingFallbackUsesResolvedLanguage(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "Sign in", AppName: "redxt", Language: "es", Data: loginPayload{}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "login", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(rec.Body.String(), `data-loading-default="Cargando..."`) {
+		t.Fatalf("localized submit loading text is missing from the shell: %s", rec.Body.String())
+	}
+}
+
+func TestPublicSecurityPageUsesTheSharedPageShell(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{
+		Title: "Security", AppName: "redxt", Language: "en", Base: "",
+		Data: struct {
+			Contacts       []struct{ Type, Value string }
+			Expires        string
+			PGPURL         string
+			PGPAvailable   bool
+			ContactEnabled bool
+		}{
+			Contacts: []struct{ Type, Value string }{{Type: "Email", Value: "security@example.test"}},
+			Expires:  "2030-01-01T00:00:00Z", ContactEnabled: true,
+		},
+	}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "publicsecurity", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	if strings.Count(body, `<h1 class="page-title">`) != 1 || !strings.Contains(body, `<header class="page-header">`) {
+		t.Fatal("public security page must have one shared page header and title")
+	}
+	if !strings.Contains(body, `<section class="section-card" aria-labelledby="security-resources-title">`) || !strings.Contains(body, `<h2 id="security-resources-title">`) {
+		t.Fatal("public security content must be inside a labelled section card")
+	}
+	if !strings.Contains(body, "security@example.test") || !strings.Contains(body, "/server/security/policy") {
+		t.Fatal("public security page lost its contact or policy links")
+	}
+}
+
+func TestPublicSecurityPolicyAndThanksPagesUseTheSharedPageShell(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tests := []struct {
+		name string
+		data any
+	}{
+		{
+			name: "securitypolicy",
+			data: struct{ PolicyHTML htmltemplate.HTML }{PolicyHTML: htmltemplate.HTML("<p>Disclosure process</p>")},
+		},
+		{
+			name: "securitythanks",
+			data: struct {
+				Thanks []struct{ Credit, DateText, Severity string }
+			}{Thanks: []struct{ Credit, DateText, Severity string }{{Credit: "Researcher", DateText: "2025-01-01", Severity: "Low"}}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			page := Page{Title: "Security", AppName: "redxt", Language: "en", Data: tc.data}
+			rec := httptest.NewRecorder()
+			if err := set.Render(rec, http.StatusOK, tc.name, page); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			body := rec.Body.String()
+			if strings.Count(body, `<h1 class="page-title">`) != 1 || !strings.Contains(body, `<header class="page-header">`) {
+				t.Fatal("public security page must have one shared page header and title")
+			}
+			if !strings.Contains(body, `<section class="section-card" aria-labelledby=`) || !strings.Contains(body, `<h2 id=`) {
+				t.Fatal("public security content must be inside a labelled section card")
+			}
+		})
+	}
+}
+
+func TestSecurityReportStatusUsesTheSharedSubpageShell(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{
+		Title: "Report status", AppName: "redxt", Language: "en",
+		RequestPath: "/server/security/report/track-123",
+		Data: struct{ Status, Comment, DisclosureDate string }{
+			Status: "triaged", Comment: "The report is under review.", DisclosureDate: "2027-01-01",
+		},
+	}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "securityreportstatus", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	if strings.Count(body, `<h1 class="page-title">`) != 1 || !strings.Contains(body, `<header class="page-header">`) {
+		t.Fatal("report status page must have one shared page header and title")
+	}
+	if !strings.Contains(body, `<nav class="breadcrumb" aria-label="Breadcrumb">`) || !strings.Contains(body, `href="/server/security"`) {
+		t.Fatal("report status subpage must link back to the security hub")
+	}
+	if !strings.Contains(body, `<section class="section-card" aria-labelledby="security-report-status-details">`) || !strings.Contains(body, "The report is under review.") || !strings.Contains(body, "2027-01-01") {
+		t.Fatal("report status details must remain visible inside a labelled card")
+	}
+}
+
+func TestDPOPageUsesTheSharedPageShell(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{
+		Title: "Data Protection Officer", AppName: "redxt", Language: "en",
+		Data: struct{ Name, Email string }{Name: "Privacy Team", Email: "privacy@example.test"},
+	}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "dpo", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	if strings.Count(body, `<h1 class="page-title">`) != 1 || !strings.Contains(body, `<header class="page-header">`) {
+		t.Fatal("DPO page must have one shared page header and title")
+	}
+	if !strings.Contains(body, `<section class="section-card" aria-labelledby="dpo-details">`) || !strings.Contains(body, `href="mailto:privacy@example.test"`) {
+		t.Fatal("DPO details must remain inside a labelled card")
+	}
+}
+
 // The payload types below mirror the shapes the handler package passes
 // as Page.Data. They are restated here rather than imported because the
 // handler imports this package, and reaching back the other way would
 // close a cycle.
 type loginPayload struct {
-	RegistrationOpen bool
+	RegistrationOpen  bool
+	ExternalProviders []loginProviderLink
+}
+
+type loginProviderLink struct {
+	Name        string
+	DisplayName string
 }
 
 type accountUser struct {
@@ -124,6 +630,27 @@ func TestNewParsesEveryPage(t *testing.T) {
 				t.Errorf("template %s/%s is not registered under %q", dir, file.Name(), name)
 			}
 		}
+	}
+}
+
+func TestPasswordChangePageOnlyRequestsNewPassword(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	page := Page{Title: "Choose password", AppName: "redxt", Language: "en", Base: "", CSRF: "csrf-token"}
+	recorder := httptest.NewRecorder()
+	if err := set.Render(recorder, http.StatusOK, "passwordchange", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := recorder.Body.String()
+	for _, want := range []string{`action="/server/auth/password/change-required"`, `name="csrf_token"`, `name="new_password"`, `autocomplete="new-password"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("password-change page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "current_password") || strings.Contains(body, "onsubmit=") {
+		t.Fatalf("forced password-change form asks for extra credentials or requires JavaScript: %s", body)
 	}
 }
 
@@ -188,13 +715,17 @@ func TestRenderWritesTheRequestedStatusAndType(t *testing.T) {
 	if body == "" {
 		t.Fatal("rendered an empty body")
 	}
-	// The form must carry the token, or every submission from this page
-	// would be rejected by the double-submit check.
 	if !strings.Contains(body, "tok") {
 		t.Error("body omits the CSRF token")
 	}
+	if strings.Contains(body, "submit_id") {
+		t.Error("rendered forms must not include a submit_id field")
+	}
 	if !strings.Contains(body, "Sign in") {
 		t.Error("body omits the page title")
+	}
+	if !strings.Contains(body, `<meta name="application-name" content="redxt">`) {
+		t.Error("body omits the configured application name required for PWA cache cleanup")
 	}
 	if strings.Count(body, `<main id="main-content" class="site-main"`) != 1 {
 		t.Error("public page must render exactly one site-main landmark")
@@ -370,5 +901,198 @@ func TestBufferWriterAccumulates(t *testing.T) {
 
 	if got := string(b.bytes); got != "onetwo" {
 		t.Fatalf("buffer = %q, want %q", got, "onetwo")
+	}
+}
+
+func TestAdminSchedulerUsesLocalizedResultStatuses(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	task := struct {
+		Name, Description, Schedule, LastStatus, LastStatusDisplay     string
+		Running, Enabled, HasLastRun, HasNextRun                       bool
+		LastRunDisplay, LastRunRFC3339, NextRunDisplay, NextRunRFC3339 string
+	}{Name: "database_check", Schedule: "@hourly", LastStatus: "success", LastStatusDisplay: "Erfolgreich"}
+	history := []struct {
+		StartedAtDisplay, StartedAtRFC3339, FinishedAtDisplay, FinishedAtRFC3339 string
+		DurationDisplay, StatusDisplay, Message                                  string
+		HasFinishedAt                                                            bool
+	}{
+		{StartedAtDisplay: "17.12.2026 10:00:00 CET", StartedAtRFC3339: "2026-12-17T09:00:00Z", DurationDisplay: "1 Sekunde", StatusDisplay: "Erfolgreich"},
+		{StartedAtDisplay: "17.12.2026 11:00:00 CET", StartedAtRFC3339: "2026-12-17T10:00:00Z", DurationDisplay: "1 Sekunde", StatusDisplay: "Fehlgeschlagen"},
+	}
+	page := Page{Title: "Geplante Aufgaben", AppName: "redxt", Language: "de", Base: "/server/administration", AdminName: "admin", Admin: true, CSRF: "csrf", Data: struct {
+		Tasks []struct {
+			Name, Description, Schedule, LastStatus, LastStatusDisplay     string
+			Running, Enabled, HasLastRun, HasNextRun                       bool
+			LastRunDisplay, LastRunRFC3339, NextRunDisplay, NextRunRFC3339 string
+		}
+		HistoryTask string
+		History     []struct {
+			StartedAtDisplay, StartedAtRFC3339, FinishedAtDisplay, FinishedAtRFC3339 string
+			DurationDisplay, StatusDisplay, Message                                  string
+			HasFinishedAt                                                            bool
+		}
+	}{Tasks: []struct {
+		Name, Description, Schedule, LastStatus, LastStatusDisplay     string
+		Running, Enabled, HasLastRun, HasNextRun                       bool
+		LastRunDisplay, LastRunRFC3339, NextRunDisplay, NextRunRFC3339 string
+	}{task}, HistoryTask: "database_check", History: history}}
+	rec := httptest.NewRecorder()
+	if err := set.Render(rec, http.StatusOK, "adminscheduler", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Erfolgreich", "Fehlgeschlagen"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German scheduler page is missing localized result %q", want)
+		}
+	}
+	for _, unwanted := range []string{">success<", ">failed<"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("German scheduler page contains raw result %q", unwanted)
+		}
+	}
+}
+
+func TestPersonalAndOrganizationDomainListsUseLocalizedCopy(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	type domainItem struct{ Domain, Status, SSLStatus string }
+	type userData struct{ Domains []domainItem }
+	type orgData struct {
+		Slug    string
+		Domains []domainItem
+	}
+	domains := []domainItem{{Domain: "example.test", Status: "Ausstehend", SSLStatus: "Abgelaufen"}}
+	tests := []struct {
+		name      string
+		page      Page
+		emptyData any
+		want      []string
+		emptyWant string
+	}{
+		{
+			name:      "userdomains",
+			page:      Page{Title: "Deine Domains", AppName: "redxt", Language: "de", Base: "", Data: userData{Domains: domains}},
+			emptyData: userData{},
+			want:      []string{"Deine Domains", "Domain hinzufügen", "example.test", "Status", "Ausstehend", "SSL", "Abgelaufen"},
+			emptyWant: "Es wurden keine Domains hinzugefügt.",
+		},
+		{
+			name:      "orgdomains",
+			page:      Page{Title: "Domains von example", AppName: "redxt", Language: "de", Base: "", Data: orgData{Slug: "example", Domains: domains}},
+			emptyData: orgData{Slug: "example"},
+			want:      []string{"Domains von example", "Domain zu dieser Organisation hinzufügen", "example.test", "Status", "Ausstehend", "SSL", "Abgelaufen"},
+			emptyWant: "Dieser Organisation wurden keine Domains hinzugefügt.",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			if err := set.Render(rec, http.StatusOK, test.name, test.page); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			body := rec.Body.String()
+			for _, want := range test.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("rendered page is missing %q", want)
+				}
+			}
+			for _, unwanted := range []string{"Custom domains", "Add a custom domain", "No custom domains have been added.", "pending", "expired"} {
+				if strings.Contains(body, unwanted) {
+					t.Errorf("rendered page contains untranslated text %q", unwanted)
+				}
+			}
+			emptyPage := test.page
+			emptyPage.Data = test.emptyData
+			emptyRecorder := httptest.NewRecorder()
+			if err := set.Render(emptyRecorder, http.StatusOK, test.name, emptyPage); err != nil {
+				t.Fatalf("Render empty page: %v", err)
+			}
+			if !strings.Contains(emptyRecorder.Body.String(), test.emptyWant) {
+				t.Errorf("empty page is missing localized text %q", test.emptyWant)
+			}
+		})
+	}
+}
+
+func TestPersonalAndOrganizationDomainManagementUsesLocalizedCopy(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	type domainView struct {
+		Domain, VerificationStatus, VerificationStatusDisplay string
+		SSLStatusDisplay, SSLChallenge, SSLChallengeDisplay   string
+		Purpose                                               string
+		SSLEnabled                                            bool
+	}
+	type verificationRecord struct{ Name, Type, Value string }
+	type routing struct {
+		Target, Instructions string
+		TargetIPs            []string
+	}
+	type dnsInstructions struct {
+		Verification verificationRecord
+		Routing      routing
+	}
+	type manageData struct {
+		Slug   string
+		Domain domainView
+		Record verificationRecord
+	}
+	type dnsData struct {
+		Slug   string
+		Domain domainView
+		DNS    dnsInstructions
+	}
+	domain := domainView{
+		Domain: "example.test", VerificationStatus: "pending", VerificationStatusDisplay: "Ausstehend",
+		SSLStatusDisplay: "Aktiv", SSLChallenge: "auto", SSLChallengeDisplay: "Automatisch",
+		Purpose: "gateway", SSLEnabled: true,
+	}
+	record := verificationRecord{Name: "_verify.example.test", Type: "TXT", Value: "verify-token"}
+	dns := dnsInstructions{Verification: record, Routing: routing{
+		Target: "dns.example.test", Instructions: "Erstelle einen CNAME-Eintrag mit dem Ziel dns.example.test.",
+		TargetIPs: []string{"192.0.2.10"},
+	}}
+	tests := []struct {
+		name string
+		page Page
+		want []string
+	}{
+		{name: "userdomainadd", page: Page{Title: "Benutzerdefinierte Domain hinzufügen", Language: "de", Data: nil}, want: []string{"Domainname", "Domain hinzufügen", "Zurück zu den Domains"}},
+		{name: "orgdomainadd", page: Page{Title: "Organisationsdomain hinzufügen", Language: "de", Data: struct{ Slug string }{Slug: "example"}}, want: []string{"Domainname", "Domain hinzufügen", "Zurück zu den Domains"}},
+		{name: "userdomain", page: Page{Title: domain.Domain, Language: "de", Data: manageData{Domain: domain, Record: record}}, want: []string{"Verifizierung: Ausstehend", "SSL konfigurieren", "Domain löschen", "Domaininhaberschaft nachweisen"}},
+		{name: "orgdomain", page: Page{Title: domain.Domain, Language: "de", CSRF: "csrf", Data: manageData{Slug: "example", Domain: domain, Record: record}}, want: []string{"Verwendungszweck", "Datengateway", "DNS-Anleitung", "Verwendungszweck speichern"}},
+		{name: "userdomaindns", page: Page{Title: "DNS-Konfiguration für example.test", Language: "de", Data: dnsData{Domain: domain, DNS: dns}}, want: []string{"Veröffentlich", "DNS-Einträge prüfen", "Weiterleitung", "CNAME-Ziel"}},
+		{name: "orgdomaindns", page: Page{Title: "DNS-Konfiguration für example.test", Language: "de", Data: dnsData{Slug: "example", Domain: domain, DNS: dns}}, want: []string{"Veröffentlich", "DNS-Einträge prüfen", "Weiterleitung", "CNAME-Ziel"}},
+		{name: "userdomainssl", page: Page{Title: "SSL für example.test", Language: "de", Data: manageData{Domain: domain}}, want: []string{"Status: Aktiv", "Challenge: Automatisch", "DNS-Anbieter", "DNS-Zugangsdaten als JSON", "Zertifikat jetzt erneuern"}},
+		{name: "orgdomainssl", page: Page{Title: "SSL für example.test", Language: "de", Data: manageData{Slug: "example", Domain: domain}}, want: []string{"Status: Aktiv", "Challenge: Automatisch", "DNS-Anbieter", "DNS-Zugangsdaten als JSON", "Zertifikat jetzt erneuern"}},
+		{name: "userdomaindelete", page: Page{Title: "example.test löschen", Language: "de", Data: struct{ Domain string }{Domain: domain.Domain}}, want: []string{"Domainnamen bestätigen", "Domain löschen", "Abbrechen"}},
+		{name: "orgdomaindelete", page: Page{Title: "example.test löschen", Language: "de", Data: struct{ Slug, Domain string }{Slug: "example", Domain: domain.Domain}}, want: []string{"Domainnamen bestätigen", "Domain löschen", "Abbrechen"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			if err := set.Render(rec, http.StatusOK, test.name, test.page); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			body := rec.Body.String()
+			for _, want := range test.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("German domain page is missing %q", want)
+				}
+			}
+			for _, unwanted := range []string{"Add domain", "Back to custom domains", "Verify domain", "Check DNS records", "Save purpose", "DNS provider", "Delete domain"} {
+				if strings.Contains(body, unwanted) {
+					t.Errorf("German domain page contains untranslated copy %q", unwanted)
+				}
+			}
+		})
 	}
 }

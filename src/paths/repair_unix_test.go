@@ -55,6 +55,87 @@ func TestRepairAllPermissionsPrivateNestedLinkAndBackup(t *testing.T) {
 	assertMode(t, linkTarget, 0o755)
 }
 
+func TestRepairAllPermissionsAuditFileAndRotations(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		group    bool
+		fileMode os.FileMode
+		dirMode  os.FileMode
+	}{
+		{name: "private", fileMode: 0o600, dirMode: 0o755},
+		{name: "group readable", group: true, fileMode: 0o640, dirMode: os.ModeSetgid | 0o750},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			oldElevated := startedElevated
+			startedElevated = true
+			t.Cleanup(func() { startedElevated = oldElevated })
+			logs := filepath.Join(t.TempDir(), "logs")
+			if err := os.Mkdir(logs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			paths := []string{
+				filepath.Join(logs, "audit.log"),
+				filepath.Join(logs, "audit.20260101-000000.log"),
+				filepath.Join(logs, "audit.20260101-000001.log.gz"),
+				filepath.Join(logs, "audit.notes.log"),
+				filepath.Join(logs, "server.log"),
+			}
+			for _, path := range paths {
+				if err := os.WriteFile(path, []byte("entry\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := RepairAllPermissions(Paths{Logs: logs}, PermissionRepairOptions{
+				AuditGroupEnabled: test.group,
+				AuditFilename:     filepath.Join(logs, "audit.log"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertMode(t, logs, test.dirMode.Perm())
+			info, err := os.Stat(logs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode() & os.ModeSetgid; (got != 0) != test.group {
+				t.Errorf("log directory setgid = %t, want %t", got != 0, test.group)
+			}
+			for index, path := range paths {
+				want := test.fileMode
+				if index >= 3 {
+					want = 0o644
+				}
+				assertMode(t, path, want)
+			}
+		})
+	}
+}
+
+func TestEnsureAllCreatesDeclaredPrivateDirectories(t *testing.T) {
+	oldElevated := startedElevated
+	startedElevated = true
+	t.Cleanup(func() { startedElevated = oldElevated })
+	root := t.TempDir()
+	config := filepath.Join(root, "config")
+	data := filepath.Join(root, "data")
+	p := Paths{
+		Config: config, ConfigFile: filepath.Join(config, "server.yml"),
+		Data: data, Cache: filepath.Join(root, "cache"), Logs: filepath.Join(root, "logs"),
+		Backup: filepath.Join(root, "backup"), DB: filepath.Join(root, "db"),
+		SSL: filepath.Join(config, "ssl"), Security: filepath.Join(data, "security"),
+	}
+	if err := EnsureAll(p); err != nil {
+		t.Fatalf("EnsureAll: %v", err)
+	}
+	for _, dir := range []string{
+		filepath.Join(config, "server.d"), filepath.Join(config, "tor"),
+		filepath.Join(config, "i2p"), filepath.Join(data, "assets"),
+		filepath.Join(data, "security"), filepath.Join(data, "tor", "site"),
+		filepath.Join(data, "i2p", "site"), p.SSL,
+	} {
+		assertMode(t, dir, 0o700)
+	}
+}
+
 func TestRepairAllPermissionsFollowsDeclaredRootSymlink(t *testing.T) {
 	oldElevated := startedElevated
 	startedElevated = true

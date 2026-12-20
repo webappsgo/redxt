@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/shellcomp"
 	"github.com/webappsgo/redxt/src/common/version"
 )
@@ -15,72 +16,60 @@ var shellSpec = shellcomp.Spec{
 	Flags: []string{
 		"--help", "--version", "--shell", "--server", "--token",
 		"--token-file", "--user", "--config", "--update", "--debug", "--color", "--lang",
+		"--zone", "--key-name", "--key-secret-file", "--sig0-private-key-file", "--sig0-public-key-file", "--algorithm", "--tcp", "--timeout",
 	},
-	FileFlags: []string{"--token-file"},
+	FileFlags: []string{"--token-file", "--key-secret-file", "--sig0-private-key-file", "--sig0-public-key-file"},
 	EnumFlags: map[string][]string{
-		"--shell":  {"completions", "init", "help"},
-		"--update": {"check", "yes"},
-		"--color":  {"auto", "on", "off"},
+		"--shell":     {"completions", "init", "help"},
+		"--update":    {"check", "yes"},
+		"--color":     {"auto", "on", "off"},
+		"--algorithm": {"hmac-sha512", "hmac-sha384", "hmac-sha256", "hmac-sha224", "hmac-sha1", "hmac-md5"},
 	},
 }
 
 // Help renders the redxt-cli --help output defined in AI.md PART 33
 // "--help Output". name is the actual binary name, so a renamed binary
 // documents itself correctly.
-func Help(name string) string {
-	var b strings.Builder
-
-	fmt.Fprintf(&b, "%s %s - CLI for redxt\n\n", name, version.Version())
-	b.WriteString("Usage:\n")
-	fmt.Fprintf(&b, "  %s [args] [flags]\n", name)
-	b.WriteString("  # TUI mode (no args)\n")
-	fmt.Fprintf(&b, "  %s\n\n", name)
-
-	b.WriteString("Flags:\n")
-	b.WriteString("-h, --help                             - Show help\n")
-	b.WriteString("-v, --version                          - Show version\n")
-	b.WriteString("--shell completions [SHELL]            - Print shell completions (auto-detect if SHELL omitted)\n")
-	b.WriteString("--shell init [SHELL]                   - Print shell init command (auto-detect if SHELL omitted)\n")
-	b.WriteString("--shell help                           - Show shell integration help\n\n")
-
-	serverDefault := "from config/environment"
+func Help(name string, language ...string) string {
+	lang := i18n.ResolveOutputLanguage(firstLanguage(language), "")
+	serverDefault := i18n.Translate(lang, "client_help.server_default")
 	if site := version.OfficialSite(); site != "" {
 		serverDefault = site
 	}
-	fmt.Fprintf(&b, "--server URL                           - Server URL (default: %s)\n", serverDefault)
-	b.WriteString("--token TOKEN                          - API token for authentication\n")
-	b.WriteString("--token-file FILE                      - Read token from file\n")
-	b.WriteString("--user NAME                            - Target user or org (auto-detect, @user, +org)\n")
-	b.WriteString("--config NAME                          - Config profile name (default: cli.yml)\n")
-	b.WriteString("--update {check|yes}                   - Check for or install a CLI update\n")
-	b.WriteString("--debug                                - Debug output\n")
-	b.WriteString("--color {auto|on|off}                  - Color output (default: auto)\n")
-	b.WriteString("--lang CODE                            - Language for output (default: auto)\n\n")
-
-	b.WriteString("Commands:\n")
-	b.WriteString("health                                  - Show server health and exit non-zero if unhealthy\n\n")
-
-	fmt.Fprintf(&b, "Shells: %s\n\n", strings.Join(shellcomp.Shells(), ", "))
-	b.WriteString("Run without arguments for interactive TUI mode.\n")
-	fmt.Fprintf(&b, "Run '%s <command> help' for detailed help on any command.\n", name)
-	return b.String()
+	return i18n.TranslateFormat(lang, "client_help.text", map[string]string{
+		"program":        name,
+		"version":        version.Version(),
+		"server_default": serverDefault,
+		"shells":         strings.Join(shellcomp.Shells(), ", "),
+	})
 }
 
 // ShellHelp renders the --shell help output.
-func ShellHelp(name string) string {
-	var b strings.Builder
+func ShellHelp(name string, language ...string) string {
+	lang := i18n.ResolveOutputLanguage(firstLanguage(language), "")
+	return i18n.TranslateFormat(lang, "client_help.shell_text", map[string]string{
+		"program": name,
+		"shells":  strings.Join(shellcomp.Shells(), ", "),
+	})
+}
 
-	fmt.Fprintf(&b, "%s --shell - shell integration\n\n", name)
-	b.WriteString("Usage:\n")
-	fmt.Fprintf(&b, "  %s --shell completions [SHELL]        - Print the completion script to stdout\n", name)
-	fmt.Fprintf(&b, "  %s --shell init [SHELL]               - Print the line to add to your shell rc file\n", name)
-	fmt.Fprintf(&b, "  %s --shell help                       - Show this help\n\n", name)
-	b.WriteString("SHELL is optional and is auto-detected from $SHELL when omitted.\n\n")
-	fmt.Fprintf(&b, "Shells: %s\n\n", strings.Join(shellcomp.Shells(), ", "))
-	b.WriteString("Examples:\n")
-	fmt.Fprintf(&b, "  %s --shell completions bash > ~/.local/share/bash-completion/completions/%s\n", name, name)
-	fmt.Fprintf(&b, "  eval \"$(%s --shell init)\"\n", name)
-	return b.String()
+func firstLanguage(language []string) string {
+	if len(language) == 0 {
+		return ""
+	}
+	return language[0]
+}
+
+func clientBootstrapLanguage(args []string) string {
+	flagLanguage := ""
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--lang=") {
+			flagLanguage = strings.TrimPrefix(arg, "--lang=")
+		} else if arg == "--lang" && i+1 < len(args) {
+			flagLanguage = args[i+1]
+		}
+	}
+	return i18n.ResolveOutputLanguage(flagLanguage, "")
 }
 
 // VersionLine renders the redxt-cli --version output defined in AI.md

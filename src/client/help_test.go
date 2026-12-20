@@ -16,6 +16,9 @@ func TestHelpMentionsBinaryName(t *testing.T) {
 	if !strings.Contains(out, "--server") || !strings.Contains(out, "--token") {
 		t.Error("Help() missing documented flags")
 	}
+	if !strings.Contains(out, "dns update") {
+		t.Error("Help() missing the RFC 2136 DNS update command")
+	}
 	if !strings.Contains(out, "TUI mode") {
 		t.Error("Help() should document TUI mode")
 	}

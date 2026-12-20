@@ -19,16 +19,6 @@
     <input id="backup-retention-yearly" type="number" name="backup.retention.keep_yearly" min="0" value="{{.Data.Settings.Backup.Retention.KeepYearly}}" required>
     <label for="backup-retention-size">{{t "admin_backup.max_total_size"}}</label>
     <input id="backup-retention-size" type="text" name="backup.retention.max_total_size" value="{{.Data.Settings.Backup.Retention.MaxTotalSize}}" required>
-    <label for="backup-import-archive">{{t "admin_backup.import_max_archive_size"}}</label>
-    <input id="backup-import-archive" type="text" name="import.max_archive_size" value="{{.Data.Settings.Import.MaxArchiveSize}}" required>
-    <label for="backup-import-expanded">{{t "admin_backup.import_max_expanded_size"}}</label>
-    <input id="backup-import-expanded" type="text" name="import.max_expanded_size" value="{{.Data.Settings.Import.MaxExpandedSize}}" required>
-    <label for="backup-import-files">{{t "admin_backup.import_max_files"}}</label>
-    <input id="backup-import-files" type="number" name="import.max_files" min="1" value="{{.Data.Settings.Import.MaxFiles}}" required>
-    <label for="backup-import-file-size">{{t "admin_backup.import_max_file_size"}}</label>
-    <input id="backup-import-file-size" type="text" name="import.max_file_size" value="{{.Data.Settings.Import.MaxFileSize}}" required>
-    <label for="backup-import-ratio">{{t "admin_backup.import_max_ratio"}}</label>
-    <input id="backup-import-ratio" type="number" name="import.max_ratio" min="1" value="{{.Data.Settings.Import.MaxRatio}}" required>
     <button type="submit">{{t "admin_backup.save_settings"}}</button>
   </form>
   <p>{{t "admin_backup.encryption_status"}}: {{if .Data.Settings.Backup.Encryption.Enabled}}{{t "common.yes"}}{{else}}{{t "common.no"}}{{end}}</p>
@@ -49,7 +39,7 @@
 </section>
 <section class="admin-panel" aria-labelledby="backup-create-title">
   <h2 id="backup-create-title">{{t "admin_backup.create"}}</h2>
-  <form method="post" action="{{.Base}}/backup/create" class="admin-form">
+  <form method="post" action="{{.Base}}/backup" class="admin-form">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">
     <label for="backup-filename">{{t "admin_backup.filename"}}</label>
     <input id="backup-filename" type="text" name="filename" autocomplete="off">
@@ -62,7 +52,7 @@
 </section>
 <section class="admin-panel" aria-labelledby="backup-list-title">
   <h2 id="backup-list-title">{{t "admin_backup.archives"}}</h2>
-  <p class="admin-muted">{{t "admin_backup.storage"}}: {{.Data.StorageSize}} ({{len .Data.Files}} {{t "admin_backup.archives"}})</p>
+  <p class="admin-muted">{{t "admin_backup.storage"}}: {{.Data.StorageSize}} ({{.Data.ArchivesCount}} {{t "admin_backup.archives"}})</p>
   {{if .Data.Files}}
   <div class="admin-table-wrap">
     <table class="admin-table">
@@ -73,17 +63,17 @@
         <th scope="col">{{t "admin_backup.encrypted"}}</th>
         <th scope="col">{{t "admin_backup.actions"}}</th>
       </tr></thead>
-      <tbody>{{range .Data.Files}}
+      <tbody>{{range .Data.FilesView}}
       <tr>
         <td><code class="long-string">{{.Filename}}</code></td>
-        <td>{{.CreatedAt.Format "2006-01-02 15:04:05 MST"}}</td>
-        <td>{{.SizeBytes}}</td>
+        <td>{{if .CreatedAtRFC3339}}<time datetime="{{.CreatedAtRFC3339}}">{{.CreatedAtDisplay}}</time>{{else}}—{{end}}</td>
+        <td>{{.SizeDisplay}}</td>
         <td>{{if .Encrypted}}{{t "common.yes"}}{{else}}{{t "common.no"}}{{end}}</td>
         <td>
           <a href="{{$.Base}}/backup/download?filename={{urlquery .Filename}}">{{t "admin_backup.download"}}</a>
-          <form method="post" action="{{$.Base}}/backup/delete" class="admin-inline-form">
+          <form method="post" action="{{$.Base}}/backup/{{urlquery .Filename}}/delete" class="admin-inline-form">
             <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-            <input type="hidden" name="filename" value="{{.Filename}}">
+            <label>{{t "admin_backup.delete_confirm"}}<input name="confirm" autocomplete="off" required></label>
             <button type="submit">{{t "common.delete"}}</button>
           </form>
         </td>
@@ -118,6 +108,8 @@
     </select>
     <label for="backup-restore-password">{{t "admin_backup.restore_password"}}</label>
     <input id="backup-restore-password" type="password" name="password" autocomplete="current-password">
+    <label for="backup-restore-scheduled-password">{{t "admin_backup.restore_scheduled_password"}}</label>
+    <input id="backup-restore-scheduled-password" type="password" name="scheduled_backup_password" autocomplete="new-password">
     <label for="backup-restore-confirm">{{t "admin_backup.restore_confirm"}}</label>
     <input id="backup-restore-confirm" type="text" name="confirm" autocomplete="off" required>
     <button type="submit">{{t "admin_backup.restore"}}</button>

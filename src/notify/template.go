@@ -1,8 +1,7 @@
 // Package notify implements AI.md PART 18 "Email & Notifications":
 // SMTP autodetection and sending, the plain-text {variable} email
-// template engine with its 22 embedded default templates (24 files
-// counting the welcome template's admin/user variants), and template
-// validation.
+// template engine with its embedded defaults, including separate admin
+// and user welcome templates, and template validation.
 //
 // The template syntax is deliberately not Go's text/template: PART 18
 // specifies a small, fixed `{variable}` substitution grammar so an
@@ -142,6 +141,8 @@ var TemplateVariables = map[string][]string{
 	"2fa_enabled":         {"method", "ip"},
 	"2fa_disabled":        {"method", "ip"},
 	"password_changed":    {"ip", "method"},
+	"recovery_key_used":   {"keys_remaining", "ip"},
+	"recovery_keys_low":   {"keys_remaining"},
 	"token_regenerated":   {"ip", "token_name"},
 	"backup_complete":     {"filename", "size"},
 	"backup_failed":       {"filename", "error"},
@@ -153,6 +154,7 @@ var TemplateVariables = map[string][]string{
 	"shutdown":            {"reason", "uptime"},
 	"update_available":    {"current_version", "new_version", "channel"},
 	"update_installed":    {"previous_version", "new_version"},
+	"update_failed":       {"version", "stage", "reason"},
 	"breach_notification": {"breach_id", "breach_date", "breach_type", "affected_data", "breach_summary", "recommended_actions", "contact_email", "contact_phone", "dpo_contact", "regulatory_notice", "notification_deadline"},
 	"breach_admin_alert":  {"breach_id", "severity", "breach_type", "breach_summary", "detection_method", "trigger", "source_ip", "affected_scope", "affected_users", "affected_data", "auto_actions", "compliance_requirements", "notify_deadline", "admin_url"},
 	"test":                {},

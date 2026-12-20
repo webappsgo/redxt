@@ -13,8 +13,36 @@ func TestLoadConfigMissingFileReturnsDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig() error: %v", err)
 	}
-	if cfg.Lang != "auto" || cfg.Defaults.Color != "auto" {
-		t.Errorf("LoadConfig() default = %+v, want lang/color auto", cfg)
+	if cfg.Lang != "auto" || cfg.Defaults.Color != "auto" || !cfg.TUI.Enabled || cfg.TUI.Theme != "dark" || !cfg.TUI.Mouse || !cfg.TUI.Unicode {
+		t.Errorf("LoadConfig() defaults = %+v, want lang/color auto and enabled dark TUI preferences", cfg)
+	}
+}
+
+func TestLoadConfigTUISettingsAndRejectsUnknownTheme(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cli.yml")
+	if err := os.WriteFile(path, []byte("tui:\n  enabled: false\n  theme: light\n  mouse: false\n  unicode: false\n"), 0o600); err != nil {
+		t.Fatalf("write cli.yml: %v", err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig(): %v", err)
+	}
+	if cfg.TUI.Enabled || cfg.TUI.Theme != "light" || cfg.TUI.Mouse || cfg.TUI.Unicode {
+		t.Fatalf("TUI settings = %+v, want disabled light theme without mouse or Unicode", cfg.TUI)
+	}
+	if err := os.WriteFile(path, []byte("tui:\n  theme: system\n"), 0o600); err != nil {
+		t.Fatalf("write system-theme cli.yml: %v", err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil || cfg.TUI.Theme != "system" {
+		t.Fatalf("LoadConfig() system theme = %q, err %v", cfg.TUI.Theme, err)
+	}
+	if err := os.WriteFile(path, []byte("tui:\n  theme: solarized\n"), 0o600); err != nil {
+		t.Fatalf("write invalid cli.yml: %v", err)
+	}
+	if _, err := LoadConfig(path); err == nil {
+		t.Fatal("LoadConfig() accepted an unsupported TUI theme")
 	}
 }
 

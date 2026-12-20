@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/paths"
@@ -14,6 +15,16 @@ import (
 	// database files for the tests in this package.
 	_ "modernc.org/sqlite"
 )
+
+func newTestBackupService(p paths.Paths) *Service {
+	return &Service{
+		Project: "redxt",
+		Paths:   p,
+		Now: func() time.Time {
+			return time.Date(2025, time.January, 2, 12, 0, 0, 0, time.UTC)
+		},
+	}
+}
 
 // writeTestSQLiteDB creates a real, valid SQLite database file at path
 // containing a single table with one row. Verify's database_integrity

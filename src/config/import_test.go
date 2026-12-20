@@ -1,18 +1,22 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"strings"
+	"testing"
+)
 
-func TestImportDefaultsAndValidation(t *testing.T) {
-	cfg := DefaultConfig()
-	defaults := cfg.Server.Import
-	if defaults.MaxArchiveSize.Bytes() != 1<<30 || defaults.MaxExpandedSize.Bytes() != 4<<30 || defaults.MaxFiles != 10000 || defaults.MaxFileSize.Bytes() != 512<<20 || defaults.MaxRatio != 100 {
-		t.Fatalf("import defaults = %+v", defaults)
+func TestUndeclaredArchiveImportSettingsAreIgnored(t *testing.T) {
+	p := testPaths(t)
+	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  import:\n    max_archive_size: 1G\n"), 0o600); err != nil {
+		t.Fatalf("write server.yml: %v", err)
 	}
-	cfg.Server.Import = Import{MaxArchiveSize: -1, MaxExpandedSize: 0, MaxFiles: 0, MaxFileSize: -1, MaxRatio: 0}
-	if !cfg.Validate() {
-		t.Fatal("Validate() did not report invalid import settings")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Server.Import != defaults {
-		t.Fatalf("invalid import settings = %+v, want %+v", cfg.Server.Import, defaults)
+	warnings := cfg.Warnings()
+	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "\n"), "unknown key") || !strings.Contains(strings.Join(warnings, "\n"), "server.import") {
+		t.Fatalf("undeclared archive import setting warnings = %v", warnings)
 	}
 }

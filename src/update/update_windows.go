@@ -8,7 +8,44 @@ import (
 	"os"
 	"os/exec"
 	"time"
+
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
 )
+
+func stopWindowsServiceAndWait(serviceName string) error {
+	manager, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("update: connect to Windows service manager: %w", err)
+	}
+	defer manager.Disconnect()
+	service, err := manager.OpenService(serviceName)
+	if err != nil {
+		return fmt.Errorf("update: open Windows service: %w", err)
+	}
+	defer service.Close()
+	status, err := service.Query()
+	if err != nil {
+		return fmt.Errorf("update: query Windows service: %w", err)
+	}
+	if status.State != svc.Stopped && status.State != svc.StopPending {
+		if _, err := service.Control(svc.Stop); err != nil {
+			return fmt.Errorf("update: stop Windows service: %w", err)
+		}
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		status, err = service.Query()
+		if err != nil {
+			return fmt.Errorf("update: query Windows service while stopping: %w", err)
+		}
+		if status.State == svc.Stopped {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return fmt.Errorf("update: Windows service did not stop within 30 seconds")
+}
 
 // replaceBinary preserves the current executable as .previous until the
 // candidate reaches readiness and an elevated startup finalizes the update.

@@ -1,0 +1,17 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Title}}</h1></header>
+<p>{{t "domain_pages.verification_label"}}: {{.Data.Domain.VerificationStatusDisplay}}</p>
+<h2>{{t "domain_pages.ownership_title"}}</h2>
+<p>{{t "domain_pages.publish_txt_instruction"}}</p>
+<dl><dt>{{t "domain_pages.record_name"}}</dt><dd>{{.Data.DNS.Verification.Name}}</dd><dt>{{t "domain_pages.record_type"}}</dt><dd>{{.Data.DNS.Verification.Type}}</dd><dt>{{t "domain_pages.record_value"}}</dt><dd>{{.Data.DNS.Verification.Value}}</dd></dl>
+{{if ne .Data.Domain.VerificationStatus "verified"}}
+<form method="post" action="{{.Base}}/users/domains/{{.Data.Domain.Domain}}/verify">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "domain_pages.check_dns"}}</button>
+</form>
+{{end}}
+<h2>{{t "domain_pages.routing_title"}}</h2>
+<p>{{.Data.DNS.Routing.Instructions}}</p>
+<dl><dt>{{t "domain_pages.cname_target"}}</dt><dd>{{.Data.DNS.Routing.Target}}</dd>{{range .Data.DNS.Routing.TargetIPs}}<dt>{{t "domain_pages.address"}}</dt><dd>{{.}}</dd>{{end}}</dl>
+<p><a href="{{.Base}}/users/domains/{{.Data.Domain.Domain}}">{{t "domain_pages.back_to_domain"}}</a></p>
+{{end}}

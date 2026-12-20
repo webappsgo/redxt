@@ -11,6 +11,7 @@ func TestPrivacyExportIncludesOwnedRowsAndExcludesAuthenticationMaterial(t *test
 	ctx := context.Background()
 	s := newTestStore(t)
 	account := makeUser(t, s, "privacy-export", "privacy-export@example.test")
+	registerTestPrivacyOwner(t, "privacy_export_assets", "user_id", true)
 	statements := []struct {
 		query string
 		args  []any
@@ -59,6 +60,10 @@ func TestPrivacyExportIncludesOwnedRowsAndExcludesAuthenticationMaterial(t *test
 	}
 	if exported.Preferences["email_security"] != true {
 		t.Fatalf("export preferences omit documented defaults: %+v", exported.Preferences)
+	}
+	notifications, ok := exported.Preferences["notifications"].(map[string]any)
+	if !ok || notifications["webui"] == nil {
+		t.Fatalf("export preferences omit notification choices: %+v", exported.Preferences["notifications"])
 	}
 	assets := exported.Resources["privacy_export_assets"]
 	if len(assets) != 1 || assets[0]["name"] != "avatar" || assets[0]["upload_path"] != "avatars/7.png" {

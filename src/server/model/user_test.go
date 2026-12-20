@@ -147,8 +147,8 @@ func TestDefaultPreferences(t *testing.T) {
 	strs := map[string]struct{ got, want string }{
 		"Theme":      {prefs.Theme, "auto"},
 		"FontSize":   {prefs.FontSize, "medium"},
-		"DateFormat": {prefs.DateFormat, "iso"},
-		"TimeFormat": {prefs.TimeFormat, "24h"},
+		"DateFormat": {prefs.DateFormat, "auto"},
+		"TimeFormat": {prefs.TimeFormat, "auto"},
 	}
 	for field, c := range strs {
 		if c.got != c.want {

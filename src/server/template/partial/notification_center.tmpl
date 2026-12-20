@@ -5,6 +5,19 @@
 </header>
 <section class="notification-center" aria-labelledby="notifications-heading">
   <h2 id="notifications-heading" class="sr-only">{{t "notifications.history"}}</h2>
+  {{if .NotificationCenter.ConfirmClear}}
+  <div>
+    <h2>{{t "notifications.clear_confirm_title"}}</h2>
+    <p>{{t "notifications.clear_confirm_body"}}</p>
+    <div class="notification-center-actions">
+      <form method="post" action="{{.NotificationCenter.ClearURL}}">
+        <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+        <button type="submit" class="button-danger">{{t "notifications.clear_all"}}</button>
+      </form>
+      <a class="button" href="{{.NotificationCenter.ListURL}}">{{t "common.cancel"}}</a>
+    </div>
+  </div>
+  {{else}}
   <div class="notification-center-actions">
     {{if gt .NotificationCenter.UnreadCount 0}}
     <form method="post" action="{{.NotificationCenter.ReadAllURL}}">
@@ -13,7 +26,9 @@
     </form>
     {{end}}
     {{if .NotificationCenter.Items}}
-    <button type="button" class="button-secondary" data-dialog-open="clear-notifications-dialog">{{t "notifications.clear_all"}}</button>
+    <form method="get" action="{{.NotificationCenter.ClearURL}}">
+      <button type="submit" class="button-secondary" data-dialog-open="clear-notifications-dialog">{{t "notifications.clear_all"}}</button>
+    </form>
     {{end}}
   </div>
   {{if .NotificationCenter.Items}}
@@ -48,4 +63,5 @@
     <button type="submit" class="button-danger">{{t "notifications.clear_all"}}</button>
   </form>
 </dialog>
+{{end}}
 {{end}}

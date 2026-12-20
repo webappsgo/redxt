@@ -2,8 +2,13 @@ package startup
 
 import (
 	_ "embed"
+	"net"
 	"net/http"
+	"os"
+	"strings"
+	"time"
 
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/health"
@@ -14,16 +19,26 @@ import (
 var maintenanceCSS []byte
 
 type databaseMaintenancePanel struct {
-	config   *config.Config
-	pages    *template.Set
-	basePath string
-	state    func() *health.MaintenanceInfo
+	config *config.Config
+	pages  *template.Set
+	state  func() *health.MaintenanceInfo
 }
 
 type maintenancePanelData struct {
-	Attempts    int
-	Exhausted   bool
-	NextAttempt string
+	Reason              string
+	Message             string
+	MissingAdminContact bool
+	Since               maintenanceTimestamp
+	AttemptsDisplay     string
+	SelfHealingEnabled  bool
+	Exhausted           bool
+	LastAttempt         maintenanceTimestamp
+	NextAttempt         maintenanceTimestamp
+}
+
+type maintenanceTimestamp struct {
+	Display string
+	RFC3339 string
 }
 
 func newDatabaseMaintenancePanel(cfg *config.Config, state func() *health.MaintenanceInfo) (http.Handler, error) {
@@ -32,7 +47,7 @@ func newDatabaseMaintenancePanel(cfg *config.Config, state func() *health.Mainte
 		return nil, err
 	}
 	return &databaseMaintenancePanel{
-		config: cfg, pages: pages, basePath: cfg.AdminBasePath(), state: state,
+		config: cfg, pages: pages, state: state,
 	}, nil
 }
 
@@ -44,18 +59,33 @@ func (h *databaseMaintenancePanel) ServeHTTP(w http.ResponseWriter, r *http.Requ
 
 	state := h.state()
 	if state == nil {
-		state = &health.MaintenanceInfo{SelfHealing: health.SelfHealingInfo{Enabled: true}}
-	}
-	data := maintenancePanelData{
-		Attempts:  state.SelfHealing.Attempts,
-		Exhausted: state.SelfHealing.Exhausted,
-	}
-	if state.SelfHealing.NextAttempt != nil {
-		data.NextAttempt = state.SelfHealing.NextAttempt.UTC().Format("2006-01-02 15:04:05 UTC")
+		state = &health.MaintenanceInfo{
+			Reason:      "database_connection",
+			Message:     "Database connection failed",
+			SelfHealing: health.SelfHealingInfo{Enabled: true},
+		}
 	}
 	lang := h.config.Server.I18n.DefaultLanguage
 	if h.config.Server.I18n.Enabled {
 		lang = i18n.LangFromRequestCookie(r, h.config.Server.I18n.CookieName)
+	}
+	zone := maintenanceTimeZone(h.config, r)
+	data := maintenancePanelData{
+		Reason:              state.Reason,
+		Message:             state.Message,
+		MissingAdminContact: strings.TrimSpace(h.config.Server.Contact.Admin.Email) == "",
+		SelfHealingEnabled:  state.SelfHealing.Enabled,
+		AttemptsDisplay:     commonformat.CountInLanguage(int64(state.SelfHealing.Attempts), lang),
+		Exhausted:           state.SelfHealing.Exhausted,
+	}
+	if !state.Since.IsZero() {
+		data.Since = formatMaintenanceTimestamp(state.Since, lang, zone)
+	}
+	if state.SelfHealing.LastAttempt != nil {
+		data.LastAttempt = formatMaintenanceTimestamp(*state.SelfHealing.LastAttempt, lang, zone)
+	}
+	if state.SelfHealing.NextAttempt != nil {
+		data.NextAttempt = formatMaintenanceTimestamp(*state.SelfHealing.NextAttempt, lang, zone)
 	}
 	theme := "dark"
 	if cookie, err := r.Cookie("theme"); err == nil {
@@ -66,14 +96,43 @@ func (h *databaseMaintenancePanel) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if err := h.pages.Render(w, http.StatusServiceUnavailable, "adminmaintenance", template.Page{
-		Title:       i18n.Translate(lang, "maintenance.title"),
-		AppName:     h.config.Server.ApplicationName,
-		Language:    lang,
-		Base:        h.basePath,
-		Theme:       theme,
-		Maintenance: true,
-		Data:        data,
+		Title:         i18n.Translate(lang, "maintenance.title"),
+		DocumentTitle: i18n.Translate(lang, "maintenance.title"),
+		AppName:       h.config.Server.ApplicationName,
+		Language:      lang,
+		Theme:         theme,
+		Admin:         true,
+		Maintenance:   true,
+		Data:          data,
 	}); err != nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 	}
+}
+
+func formatMaintenanceTimestamp(value time.Time, lang string, zone *time.Location) maintenanceTimestamp {
+	return maintenanceTimestamp{
+		Display: commonformat.FormatTimeInZone(value, lang, zone),
+		RFC3339: value.UTC().Format(time.RFC3339),
+	}
+}
+
+func maintenanceTimeZone(cfg *config.Config, r *http.Request) *time.Location {
+	host := strings.ToLower(strings.TrimSpace(r.Host))
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	host = strings.Trim(host, "[]")
+	onionAddress := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.Server.Tor.OnionAddress), "."))
+	if strings.HasSuffix(host, ".onion") || (onionAddress != "" && host == onionAddress) {
+		return time.UTC
+	}
+	name := strings.TrimSpace(os.Getenv("TZ"))
+	if name == "" {
+		name = "America/New_York"
+	}
+	zone, err := time.LoadLocation(name)
+	if err != nil {
+		zone, _ = time.LoadLocation("America/New_York")
+	}
+	return zone
 }

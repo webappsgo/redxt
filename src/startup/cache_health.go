@@ -60,6 +60,7 @@ func (s *Server) probeHealthCache(parent context.Context) bool {
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
+	ctx = cache.WithoutUsageStats(ctx)
 	want := []byte("redxt-health-probe")
 	setErr := s.healthCache.Set(ctx, healthCacheProbeKey, want, time.Second)
 	got, found, getErr := s.healthCache.Get(ctx, healthCacheProbeKey)

@@ -10,12 +10,12 @@ import (
 	"github.com/webappsgo/redxt/src/backup"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/logging"
+	"github.com/webappsgo/redxt/src/security"
 )
 
-// startBackup builds the AI.md PART 22 service. It runs after the
-// databases are open, because both the backups table recorder and the
-// audit_log recorder need a handle, and before the scheduler, whose
-// backup_daily and backup_hourly tasks drive it.
+// startBackup builds the AI.md PART 22 service after the logger and
+// databases are open, and before the scheduler starts its backup tasks.
 func (s *Server) startBackup() {
 	s.Backup = &backup.Service{
 		Paths:          s.Paths,
@@ -26,7 +26,7 @@ func (s *Server) startBackup() {
 		SecurityLock:   &s.securityMu,
 		AfterRestore:   s.publishSecurityKeyservers,
 		Logger:         s.Log,
-		Audit:          &dbAuditRecorder{db: s.ServerDB, dbDir: s.Paths.DB},
+		Audit:          &dbAuditRecorder{db: s.ServerDB, dbDir: s.Paths.DB, log: s.Log},
 		Recorder:       &dbBackupRecorder{db: s.ServerDB},
 	}
 }
@@ -34,21 +34,35 @@ func (s *Server) startBackup() {
 // runBackupDaily is the scheduler handler for PART 19's backup_daily
 // task: a full backup, a replaced daily incremental, and the retention
 // sweep, all under the configured encryption password.
-func (s *Server) runBackupDaily(context.Context) error {
+func (s *Server) runBackupDaily(ctx context.Context) error {
 	if s.Backup == nil {
 		return nil
 	}
-	_, err := s.Backup.RunDaily(s.backupRunOptions())
+	result, err := s.Backup.RunDaily(s.backupRunOptions())
+	filename := ""
+	if result != nil && result.Full != nil {
+		filename = result.Full.Filename
+	}
+	if s.adminNotifier != nil {
+		s.adminNotifier.NotifyBackupResult(ctx, err == nil, filename)
+	}
 	return err
 }
 
 // runBackupHourly is the scheduler handler for PART 19's backup_hourly
 // task: one always-replaced hourly incremental.
-func (s *Server) runBackupHourly(context.Context) error {
+func (s *Server) runBackupHourly(ctx context.Context) error {
 	if s.Backup == nil {
 		return nil
 	}
-	_, err := s.Backup.RunHourly(s.backupRunOptions())
+	result, err := s.Backup.RunHourly(s.backupRunOptions())
+	filename := ""
+	if result != nil {
+		filename = result.Filename
+	}
+	if s.adminNotifier != nil {
+		s.adminNotifier.NotifyBackupResult(ctx, err == nil, filename)
+	}
 	return err
 }
 
@@ -80,49 +94,86 @@ func (r *dbBackupRecorder) RecordBackup(rec backup.BackupRecord) error {
 	return err
 }
 
-// dbAuditRecorder appends the backup service's events to audit_log, the
-// append-only trail PART 22 requires so a skipped or failed backup can
-// never pass unnoticed.
+// dbAuditRecorder writes canonical backup events to audit.log first, then
+// mirrors them to audit_log for queries.
 type dbAuditRecorder struct {
 	db    *database.DB
 	dbDir string
+	log   *logging.Logger
 }
 
-// RecordAudit implements backup.AuditRecorder. The details column is
-// JSON, and an unmarshalable payload degrades to an empty object rather
-// than losing the event itself.
-func (r *dbAuditRecorder) RecordAudit(event, level, actor string, data map[string]any) error {
-	details := []byte("{}")
-	if len(data) > 0 {
-		if encoded, err := json.Marshal(data); err == nil {
-			details = encoded
-		}
+// RecordAudit implements backup.AuditRecorder. A failed authoritative
+// file write prevents the database mirror from claiming the event.
+func (r *dbAuditRecorder) RecordAudit(event, level, actor string, data map[string]any, source string) error {
+	if r.log == nil {
+		return errors.New("backup: audit logger is unavailable")
+	}
+	entryID := logging.NewULID()
+	severity := logging.SeverityInfo
+	result := logging.ResultSuccess
+	switch level {
+	case backup.LevelWarn:
+		severity = logging.SeverityWarn
+		result = logging.ResultFailure
+	case backup.LevelError:
+		severity = logging.SeverityError
+		result = logging.ResultFailure
+	}
+	entry := logging.AuditEntry{
+		ID: entryID, Time: logging.AuditTime(time.Now().UTC()), Event: event,
+		Category: logging.CategoryBackup, Severity: severity,
+		Actor:   logging.AuditActor{Type: logging.ActorSystem},
+		Details: data, Result: result, Source: source,
+	}
+	if !r.log.WriteAudit(entry) {
+		return nil
 	}
 
-	payload := map[string]any{"level": level, "data": json.RawMessage(details)}
+	redacted := security.RedactMap(data)
+	payload := map[string]any{"audit_id": entryID, "level": level, "data": redacted}
+	if source != "" {
+		payload["source"] = source
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		encoded = details
+		r.logAuditMirrorFailure(event, source, err)
+		return err
 	}
 
 	db := r.db
 	if r.db != nil && r.db.IsSQLite() {
 		fresh, openErr := database.OpenServer(config.Database{Type: database.DriverSQLite}, filepath.Clean(r.dbDir))
 		if openErr != nil {
+			r.logAuditMirrorFailure(event, source, openErr)
 			return openErr
 		}
 		defer func() { _ = fresh.Close() }()
 		if err := database.EnsureServerSchema(context.Background(), fresh); err != nil {
+			r.logAuditMirrorFailure(event, source, err)
 			return err
 		}
 		db = fresh
 	}
 	if db == nil {
-		return errors.New("backup: audit database is unavailable")
+		err := errors.New("backup: audit database is unavailable")
+		r.logAuditMirrorFailure(event, source, err)
+		return err
 	}
 	_, err = database.ExecContext(context.Background(), db, database.TimeoutWrite,
 		`INSERT INTO audit_log (event, actor_type, actor_id, target_type, details, created_at)
 		 VALUES (?, 'system', ?, 'backup', ?, ?)`,
 		event, actor, string(encoded), time.Now())
+	if err != nil {
+		r.logAuditMirrorFailure(event, source, err)
+	}
 	return err
+}
+
+func (r *dbAuditRecorder) logAuditMirrorFailure(event, source string, cause error) {
+	r.log.Audit(logging.AuditEntry{
+		Event: "audit.mirror_failed", Category: logging.CategoryServer,
+		Severity: logging.SeverityError, Actor: logging.AuditActor{Type: logging.ActorSystem},
+		Details: map[string]any{"event": event, "error": cause.Error()},
+		Result:  logging.ResultFailure, Source: source,
+	})
 }

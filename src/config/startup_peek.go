@@ -11,16 +11,91 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// AuditPermissions contains the only logging values permitted in the
+// system-mode pre-drop configuration read.
+type AuditPermissions struct {
+	Group    string
+	Filename string
+}
+
+// PeekAuditPermissions reads only server.logs.audit.group and filename.
+// Later files in the normal ordered config view override earlier files.
+func PeekAuditPermissions(p paths.Paths) AuditPermissions {
+	permissions := AuditPermissions{Filename: DefaultConfig().Server.Logs.Audit.Filename}
+	for _, path := range earlyConfigFiles(p) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+			continue
+		}
+		server, _, ok := mappingValue(document.Content[0], "server")
+		if !ok || server.Kind != yaml.MappingNode {
+			continue
+		}
+		logs, _, ok := mappingValue(server, "logs")
+		if !ok || logs.Kind != yaml.MappingNode {
+			continue
+		}
+		audit, _, ok := mappingValue(logs, "audit")
+		if !ok || audit.Kind != yaml.MappingNode {
+			continue
+		}
+		if node, _, ok := mappingValue(audit, "group"); ok && node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
+			value := strings.TrimSpace(node.Value)
+			permissions.Group = value
+		}
+		if node, _, ok := mappingValue(audit, "filename"); ok && node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
+			if validAuditFilename(node.Value) {
+				permissions.Filename = node.Value
+			}
+		}
+	}
+	return permissions
+}
+
+func validAuditFilename(name string) bool {
+	if len(name) < 1 || len(name) > 64 || !asciiAlphaNumeric(name[0]) {
+		return false
+	}
+	for _, char := range name {
+		if char > 0x7f || (!asciiAlphaNumeric(byte(char)) && !strings.ContainsRune("._-", char)) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiAlphaNumeric(char byte) bool {
+	return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9')
+}
+
 // StartupSettings contains only the values needed before full configuration
 // loading to select and bind listeners.
 type StartupSettings struct {
-	HTTPPort     int
-	HTTPSPort    int
-	PortOverride bool
-	Listen       string
-	Daemonize    bool
-	PIDFile      bool
-	DNS          DNS
+	HTTPPort         int
+	HTTPSPort        int
+	PortOverride     bool
+	PortSource       string
+	SSLPortSource    string
+	Listen           string
+	ListenSource     string
+	Mode             string
+	ModeSource       string
+	Daemonize        bool
+	PIDFile          bool
+	DNS              DNS
+	DHCPv4           DHCP
+	DHCPv6           DHCP
+	TFTP             TFTP
+	DNSPortSource    string
+	DOTPortSource    string
+	DOQPortSource    string
+	TFTPPortSource   string
+	DHCPv4PortSource string
+	DHCPv6PortSource string
 }
 
 // PeekStartupSettings reads only the startup and raw-listener keys permitted
@@ -32,6 +107,9 @@ func PeekStartupSettings(p paths.Paths, cliPorts []int, cliAddress string) Start
 		Listen:  defaults.Server.Listen,
 		PIDFile: defaults.Server.PIDFile,
 		DNS:     defaults.DNS,
+		DHCPv4:  defaults.DHCPv4,
+		DHCPv6:  defaults.DHCPv6,
+		TFTP:    defaults.TFTP,
 	}
 	for _, path := range earlyConfigFiles(p) {
 		data, err := os.ReadFile(path)
@@ -44,25 +122,40 @@ func PeekStartupSettings(p paths.Paths, cliPorts []int, cliAddress string) Start
 		}
 		applyStartupPeekNode(document.Content[0], &settings, defaults)
 	}
+	settings.DNSPortSource = applyRawPortEnvironment("DNS_PORT", &settings.DNS.Port)
+	settings.DOTPortSource = applyRawPortEnvironment("DOT_PORT", &settings.DNS.DoT.Port)
+	settings.DOQPortSource = applyRawPortEnvironment("DOQ_PORT", &settings.DNS.DoQ.Port)
+	settings.TFTPPortSource = applyRawPortEnvironment("TFTP_PORT", &settings.TFTP.Port)
+	settings.DHCPv4PortSource = applyRawPortEnvironment("DHCPV4_PORT", &settings.DHCPv4.Port)
+	settings.DHCPv6PortSource = applyRawPortEnvironment("DHCPV6_PORT", &settings.DHCPv6.Port)
 	if value := strings.TrimSpace(os.Getenv("PORT")); value != "" {
 		if httpPort, httpsPort, ok := parseStartupPorts(value); ok {
 			settings.HTTPPort, settings.HTTPSPort = httpPort, httpsPort
 			settings.PortOverride = true
+			settings.PortSource = "environment variable PORT"
+			if httpsPort > 0 {
+				settings.SSLPortSource = settings.PortSource
+			}
 		}
 	}
 	if value := strings.TrimSpace(os.Getenv("LISTEN")); value != "" {
 		settings.Listen = value
+		settings.ListenSource = "environment variable LISTEN"
 	}
 	if len(cliPorts) > 0 {
 		settings.HTTPPort = cliPorts[0]
 		settings.HTTPSPort = 0
 		settings.PortOverride = true
+		settings.PortSource = "command-line flag --port"
+		settings.SSLPortSource = ""
 		if len(cliPorts) > 1 {
 			settings.HTTPSPort = cliPorts[1]
+			settings.SSLPortSource = settings.PortSource
 		}
 	}
 	if strings.TrimSpace(cliAddress) != "" {
 		settings.Listen = strings.TrimSpace(cliAddress)
+		settings.ListenSource = "command-line flag --address"
 	}
 	settings.Listen = normalizeStartupAddress(settings.Listen, "::")
 	if settings.HTTPPort < 1 || settings.HTTPPort > 65535 {
@@ -85,7 +178,47 @@ func (s StartupSettings) Apply(cfg *Config) {
 	if s.PortOverride || s.HTTPSPort > 0 {
 		cfg.Server.SSL.Port = s.HTTPSPort
 	}
+	if s.ListenSource != "" {
+		cfg.SetSource("server.listen", s.ListenSource)
+	}
+	if s.PortSource != "" {
+		cfg.SetSource("server.port", s.PortSource)
+	}
+	if s.SSLPortSource != "" {
+		cfg.SetSource("server.ssl.port", s.SSLPortSource)
+	}
+	if readOnlyConfigSource(s.ModeSource) {
+		cfg.Server.Mode = s.Mode
+		cfg.SetSource("server.mode", s.ModeSource)
+	}
 	cfg.DNS = s.DNS
+	cfg.DHCPv4.Enabled = s.DHCPv4.Enabled
+	cfg.DHCPv4.Address = s.DHCPv4.Address
+	cfg.DHCPv4.Port = s.DHCPv4.Port
+	cfg.DHCPv6.Enabled = s.DHCPv6.Enabled
+	cfg.DHCPv6.Address = s.DHCPv6.Address
+	cfg.DHCPv6.Port = s.DHCPv6.Port
+	cfg.TFTP.Enabled = s.TFTP.Enabled
+	cfg.TFTP.Address = s.TFTP.Address
+	cfg.TFTP.Port = s.TFTP.Port
+	if s.DNSPortSource != "" {
+		cfg.SetSource("dns.port", s.DNSPortSource)
+	}
+	if s.DOTPortSource != "" {
+		cfg.SetSource("dns.dot.port", s.DOTPortSource)
+	}
+	if s.DOQPortSource != "" {
+		cfg.SetSource("dns.doq.port", s.DOQPortSource)
+	}
+	if s.TFTPPortSource != "" {
+		cfg.SetSource("tftp.port", s.TFTPPortSource)
+	}
+	if s.DHCPv4PortSource != "" {
+		cfg.SetSource("dhcpv4.port", s.DHCPv4PortSource)
+	}
+	if s.DHCPv6PortSource != "" {
+		cfg.SetSource("dhcpv6.port", s.DHCPv6PortSource)
+	}
 }
 
 // ListenerConfig builds the minimal config view used to bind sockets before
@@ -122,34 +255,73 @@ func applyStartupPeekNode(root *yaml.Node, settings *StartupSettings, defaults *
 	}
 
 	dnsNode, _, hasDNS := mappingValue(root, "dns")
-	if !hasDNS {
-		return
-	}
-	if dnsNode.Kind != yaml.MappingNode {
-		settings.DNS = defaults.DNS
-		return
-	}
-	applyPeekBool(dnsNode, "enabled", &settings.DNS.Enabled, defaults.DNS.Enabled)
-	applyPeekString(dnsNode, "address", &settings.DNS.Address, defaults.DNS.Address)
-	applyPeekInt(dnsNode, "port", &settings.DNS.Port, defaults.DNS.Port)
-	if dot, _, ok := mappingValue(dnsNode, "dot"); ok {
-		if dot.Kind != yaml.MappingNode {
-			settings.DNS.DoT = defaults.DNS.DoT
+	if hasDNS {
+		if dnsNode.Kind != yaml.MappingNode {
+			settings.DNS = defaults.DNS
 		} else {
-			applyPeekBool(dot, "enabled", &settings.DNS.DoT.Enabled, defaults.DNS.DoT.Enabled)
-			applyPeekString(dot, "address", &settings.DNS.DoT.Address, defaults.DNS.DoT.Address)
-			applyPeekInt(dot, "port", &settings.DNS.DoT.Port, defaults.DNS.DoT.Port)
+			applyPeekBool(dnsNode, "enabled", &settings.DNS.Enabled, defaults.DNS.Enabled)
+			applyPeekString(dnsNode, "address", &settings.DNS.Address, defaults.DNS.Address)
+			applyPeekInt(dnsNode, "port", &settings.DNS.Port, defaults.DNS.Port)
+			if dot, _, ok := mappingValue(dnsNode, "dot"); ok {
+				if dot.Kind != yaml.MappingNode {
+					settings.DNS.DoT = defaults.DNS.DoT
+				} else {
+					applyPeekBool(dot, "enabled", &settings.DNS.DoT.Enabled, defaults.DNS.DoT.Enabled)
+					applyPeekString(dot, "address", &settings.DNS.DoT.Address, defaults.DNS.DoT.Address)
+					applyPeekInt(dot, "port", &settings.DNS.DoT.Port, defaults.DNS.DoT.Port)
+				}
+			}
+			if doq, _, ok := mappingValue(dnsNode, "doq"); ok {
+				if doq.Kind != yaml.MappingNode {
+					settings.DNS.DoQ = defaults.DNS.DoQ
+				} else {
+					applyPeekBool(doq, "enabled", &settings.DNS.DoQ.Enabled, defaults.DNS.DoQ.Enabled)
+					applyPeekString(doq, "address", &settings.DNS.DoQ.Address, defaults.DNS.DoQ.Address)
+					applyPeekInt(doq, "port", &settings.DNS.DoQ.Port, defaults.DNS.DoQ.Port)
+				}
+			}
 		}
 	}
-	if doq, _, ok := mappingValue(dnsNode, "doq"); ok {
-		if doq.Kind != yaml.MappingNode {
-			settings.DNS.DoQ = defaults.DNS.DoQ
+	tftpNode, _, hasTFTP := mappingValue(root, "tftp")
+	if hasTFTP {
+		if tftpNode.Kind != yaml.MappingNode {
+			settings.TFTP = defaults.TFTP
 		} else {
-			applyPeekBool(doq, "enabled", &settings.DNS.DoQ.Enabled, defaults.DNS.DoQ.Enabled)
-			applyPeekString(doq, "address", &settings.DNS.DoQ.Address, defaults.DNS.DoQ.Address)
-			applyPeekInt(doq, "port", &settings.DNS.DoQ.Port, defaults.DNS.DoQ.Port)
+			applyPeekBool(tftpNode, "enabled", &settings.TFTP.Enabled, defaults.TFTP.Enabled)
+			applyPeekString(tftpNode, "address", &settings.TFTP.Address, defaults.TFTP.Address)
+			applyPeekInt(tftpNode, "port", &settings.TFTP.Port, defaults.TFTP.Port)
 		}
 	}
+	for _, item := range []struct {
+		key      string
+		settings *DHCP
+		defaults DHCP
+	}{{"dhcpv4", &settings.DHCPv4, defaults.DHCPv4}, {"dhcpv6", &settings.DHCPv6, defaults.DHCPv6}} {
+		node, _, ok := mappingValue(root, item.key)
+		if !ok {
+			continue
+		}
+		if node.Kind != yaml.MappingNode {
+			*item.settings = item.defaults
+			continue
+		}
+		applyPeekBool(node, "enabled", &item.settings.Enabled, item.defaults.Enabled)
+		applyPeekString(node, "address", &item.settings.Address, item.defaults.Address)
+		applyPeekInt(node, "port", &item.settings.Port, item.defaults.Port)
+	}
+}
+
+func applyRawPortEnvironment(name string, target *int) string {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return ""
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return ""
+	}
+	*target = port
+	return "environment variable " + name
 }
 
 func applyPeekString(mapping *yaml.Node, key string, target *string, fallback string) {

@@ -25,6 +25,9 @@ func (r *Response) Text() string {
 
 	b.WriteString("\n# 2. Status\n")
 	line(&b, "status", r.Status)
+	if len(r.DegradedReasons) > 0 {
+		line(&b, "degraded_reasons", strings.Join(r.DegradedReasons, ", "))
+	}
 	if r.PendingRestart {
 		line(&b, "pending_restart", "true")
 		line(&b, "restart_reason", strings.Join(r.RestartReason, ", "))

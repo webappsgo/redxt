@@ -3,8 +3,11 @@ package middleware
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"strings"
+
+	"github.com/webappsgo/redxt/src/common/domain"
 )
 
 // equalFold reports whether a and b are equal under ASCII case folding.
@@ -31,14 +34,7 @@ func remoteHost(req *http.Request) string {
 // lowercased hostnames, dropping empty entries. It is the input to the
 // CORS allow-list resolution order's second tier.
 func SplitDomains(raw string) []string {
-	out := []string{}
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.ToLower(strings.TrimSpace(part))
-		if part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
+	return domain.NormalizeList(raw)
 }
 
 // requestScheme reports the scheme the client used to reach this
@@ -95,43 +91,88 @@ func matchesAnyPath(p string, patterns []string) bool {
 	return false
 }
 
-// NewCIDRMatcher compiles a list of IPs and CIDR blocks into a
-// membership predicate for the allow-list and block-list stages. A bare
-// IP is treated as a single-address block. Entries that do not parse are
-// returned as the error, so a typo in server.yml surfaces at startup
-// rather than silently widening or narrowing the list.
+type cidrTrieNode struct {
+	children [2]*cidrTrieNode
+	terminal bool
+}
+
+// NewCIDRMatcher compiles a list of IPs and CIDR blocks into a prefix trie.
+// A bare IP is treated as a single-address block. Lookup work is bounded by
+// the address width instead of growing with the number of configured ranges.
 func NewCIDRMatcher(entries []string) (func(ip string) bool, error) {
-	nets := make([]*net.IPNet, 0, len(entries))
+	var roots [2]*cidrTrieNode
 	for _, raw := range entries {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
 		}
-		if _, block, err := net.ParseCIDR(raw); err == nil {
-			nets = append(nets, block)
-			continue
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			addr, addrErr := netip.ParseAddr(raw)
+			if addrErr != nil {
+				return nil, addrErr
+			}
+			addr = addr.Unmap()
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
 		}
-		ip := net.ParseIP(raw)
-		if ip == nil {
-			return nil, &net.ParseError{Type: "IP address or CIDR block", Text: raw}
+		addr := prefix.Addr()
+		if addr.Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
 		}
-		bits := 32
-		if ip.To4() == nil {
-			bits = 128
+		prefix = prefix.Masked()
+		family := 1
+		if prefix.Addr().Is4() {
+			family = 0
 		}
-		nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		if roots[family] == nil {
+			roots[family] = &cidrTrieNode{}
+		}
+		node := roots[family]
+		for bit := 0; bit < prefix.Bits(); bit++ {
+			branch := addressBit(prefix.Addr(), bit)
+			if node.children[branch] == nil {
+				node.children[branch] = &cidrTrieNode{}
+			}
+			node = node.children[branch]
+		}
+		node.terminal = true
 	}
 
 	return func(candidate string) bool {
-		ip := net.ParseIP(strings.TrimSpace(candidate))
-		if ip == nil {
+		addr, err := netip.ParseAddr(strings.TrimSpace(candidate))
+		if err != nil {
 			return false
 		}
-		for _, block := range nets {
-			if block.Contains(ip) {
+		addr = addr.Unmap()
+		family := 1
+		if addr.Is4() {
+			family = 0
+		}
+		node := roots[family]
+		if node == nil {
+			return false
+		}
+		if node.terminal {
+			return true
+		}
+		for bit := 0; bit < addr.BitLen(); bit++ {
+			node = node.children[addressBit(addr, bit)]
+			if node == nil {
+				return false
+			}
+			if node.terminal {
 				return true
 			}
 		}
 		return false
 	}, nil
+}
+
+func addressBit(addr netip.Addr, bit int) uint8 {
+	if addr.Is4() {
+		bytes := addr.As4()
+		return (bytes[bit/8] >> (7 - uint(bit%8))) & 1
+	}
+	bytes := addr.As16()
+	return (bytes[bit/8] >> (7 - uint(bit%8))) & 1
 }

@@ -9,7 +9,7 @@ import (
 
 // withProcessFuncs substitutes the injectable process-check variables for
 // the duration of a test and restores them afterward.
-func withProcessFuncs(t *testing.T, running, ours func(pid int) bool) {
+func withProcessFuncs(t *testing.T, running func(pid int) bool, ours func(pid int, binaryName string) bool) {
 	t.Helper()
 	origRunning := isProcessRunning
 	origOurs := isOurProcess
@@ -32,8 +32,13 @@ func withContainer(t *testing.T, isContainer bool) {
 	})
 }
 
-func alwaysTrue(int) bool  { return true }
-func alwaysFalse(int) bool { return false }
+func alwaysTrue(int) bool                 { return true }
+func alwaysFalse(int) bool                { return false }
+func matchingProcess(int, string) bool    { return true }
+func nonmatchingProcess(int, string) bool { return false }
+func agentProcess(_ int, binaryName string) bool {
+	return binaryName == "redxt-agent"
+}
 
 func TestCheck_MissingFile(t *testing.T) {
 	withContainer(t, false)
@@ -73,7 +78,7 @@ func TestCheck_CorruptContents(t *testing.T) {
 }
 
 func TestCheck_StalePID(t *testing.T) {
-	withProcessFuncs(t, alwaysFalse, alwaysTrue)
+	withProcessFuncs(t, alwaysFalse, matchingProcess)
 	withContainer(t, false)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stale.pid")
@@ -94,7 +99,7 @@ func TestCheck_StalePID(t *testing.T) {
 }
 
 func TestCheck_DifferentBinary(t *testing.T) {
-	withProcessFuncs(t, alwaysTrue, alwaysFalse)
+	withProcessFuncs(t, alwaysTrue, nonmatchingProcess)
 	withContainer(t, false)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "other.pid")
@@ -115,7 +120,7 @@ func TestCheck_DifferentBinary(t *testing.T) {
 }
 
 func TestCheck_LiveMatchingPID(t *testing.T) {
-	withProcessFuncs(t, alwaysTrue, alwaysTrue)
+	withProcessFuncs(t, alwaysTrue, matchingProcess)
 	withContainer(t, false)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "live.pid")
@@ -138,6 +143,19 @@ func TestCheck_LiveMatchingPID(t *testing.T) {
 	}
 }
 
+func TestCheckAsUsesRequestedBinaryName(t *testing.T) {
+	withProcessFuncs(t, alwaysTrue, agentProcess)
+	withContainer(t, false)
+	path := filepath.Join(t.TempDir(), "agent.pid")
+	if err := os.WriteFile(path, []byte("99999"), 0o644); err != nil {
+		t.Fatalf("writing test file: %v", err)
+	}
+	running, pid, err := CheckAs(path, "redxt-agent")
+	if err != nil || !running || pid != 99999 {
+		t.Fatalf("CheckAs() = (%v, %d, %v), want (true, 99999, nil)", running, pid, err)
+	}
+}
+
 // TestCheck_UnreadableFile uses a directory in place of the PID file so
 // the read fails with EISDIR. A mode-based unreadable file would not
 // work here because the test suite runs as root in the build container.
@@ -155,7 +173,7 @@ func TestCheck_UnreadableFile(t *testing.T) {
 }
 
 func TestWrite_Succeeds(t *testing.T) {
-	withProcessFuncs(t, alwaysFalse, alwaysFalse)
+	withProcessFuncs(t, alwaysFalse, nonmatchingProcess)
 	withContainer(t, false)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "write.pid")
@@ -186,7 +204,7 @@ func TestWrite_Succeeds(t *testing.T) {
 }
 
 func TestWrite_FailsWhenAlreadyRunning(t *testing.T) {
-	withProcessFuncs(t, alwaysTrue, alwaysTrue)
+	withProcessFuncs(t, alwaysTrue, matchingProcess)
 	withContainer(t, false)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "running.pid")

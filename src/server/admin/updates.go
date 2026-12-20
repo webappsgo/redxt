@@ -2,7 +2,11 @@ package admin
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +24,10 @@ type UpdateRunner interface {
 
 type updateRunnerWithDataDir interface {
 	UpdateWithDataDir(context.Context, string, string, string, string, string) (*update.Release, error)
+}
+
+type updateStager interface {
+	StageUpdate(context.Context, *update.Release, string, string) error
 }
 
 type updateSettingsData struct {
@@ -43,6 +51,37 @@ func (h *Handler) updateSettings() updateSettingsData {
 	}
 }
 
+func (h *Handler) applyUpdate(ctx context.Context) (*update.Release, bool, bool, error) {
+	if h.updates == nil || h.binaryPath == "" || h.serviceName == "" {
+		return nil, false, false, errors.New("admin: update service is unavailable")
+	}
+	if pending, err := update.ReadPendingUpdate(h.binaryPath); err != nil {
+		return nil, false, false, fmt.Errorf("admin: inspect pending update: %w", err)
+	} else if pending != nil {
+		return nil, false, false, errors.New("admin: an update is already pending")
+	}
+	if h.startedElevated && runtime.GOOS != "windows" {
+		stager, ok := h.updates.(updateStager)
+		if !ok || h.requestRestart == nil {
+			return nil, false, false, errors.New("admin: staged update restart is unavailable")
+		}
+		release, err := h.updates.CheckLatest(ctx, version.Version(), h.config.Server.Update.Branch)
+		if err != nil || release == nil {
+			return release, false, false, err
+		}
+		if err := stager.StageUpdate(ctx, release, h.dataDir, h.binaryPath); err != nil {
+			return nil, false, false, err
+		}
+		return release, true, h.requestRestart(), nil
+	}
+	if runner, ok := h.updates.(updateRunnerWithDataDir); ok {
+		release, err := runner.UpdateWithDataDir(ctx, version.Version(), h.config.Server.Update.Branch, h.dataDir, h.binaryPath, h.serviceName)
+		return release, false, release != nil, err
+	}
+	release, err := h.updates.Update(ctx, version.Version(), h.config.Server.Update.Branch, h.binaryPath, h.serviceName)
+	return release, false, release != nil, err
+}
+
 func (h *Handler) updatesPage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
@@ -55,6 +94,25 @@ func (h *Handler) updatesPage(w http.ResponseWriter, r *http.Request) {
 	page := h.page(w, r, h.translate(w, r, "admin_updates.title"), data)
 	if r.URL.Query().Get("saved") == "1" {
 		page.Notice = h.translate(w, r, "admin_panel.settings_saved")
+	}
+	if r.URL.Query().Get("checked") == "1" {
+		data.Checked = true
+		data.LatestVersion = r.URL.Query().Get("latest")
+		data.NoUpdate = r.URL.Query().Get("none") == "1"
+		page.Data = data
+	}
+	if r.URL.Query().Get("applied") == "1" {
+		data.Checked = true
+		data.LatestVersion = r.URL.Query().Get("latest")
+		data.NoUpdate = r.URL.Query().Get("none") == "1"
+		page.Data = data
+		page.Notice = h.translate(w, r, "admin_updates.installed")
+	}
+	if r.URL.Query().Get("staged") == "1" {
+		data.Checked = true
+		data.LatestVersion = r.URL.Query().Get("latest")
+		page.Data = data
+		page.Notice = h.translate(w, r, "admin_updates.staged")
 	}
 	if err := h.templates.Render(w, http.StatusOK, "adminupdates", page); err != nil {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
@@ -124,7 +182,13 @@ func (h *Handler) checkForUpdates(w http.ResponseWriter, r *http.Request) {
 	if h.audit != nil {
 		h.audit("admin.update.check", admin.Username, map[string]any{"branch": h.config.Server.Update.Branch, "available": release != nil}, true)
 	}
-	h.renderUpdates(w, r, http.StatusOK, data, "")
+	query := url.Values{"checked": {"1"}}
+	if release == nil {
+		query.Set("none", "1")
+	} else {
+		query.Set("latest", release.TagName)
+	}
+	redirect(w, r, h.config.AdminBasePath()+"/updates?"+query.Encode())
 }
 
 func (h *Handler) installUpdate(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +196,7 @@ func (h *Handler) installUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := parseForm(r); err != nil || formValue(r, "confirm") != "1" {
+	if err := parseForm(r); err != nil || formValue(r, "confirm") != "UPDATE" {
 		h.renderUpdatesError(w, r, http.StatusBadRequest, h.translate(w, r, "admin_updates.confirm_required"))
 		return
 	}
@@ -142,13 +206,7 @@ func (h *Handler) installUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	var release *update.Release
-	var err error
-	if runner, ok := h.updates.(updateRunnerWithDataDir); ok {
-		release, err = runner.UpdateWithDataDir(ctx, version.Version(), h.config.Server.Update.Branch, h.dataDir, h.binaryPath, h.serviceName)
-	} else {
-		release, err = h.updates.Update(ctx, version.Version(), h.config.Server.Update.Branch, h.binaryPath, h.serviceName)
-	}
+	release, staged, _, err := h.applyUpdate(ctx)
 	data := h.updateSettings()
 	data.Checked = true
 	if err != nil {
@@ -164,9 +222,22 @@ func (h *Handler) installUpdate(w http.ResponseWriter, r *http.Request) {
 		data.LatestVersion = release.TagName
 	}
 	if h.audit != nil {
-		h.audit("admin.update.install", admin.Username, map[string]any{"branch": h.config.Server.Update.Branch, "version": data.LatestVersion}, true)
+		event := "admin.update.install"
+		if staged {
+			event = "admin.update.stage"
+		}
+		h.audit(event, admin.Username, map[string]any{"branch": h.config.Server.Update.Branch, "version": data.LatestVersion}, true)
 	}
-	h.renderUpdates(w, r, http.StatusOK, data, h.translate(w, r, "admin_updates.installed"))
+	query := url.Values{"applied": {"1"}}
+	if staged {
+		query = url.Values{"staged": {"1"}}
+	}
+	if release == nil {
+		query.Set("none", "1")
+	} else {
+		query.Set("latest", release.TagName)
+	}
+	redirect(w, r, h.config.AdminBasePath()+"/updates?"+query.Encode())
 }
 
 func (h *Handler) renderUpdatesError(w http.ResponseWriter, r *http.Request, status int, message string) {

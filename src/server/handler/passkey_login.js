@@ -37,16 +37,12 @@
   };
 
   if (!window.PublicKeyCredential || !navigator.credentials?.get) {
-    const button = form.querySelector('button[type="submit"]');
-    if (button) button.disabled = true;
     showError(form.dataset.unsupported);
     return;
   }
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const button = form.querySelector('button[type="submit"]');
-    if (button) button.disabled = true;
     result.replaceChildren();
     try {
       const csrf = form.querySelector('input[name="csrf_token"]')?.value || "";
@@ -80,7 +76,7 @@
       window.location.assign(completed.redirect_url);
     } catch {
       showError(form.dataset.error);
-      if (button) button.disabled = false;
+      form.dispatchEvent(new Event("submiterror", { bubbles: true }));
     }
   });
 })();

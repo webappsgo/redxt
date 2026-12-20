@@ -8,3 +8,7 @@ import "os"
 func IsPrivileged() bool {
 	return os.Geteuid() == 0
 }
+
+func StartedSystemMode() bool {
+	return startedElevated
+}

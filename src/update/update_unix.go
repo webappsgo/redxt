@@ -8,6 +8,11 @@ import (
 	"syscall"
 )
 
+func stopWindowsServiceAndWait(serviceName string) error {
+	_ = serviceName
+	return fmt.Errorf("update: Windows service manager is unavailable on this platform")
+}
+
 // replaceBinary replaces the running binary at currentPath with
 // newBinaryPath (Unix). Unix allows renaming over a running executable —
 // the old inode stays mapped in memory until the process exits, and the

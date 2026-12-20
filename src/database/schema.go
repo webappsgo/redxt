@@ -12,18 +12,87 @@ import (
 // safe to run concurrently from several cluster nodes, and never destructive.
 // Nothing here drops a table, drops a column, or deletes a row.
 func EnsureServerSchema(ctx context.Context, db *DB) error {
-	return ensureSchema(ctx, db, "server", serverTables, serverUpdates)
+	if err := ensureSchema(ctx, db, "server", serverTables, serverUpdates); err != nil {
+		return err
+	}
+	if err := ensureClusterStateSchema(ctx, db); err != nil {
+		return fmt.Errorf("database: create cluster state schema: %w", err)
+	}
+	if err := migrateLegacyLearnedOrigins(ctx, db); err != nil {
+		return err
+	}
+	if err := ensureClusterConfigSchema(ctx, db); err != nil {
+		return err
+	}
+	return ensureClusterSecretsSchema(ctx, db)
 }
 
 // EnsureUsersSchema creates and updates every users.db table.
 //
 // Same contract as EnsureServerSchema: idempotent, add-only, and safe to run
 // from every node on every start.
-func EnsureUsersSchema(ctx context.Context, db *DB) error {
+func EnsureUsersSchema(ctx context.Context, db *DB, legacyTOTPEncryptors ...func(string) (string, int, error)) error {
+	if err := prepareLegacyPasswordHistory(ctx, db); err != nil {
+		return err
+	}
+	if err := prepareLegacyTOTPSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := prepareLegacyEmailVerificationSchema(ctx, db); err != nil {
+		return err
+	}
 	if err := ensureSchema(ctx, db, "users", usersTables, usersUpdates); err != nil {
 		return err
 	}
-	return migrateLegacyRecoveryKeys(ctx, db)
+	if err := migrateLegacyEmailVerifications(ctx, db); err != nil {
+		return err
+	}
+	if err := migrateLegacyPasswordHistory(ctx, db); err != nil {
+		return err
+	}
+	if err := EnsureOrgBlocklistsSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := ensureOrgDatasetsSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := EnsureOrgPoliciesSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := EnsureOrgDHCPSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := EnsureOrgBootSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := EnsureOrgGitSyncSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := migratePrivacyRequestColumns(ctx, db); err != nil {
+		return err
+	}
+	var encryptLegacyTOTP func(string) (string, int, error)
+	if len(legacyTOTPEncryptors) > 0 {
+		encryptLegacyTOTP = legacyTOTPEncryptors[0]
+	}
+	if err := migrateLegacyTOTPColumns(ctx, db, encryptLegacyTOTP); err != nil {
+		return err
+	}
+	if err := migrateLegacyRecoveryKeys(ctx, db); err != nil {
+		return err
+	}
+	if err := migratePrivacySubjects(ctx, db); err != nil {
+		return err
+	}
+	if err := migratePrivacyRequestKeys(ctx, db); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO admin_setup_state (id, setup_complete)
+		SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM admins) THEN 1 ELSE 0 END
+		WHERE NOT EXISTS (SELECT 1 FROM admin_setup_state WHERE id = 1)`); err != nil {
+		return fmt.Errorf("database: initialize admin setup state: %w", err)
+	}
+	return nil
 }
 
 // ensureSchema runs the two PART 10 phases against one database.

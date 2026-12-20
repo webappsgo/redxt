@@ -1,0 +1,13 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Custom domains</h1></header>
+<p>{{.Data.Total}} domains</p>
+{{if .Data.Domains}}
+<ul>
+  {{range .Data.Domains}}
+  <li><a href="{{$.Base}}/domains/{{.Domain}}">{{.Domain}}</a> — {{.OwnerType}} {{.OwnerID}} — {{.Status}} — SSL {{.SSLStatus}}</li>
+  {{end}}
+</ul>
+{{else}}
+<p>No custom domains are registered.</p>
+{{end}}
+{{end}}

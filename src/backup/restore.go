@@ -60,6 +60,7 @@ type RestoreOptions struct {
 	ScheduledBackupPassword string
 	Auth                    RestoreAuthContext
 	RestoredBy              string
+	AuditSource             string
 }
 
 // RestoreResult reports what a successful restore did, including whether
@@ -285,10 +286,10 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 		result.SetupToken = setupToken
 	}
 
-	s.audit(EventRestored, LevelInfo, actorOr(opts.RestoredBy), map[string]any{
+	s.auditFromSource(EventRestored, LevelInfo, actorOr(opts.RestoredBy), map[string]any{
 		"filename":    filepath.Base(opts.BackupPath),
 		"restored_by": actorOr(opts.RestoredBy),
-	})
+	}, opts.AuditSource)
 	return result, nil
 }
 
@@ -303,21 +304,21 @@ func (s *Service) storeRestoreSetupToken(token string) error {
 		return fmt.Errorf("backup: prepare restored server database: %w", err)
 	}
 	generate := func() (string, error) { return security.HashToken(token), nil }
-	if _, _, _, err := database.GetSecret(ctx, db, security.SecretSetupToken); err == nil {
-		if err := database.RotateSecret(ctx, db, security.SecretSetupToken, generate, 0); err != nil {
-			return fmt.Errorf("backup: store restored setup token: %w", err)
+	if _, _, _, err := database.GetSecret(ctx, db, security.SecretRestoreReauthToken); err == nil {
+		if err := database.RotateSecret(ctx, db, security.SecretRestoreReauthToken, generate, 0); err != nil {
+			return fmt.Errorf("backup: store restored reauthentication token: %w", err)
 		}
 	} else if errors.Is(err, database.ErrSecretNotFound) {
-		if _, _, err := database.EnsureSecret(ctx, db, security.SecretSetupToken, generate); err != nil {
-			return fmt.Errorf("backup: store restored setup token: %w", err)
+		if _, _, err := database.EnsureSecret(ctx, db, security.SecretRestoreReauthToken, generate); err != nil {
+			return fmt.Errorf("backup: store restored reauthentication token: %w", err)
 		}
 	} else {
 		return fmt.Errorf("backup: read restored setup token: %w", err)
 	}
 	if _, err := database.ExecContext(ctx, db, database.TimeoutWrite,
-		`INSERT INTO config (key, value, type, updated_at, updated_by)
-		 VALUES ('restore.reauth_pending', 'true', 'boolean', ?, 'system')
-		 ON CONFLICT (key) DO UPDATE SET value = 'true', type = 'boolean', updated_at = excluded.updated_at, updated_by = 'system'`,
+		`INSERT INTO restore_reauth_state (id, pending, updated_at)
+		 VALUES (1, 1, ?)
+		 ON CONFLICT (id) DO UPDATE SET pending = 1, updated_at = excluded.updated_at`,
 		database.FormatTime(time.Now().UTC())); err != nil {
 		return fmt.Errorf("backup: mark restored admin for re-authentication: %w", err)
 	}
@@ -417,7 +418,7 @@ func (s *Service) restoreDestination(name string) string {
 	case strings.HasPrefix(name, "yaml.d/"):
 		return filepath.Join(s.Paths.Config, "server.d", strings.TrimPrefix(name, "yaml.d/"))
 	case strings.HasPrefix(name, "assets/"):
-		return filepath.Join(s.Paths.Config, name)
+		return filepath.Join(s.Paths.Data, name)
 	case strings.HasPrefix(name, "ssl/"):
 		return filepath.Join(s.Paths.SSL, strings.TrimPrefix(name, "ssl/"))
 	case name == "ssl-external/cert":

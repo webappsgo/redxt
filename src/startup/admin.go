@@ -5,18 +5,27 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
+	dnsservice "github.com/webappsgo/redxt/src/dns"
+	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/logging"
+	"github.com/webappsgo/redxt/src/notify"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/rotation"
 	"github.com/webappsgo/redxt/src/scheduler"
 	"github.com/webappsgo/redxt/src/security"
+	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/handler"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/template"
+	"github.com/webappsgo/redxt/src/service"
+	tftpservice "github.com/webappsgo/redxt/src/tftp"
 	"github.com/webappsgo/redxt/src/update"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
@@ -35,8 +44,35 @@ func (s *Server) openAdminService() *admin.Service {
 		return nil
 	}
 	svc := admin.NewService(s.UsersDB, s.ServerDB, s.Config.Server.Security.AccountLockout)
+	s.registerAgentHealthChecks()
+	svc.SetSetupTokenPath(filepath.Join(s.Paths.Config, security.SetupTokenFilename))
 	svc.SetPasswordPolicy(s.Config.Server.Security.Password)
+	svc.SetSessionPolicy(s.Config.Server.Session)
 	svc.SetPartialSessionTTL(s.Config.Server.Auth.PartialSessionTTL.Duration())
+	svc.SetEmailVerificationPolicy(func() bool {
+		return s.Config.Server.Users.Registration.RequireEmailVerification
+	}, func(context.Context) bool {
+		_, available := s.Config.SMTPTransport()
+		return available
+	})
+	svc.SetNotificationDelivery(s.Config.AdminBasePath(), s.Config.Server.Notifications.RetentionDays, s.Config.Server.Notifications.Email.Events, func(ctx context.Context, recipient, templateName string, values map[string]string) error {
+		mailCfg := s.Config.Server.Notifications.Email
+		_, available := s.Config.SMTPTransport()
+		if !available {
+			return nil
+		}
+		message, err := notify.Load(filepath.Dir(s.Config.Path()), templateName)
+		if err != nil {
+			return err
+		}
+		base := notify.Vars(notify.GlobalVarInput{
+			AppName: s.Config.Server.ApplicationName, AppURL: s.Config.Server.PublicOrigin,
+			FQDN: s.Config.Server.FQDN, AdminEmail: mailCfg.From.Email,
+			RecipientEmail: recipient, Now: time.Now(),
+		})
+		rendered := notify.RenderTemplate(message, notify.Merge(base, values))
+		return s.sendContactMail(ctx, recipient, rendered.Subject, rendered.Body, "")
+	})
 	svc.SetSecurityEvent(func(event string, details map[string]any) {
 		attrs := make([]slog.Attr, 0, len(details))
 		for key, value := range details {
@@ -57,14 +93,27 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 	if err != nil {
 		return nil, err
 	}
-	securityCipher, err := security.NewCipher(s.Config.Server.Security.EncryptionKey, s.Config.Server.Security.EncryptionKeyVersion)
-	if err != nil && !s.Config.SecretsUnavailable() {
-		return nil, err
+	keys := s.EncryptionKeys
+	if keys == nil {
+		securityCipher, err := security.NewCipher(s.Config.Server.Security.EncryptionKey, s.Config.Server.Security.EncryptionKeyVersion)
+		if err != nil && !s.Config.SecretsUnavailable() {
+			return nil, err
+		}
+		keys = security.NewKeyRing(securityCipher)
 	}
-	svc.SetSecurityCipher(securityCipher)
+	svc.SetSecurityKeyRing(keys)
 
 	return admin.New(admin.Options{
-		Service: svc,
+		CacheDir: s.Paths.Cache,
+		Service:  svc,
+		RegularUsers: func() *service.Service {
+			if users == nil {
+				return nil
+			}
+			return users.Service()
+		}(),
+		URLVars:          s.URLVars,
+		OverlayAddresses: s.overlayAddresses,
 		ResolveOrigin: func(req *http.Request) (string, string) {
 			proto, host, port := s.URLVars.URLVars(req)
 			if host == "" {
@@ -76,12 +125,98 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 			}
 			return string(proto), origin
 		},
-		SecurityDB:           s.ServerDB,
-		SecurityPGPMetadata:  securityPGPMetadata(s.ServerDB),
-		SecurityPGPPublic:    func(context.Context) (string, error) { return security.ReadPGPPublic(s.Paths.Config) },
-		GenerateSecurityPGP:  s.generateSecurityPGP,
-		RotateSecurityPGP:    s.rotateSecurityPGP,
-		RepublishSecurityPGP: s.publishSecurityKeyservers,
+		SecurityDB: s.ServerDB,
+		TFTPPolicyChanged: func(policy tftpservice.SourcePolicy) {
+			if s.TFTP != nil {
+				if err := s.refreshTFTPPolicyWithBase(context.Background(), policy); err != nil && s.Log != nil {
+					s.Log.Warnf("Refresh agent-derived TFTP sources: %v", err)
+				}
+			}
+		},
+		DNSRecursionPolicyChanged: s.applyDNSRecursionPolicy,
+		DNSConditionalForwardRulesChanged: func(rules []dnsservice.ConditionalForwardRule) {
+			if s.DNSResolver == nil {
+				return
+			}
+			if err := s.DNSResolver.SetConditionalForwardRules(rules); err != nil && s.Log != nil {
+				s.Log.Errorf("Apply conditional DNS forward rules: %v", err)
+			}
+		},
+		DNSClientGroupForwardRulesChanged: func(rules []dnsservice.ClientGroupForwardRule) {
+			if s.DNSResolver == nil {
+				return
+			}
+			if err := s.DNSResolver.SetClientGroupForwardRules(rules); err != nil && s.Log != nil {
+				s.Log.Errorf("Apply DNS client-group forward rules: %v", err)
+			}
+		},
+		RotateInstallationSecret: func(ctx context.Context, actor, ip, reason string) error {
+			service := rotation.Service{Config: s.Config, ServerDB: s.ServerDB, UsersDB: s.UsersDB, Audit: func(event string, details map[string]any) {
+				s.Log.Audit(logging.AuditEntry{Event: event, Category: logging.CategorySecurity, Severity: logging.SeverityInfo, Actor: logging.AuditActor{Type: logging.ActorAdmin, ID: actor}, Details: details, Result: logging.ResultSuccess})
+			}}
+			_, err := service.RotateInstallationSecret(ctx, rotation.Request{Reason: reason, Actor: actor, IP: ip})
+			return err
+		},
+		RotateAgentSigningKey: func(ctx context.Context, actor string) (string, string, int, error) {
+			return s.rotateAgentSigningKey(ctx, actor)
+		},
+		RevokeAgentSigningKey: func(ctx context.Context, actor, kid string) (int, error) {
+			return s.revokeAgentSigningKey(ctx, actor, kid)
+		},
+		RotateEncryptionKey: func(ctx context.Context, actor, ip, reason string) error {
+			service := rotation.Service{Config: s.Config, ServerDB: s.ServerDB, UsersDB: s.UsersDB, Audit: func(event string, details map[string]any) {
+				s.Log.Audit(logging.AuditEntry{Event: event, Category: logging.CategorySecurity, Severity: logging.SeverityInfo, Actor: logging.AuditActor{Type: logging.ActorAdmin, ID: actor}, Details: details, Result: logging.ResultSuccess})
+			}}
+			var oldCipher *security.Cipher
+			oldVersion := s.Config.Server.Security.EncryptionKeyVersion
+			if s.EncryptionKeys != nil {
+				oldCipher = s.EncryptionKeys.Current()
+			}
+			_, rotateErr := service.RotateEncryptionKey(ctx, rotation.Request{Reason: reason, Actor: actor, IP: ip})
+			if s.Config.Server.Security.EncryptionKeyVersion != oldVersion {
+				newCipher, cipherErr := security.NewCipher(s.Config.Server.Security.EncryptionKey, s.Config.Server.Security.EncryptionKeyVersion)
+				if cipherErr != nil {
+					return cipherErr
+				}
+				replacement := security.NewKeyRing(newCipher)
+				if oldCipher != nil {
+					replacement = security.NewKeyRing(newCipher, oldCipher)
+				}
+				if s.EncryptionKeys == nil {
+					s.EncryptionKeys = replacement
+				} else {
+					s.EncryptionKeys.ReplaceWith(replacement)
+				}
+				svc.SetSecurityKeyRing(s.EncryptionKeys)
+			}
+			if rotateErr != nil {
+				return rotateErr
+			}
+			updated, _, recoverErr := service.RecoverEncryptionKeyRotation(ctx)
+			if recoverErr != nil {
+				return recoverErr
+			}
+			if s.EncryptionKeys == nil {
+				s.EncryptionKeys = updated
+			} else {
+				s.EncryptionKeys.ReplaceWith(updated)
+			}
+			svc.SetSecurityKeyRing(s.EncryptionKeys)
+			return nil
+		},
+		Allowlist: s.allowlistLookup,
+		IPBlocks:  s.ipBlockLookup,
+		ServerStatus: func(ctx context.Context) template.AdminServerStatus {
+			doc := redxtserver.BuildHealthResponse(redxtserver.Options{Config: s.Config, Mode: s.Mode.GetAppModeString(), Started: s.Started}, s.healthProbe(ctx))
+			return adminServerStatus(doc.Status)
+		},
+		BuildClusterBootstrap: s.buildClusterBootstrap,
+		ClusterInstanceID:     s.clusterInstanceID,
+		SecurityPGPMetadata:   securityPGPMetadata(s.ServerDB),
+		SecurityPGPPublic:     func(context.Context) (string, error) { return security.ReadPGPPublic(s.Paths.Config) },
+		GenerateSecurityPGP:   s.generateSecurityPGP,
+		RotateSecurityPGP:     s.rotateSecurityPGP,
+		RepublishSecurityPGP:  s.publishSecurityKeyservers,
 		ExportSecurityPGP: func(ctx context.Context) (string, error) {
 			secretValue, secretVersion, _, err := database.GetSecret(ctx, s.ServerDB, security.SecretInstallation)
 			if err != nil {
@@ -97,9 +232,14 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 			}
 			return security.DecryptPGPPrivateKey(privateEncrypted, installationSecret)
 		},
-		ImportSecurityPGP:    s.importSecurityPGP,
-		DeleteSecurityPGP:    s.deleteSecurityPGP,
-		DecryptSecurityValue: securityCipher.DecryptString,
+		ImportSecurityPGP: s.importSecurityPGP,
+		DeleteSecurityPGP: s.deleteSecurityPGP,
+		DecryptSecurityValue: func(value string) (string, error) {
+			if s.EncryptionKeys == nil {
+				return "", security.ErrDecryptFailed
+			}
+			return s.EncryptionKeys.DecryptString(value)
+		},
 		DecryptSecurityReport: func(ctx context.Context, encrypted string) (string, error) {
 			secretValue, secretVersion, _, err := database.GetSecret(ctx, s.ServerDB, security.SecretInstallation)
 			if err != nil {
@@ -156,12 +296,24 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 			}
 			s.Log.Security(event, attrs...)
 		},
-		Updates:     update.NewClient(),
-		BinaryPath:  s.Paths.Binary,
-		ServiceName: paths.ProjectName(),
-		DataDir:     s.Paths.Data,
-		Backups:     s.Backup,
-		Config:      s.Config,
+		Updates:         update.NewClient(),
+		BinaryPath:      s.Paths.Binary,
+		ServiceName:     paths.ProjectName(),
+		DataDir:         s.Paths.Data,
+		StartedElevated: paths.StartedElevated(),
+		RequestRestart: func() bool {
+			if s.restartRequested == nil || !serviceRestartsOnFailure(serviceManagerDetector()) {
+				return false
+			}
+			select {
+			case s.restartRequested <- struct{}{}:
+				return true
+			default:
+				return false
+			}
+		},
+		Backups: s.Backup,
+		Config:  s.Config,
 		GeoIPDatabases: func() []admin.GeoIPDatabaseState {
 			if s.GeoIP == nil {
 				return nil
@@ -224,6 +376,19 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 				Details: details, Result: result,
 			})
 		},
+		AuditContext: func(ctx context.Context, event, actor string, details map[string]any, success bool) {
+			result := logging.ResultFailure
+			severity := logging.SeverityWarn
+			if success {
+				result = logging.ResultSuccess
+				severity = logging.SeverityInfo
+			}
+			s.Log.Audit(logging.AuditEntry{
+				Event: event, Category: logging.CategoryServer, Severity: severity,
+				Actor:   logging.AuditActor{Type: logging.ActorAdmin, ID: actor},
+				Details: details, Result: result, Source: auditSource(ctx),
+			})
+		},
 		FQDN: func() string {
 			if s.SSL == nil {
 				return ""
@@ -235,6 +400,58 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 			return proto == urlvars.ProtoHTTPS
 		},
 	})
+}
+
+func (s *Server) applyDNSRecursionPolicy(policy config.DNSRecursion) {
+	if s.DNSQuery != nil {
+		s.DNSQuery.SetRecursionACL(s.makeDNSRecursionACL(policy))
+	}
+	if s.DNSResolver == nil {
+		return
+	}
+	anchors, err := configuredDNSNegativeTrustAnchors(policy.NegativeTrustAnchors)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.Warnf("Apply DNSSEC negative trust anchors: invalid configuration: %v", err)
+		}
+		return
+	}
+	changed, err := s.DNSResolver.SetNegativeTrustAnchors(anchors)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.Warnf("Apply DNSSEC negative trust anchors: %v", err)
+		}
+		return
+	}
+	s.DNSQuery.InvalidateRecursiveCacheZones(changed)
+}
+
+func (s *Server) makeDNSRecursionACL(policy config.DNSRecursion) *dnsservice.RecursionACL {
+	cidrs := policy.AllowedCIDRs
+	if policy.AllowAny {
+		cidrs = []string{"any"}
+	}
+	acl, err := dnsservice.NewRecursionACL(cidrs)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.Warnf("Invalid DNS recursion ACL; keeping private-network defaults: %v", err)
+		}
+		acl, _ = dnsservice.NewRecursionACL(nil)
+	}
+	return acl
+}
+
+func adminServerStatus(status string) template.AdminServerStatus {
+	switch status {
+	case health.StatusHealthy:
+		return template.AdminServerStatus{Healthy: true, StatusText: "Healthy"}
+	case health.StatusDegraded:
+		return template.AdminServerStatus{Degraded: true, StatusText: "Degraded"}
+	case health.StatusRestartRequired:
+		return template.AdminServerStatus{Degraded: true, StatusText: "Restart Required"}
+	default:
+		return template.AdminServerStatus{StatusText: "Issues"}
+	}
 }
 
 // regularUserSession reports whether a request carries a valid,

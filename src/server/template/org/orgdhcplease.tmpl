@@ -1,0 +1,36 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">DHCP leases</h1></header>
+<form method="get" action="{{.Base}}/orgs/{{.Data.Slug}}/dhcp/leases">
+  <label>Scope ID<input name="scope_id" value="{{.Data.Scope}}" inputmode="numeric"></label>
+  <label>State
+    <select name="state">
+      <option value="" {{if eq .Data.State ""}}selected{{end}}>All states</option>
+      <option value="offered" {{if eq .Data.State "offered"}}selected{{end}}>Offered</option>
+      <option value="active" {{if eq .Data.State "active"}}selected{{end}}>Active</option>
+      <option value="renewing" {{if eq .Data.State "renewing"}}selected{{end}}>Renewing</option>
+      <option value="rebinding" {{if eq .Data.State "rebinding"}}selected{{end}}>Rebinding</option>
+      <option value="released" {{if eq .Data.State "released"}}selected{{end}}>Released</option>
+      <option value="expired" {{if eq .Data.State "expired"}}selected{{end}}>Expired</option>
+      <option value="declined" {{if eq .Data.State "declined"}}selected{{end}}>Declined</option>
+    </select>
+  </label>
+  <button type="submit">Filter leases</button>
+</form>
+<p>{{.Data.Total}} matching lease{{if ne .Data.Total 1}}s{{end}}. The first 100 are shown.</p>
+{{if .Data.Leases}}
+<div class="table-scroll"><table>
+  <thead><tr><th scope="col">Address</th><th scope="col">Client</th><th scope="col">Hostname</th><th scope="col">State</th><th scope="col">Expires</th>{{if .Data.Admin}}<th scope="col">Actions</th>{{end}}</tr></thead>
+  <tbody>
+    {{range .Data.Leases}}
+    <tr>
+      <td class="long-string">{{.Lease.Address}}</td><td class="long-string">{{.Lease.ClientIdentifier}}</td><td>{{.Lease.Hostname}}</td><td>{{.Lease.State}}</td><td>{{if .ExpiresAtView.Display}}<time datetime="{{.ExpiresAtView.RFC3339}}">{{.ExpiresAtView.Display}}</time>{{else}}—{{end}}</td>
+      {{if $.Data.Admin}}<td><form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/dhcp/leases/{{.Lease.ID}}/release"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="release"><button type="submit">Release</button></form></td>{{end}}
+    </tr>
+    {{end}}
+  </tbody>
+</table></div>
+{{else}}
+<p>No DHCP leases match these filters.</p>
+{{end}}
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/dhcp">Back to DHCP scopes</a></p>
+{{end}}

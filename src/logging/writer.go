@@ -42,6 +42,7 @@ type File struct {
 	rotate   policy
 	keep     string
 	compress bool
+	mode     os.FileMode
 
 	handle   *os.File
 	size     int64
@@ -60,8 +61,17 @@ func Open(dir, name, rotate, keep string) (*File, error) {
 // before retention is applied, which backs the audit log's compress
 // setting.
 func OpenCompressed(dir, name, rotate, keep string, compress bool) (*File, error) {
+	return OpenCompressedWithMode(dir, name, rotate, keep, compress, logFileMode)
+}
+
+// OpenCompressedWithMode opens an append-only log with an explicit mode
+// applied to both live and rotated files.
+func OpenCompressedWithMode(dir, name, rotate, keep string, compress bool, mode os.FileMode) (*File, error) {
 	if name == "" {
 		return nil, errors.New("logging: empty log file name")
+	}
+	if mode.Perm() == 0 {
+		return nil, errors.New("logging: log file mode must grant owner access")
 	}
 	if err := os.MkdirAll(dir, logDirMode); err != nil {
 		return nil, fmt.Errorf("logging: create log dir %s: %w", dir, err)
@@ -76,6 +86,7 @@ func OpenCompressed(dir, name, rotate, keep string, compress bool) (*File, error
 		rotate:   parseRotate(rotate),
 		keep:     keep,
 		compress: compress,
+		mode:     mode,
 	}
 	if err := f.open(); err != nil {
 		return nil, err
@@ -171,7 +182,7 @@ func (f *File) Close() error {
 // modification time when it already holds data, so a restart inside an
 // existing period does not reset the rotation boundary.
 func (f *File) open() error {
-	handle, err := os.OpenFile(f.Path(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, logFileMode)
+	handle, err := os.OpenFile(f.Path(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, f.mode)
 	if err != nil {
 		return fmt.Errorf("logging: open %s: %w", f.Path(), err)
 	}
@@ -225,7 +236,7 @@ func (f *File) rotateLocked() error {
 	}
 
 	if f.compress {
-		if err := compressFile(rotated); err != nil {
+		if err := compressFile(rotated, f.mode); err != nil {
 			return err
 		}
 	}
@@ -320,7 +331,7 @@ func parseStamp(name, prefix, ext string) (time.Time, bool) {
 
 // compressFile gzips path to path+".gz" and removes the original. A
 // missing source is not an error: the file was already pruned.
-func compressFile(path string) error {
+func compressFile(path string, mode os.FileMode) error {
 	src, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -333,7 +344,7 @@ func compressFile(path string) error {
 	}()
 
 	dstPath := path + ".gz"
-	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, logFileMode)
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return fmt.Errorf("logging: create %s: %w", dstPath, err)
 	}

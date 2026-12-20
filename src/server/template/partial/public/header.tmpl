@@ -1,7 +1,7 @@
 {{define "public/header"}}<header class="site-header">
-  <a class="site-brand" href="{{.Base}}/">{{.AppName}}</a>
+  <a class="site-brand" href="{{.Base}}/">{{if .BrandLogoURL}}<picture class="site-brand-logo"><source media="(max-width: 600px)" srcset="{{.BrandLogoMobileURL}}"><img class="site-brand-logo" src="{{.BrandLogoDesktopURL}}" alt="{{.BrandTitle}}"></picture>{{else}}{{.BrandTitle}}{{end}}</a>
   {{template "public/nav" .}}
-  {{if .ShowNavDrawer}}<label class="nav-toggle" for="nav-toggle" aria-label="{{t "a11y.navigation"}}">☰</label>{{end}}
+  {{if .ShowNavDrawer}}<label class="nav-toggle" for="nav-toggle">☰</label>{{end}}
   {{if and .SignedIn .MultiUserEnabled}}{{template "public/actions_user" .}}{{else}}{{template "public/actions_guest" .}}{{end}}
   {{operatorHTML "header"}}
 </header>{{end}}

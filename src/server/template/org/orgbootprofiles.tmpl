@@ -1,0 +1,13 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Boot profiles</h1></header>
+{{if .Data.Editable}}<p><a href="/orgs/{{.Data.Slug}}/boot-profiles/add">Add a boot profile</a></p>{{end}}
+{{if .Data.Profiles}}
+<ul>
+  {{range .Data.Profiles}}
+  <li><a href="/orgs/{{$.Data.Slug}}/boot-profiles/{{.ID}}">{{.Name}}</a> — {{.Architecture}}, {{.Firmware}} — {{.Asset.Name}} ({{.Asset.OriginalFilename}})</li>
+  {{end}}
+</ul>
+{{else}}
+<p>No boot profiles are configured for this organization.</p>
+{{end}}
+{{end}}

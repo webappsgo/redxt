@@ -3,10 +3,15 @@ package server
 import (
 	"encoding/xml"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/swagger"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
@@ -17,7 +22,7 @@ func TestPublicFilesAreMountedAndRespectSitemapScope(t *testing.T) {
 	o.Routes.SitemapPages = []string{
 		"/server/about", "/server/help", "/server/help/mcp", "/server/privacy",
 		"/server/preferences", "/server/preferences/sync", "/server/preferences/tokens",
-		"/server/auth/login", "/server/contact",
+		"/server/auth/login", "/server/contact", "/server/terms",
 	}
 	o.Routes.SwaggerUI = stubHandler("swagger")
 	o.Routes.GraphQLUI = nil
@@ -53,7 +58,7 @@ func TestPublicFilesAreMountedAndRespectSitemapScope(t *testing.T) {
 		}
 	}
 	joined := strings.Join(got, "\n")
-	for _, want := range []string{"http://example.com/", "http://example.com/server/about", "http://example.com/server/help/mcp", "http://example.com/server/docs/swagger"} {
+	for _, want := range []string{"http://example.com/", "http://example.com/server/about", "http://example.com/server/terms", "http://example.com/server/help/mcp", "http://example.com/server/docs/swagger"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("sitemap missing %q: %v", want, got)
 		}
@@ -105,5 +110,65 @@ func TestPublicFeedsAreEmptyValidAndConditionallyCached(t *testing.T) {
 		if post.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s = %d, want 405", tc.path, post.Code)
 		}
+	}
+}
+
+func TestLLMSDiscoveryUsesRegistryAndSafeCustomSections(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Contact.General.Email = "api@example.com"
+	cfg.Server.Contact.Security.Email = "security@example.com"
+	cfg.Web.LLMS.CustomSections = []config.LLMSSection{{Title: "Operator notes", Content: `<script>alert(1)</script> [unsafe](javascript:alert(1)) [safe](/docs)`}}
+	registry := swagger.NewRegistry()
+	for _, op := range []swagger.Operation{
+		{ID: "health", Method: http.MethodGet, Scope: swagger.ScopeRoot, Path: "/server/healthz", Summary: "Health", Auth: swagger.AuthNone, ResponseKind: swagger.KindJSON},
+		{ID: "public", Method: http.MethodGet, Scope: swagger.ScopeAPI, Path: "/server/about", Summary: "About", Auth: swagger.AuthNone, ResponseKind: swagger.KindJSON},
+		{ID: "private", Method: http.MethodPost, Scope: swagger.ScopeAPI, Path: "/users/tokens", Summary: "Create token", Auth: swagger.AuthBearer, ResponseKind: swagger.KindJSON},
+		{ID: "admin", Method: http.MethodGet, Scope: swagger.ScopeAPI, Path: "/server/custom-console/users", Tag: "admin", Summary: "Admin", Auth: swagger.AuthBearer, ResponseKind: swagger.KindJSON},
+		{ID: "metrics", Method: http.MethodGet, Scope: swagger.ScopeAPI, Path: "/server/custom-metrics", Summary: "Metrics", Auth: swagger.AuthBearer, Internal: true, ResponseKind: swagger.KindJSON},
+	} {
+		if err := registry.Register(op); err != nil {
+			t.Fatalf("Register(%s): %v", op.ID, err)
+		}
+	}
+	public := newPublicFiles(cfg, urlvars.New(urlvars.Options{Domain: "example.com", SkipPublicIPDetection: true}), nil, false, false, registry, "")
+	for _, path := range []string{"/.well-known/llms.txt", "/llms.txt"} {
+		recorder := httptest.NewRecorder()
+		public.llms(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		body := recorder.Body.String()
+		if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Fatalf("GET %s = %d, content type %q", path, recorder.Code, recorder.Header().Get("Content-Type"))
+		}
+		for _, want := range []string{"# redxt", "http://example.com/api/v1", "Authentication: Bearer", "http://example.com/api/v1/server/mcp", "GET /server/healthz", "GET /api/v1/server/about", "POST /api/v1/users/tokens", "API issues: api@example.com", "Security: security@example.com", "&lt;script&gt;", "[safe](/docs)"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s missing %q: %s", path, want, body)
+			}
+		}
+		for _, absent := range []string{"/server/custom-console", "/server/custom-metrics", "javascript:", "<script>"} {
+			if strings.Contains(body, absent) {
+				t.Errorf("%s includes excluded/unsafe value %q: %s", path, absent, body)
+			}
+		}
+		head := httptest.NewRecorder()
+		public.llms(head, httptest.NewRequest(http.MethodHead, path, nil))
+		if head.Code != http.StatusOK || head.Body.Len() != 0 {
+			t.Errorf("HEAD %s = %d with body length %d", path, head.Code, head.Body.Len())
+		}
+	}
+}
+
+func TestLLMSOperatorFileOverridesGeneratedContent(t *testing.T) {
+	data := t.TempDir()
+	filename := filepath.Join(data, "web", ".well-known", "llms.txt")
+	if err := os.MkdirAll(filepath.Dir(filename), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filename, []byte("operator content\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	public := newPublicFiles(config.DefaultConfig(), nil, nil, false, false, nil, data)
+	recorder := httptest.NewRecorder()
+	public.llms(recorder, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "operator content\n" {
+		t.Fatalf("override response = %d %q", recorder.Code, recorder.Body.String())
 	}
 }

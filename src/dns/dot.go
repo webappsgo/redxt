@@ -1,7 +1,9 @@
 package dns
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -57,13 +59,15 @@ func StartDoTWithListener(listener net.Listener, handler mdns.Handler, tlsConfig
 		config.MinVersion = tls.VersionTLS12
 	}
 	config.NextProtos = []string{"dot"}
-	listener = tls.NewListener(listener, config)
+	config.ClientAuth = tls.RequestClientCert
+	listener = &dotCredentialListener{Listener: tls.NewListener(listener, config)}
 
 	started := make(chan struct{}, 1)
 	service := &DoTService{Errors: make(chan error, 1)}
 	service.server = &mdns.Server{
-		Listener: listener,
-		Handler:  handler,
+		Listener:       listener,
+		Handler:        handler,
+		DecorateReader: captureDNSReader,
 		NotifyStartedFunc: func() {
 			started <- struct{}{}
 		},
@@ -85,6 +89,63 @@ func StartDoTWithListener(listener net.Listener, handler mdns.Handler, tlsConfig
 		return nil, fmt.Errorf("dns: start DoT listener: %w", err)
 	}
 }
+
+type dotCredentialListener struct{ net.Listener }
+
+func (l *dotCredentialListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		_ = conn.Close()
+		return nil, errors.New("dns: DoT listener did not return a TLS connection")
+	}
+	return &dotCredentialConn{Conn: tlsConn}, nil
+}
+
+type dotCredentialConn struct {
+	*tls.Conn
+	handshake    sync.Once
+	handshakeErr error
+	remote       net.Addr
+}
+
+func (c *dotCredentialConn) Read(buffer []byte) (int, error) {
+	c.handshake.Do(func() {
+		c.handshakeErr = c.Handshake()
+		if c.handshakeErr == nil {
+			state := c.ConnectionState()
+			remote := c.Conn.RemoteAddr()
+			fingerprint := ""
+			if len(state.PeerCertificates) > 0 {
+				digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+				fingerprint = hex.EncodeToString(digest[:])
+			}
+			c.remote = dotCredentialAddr{Addr: remote, fingerprint: fingerprint}
+		}
+	})
+	if c.handshakeErr != nil {
+		return 0, c.handshakeErr
+	}
+	return c.Conn.Read(buffer)
+}
+
+func (c *dotCredentialConn) RemoteAddr() net.Addr {
+	if c.remote != nil {
+		return c.remote
+	}
+	return c.Conn.RemoteAddr()
+}
+
+type dotCredentialAddr struct {
+	net.Addr
+	fingerprint string
+}
+
+func (a dotCredentialAddr) DNSCredentialFingerprint() string { return a.fingerprint }
+func (dotCredentialAddr) DNSAuditTransport() string          { return "dot" }
 
 // Shutdown stops the listener and waits for its DNS query loop.
 func (s *DoTService) Shutdown() error {

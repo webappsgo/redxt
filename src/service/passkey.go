@@ -75,6 +75,9 @@ func (s *Service) BeginPasskeyRegistration(ctx context.Context, userID int64, pa
 	if !s.users().Auth.Allow2FA {
 		return PasskeyRegistrationStart{}, ErrDisabled
 	}
+	if s.cipher == nil {
+		return PasskeyRegistrationStart{}, errors.New("service: MFA encryption is unavailable")
+	}
 	account, err := s.store.UserByID(ctx, userID)
 	if err != nil {
 		return PasskeyRegistrationStart{}, mapStoreErr(err)
@@ -131,15 +134,36 @@ func (s *Service) BeginPasskeyRegistration(ctx context.Context, userID int64, pa
 	if err != nil {
 		return PasskeyRegistrationStart{}, err
 	}
-	now := s.now()
-	if err = s.store.SavePasskeyChallenge(ctx, store.PasskeyChallenge{
-		UserID: userID, ChallengeIDHash: security.HashToken(challengeID),
-		Challenge: string(encodedSession), Origin: originURL, RPID: rpID,
-		CreatedAt: now, ExpiresAt: now.Add(passkeyChallengeLifetime),
-	}); err != nil {
+	encodedOptions, err := json.Marshal(options)
+	if err != nil {
 		return PasskeyRegistrationStart{}, err
 	}
-	return PasskeyRegistrationStart{Options: options, ChallengeID: challengeID}, nil
+	encryptedChallengeID, err := s.cipher.EncryptString(challengeID)
+	if err != nil {
+		return PasskeyRegistrationStart{}, err
+	}
+	now := s.now()
+	saved, err := s.store.SavePasskeyChallenge(ctx, store.PasskeyChallenge{
+		UserID: userID, ChallengeIDHash: security.HashToken(challengeID),
+		ChallengeIDEncrypted: encryptedChallengeID, OptionsJSON: string(encodedOptions),
+		Challenge: string(encodedSession), Origin: originURL, RPID: rpID,
+		CreatedAt: now, ExpiresAt: now.Add(passkeyChallengeLifetime),
+	})
+	if err != nil {
+		return PasskeyRegistrationStart{}, err
+	}
+	if saved.ChallengeIDHash == security.HashToken(challengeID) {
+		return PasskeyRegistrationStart{Options: options, ChallengeID: challengeID}, nil
+	}
+	savedChallengeID, err := s.cipher.DecryptString(saved.ChallengeIDEncrypted)
+	if err != nil || security.HashToken(savedChallengeID) != saved.ChallengeIDHash {
+		return PasskeyRegistrationStart{}, errors.New("service: stored passkey challenge ID is invalid")
+	}
+	var savedOptions protocol.CredentialCreation
+	if err := json.Unmarshal([]byte(saved.OptionsJSON), &savedOptions); err != nil {
+		return PasskeyRegistrationStart{}, fmt.Errorf("service: decode saved passkey options: %w", err)
+	}
+	return PasskeyRegistrationStart{Options: &savedOptions, ChallengeID: savedChallengeID}, nil
 }
 
 // CompletePasskeyRegistration validates an attestation against the one-use
@@ -334,7 +358,7 @@ func (s *Service) CompletePartialPasskeyLogin(ctx context.Context, partialToken,
 	}
 	user := passkeyWebAuthnUser{account: account, credentials: credentials}
 	credential, err := wa.ValidateLogin(user, session, parsed)
-	if err != nil || credential == nil || !credential.Flags.UserVerified {
+	if err != nil || credential == nil || !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
 		if failureErr := s.recordTwoFactorLoginFailure(ctx, account.ID); failureErr != nil {
 			return store.PartialSession{}, model.User{}, failureErr
 		}

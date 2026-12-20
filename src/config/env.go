@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/redxt/src/common/domain"
 )
 
 var errInvalidClusterAPIServer = errors.New("invalid cluster API server URL")
@@ -140,11 +142,21 @@ var EveryStartVars = []string{
 
 func (c *Config) applyOutputEnv() {
 	if value := strings.TrimSpace(os.Getenv("REDXT_OUTPUT_COLOR")); value != "" {
-		c.Server.Output.Color = value
+		if _, err := ParseBool(value, false); err == nil || strings.EqualFold(value, "auto") {
+			c.Server.Output.Color = value
+			c.SetSource("server.output.color", "environment variable REDXT_OUTPUT_COLOR")
+		} else {
+			c.warnf("invalid REDXT_OUTPUT_COLOR %q, ignoring it", value)
+		}
 	}
 	if value, ok := os.LookupEnv("REDXT_OUTPUT_EMOJI"); ok {
-		if parsed, err := strconv.ParseBool(strings.TrimSpace(value)); err == nil {
+		fallback := c.Server.Output.Emoji != nil && *c.Server.Output.Emoji
+		if _, err := ParseBool(value, fallback); err != nil {
+			ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
+		} else {
+			parsed := ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
 			c.Server.Output.Emoji = &parsed
+			c.SetSource("server.output.emoji", "environment variable REDXT_OUTPUT_EMOJI")
 		}
 	}
 }
@@ -155,20 +167,26 @@ func (c *Config) applyInitEnv(firstRun bool) {
 		return
 	}
 	defaults := DefaultConfig()
-	if v := os.Getenv("APPLICATION_NAME"); v != "" && c.Server.ApplicationName == DefaultApplicationName {
-		c.Server.ApplicationName = v
+	if v := os.Getenv("APPLICATION_NAME"); v != "" {
+		if c.Server.ApplicationName == DefaultApplicationName {
+			c.Server.ApplicationName = v
+		}
+		if c.Server.Branding.Title == defaults.Server.Branding.Title {
+			c.Server.Branding.Title = v
+		}
 	}
-	if v := os.Getenv("APPLICATION_TAGLINE"); v != "" && c.Server.ApplicationTagline == DefaultApplicationTagline {
-		c.Server.ApplicationTagline = v
+	if v := os.Getenv("APPLICATION_TAGLINE"); v != "" {
+		if c.Server.ApplicationTagline == DefaultApplicationTagline {
+			c.Server.ApplicationTagline = v
+		}
+		if c.Server.Branding.Tagline.Text == "" && !c.Server.Branding.Tagline.IsMap {
+			c.Server.Branding.Tagline.Text = v
+		}
 	}
 	c.applyDatabaseInitEnv(defaults)
 	c.applyCacheInitEnv()
 	if v := strings.TrimSpace(os.Getenv("I2P_ENABLED")); v != "" && c.Server.I2P.Enabled == defaults.Server.I2P.Enabled {
-		if enabled, ok := ParseBool(v); ok {
-			c.Server.I2P.Enabled = enabled
-		} else {
-			c.warnf("invalid I2P_ENABLED %q, ignoring it", v)
-		}
+		c.Server.I2P.Enabled = ParseBoolOrDefault("I2P_ENABLED", v, c.Server.I2P.Enabled)
 	}
 
 	smtp := &c.Server.Notifications.Email.SMTP
@@ -417,5 +435,5 @@ func isSMTPTLSMode(v string) bool {
 // highest-priority source for the server's own FQDN after
 // reverse-proxy headers.
 func Domain() string {
-	return strings.TrimSpace(os.Getenv("DOMAIN"))
+	return strings.Join(domain.NormalizeList(os.Getenv("DOMAIN")), ",")
 }

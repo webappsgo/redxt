@@ -1,9 +1,15 @@
 {{define "content"}}
 
-  <h1 id="security-contact-title">{{t "public.security.contact_title"}}</h1>
-  <p>{{t "public.security.contact_intro"}}</p>
+  <header class="page-header">
+    <nav class="breadcrumb" aria-label="{{t "public.security.title"}}"><a href="{{.Base}}/server/security">← {{t "public.security.title"}}</a></nav>
+    <h1 class="page-title">{{t "public.security.contact_title"}}</h1>
+    <p class="page-lead">{{t "public.security.contact_intro"}}</p>
+  </header>
+  <section class="section-card" aria-labelledby="security-contact-details">
+    <h2 id="security-contact-details">{{t "common.details"}}</h2>
   {{if .Data.Error}}<p role="alert">{{.Data.Error}}</p>{{end}}
   <form method="post" action="{{.Base}}/server/contact">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
     <input type="hidden" name="security_id" value="{{.Data.Form.SecurityID}}">
     <input type="hidden" name="form_token" value="{{.Data.Form.FormToken}}">
     <input type="hidden" name="step" value="submit">
@@ -26,4 +32,5 @@
     <fieldset><legend>{{t "public.security.captcha"}}</legend><p>{{.Data.CaptchaQuestion}}</p><input type="hidden" name="captcha_id" value="{{.Data.CaptchaID}}"><label>{{t "public.security.answer"}} <input name="captcha_answer" inputmode="numeric" required></label></fieldset>
     <button type="submit">{{t "public.security.review_report"}}</button>
   </form>
+  </section>
 {{end}}

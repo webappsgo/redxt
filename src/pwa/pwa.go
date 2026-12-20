@@ -36,7 +36,7 @@ var componentsCSS []byte
 // implementation while the PWA handler owns their versioned URLs.
 type Options struct {
 	Config         *config.Config
-	AppCSS         []byte
+	PublicCSS      []byte
 	AdminCSS       []byte
 	AdminJS        []byte
 	MaintenanceCSS []byte
@@ -65,16 +65,16 @@ func NewHandler(opts Options) http.Handler {
 		assets: map[string]asset{
 			"/static/css/common.css":      {contentType: "text/css; charset=utf-8", data: commonCSS},
 			"/static/css/components.css":  {contentType: "text/css; charset=utf-8", data: componentsCSS},
-			"/static/css/app.css":         {contentType: "text/css; charset=utf-8", data: append([]byte(nil), opts.AppCSS...)},
+			"/static/css/public.css":      {contentType: "text/css; charset=utf-8", data: append([]byte(nil), opts.PublicCSS...)},
 			"/static/css/admin.css":       {contentType: "text/css; charset=utf-8", data: append([]byte(nil), opts.AdminCSS...)},
 			"/static/css/runtime.css":     {contentType: "text/css; charset=utf-8", data: renderRuntimeCSS(opts.Config), stamp: runtimeStamp(opts.Config)},
 			"/static/css/maintenance.css": {contentType: "text/css; charset=utf-8", data: append([]byte(nil), opts.MaintenanceCSS...)},
-			"/static/js/admin.js":         {contentType: "text/javascript; charset=utf-8", data: append([]byte(nil), opts.AdminJS...)},
+			"/static/js/admin.js":         {contentType: "text/javascript; charset=utf-8", data: append(append([]byte(nil), appJS...), opts.AdminJS...)},
 			"/static/js/app.js":           {contentType: "text/javascript; charset=utf-8", data: appJS},
 		},
 		icons: make(map[string][]byte),
 	}
-	for _, size := range []int{72, 96, 128, 144, 152, 180, 192, 384, 512} {
+	for _, size := range []int{16, 32, 48, 72, 96, 128, 144, 152, 180, 192, 384, 512} {
 		name := "icon-" + strconv.Itoa(size) + ".png"
 		h.icons[name] = renderIcon(size)
 	}
@@ -224,7 +224,7 @@ func (h *handler) renderWorker() []byte {
 	precache := []string{
 		"/static/css/common.css?v=" + h.stamp,
 		"/static/css/components.css?v=" + h.stamp,
-		"/static/css/app.css?v=" + h.stamp,
+		"/static/css/public.css?v=" + h.stamp,
 		"/static/js/app.js?v=" + h.stamp,
 		"/static/icons/icon-192.png?v=" + h.stamp,
 		"/static/icons/icon-512.png?v=" + h.stamp,
@@ -238,6 +238,14 @@ func (h *handler) renderWorker() []byte {
 }
 
 var iconCache sync.Map
+
+// DefaultIconPNG returns a copy of the embedded application icon at size.
+func DefaultIconPNG(size int) []byte {
+	if size < 16 || size > 512 {
+		return nil
+	}
+	return append([]byte(nil), renderIcon(size)...)
+}
 
 func renderIcon(size int) []byte {
 	if cached, ok := iconCache.Load(size); ok {

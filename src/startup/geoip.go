@@ -74,24 +74,23 @@ func (s *Server) geoIPLookup() func(string) (middleware.GeoResult, bool) {
 
 	return func(address string) (middleware.GeoResult, bool) {
 		ip := net.ParseIP(address)
-		if ip == nil {
-			return middleware.GeoResult{}, false
+		country, countryAvailable := s.GeoIP.LookupCountry(ip)
+		var result geoip.Result
+		if ip != nil {
+			result = s.GeoIP.Lookup(ip)
 		}
-
-		result := s.GeoIP.Lookup(ip)
-		if result.CountryCode == "" && result.ASNNumber == 0 && result.ASNOrganization == "" {
-			return middleware.GeoResult{}, false
-		}
+		result.CountryCode = country
 
 		asn := ""
 		if result.ASNNumber != 0 {
 			asn = strconv.FormatUint(uint64(result.ASNNumber), 10)
 		}
 		return middleware.GeoResult{
-			Country:      result.CountryCode,
-			ASN:          asn,
-			Organization: result.ASNOrganization,
-		}, true
+			Country:                result.CountryCode,
+			ASN:                    asn,
+			Organization:           result.ASNOrganization,
+			CountryLookupAvailable: countryAvailable,
+		}, countryAvailable || result.ASNNumber != 0 || result.ASNOrganization != "" || result.City != "" || result.State1 != "" || result.State2 != "" || result.Postcode != "" || result.Timezone != ""
 	}
 }
 

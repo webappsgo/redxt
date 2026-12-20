@@ -175,6 +175,13 @@ const graphiqlCSS = `
       gap: 1rem;
     }
 
+    .topbar .links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.75rem;
+      padding: 0.5rem;
+    }
+
     a { color: var(--field); text-decoration: underline; }
 
     .content {
@@ -232,9 +239,12 @@ const graphiqlCSS = `
       border-radius: 4px;
       padding: 0.45rem;
       width: 100%;
+      min-height: 2.75rem;
+      box-sizing: border-box;
     }
 
     input { font: inherit; }
+    textarea { font-size: 1rem; }
 
     textarea { resize: vertical; }
 
@@ -294,6 +304,9 @@ const graphiqlCSS = `
 
     .schema summary {
       cursor: pointer;
+      display: flex;
+      align-items: center;
+      min-height: 2.75rem;
       padding: 0.5rem 0;
       color: var(--accent);
     }

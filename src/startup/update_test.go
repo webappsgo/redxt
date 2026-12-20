@@ -119,9 +119,12 @@ func TestFailedScheduledCheckKeepsLastSuccessfulResult(t *testing.T) {
 	if state == nil || taskStatus != "failed" || !state.CheckedAt.Equal(checkedAt) || state.Available {
 		t.Fatalf("state/status = (%+v, %q), want previous successful result and failed task", state, taskStatus)
 	}
-	var output bytes.Buffer
-	printUpdateCheckStatus(ctx, IO{Out: &output}, resolved, dbConfig)
-	if !strings.Contains(output.String(), "failed; showing last successful result") || !strings.Contains(output.String(), "Update check: current") {
-		t.Fatalf("status after failed attempt = %q", output.String())
+	var output, diagnostic bytes.Buffer
+	printUpdateCheckStatus(ctx, IO{Out: &output, Err: &diagnostic}, resolved, dbConfig)
+	if strings.Contains(output.String(), "failed;") || !strings.Contains(output.String(), "Update check: current") {
+		t.Fatalf("stdout after failed attempt = %q", output.String())
+	}
+	if !strings.Contains(diagnostic.String(), "failed; showing last successful result") {
+		t.Fatalf("stderr after failed attempt = %q", diagnostic.String())
 	}
 }

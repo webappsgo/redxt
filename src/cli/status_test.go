@@ -81,8 +81,8 @@ func TestStatusExitCode(t *testing.T) {
 		want   int
 	}{
 		{status: health.StatusHealthy, want: 0},
-		{status: health.StatusDegraded, want: 0},
-		{status: health.StatusRestartRequired, want: 0},
+		{status: health.StatusDegraded, want: 1},
+		{status: health.StatusRestartRequired, want: 1},
 		{status: health.StatusUnhealthy, want: 1},
 		{status: health.StatusMaintenance, want: 1},
 		{status: health.StatusShuttingDown, want: 1},
@@ -114,7 +114,7 @@ func serveStatus(t *testing.T, handler http.HandlerFunc) StatusOptions {
 	if err != nil {
 		t.Fatalf("parsing test server port: %v", err)
 	}
-	return StatusOptions{Address: host, Port: port}
+	return StatusOptions{Address: host, Port: port, Program: "redxt-test"}
 }
 
 func TestStatus(t *testing.T) {
@@ -139,14 +139,17 @@ func TestStatus(t *testing.T) {
 			wantOut:  "status: healthy",
 		},
 		{
-			name: "unhealthy server exits one but still prints",
+			name: "unhealthy result goes to stderr",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusUnhealthy})
+				_ = json.NewEncoder(w).Encode(health.Response{
+					Status: health.StatusUnhealthy,
+					Checks: health.ChecksInfo{Database: health.CheckError},
+				})
 			},
 			wantCode: 1,
-			wantOut:  "status: unhealthy",
+			wantErr:  "database check error",
 		},
 		{
 			name: "unreadable payload",
@@ -169,10 +172,38 @@ func TestStatus(t *testing.T) {
 			if tt.wantOut != "" && !strings.Contains(out.String(), tt.wantOut) {
 				t.Fatalf("stdout = %q, want it to contain %q", out.String(), tt.wantOut)
 			}
+			if tt.wantErr != "" && out.Len() != 0 {
+				t.Fatalf("stdout = %q, want unhealthy result only on stderr", out.String())
+			}
 			if tt.wantErr != "" && !strings.Contains(errOut.String(), tt.wantErr) {
 				t.Fatalf("stderr = %q, want it to contain %q", errOut.String(), tt.wantErr)
 			}
+			if tt.wantCode != 0 && !strings.HasPrefix(errOut.String(), "Error: redxt-test: status:") {
+				t.Fatalf("stderr = %q, want an Error-prefixed program diagnostic", errOut.String())
+			}
 		})
+	}
+}
+
+func TestStatusLocalizesErrorsAndSendsLanguage(t *testing.T) {
+	opts := serveStatus(t, func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept-Language"); got != "ja" {
+			t.Errorf("Accept-Language = %q, want ja", got)
+		}
+		_, _ = w.Write([]byte("not-json"))
+	})
+	opts.Language = "ja"
+	var out, errOut strings.Builder
+	if code := Status(context.Background(), opts, &out, &errOut); code != 1 {
+		t.Fatalf("Status() = %d, want 1", code)
+	}
+	for _, want := range []string{"エラー:", "状態確認", "読み取れないヘルス応答"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("stderr = %q, want localized text %q", errOut.String(), want)
+		}
+	}
+	if strings.Contains(errOut.String(), "unreadable health response") {
+		t.Fatalf("stderr retained hardcoded English: %q", errOut.String())
 	}
 }
 
@@ -189,11 +220,14 @@ func TestStatusServerNotRunning(t *testing.T) {
 	}
 
 	var out, errOut strings.Builder
-	code := Status(context.Background(), StatusOptions{Address: "127.0.0.1", Port: port}, &out, &errOut)
+	code := Status(context.Background(), StatusOptions{Address: "127.0.0.1", Port: port, Program: "redxt-test"}, &out, &errOut)
 	if code != 1 {
 		t.Fatalf("Status() = %d, want 1", code)
 	}
 	if !strings.Contains(errOut.String(), "not responding") {
 		t.Fatalf("stderr = %q, want it to report an unresponsive server", errOut.String())
+	}
+	if !strings.HasPrefix(errOut.String(), "Error: redxt-test: status:") {
+		t.Fatalf("stderr = %q, want an Error-prefixed program diagnostic", errOut.String())
 	}
 }

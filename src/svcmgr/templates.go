@@ -37,6 +37,24 @@ ReadWritePaths=-/usr/local/bin
 WantedBy=multi-user.target
 `
 
+const systemdUserTemplate = `[Unit]
+Description={project_name} service
+Documentation=https://{project_org}.github.io/{project_name}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={binary_path}
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+`
+
 // openrcTemplate is verbatim per AI.md PART 25 "Service Templates" >
 // OpenRC (Alpine, Gentoo, Devuan). Built by concatenation because the
 // comment line embeds literal backticks, which a backtick-delimited raw
@@ -45,13 +63,15 @@ const openrcTemplate = `#!/sbin/openrc-run
 # Service identity comes from {internal_name} so config_dir/data_dir paths stay
 # stable across binary renames (see PART 0 → "Why ` + "`" + `{internal_name}` + "`" + ` exists separately from ` + "`" + `{project_name}` + "`" + `").
 
-name="{internal_name}"
+name="{service_name}"
 description="{app_name}"
 # actual binary (may differ from {internal_name} after rename)
 command="/usr/local/bin/{project_name}"
 command_args=""
-command_user="{internal_name}:{internal_name}"
-pidfile="/var/run/{internal_org}/{internal_name}.pid"
+# No command_user: the service starts as root so the binary can bind privileged ports, then drops to
+# {internal_name}:{internal_name} in-process (PART 8). start_pre creates the pid and log directories.
+# This is OpenRC's supervisor PID file, separate from the server's own PID file.
+pidfile="/var/run/{internal_org}-{service_name}.pid"
 command_background=true
 output_log="/var/log/{internal_org}/{internal_name}/server.log"
 error_log="/var/log/{internal_org}/{internal_name}/error.log"
@@ -63,7 +83,9 @@ depend() {
 }
 
 start_pre() {
-    checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/run/{internal_org}
+    checkpath -d -m 0755 /var/run/{internal_org}
+    checkpath -d -m 0755 /var/log/{internal_org}
+    checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/run/{internal_org}/{internal_name}
     checkpath -d -m 0755 -o {internal_name}:{internal_name} /var/log/{internal_org}/{internal_name}
 }
 `
@@ -72,7 +94,7 @@ start_pre() {
 // SysVinit (legacy Linux, init.d).
 const sysvinitTemplate = `#!/bin/sh
 ### BEGIN INIT INFO
-# Provides:          {internal_name}
+# Provides:          {service_name}
 # Required-Start:    $network $remote_fs $syslog
 # Required-Stop:     $network $remote_fs $syslog
 # Default-Start:     2 3 4 5
@@ -81,10 +103,10 @@ const sysvinitTemplate = `#!/bin/sh
 # Description:       {app_name} daemon
 ### END INIT INFO
 
-NAME={internal_name}
+NAME={service_name}
 DAEMON=/usr/local/bin/{project_name}
 DAEMON_USER={internal_name}
-PIDFILE=/var/run/{internal_org}/{internal_name}.pid
+PIDFILE=/var/run/{internal_org}/{service_name}.pid
 LOGFILE=/var/log/{internal_org}/{internal_name}/server.log
 
 case "$1" in
@@ -139,14 +161,14 @@ exec svlogd -tt /var/log/{internal_org}/{internal_name}
 // rc.d (FreeBSD).
 const rcdTemplate = `#!/bin/sh
 
-# PROVIDE: {internal_name}
+# PROVIDE: {service_name}
 # REQUIRE: NETWORKING
 # KEYWORD: shutdown
 
 . /etc/rc.subr
 
-name="{internal_name}"
-rcvar="{internal_name}_enable"
+name="{service_name}"
+rcvar="{service_name}_enable"
 command="/usr/local/bin/{project_name}"
 
 load_rc_config $name
@@ -163,16 +185,16 @@ const launchdTemplate = `<?xml version="1.0" encoding="UTF-8"?>
     <string>{plist_name}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/{project_name}</string>
+        <string>{binary_path}</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/var/log/{internal_org}/{internal_name}/stdout.log</string>
+    <string>{log_dir}/stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>/var/log/{internal_org}/{internal_name}/stderr.log</string>
+    <string>{log_dir}/stderr.log</string>
 </dict>
 </plist>
 `
@@ -187,14 +209,22 @@ func render(tpl string, c Context) string {
 		"{project_org}", c.ProjectOrg,
 		"{internal_org}", c.InternalOrg,
 		"{internal_name}", c.InternalName,
+		"{service_name}", c.serviceName(),
 		"{app_name}", c.appName(),
 		"{plist_name}", c.plistName(),
+		"{binary_path}", c.BinaryPath,
+		"{log_dir}", c.LogDir,
 	)
 	return replacer.Replace(tpl)
 }
 
 // RenderSystemd renders the systemd unit file for c.
-func RenderSystemd(c Context) string { return render(systemdTemplate, c) }
+func RenderSystemd(c Context) string {
+	if c.UserService {
+		return render(systemdUserTemplate, c)
+	}
+	return render(systemdTemplate, c)
+}
 
 // RenderOpenRC renders the OpenRC init script for c.
 func RenderOpenRC(c Context) string { return render(openrcTemplate, c) }

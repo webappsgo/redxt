@@ -22,7 +22,6 @@ var errBackupEncryptionReadOnly = errors.New("backup encryption state is read-on
 // backupSettingsView is the safe settings projection shared by the page and API.
 type backupSettingsView struct {
 	Backup backupSettingsBackupView `json:"backup"`
-	Import backupSettingsImportView `json:"import"`
 }
 
 type backupSettingsBackupView struct {
@@ -37,17 +36,8 @@ type backupSettingsEncryptionView struct {
 	Enabled bool `json:"enabled"`
 }
 
-type backupSettingsImportView struct {
-	MaxArchiveSize  string `json:"max_archive_size"`
-	MaxExpandedSize string `json:"max_expanded_size"`
-	MaxFiles        int    `json:"max_files"`
-	MaxFileSize     string `json:"max_file_size"`
-	MaxRatio        int    `json:"max_ratio"`
-}
-
 type backupSettingsUpdate struct {
 	Backup *backupSettingsBackupUpdate `json:"backup"`
-	Import *backupSettingsImportUpdate `json:"import"`
 }
 
 type backupSettingsBackupUpdate struct {
@@ -70,14 +60,6 @@ type backupSettingsEncryptionUpdate struct {
 	Enabled *bool `json:"enabled"`
 }
 
-type backupSettingsImportUpdate struct {
-	MaxArchiveSize  *string `json:"max_archive_size"`
-	MaxExpandedSize *string `json:"max_expanded_size"`
-	MaxFiles        *int    `json:"max_files"`
-	MaxFileSize     *string `json:"max_file_size"`
-	MaxRatio        *int    `json:"max_ratio"`
-}
-
 func (h *Handler) backupSettings() backupSettingsView {
 	daily := h.config.Server.Scheduler.Tasks["backup_daily"]
 	hourly := h.config.Server.Scheduler.Tasks["backup_hourly"]
@@ -88,13 +70,6 @@ func (h *Handler) backupSettings() backupSettingsView {
 			Schedule:      daily.Schedule,
 			Retention:     h.config.Server.Backup.Retention,
 			Encryption:    backupSettingsEncryptionView{Enabled: h.config.Server.Backup.Encryption.Password != ""},
-		},
-		Import: backupSettingsImportView{
-			MaxArchiveSize:  h.config.Server.Import.MaxArchiveSize.String(),
-			MaxExpandedSize: h.config.Server.Import.MaxExpandedSize.String(),
-			MaxFiles:        h.config.Server.Import.MaxFiles,
-			MaxFileSize:     h.config.Server.Import.MaxFileSize.String(),
-			MaxRatio:        h.config.Server.Import.MaxRatio,
 		},
 	}
 }
@@ -124,18 +99,19 @@ func (h *Handler) saveBackupSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func backupSettingsUpdateFromForm(r *http.Request) (backupSettingsUpdate, error) {
+	for key := range r.PostForm {
+		if key == "import" || strings.HasPrefix(key, "import.") {
+			return backupSettingsUpdate{}, errBackupSettingsInvalid
+		}
+	}
 	parseBool := func(name string) (*bool, error) {
 		value := formValue(r, name)
-		if value == "1" || strings.EqualFold(value, "on") {
-			result := true
-			return &result, nil
-		}
-		if value == "0" || value == "" || strings.EqualFold(value, "off") {
+		if value == "" {
 			result := false
 			return &result, nil
 		}
-		result, ok := config.ParseBool(value)
-		if !ok {
+		result, err := config.ParseBool(value, false)
+		if err != nil {
 			return nil, errBackupSettingsInvalid
 		}
 		return &result, nil
@@ -168,30 +144,19 @@ func backupSettingsUpdateFromForm(r *http.Request) (backupSettingsUpdate, error)
 	if err != nil {
 		return backupSettingsUpdate{}, err
 	}
-	archiveSize, expandedSize, fileSize := formValue(r, "import.max_archive_size"), formValue(r, "import.max_expanded_size"), formValue(r, "import.max_file_size")
-	files, err := parseInt("import.max_files")
-	if err != nil {
-		return backupSettingsUpdate{}, err
-	}
-	ratio, err := parseInt("import.max_ratio")
-	if err != nil {
-		return backupSettingsUpdate{}, err
-	}
 	schedule := formValue(r, "backup.schedule")
 	maxTotalSize := formValue(r, "backup.retention.max_total_size")
 	return backupSettingsUpdate{Backup: &backupSettingsBackupUpdate{
 		Enabled: enabled, HourlyEnabled: hourly, Schedule: &schedule,
 		Retention: &backupSettingsRetentionUpdate{MaxBackups: maxBackups, KeepWeekly: weekly, KeepMonthly: monthly, KeepYearly: yearly, MaxTotalSize: &maxTotalSize},
-	}, Import: &backupSettingsImportUpdate{MaxArchiveSize: &archiveSize, MaxExpandedSize: &expandedSize, MaxFiles: files, MaxFileSize: &fileSize, MaxRatio: ratio}}, nil
+	}}, nil
 }
 
 func (h *Handler) applyBackupSettings(ctx context.Context, update backupSettingsUpdate) error {
-	if update.Backup == nil && update.Import == nil {
+	if update.Backup == nil {
 		return errBackupSettingsInvalid
 	}
-	oldImport := h.config.Server.Import
 	newRetention := h.config.Server.Backup.Retention
-	newImport := oldImport
 	if h.config.Server.Scheduler.Tasks == nil {
 		h.config.Server.Scheduler.Tasks = config.DefaultConfig().Server.Scheduler.Tasks
 	}
@@ -240,42 +205,6 @@ func (h *Handler) applyBackupSettings(ctx context.Context, update backupSettings
 	if _, _, err := backup.ParseSizeCap(newRetention.MaxTotalSize, 1); err != nil || percentageAbove100(newRetention.MaxTotalSize) {
 		return errBackupSettingsInvalid
 	}
-	if v := update.Import; v != nil {
-		if v.MaxArchiveSize != nil {
-			parsed, err := config.ParseByteSize(*v.MaxArchiveSize)
-			if err != nil || parsed <= 0 {
-				return errBackupSettingsInvalid
-			}
-			newImport.MaxArchiveSize = config.ByteSize(parsed)
-		}
-		if v.MaxExpandedSize != nil {
-			parsed, err := config.ParseByteSize(*v.MaxExpandedSize)
-			if err != nil || parsed <= 0 {
-				return errBackupSettingsInvalid
-			}
-			newImport.MaxExpandedSize = config.ByteSize(parsed)
-		}
-		if v.MaxFiles != nil {
-			if *v.MaxFiles <= 0 {
-				return errBackupSettingsInvalid
-			}
-			newImport.MaxFiles = *v.MaxFiles
-		}
-		if v.MaxFileSize != nil {
-			parsed, err := config.ParseByteSize(*v.MaxFileSize)
-			if err != nil || parsed <= 0 {
-				return errBackupSettingsInvalid
-			}
-			newImport.MaxFileSize = config.ByteSize(parsed)
-		}
-		if v.MaxRatio != nil {
-			if *v.MaxRatio <= 0 {
-				return errBackupSettingsInvalid
-			}
-			newImport.MaxRatio = *v.MaxRatio
-		}
-	}
-
 	tasksChanged := daily != newDaily || hourly != newHourly
 	manager := h.schedulerManager()
 	if tasksChanged && manager == nil {
@@ -317,12 +246,10 @@ func (h *Handler) applyBackupSettings(ctx context.Context, update backupSettings
 	h.config.Server.Backup.Retention = newRetention
 	h.config.Server.Scheduler.Tasks["backup_daily"] = newDaily
 	h.config.Server.Scheduler.Tasks["backup_hourly"] = newHourly
-	h.config.Server.Import = newImport
 	if err := h.config.Save(); err != nil {
 		h.config.Server.Backup.Retention = oldRetention
 		h.config.Server.Scheduler.Tasks["backup_daily"] = daily
 		h.config.Server.Scheduler.Tasks["backup_hourly"] = hourly
-		h.config.Server.Import = oldImport
 		rollbackTasks()
 		return err
 	}
@@ -454,9 +381,7 @@ func (h *Handler) apiBackupSettings(w http.ResponseWriter, r *http.Request, auth
 			_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 			return
 		}
-		if h.audit != nil {
-			h.audit("backup.settings_updated", "api", map[string]any{"settings": h.backupSettings()}, true)
-		}
+		h.auditAPI(r.Context(), "backup.settings_updated", "api", map[string]any{"settings": h.backupSettings()}, true)
 		_ = apierror.SendOK(w, map[string]any{"settings": h.backupSettings()})
 	default:
 		w.Header().Set("Allow", "GET, PATCH")

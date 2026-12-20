@@ -1,1 +1,10 @@
-{{define "content"}}<h1>{{t "public.security.message_received"}}</h1><p>{{.Data.Message}}</p>{{end}}
+{{define "content"}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="{{t "public.security.title"}}"><a href="{{.Base}}/server/security">← {{t "public.security.title"}}</a></nav>
+  <h1 class="page-title">{{t "public.security.message_received"}}</h1>
+</header>
+<section class="section-card" aria-labelledby="contact-received-details">
+  <h2 id="contact-received-details">{{t "common.details"}}</h2>
+  <p>{{.Data.Message}}</p>
+</section>
+{{end}}

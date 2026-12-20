@@ -1,6 +1,9 @@
 package service
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func testContext() Context {
 	return Context{
@@ -58,6 +61,21 @@ WantedBy=multi-user.target
 	}
 }
 
+func TestRenderCompanionServiceUsesDistinctLabelAndSharedAccount(t *testing.T) {
+	c := testContext()
+	c.ProjectName = "redxt-agent"
+	c.ServiceName = "redxt-agent"
+	c.PIDFile = "/var/run/webappsgo/redxt-agent.pid"
+	got := RenderOpenRC(c)
+	for _, want := range []string{
+		"name=\"redxt-agent\"", "pidfile=\"/var/run/webappsgo-redxt-agent.pid\"",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RenderOpenRC() missing %q", want)
+		}
+	}
+}
+
 func TestRenderOpenRC(t *testing.T) {
 	got := RenderOpenRC(testContext())
 	want := "#!/sbin/openrc-run\n" +
@@ -69,8 +87,10 @@ func TestRenderOpenRC(t *testing.T) {
 		"# actual binary (may differ from redxt after rename)\n" +
 		"command=\"/usr/local/bin/redxt\"\n" +
 		"command_args=\"\"\n" +
-		"command_user=\"redxt:redxt\"\n" +
-		"pidfile=\"/var/run/webappsgo/redxt.pid\"\n" +
+		"# No command_user: the service starts as root so the binary can bind privileged ports, then drops to\n" +
+		"# redxt:redxt in-process (PART 8). start_pre creates the pid and log directories.\n" +
+		"# This is OpenRC's supervisor PID file, separate from the server's own PID file.\n" +
+		"pidfile=\"/var/run/webappsgo-redxt.pid\"\n" +
 		"command_background=true\n" +
 		"output_log=\"/var/log/webappsgo/redxt/server.log\"\n" +
 		"error_log=\"/var/log/webappsgo/redxt/error.log\"\n" +
@@ -82,7 +102,9 @@ func TestRenderOpenRC(t *testing.T) {
 		"}\n" +
 		"\n" +
 		"start_pre() {\n" +
-		"    checkpath -d -m 0755 -o redxt:redxt /var/run/webappsgo\n" +
+		"    checkpath -d -m 0755 /var/run/webappsgo\n" +
+		"    checkpath -d -m 0755 /var/log/webappsgo\n" +
+		"    checkpath -d -m 0755 -o redxt:redxt /var/run/webappsgo/redxt\n" +
 		"    checkpath -d -m 0755 -o redxt:redxt /var/log/webappsgo/redxt\n" +
 		"}\n"
 	if got != want {

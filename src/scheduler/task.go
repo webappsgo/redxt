@@ -15,6 +15,8 @@ type Handler func(ctx context.Context) error
 type Task struct {
 	// Name is the scheduler_tasks primary key, e.g. "ssl_renewal".
 	Name string
+	// Description is the operator-facing task label.
+	Description string
 	// Schedule is a 5-field cron expression or "@every"/"@hourly"/
 	// "@daily" shorthand.
 	Schedule string
@@ -29,6 +31,12 @@ type Task struct {
 	RetryOnFail bool
 	// RetryDelay is how long to wait before the single retry.
 	RetryDelay time.Duration
+	// Timeout bounds one complete task run, including its retries.
+	Timeout time.Duration
+	// RetryDelays overrides RetryDelay with a bounded per-attempt schedule.
+	RetryDelays []time.Duration
+	// RetryIf restricts retries to selected handler errors when non-nil.
+	RetryIf func(error) bool
 	// Run is the work the task performs.
 	Run Handler
 }

@@ -3,14 +3,18 @@ package main
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/webappsgo/redxt/src/common/credfile"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/security"
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,20 +26,53 @@ type Config struct {
 	// Lang is the default --lang value: "auto" or a language code.
 	Lang string `yaml:"lang"`
 
-	Server     ServerConfig     `yaml:"server"`
-	Auth       AuthConfig       `yaml:"auth"`
-	Identity   IdentityConfig   `yaml:"identity"`
-	Collection CollectionConfig `yaml:"collection"`
-	Logging    LoggingConfig    `yaml:"logging"`
-	Health     HealthConfig     `yaml:"health"`
-	Update     UpdateConfig     `yaml:"update"`
-	Output     OutputConfig     `yaml:"output"`
+	Server             ServerConfig             `yaml:"server"`
+	Auth               AuthConfig               `yaml:"auth"`
+	Identity           IdentityConfig           `yaml:"identity"`
+	Collection         CollectionConfig         `yaml:"collection"`
+	Logging            LoggingConfig            `yaml:"logging"`
+	Health             HealthConfig             `yaml:"health"`
+	DNS                DNSListenerConfig        `yaml:"dns"`
+	HTTP               HTTPListenerConfig       `yaml:"http"`
+	Update             UpdateConfig             `yaml:"update"`
+	DHCPRelay          []DHCPRelayAssignment    `yaml:"dhcp_relay,omitempty"`
+	DNSZones           []AgentDNSZoneAssignment `yaml:"dns_zones,omitempty"`
+	Output             OutputConfig             `yaml:"output"`
+	LastPolicySequence uint64                   `yaml:"last_policy_sequence,omitempty"`
 
 	// Debug enables debug mode, same as --debug.
 	Debug bool `yaml:"debug"`
 	// Mode overrides auto-detection: production, development, debug.
 	// Empty means auto-detect.
 	Mode string `yaml:"mode"`
+}
+
+// DHCPRelayAssignment is one server-authorized relay binding for this agent.
+type DHCPRelayAssignment struct {
+	ScopeID       int64  `yaml:"scope_id" json:"scope_id"`
+	Family        string `yaml:"family" json:"family"`
+	Subnet        string `yaml:"subnet" json:"subnet"`
+	SiteID        string `yaml:"site_id" json:"site_id"`
+	InterfaceName string `yaml:"interface_name" json:"interface_name"`
+}
+
+// AgentDNSZoneAssignment is a signed secondary-zone assignment. The transfer
+// secret remains recipient-encrypted in agent.yml and is opened only in memory.
+type AgentDNSZoneAssignment struct {
+	ZoneID        int64                   `yaml:"zone_id" json:"zone_id"`
+	ZoneName      string                  `yaml:"zone_name" json:"zone_name"`
+	Primaries     []string                `yaml:"primaries" json:"primaries"`
+	RefreshSecond uint32                  `yaml:"refresh_seconds" json:"refresh_seconds"`
+	RetrySecond   uint32                  `yaml:"retry_seconds" json:"retry_seconds"`
+	ExpireSecond  uint32                  `yaml:"expire_seconds" json:"expire_seconds"`
+	TransferKey   AgentDNSZoneTransferKey `yaml:"transfer_key" json:"transfer_key"`
+}
+
+// AgentDNSZoneTransferKey carries TSIG metadata and its encrypted secret.
+type AgentDNSZoneTransferKey struct {
+	Name      string                       `yaml:"name" json:"name"`
+	Algorithm string                       `yaml:"algorithm" json:"algorithm"`
+	Secret    security.AgentSecretEnvelope `yaml:"secret" json:"secret"`
 }
 
 // OutputConfig controls foreground terminal color and emoji output.
@@ -70,10 +107,15 @@ type AuthConfig struct {
 	Token string `yaml:"token"`
 	// TokenFile reads the token from a file instead.
 	TokenFile string `yaml:"token_file"`
+	// Org identifies the organization for org-scoped agent tokens.
+	Org                   string            `yaml:"org"`
+	TrustedSigningKeys    map[string]string `yaml:"trusted_signing_keys,omitempty"`
+	InstructionPrivateKey string            `yaml:"instruction_private_key,omitempty"`
 }
 
 // IdentityConfig holds how this agent identifies itself to the server.
 type IdentityConfig struct {
+	AgentID string `yaml:"agent_id,omitempty"`
 	// Hostname is auto-detected when empty.
 	Hostname string `yaml:"hostname"`
 	// DisplayName defaults to Hostname when empty.
@@ -104,6 +146,45 @@ type LoggingConfig struct {
 type HealthConfig struct {
 	Enabled  bool   `yaml:"enabled"`
 	Interval string `yaml:"interval"`
+}
+
+// DNSListenerConfig controls the agent's authoritative DNS transports.
+type DNSListenerConfig struct {
+	Enabled bool                      `yaml:"enabled"`
+	Address string                    `yaml:"address"`
+	Port    int                       `yaml:"port"`
+	DoT     DNSProtocolListenerConfig `yaml:"dot"`
+	DoQ     DNSProtocolListenerConfig `yaml:"doq"`
+	TLS     DNSTLSConfig              `yaml:"tls"`
+}
+
+// DNSProtocolListenerConfig controls an optional encrypted DNS transport.
+type DNSProtocolListenerConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Address string `yaml:"address"`
+	Port    int    `yaml:"port"`
+}
+
+// DNSTLSConfig identifies the local certificate pair used by DoT and DoQ.
+type DNSTLSConfig struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
+type agentConfigDiagnostic struct {
+	key     string
+	message string
+	values  map[string]string
+}
+
+func (diagnostic *agentConfigDiagnostic) Error() string {
+	return diagnostic.message
+}
+
+// HTTPListenerConfig controls the agent's public-safe health endpoints.
+type HTTPListenerConfig struct {
+	Address string `yaml:"address"`
+	Port    int    `yaml:"port"`
 }
 
 // UpdateConfig controls agent self-update checks and automatic installation.
@@ -141,6 +222,12 @@ func DefaultConfig() *Config {
 			Enabled:  true,
 			Interval: "30s",
 		},
+		DNS: DNSListenerConfig{
+			Enabled: true, Address: "[::]", Port: 53,
+			DoT: DNSProtocolListenerConfig{Address: "[::]", Port: 853},
+			DoQ: DNSProtocolListenerConfig{Address: "[::]", Port: 853},
+		},
+		HTTP:   HTTPListenerConfig{Address: "[::]", Port: 80},
 		Update: UpdateConfig{CheckInterval: "6h"},
 	}
 }
@@ -154,6 +241,121 @@ func ConfigPath(configDir string) string {
 		dir = paths.Resolve().Config
 	}
 	return filepath.Join(dir, "agent.yml")
+}
+
+func peekAgentDNSListenerConfig(path string) (DNSListenerConfig, error) {
+	listener := DefaultConfig().DNS
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		if value := os.Getenv("DNS_PORT"); value != "" {
+			port, parseErr := strconv.Atoi(value)
+			if parseErr != nil || port < 1 || port > 65535 {
+				return DNSListenerConfig{}, &agentConfigDiagnostic{
+					key: "agent_status.config_dns_port_env_invalid", message: "invalid DNS_PORT",
+				}
+			}
+			listener.Port = port
+		}
+		return listener, nil
+	} else if err != nil {
+		return DNSListenerConfig{}, err
+	}
+	if err := credfile.CheckPerms(path); err != nil {
+		return DNSListenerConfig{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return DNSListenerConfig{}, err
+	}
+	var early struct {
+		DNS DNSListenerConfig `yaml:"dns"`
+	}
+	early.DNS = listener
+	if err := yaml.Unmarshal(data, &early); err != nil {
+		return DNSListenerConfig{}, err
+	}
+	listener = early.DNS
+	if value := os.Getenv("DNS_PORT"); value != "" {
+		port, parseErr := strconv.Atoi(value)
+		if parseErr != nil || port < 1 || port > 65535 {
+			return DNSListenerConfig{}, &agentConfigDiagnostic{
+				key: "agent_status.config_dns_port_env_invalid", message: "invalid DNS_PORT",
+			}
+		}
+		listener.Port = port
+	}
+	if err := validateAgentDNSProtocolListener(listener.Address, listener.Port, "DNS"); err != nil {
+		return DNSListenerConfig{}, err
+	}
+	if err := validateAgentDNSProtocolListener(listener.DoT.Address, listener.DoT.Port, "DoT"); err != nil {
+		return DNSListenerConfig{}, err
+	}
+	if err := validateAgentDNSProtocolListener(listener.DoQ.Address, listener.DoQ.Port, "DoQ"); err != nil {
+		return DNSListenerConfig{}, err
+	}
+	return listener, nil
+}
+
+func validateAgentDNSProtocolListener(address string, port int, protocol string) error {
+	if port < 1 || port > 65535 {
+		return &agentConfigDiagnostic{
+			key:     "agent_status.config_dns_listener_port_invalid",
+			message: fmt.Sprintf("agent %s port must be between 1 and 65535", protocol),
+			values:  map[string]string{"protocol": protocol},
+		}
+	}
+	address = strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(address), "]"), "[")
+	if net.ParseIP(address) == nil {
+		return &agentConfigDiagnostic{
+			key:     "agent_status.config_dns_listener_address_invalid",
+			message: fmt.Sprintf("agent %s address must be an IP address", protocol),
+			values:  map[string]string{"protocol": protocol},
+		}
+	}
+	return nil
+}
+
+func peekAgentHTTPListenerConfig(path string) (HTTPListenerConfig, error) {
+	listener := HTTPListenerConfig{Address: "[::]", Port: 80}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return listener, nil
+	} else if err != nil {
+		return HTTPListenerConfig{}, err
+	}
+	if err := credfile.CheckPerms(path); err != nil {
+		return HTTPListenerConfig{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return HTTPListenerConfig{}, err
+	}
+	var early struct {
+		HTTP *struct {
+			Address *string `yaml:"address"`
+			Port    *int    `yaml:"port"`
+		} `yaml:"http"`
+	}
+	if err := yaml.Unmarshal(data, &early); err != nil {
+		return HTTPListenerConfig{}, err
+	}
+	if early.HTTP != nil {
+		if early.HTTP.Address != nil {
+			listener.Address = strings.TrimSpace(*early.HTTP.Address)
+			if listener.Address == "" {
+				listener.Address = "[::]"
+			}
+		}
+		if early.HTTP.Port != nil {
+			listener.Port = *early.HTTP.Port
+		}
+	}
+	if listener.Port < 1 || listener.Port > 65535 {
+		return HTTPListenerConfig{}, errors.New("agent HTTP port must be between 1 and 65535")
+	}
+	address := strings.TrimPrefix(strings.TrimSuffix(listener.Address, "]"), "[")
+	if net.ParseIP(address) == nil {
+		return HTTPListenerConfig{}, errors.New("agent HTTP address must be an IP address")
+	}
+	return listener, nil
 }
 
 // LoadConfig reads agent.yml from path, returning DefaultConfig() when
@@ -182,6 +384,9 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func applyAgentEnvironment(cfg *Config) {
+	if value, ok := os.LookupEnv("REDXT_AGENT_ORG"); ok && value != "" {
+		cfg.Auth.Org = value
+	}
 	if value, ok := os.LookupEnv("REDXT_AGENT_SERVER_PRIMARY"); ok && value != "" {
 		cfg.Server.Primary = value
 	}
@@ -191,18 +396,25 @@ func applyAgentEnvironment(cfg *Config) {
 	if value, ok := os.LookupEnv("REDXT_AGENT_COLLECTION_INTERVAL"); ok && value != "" {
 		cfg.Collection.Interval = value
 	}
+	if value, ok := os.LookupEnv("DNS_PORT"); ok && value != "" {
+		if port, err := strconv.Atoi(value); err == nil && port > 0 && port <= 65535 {
+			cfg.DNS.Port = port
+		}
+	}
 	if value := os.Getenv("REDXT_OUTPUT_COLOR"); value != "" {
 		cfg.Output.Color = value
 	}
 	if value, ok := os.LookupEnv("REDXT_OUTPUT_EMOJI"); ok {
-		if parsed, err := strconv.ParseBool(value); err == nil {
+		fallback := cfg.Output.Emoji != nil && *cfg.Output.Emoji
+		if _, err := config.ParseBool(value, fallback); err != nil {
+			config.ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
+		} else {
+			parsed := config.ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
 			cfg.Output.Emoji = &parsed
 		}
 	}
 	if value, ok := os.LookupEnv("REDXT_DEBUG"); ok {
-		if parsed, err := strconv.ParseBool(value); err == nil {
-			cfg.Debug = parsed
-		}
+		cfg.Debug = config.ParseBoolOrDefault("REDXT_DEBUG", value, cfg.Debug)
 	}
 }
 

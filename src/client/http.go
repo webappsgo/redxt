@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/common/i18n"
 )
 
 // ErrTokenRevoked is returned by Get/PostJSON when the server answers a
@@ -31,9 +32,10 @@ var ErrTokenExpired = errors.New("api: token has expired")
 // the compiled project, never the (possibly renamed) binary, and every
 // request carries the resolved bearer token.
 type HTTPClient struct {
-	BaseURL string
-	Token   string
-	client  *http.Client
+	BaseURL  string
+	Token    string
+	Language string
+	client   *http.Client
 
 	// ConfigPath is the cli.yml path to clear a cached token from when
 	// the server reports it revoked. Left empty (as in most tests),
@@ -45,10 +47,15 @@ type HTTPClient struct {
 // slash so path joins never produce a double slash.
 func NewHTTPClient(baseURL, token string) *HTTPClient {
 	return &HTTPClient{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		Token:   token,
-		client:  &http.Client{Timeout: 30 * time.Second},
+		BaseURL:  strings.TrimRight(baseURL, "/"),
+		Token:    token,
+		Language: i18n.ResolveOutputLanguage("", ""),
+		client:   &http.Client{Timeout: 30 * time.Second},
 	}
+}
+
+func (c *HTTPClient) outputLanguage() string {
+	return i18n.ResolveOutputLanguage(c.Language, "")
 }
 
 // Get issues a GET request against path (which must start with "/") and
@@ -97,10 +104,11 @@ func (c *HTTPClient) doContext(ctx context.Context, method, path string, out any
 
 func (c *HTTPClient) send(req *http.Request, out any) (*http.Response, error) {
 	if c.BaseURL == "" {
-		return nil, fmt.Errorf("no server configured (use --server or set server.url in cli.yml)")
+		return nil, errors.New(i18n.Translate(c.outputLanguage(), "cli.client_no_server_configured"))
 	}
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", c.outputLanguage())
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}

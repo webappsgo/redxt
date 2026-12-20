@@ -1,0 +1,36 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_cluster_nodes.detail_title"}}</h1></header>
+<p><a href="{{.Base}}/nodes">{{t "admin_cluster_nodes.back"}}</a></p>
+<section class="admin-panel"><h2>{{t "admin_cluster_nodes.section_info"}}</h2><dl>
+  <dt>{{t "admin_cluster_nodes.node_name"}}</dt><dd>{{if .Data.Node.DisplayName}}{{.Data.Node.DisplayName}}{{else}}{{.Data.Node.Hostname}}{{end}}</dd>
+  <dt>{{t "admin_cluster_nodes.hostname"}}</dt><dd class="long-string">{{.Data.Node.Hostname}}</dd>
+  <dt>{{t "admin_cluster_nodes.ip_address"}}</dt><dd class="long-string">{{if .Data.Node.PrivateAddress}}{{.Data.Node.PrivateAddress}}{{else}}{{t "admin_cluster_nodes.unavailable"}}{{end}}</dd>
+  <dt>{{t "admin_cluster_nodes.public_url"}}</dt><dd class="long-string">{{if .Data.Node.PublicURL}}<a href="{{.Data.Node.PublicURL}}">{{.Data.Node.PublicURL}}</a>{{else}}{{t "admin_cluster_nodes.unavailable"}}{{end}}</dd>
+  <dt>{{t "admin_cluster_nodes.node_id"}}</dt><dd class="long-string">{{.Data.Node.ID}}</dd>
+  <dt>{{t "admin_cluster_nodes.version"}}</dt><dd>{{.Data.Node.Version}}</dd>
+  <dt>{{t "admin_cluster_nodes.commit"}}</dt><dd class="long-string">{{.Data.Node.CommitHash}}</dd>
+  <dt>{{t "admin_cluster_nodes.uptime"}}</dt><dd>{{.Data.Uptime}}</dd>
+</dl></section>
+<section class="admin-panel"><h2>{{t "admin_cluster_nodes.section_status"}}</h2><dl>
+  <dt>{{t "admin_cluster_nodes.column_status"}}</dt><dd>{{.Data.StatusLabel}}</dd>
+  <dt>{{t "admin_cluster_nodes.last_heartbeat"}}</dt><dd>{{if .Data.LastHeartbeat.Display}}<time datetime="{{.Data.LastHeartbeat.RFC3339}}">{{.Data.LastHeartbeat.Display}}</time>{{else}}—{{end}}</dd>
+  <dt>{{t "admin_cluster_nodes.joined_at"}}</dt><dd>{{if .Data.JoinedAt.Display}}<time datetime="{{.Data.JoinedAt.RFC3339}}">{{.Data.JoinedAt.Display}}</time>{{else}}—{{end}}</dd>
+</dl></section>
+<section class="admin-panel"><h2>{{t "admin_cluster_nodes.section_system"}}</h2><dl>
+  <dt>{{t "admin_cluster_nodes.section_health"}}</dt><dd>{{.Data.System.Status}}</dd>
+  <dt>CPU</dt><dd>{{.Data.System.CPU}}</dd>
+  <dt>{{t "admin_cluster_nodes.memory_used"}}</dt><dd>{{.Data.System.MemoryUsed}}</dd>
+  <dt>{{t "admin_cluster_nodes.memory_total"}}</dt><dd>{{.Data.System.MemoryTotal}}</dd>
+  <dt>{{t "admin_cluster_nodes.disk_used"}}</dt><dd>{{.Data.System.DiskUsed}}</dd>
+  <dt>{{t "admin_cluster_nodes.disk_total"}}</dt><dd>{{.Data.System.DiskTotal}}</dd>
+</dl></section>
+<section class="admin-panel"><h2>{{t "admin_cluster_nodes.section_database"}}</h2><dl>
+  <dt>{{t "admin_cluster_nodes.section_health"}}</dt><dd>{{.Data.Database.Status}}</dd>
+  <dt>{{t "admin_cluster_nodes.database_latency"}}</dt><dd>{{.Data.Database.Latency}}</dd>
+</dl></section>
+<section class="admin-panel"><h2>{{t "admin_cluster_nodes.section_tor"}}</h2><dl>
+  <dt>{{t "admin_cluster_nodes.section_health"}}</dt><dd>{{.Data.Tor.SectionStatus}}</dd>
+  <dt>{{t "admin_cluster_nodes.tor_status"}}</dt><dd>{{.Data.Tor.Status}}</dd>
+  <dt>{{t "admin_cluster_nodes.onion_address"}}</dt><dd class="long-string">{{.Data.Tor.OnionAddress}}</dd>
+</dl></section>
+{{end}}

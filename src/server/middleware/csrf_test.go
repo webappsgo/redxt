@@ -1,10 +1,15 @@
 package middleware
 
 import (
+	"bytes"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/config"
 )
 
 // csrfHost is the origin every CSRF test treats as the server's own.
@@ -20,6 +25,7 @@ const (
 func csrfOptions() CSRFOptions {
 	return CSRFOptions{
 		Enabled:               true,
+		InitialSetupPath:      "/server/administration/setup",
 		ExemptPaths:           []string{"/server/webhooks/"},
 		SessionCookieNames:    []string{csrfSession},
 		SessionSameSiteStrict: true,
@@ -40,6 +46,25 @@ func csrfRequest(method, path, origin string, withSession bool) *http.Request {
 	return req
 }
 
+func TestDefaultOptionsUseConfiguredAdminPathForSetupCSRFBypass(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.AdminPath = "control-room"
+	opts := DefaultOptions(cfg, nil).CSRF
+
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{path: "/server/control-room/setup", want: false},
+		{path: "/server/administration/setup", want: true},
+	} {
+		req := csrfRequest(http.MethodPost, tc.path, csrfOtherSite, false)
+		if got := CSRFRequired(opts, req); got != tc.want {
+			t.Errorf("CSRFRequired(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestCSRFRequired(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -53,6 +78,30 @@ func TestCSRFRequired(t *testing.T) {
 			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, true) },
 			want:    true,
 			reason:  "this is the exact shape of a forged request and nothing else",
+		},
+		{
+			name: "initial setup token post uses the token as its credential",
+			request: func() *http.Request {
+				return csrfRequest(http.MethodPost, "/server/administration/setup", csrfOtherSite, false)
+			},
+			want:   false,
+			reason: "the one-time setup token is the credential on this exact route",
+		},
+		{
+			name: "lookalike setup route still requires CSRF",
+			request: func() *http.Request {
+				return csrfRequest(http.MethodPost, "/server/auth/setup", csrfOtherSite, false)
+			},
+			want:   true,
+			reason: "only the configured admin setup token route bypasses CSRF",
+		},
+		{
+			name: "setup steps after token entry still require CSRF",
+			request: func() *http.Request {
+				return csrfRequest(http.MethodPost, "/server/administration/setup/config", csrfOtherSite, false)
+			},
+			want:   true,
+			reason: "only the initial token-entry route skips the CSRF check",
 		},
 		{
 			name:    "cross-site put is checked",
@@ -301,6 +350,69 @@ func TestCSRFAcceptsTheFormField(t *testing.T) {
 	}
 	if seen != "hello" {
 		t.Errorf("handler read title = %q, want %q: reading the token must not consume the body the handler needs", seen, "hello")
+	}
+}
+
+func TestCSRFAcceptsMultipartFieldWithoutConsumingUpload(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField(DefaultCSRFField, csrfTokenValue); err != nil {
+		t.Fatal(err)
+	}
+	file, err := writer.CreateFormFile("file", "image.iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(file, strings.Repeat("image-data", 1024)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/server/administration/boot-assets/add", &body)
+	req.Host = csrfHost
+	req.Header.Set(HeaderOrigin, csrfOtherSite)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.AddCookie(&http.Cookie{Name: csrfSession, Value: "session-value"})
+	req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: csrfTokenValue})
+
+	var fileBytes int64
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reader, err := r.MultipartReader()
+		if err != nil {
+			t.Errorf("read replayed multipart body: %v", err)
+			return
+		}
+		for {
+			part, partErr := reader.NextPart()
+			if partErr == io.EOF {
+				break
+			}
+			if partErr != nil {
+				t.Errorf("read replayed multipart part: %v", partErr)
+				return
+			}
+			if part.FormName() == "file" {
+				fileBytes, err = io.Copy(io.Discard, part)
+				if err != nil {
+					t.Errorf("read replayed multipart file: %v", err)
+					return
+				}
+			} else if _, err := io.Copy(io.Discard, part); err != nil {
+				t.Errorf("read replayed multipart field: %v", err)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	rec := httptest.NewRecorder()
+	CSRF(csrfOptions())(handler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: multipart CSRF form should pass", rec.Code, http.StatusOK)
+	}
+	if fileBytes != int64(len("image-data")*1024) {
+		t.Fatalf("replayed upload size = %d, want %d", fileBytes, len("image-data")*1024)
 	}
 }
 

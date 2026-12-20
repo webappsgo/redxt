@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,23 +13,28 @@ import (
 
 	"github.com/webappsgo/redxt/src/backup"
 	"github.com/webappsgo/redxt/src/security"
+	"github.com/webappsgo/redxt/src/server/middleware"
 )
 
 type fakeBackupManager struct {
-	tempDir     string
-	files       []backup.BackupFile
-	created     backup.CreateOptions
-	restored    string
-	restorePW   string
-	restoreAs   string
-	restoreAuth backup.RestoreAuthContext
-	testedFile  string
-	testDefault bool
-	password    string
-	deleted     string
-	testErr     error
-	deleteErr   error
-	restoreErr  error
+	tempDir            string
+	files              []backup.BackupFile
+	created            backup.CreateOptions
+	restored           string
+	restorePW          string
+	restoreScheduledPW string
+	restoreAs          string
+	restoreSource      string
+	restoreAuth        backup.RestoreAuthContext
+	testedFile         string
+	testDefault        bool
+	password           string
+	deleted            string
+	deleteSource       string
+	testErr            error
+	deleteErr          error
+	dependents         []string
+	restoreErr         error
 }
 
 func (f *fakeBackupManager) List() ([]backup.BackupFile, error) {
@@ -62,14 +68,24 @@ func (f *fakeBackupManager) DefaultTestFilenames() ([]string, error) {
 	return names, nil
 }
 
-func (f *fakeBackupManager) RestoreNamed(filename, password, actor string, auth backup.RestoreAuthContext) (*backup.RestoreResult, error) {
-	f.restored, f.restorePW, f.restoreAs, f.restoreAuth = filename, password, actor, auth
+func (f *fakeBackupManager) RestoreNamed(filename, password, scheduledPassword, actor, source string, auth backup.RestoreAuthContext) (*backup.RestoreResult, error) {
+	f.restored, f.restorePW, f.restoreScheduledPW, f.restoreAs, f.restoreSource, f.restoreAuth = filename, password, scheduledPassword, actor, source, auth
 	return &backup.RestoreResult{}, f.restoreErr
 }
 
 func (f *fakeBackupManager) Delete(filename, _ string) error {
 	f.deleted = filename
 	return f.deleteErr
+}
+
+func (f *fakeBackupManager) DeleteWithDetails(filename, actor string) ([]string, error) {
+	f.deleted = filename
+	return f.dependents, f.deleteErr
+}
+
+func (f *fakeBackupManager) DeleteWithDetailsSource(filename, actor, source string) ([]string, error) {
+	f.deleted, f.deleteSource = filename, source
+	return f.dependents, f.deleteErr
 }
 
 func (f *fakeBackupManager) Open(filename string) (*os.File, backup.BackupFile, error) {
@@ -87,7 +103,8 @@ func (f *fakeBackupManager) Open(filename string) (*os.File, backup.BackupFile, 
 func TestBackupPageRequiresAdminAndListsArchives(t *testing.T) {
 	h, svc, token := newTestHandler(t, nil)
 	manager := &fakeBackupManager{files: []backup.BackupFile{{
-		Filename: "redxt_backup_2026-11-26.tar.gz.enc", SizeBytes: 512, Encrypted: true,
+		Filename: "redxt_backup_2026-11-26.tar.gz.enc", SizeBytes: 512,
+		CreatedAt: time.Date(2026, time.January, 5, 14, 3, 7, 0, time.UTC), Encrypted: true,
 	}}, tempDir: t.TempDir()}
 	h.backups = manager
 	mux := h.Web()
@@ -100,16 +117,20 @@ func TestBackupPageRequiresAdminAndListsArchives(t *testing.T) {
 
 	sessionToken := createAdmin(t, svc, token)
 	request := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/backup", nil)
+	request.Host = "redxt-example.onion"
 	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("authorized backup page: status %d, body: %s", response.Code, response.Body.String())
 	}
-	for _, want := range []string{"Backup and restore", manager.files[0].Filename, "Current storage: 512 B (1 Backup archives)", `action="/server/administration/backup/create"`, `action="/server/administration/backup/test"`, `action="/server/administration/backup/restore"`, `backup/download?filename=`} {
+	for _, want := range []string{"Backup and restore", manager.files[0].Filename, "Current storage: 512 bytes (1 Backup archives)", "512 bytes", `<time datetime="2026-01-05T14:03:07Z">January 05, 2026 at 14:03:07 UTC</time>`, `action="/server/administration/backup"`, `action="/server/administration/backup/test"`, `action="/server/administration/backup/restore"`, `name="scheduled_backup_password"`, `backup/download?filename=`} {
 		if !strings.Contains(response.Body.String(), want) {
 			t.Errorf("backup page omitted %q", want)
 		}
+	}
+	if strings.Contains(response.Body.String(), "backup-import-") || strings.Contains(response.Body.String(), "import.max_") {
+		t.Fatalf("backup page exposed undeclared archive-import controls: %s", response.Body.String())
 	}
 }
 
@@ -157,7 +178,7 @@ func TestBackupPageActionsUseAuthenticatedManager(t *testing.T) {
 		return response
 	}
 
-	created := post("/backup/create", url.Values{
+	created := post("/backup", url.Values{
 		"password":     {"backup-secret"},
 		"include_ssl":  {"1"},
 		"include_data": {"1"},
@@ -171,24 +192,25 @@ func TestBackupPageActionsUseAuthenticatedManager(t *testing.T) {
 		t.Fatalf("test action status %d, file %q, password %q", tested.Code, manager.testedFile, manager.password)
 	}
 
-	deleted := post("/backup/delete", url.Values{"filename": {manager.files[0].Filename}})
+	deleted := post("/backup/"+url.PathEscape(manager.files[0].Filename)+"/delete", url.Values{"confirm": {manager.files[0].Filename}})
 	if deleted.Code != http.StatusSeeOther || manager.deleted != manager.files[0].Filename {
 		t.Fatalf("delete action status %d, filename %q", deleted.Code, manager.deleted)
 	}
 	manager.deleteErr = backup.ErrBackupBaseInUse
-	protected := post("/backup/delete", url.Values{"filename": {manager.files[0].Filename}})
+	protected := post("/backup/"+url.PathEscape(manager.files[0].Filename)+"/delete", url.Values{"confirm": {manager.files[0].Filename}})
 	if protected.Code != http.StatusBadRequest || !strings.Contains(protected.Body.String(), "required by a retained incremental") {
 		t.Fatalf("protected delete status %d, body: %s", protected.Code, protected.Body.String())
 	}
 	restored := post("/backup/restore", url.Values{
-		"filename": {manager.files[0].Filename}, "password": {"archive-password"}, "confirm": {"RESTORE"},
+		"filename": {manager.files[0].Filename}, "password": {"archive-password"},
+		"scheduled_backup_password": {"scheduled-password"}, "confirm": {"RESTORE"},
 	})
 	if restored.Code != http.StatusAccepted || manager.testedFile != manager.files[0].Filename || manager.password != "archive-password" ||
 		manager.restoreAs != "" || restoreAction == nil || !strings.Contains(restored.Body.String(), "Restore verified and queued") {
 		t.Fatalf("restore action status %d, request %+v, queued %t, body %s", restored.Code, manager, restoreAction != nil, restored.Body.String())
 	}
-	if err := restoreAction(); err != nil || manager.restoreAs != "site-manager" || !manager.restoreAuth.AdminAuthenticated {
-		t.Fatalf("deferred web restore actor/auth = %q/%+v, err %v", manager.restoreAs, manager.restoreAuth, err)
+	if err := restoreAction(); err != nil || manager.restoreAs != "site-manager" || manager.restoreScheduledPW != "scheduled-password" || !manager.restoreAuth.AdminAuthenticated {
+		t.Fatalf("deferred web restore actor/password/auth = %q/%q/%+v, err %v", manager.restoreAs, manager.restoreScheduledPW, manager.restoreAuth, err)
 	}
 }
 
@@ -227,7 +249,7 @@ func TestBackupAPIListsReadsCreatesDeletesAndDownloads(t *testing.T) {
 		t.Fatalf("get backup API status %d: %s", got.Code, got.Body.String())
 	}
 	created := call(http.MethodPost, "/backup", `{"password":"passphrase","include_ssl":true}`)
-	if created.Code != http.StatusOK || manager.created.Password != "passphrase" || !manager.created.IncludeSSL || !strings.Contains(created.Header().Get("Cache-Control"), "no-store") {
+	if created.Code != http.StatusOK || manager.created.Password != "passphrase" || !manager.created.IncludeSSL || manager.created.AuditSource != "api" || !strings.Contains(created.Header().Get("Cache-Control"), "no-store") {
 		t.Fatalf("create backup API status %d, options %+v, headers %v, body %s", created.Code, manager.created, created.Header(), created.Body.String())
 	}
 	missingTestPassword := call(http.MethodPost, "/backup/test", `{"backup_file":"`+filename+`"}`)
@@ -242,24 +264,56 @@ func TestBackupAPIListsReadsCreatesDeletesAndDownloads(t *testing.T) {
 	if defaultTest.Code != http.StatusOK || !manager.testDefault {
 		t.Fatalf("default backup test status/default/body = %d/%t/%s", defaultTest.Code, manager.testDefault, defaultTest.Body.String())
 	}
-	missingPassword := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`"}`)
+	missingPassword := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`","confirm":"RESTORE"}`)
 	if missingPassword.Code != http.StatusBadRequest || !strings.Contains(missingPassword.Body.String(), "Encrypted backup requires password") {
 		t.Fatalf("restore API missing-password status/body = %d/%s", missingPassword.Code, missingPassword.Body.String())
 	}
-	restored := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`","password":"archive-password"}`)
+	missingScheduledPassword := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`","password":"archive-password","confirm":"RESTORE"}`)
+	if missingScheduledPassword.Code != http.StatusBadRequest || !strings.Contains(missingScheduledPassword.Body.String(), "SCHEDULED_BACKUP_PASSWORD_REQUIRED") {
+		t.Fatalf("restore API missing scheduled-password status/body = %d/%s", missingScheduledPassword.Code, missingScheduledPassword.Body.String())
+	}
+	missingConfirmation := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`","password":"archive-password","scheduled_backup_password":"scheduled-password"}`)
+	if missingConfirmation.Code != http.StatusBadRequest {
+		t.Fatalf("restore API missing confirmation status/body = %d/%s", missingConfirmation.Code, missingConfirmation.Body.String())
+	}
+	restored := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`","password":"archive-password","scheduled_backup_password":"scheduled-password","confirm":"RESTORE"}`)
 	if restored.Code != http.StatusAccepted || manager.restored != "" || manager.restorePW != "" ||
 		restoreAction == nil || !strings.Contains(restored.Body.String(), `"restart_required": true`) {
 		t.Fatalf("restore API status %d, manager %+v, queued %t, body %s", restored.Code, manager, restoreAction != nil, restored.Body.String())
 	}
-	if err := restoreAction(); err != nil || manager.restored != filename || manager.restorePW != "archive-password" || !manager.restoreAuth.AdminAuthenticated {
+	if err := restoreAction(); err != nil || manager.restored != filename || manager.restorePW != "archive-password" || manager.restoreScheduledPW != "scheduled-password" || manager.restoreSource != "api" || !manager.restoreAuth.AdminAuthenticated {
 		t.Fatalf("deferred API restore manager = %+v, err %v", manager, err)
 	}
 	downloaded := call(http.MethodGet, "/backup/"+filename+"/download", "")
 	if downloaded.Code != http.StatusOK || downloaded.Body.String() != "archive-data" || downloaded.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("download backup API status %d, body %q, headers %v", downloaded.Code, downloaded.Body.String(), downloaded.Header())
 	}
+	manager.deleteErr = backup.ErrBackupBaseInUse
+	manager.dependents = []string{"redxt-daily.tar.gz.enc"}
+	protectedDelete := call(http.MethodDelete, "/backup/"+filename, "")
+	if protectedDelete.Code != http.StatusConflict || !strings.Contains(protectedDelete.Body.String(), "BACKUP_BASE_IN_USE") || !strings.Contains(protectedDelete.Body.String(), "redxt-daily.tar.gz.enc") {
+		t.Fatalf("protected backup delete status/body = %d/%s", protectedDelete.Code, protectedDelete.Body.String())
+	}
+	manager.deleteErr = nil
 	deleted := call(http.MethodDelete, "/backup/"+filename, "")
-	if deleted.Code != http.StatusOK || !strings.Contains(deleted.Body.String(), `"deleted": true`) || manager.deleted != filename {
+	if deleted.Code != http.StatusOK || !strings.Contains(deleted.Body.String(), `"deleted": true`) || manager.deleted != filename || manager.deleteSource != "api" {
 		t.Fatalf("delete backup API status %d, filename %q, body %s", deleted.Code, manager.deleted, deleted.Body.String())
+	}
+	manager.deleteErr = errors.New("disk write failed")
+	failedDelete := call(http.MethodDelete, "/backup/"+filename, "")
+	if failedDelete.Code != http.StatusInternalServerError {
+		t.Fatalf("storage failure delete status/body = %d/%s", failedDelete.Code, failedDelete.Body.String())
+	}
+	manager.deleteErr = backup.ErrBackupNotFound
+	missingDelete := call(http.MethodDelete, "/backup/"+filename, "")
+	if missingDelete.Code != http.StatusNotFound {
+		t.Fatalf("missing backup delete status/body = %d/%s", missingDelete.Code, missingDelete.Body.String())
+	}
+}
+
+func TestRequestAuditSourceRecognizesMCP(t *testing.T) {
+	request := middleware.WithAuthInfo(httptest.NewRequest(http.MethodPost, "/", nil), middleware.AuthInfo{Source: "mcp"})
+	if got := requestAuditSource(request.Context()); got != "mcp" {
+		t.Fatalf("requestAuditSource() = %q, want mcp", got)
 	}
 }

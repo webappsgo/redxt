@@ -280,6 +280,64 @@ func TestTLSConfig(t *testing.T) {
 	}
 }
 
+func TestTLSConfigNegotiatesHybridAndClassicalGroups(t *testing.T) {
+	const fqdn = "api.example.com"
+	manager := newTestManager(t, testSSLConfig(false), fqdn)
+	certificateDir := LocalDir(manager.Locator().SSLRoot, fqdn)
+	writePair(t, certificateDir, LocalCertFile, LocalKeyFile, validSpec(fqdn))
+	if _, err := manager.LoadAt(testNow); err != nil {
+		t.Fatalf("LoadAt(): %v", err)
+	}
+
+	server, err := tls.Listen("tcp", "127.0.0.1:0", manager.TLSConfig())
+	if err != nil {
+		t.Fatalf("tls.Listen(): %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+
+	tests := []struct {
+		name   string
+		groups []tls.CurveID
+		want   tls.CurveID
+	}{
+		{name: "hybrid", groups: []tls.CurveID{tls.X25519MLKEM768}, want: tls.X25519MLKEM768},
+		{name: "classical fallback", groups: []tls.CurveID{tls.X25519}, want: tls.X25519},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			accepted := make(chan error, 1)
+			go func() {
+				conn, err := server.Accept()
+				if err != nil {
+					accepted <- err
+					return
+				}
+				defer conn.Close()
+				accepted <- conn.(*tls.Conn).Handshake()
+			}()
+
+			// Only the test client restricts groups so both negotiation paths are exercised.
+			client, err := tls.Dial("tcp", server.Addr().String(), &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				ServerName:         fqdn,
+				InsecureSkipVerify: true,
+				CurvePreferences:   tc.groups,
+			})
+			if err != nil {
+				t.Fatalf("tls.Dial(): %v", err)
+			}
+			state := client.ConnectionState()
+			_ = client.Close()
+			if err := <-accepted; err != nil {
+				t.Fatalf("server handshake: %v", err)
+			}
+			if state.CurveID != tc.want {
+				t.Errorf("negotiated group = %v, want %v", state.CurveID, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadAndGetCertificate(t *testing.T) {
 	const fqdn = "api.example.com"
 	manager := newTestManager(t, testSSLConfig(false), fqdn)
@@ -375,6 +433,44 @@ func TestGetCertificateServesALPNChallenge(t *testing.T) {
 	other := &tls.ClientHelloInfo{ServerName: "other.example.com", SupportedProtos: []string{acme.ALPNProto}}
 	if _, err := manager.GetCertificate(other); !errors.Is(err, ErrNoCertificate) {
 		t.Fatalf("GetCertificate() for an unknown alpn host error = %v, want ErrNoCertificate", err)
+	}
+}
+
+func TestGetCertificateServesCustomDomainCertificatesBySNI(t *testing.T) {
+	manager := newTestManager(t, testSSLConfig(false), "app.example.com")
+
+	exact := tls.Certificate{Certificate: [][]byte{{1}}}
+	if err := manager.SetDomainCertificate("api.example.net", exact); err != nil {
+		t.Fatalf("SetDomainCertificate() exact: %v", err)
+	}
+	wildcard := tls.Certificate{Certificate: [][]byte{{2}}}
+	if err := manager.SetDomainCertificate("*.wild.example.net", wildcard); err != nil {
+		t.Fatalf("SetDomainCertificate() wildcard: %v", err)
+	}
+
+	for _, tc := range []struct {
+		host string
+		want byte
+	}{
+		{host: "api.example.net", want: 1},
+		{host: "one.wild.example.net", want: 2},
+	} {
+		got, err := manager.GetCertificate(&tls.ClientHelloInfo{ServerName: tc.host})
+		if err != nil {
+			t.Fatalf("GetCertificate(%q): %v", tc.host, err)
+		}
+		if len(got.Certificate) != 1 || len(got.Certificate[0]) != 1 || got.Certificate[0][0] != tc.want {
+			t.Errorf("GetCertificate(%q) returned unexpected certificate material", tc.host)
+		}
+	}
+
+	if _, err := manager.GetCertificate(&tls.ClientHelloInfo{ServerName: "two.one.wild.example.net"}); !errors.Is(err, ErrNoCertificate) {
+		t.Fatalf("GetCertificate() for a deeper wildcard name error = %v, want ErrNoCertificate", err)
+	}
+
+	manager.RemoveDomainCertificate("api.example.net")
+	if _, err := manager.GetCertificate(&tls.ClientHelloInfo{ServerName: "api.example.net"}); !errors.Is(err, ErrNoCertificate) {
+		t.Fatalf("GetCertificate() after removal error = %v, want ErrNoCertificate", err)
 	}
 }
 

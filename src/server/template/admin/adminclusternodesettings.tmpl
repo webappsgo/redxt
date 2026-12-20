@@ -1,0 +1,20 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_cluster_node_settings.title"}}</h1></header>
+<p>{{t "admin_cluster_node_settings.description"}}</p>
+{{if .Data.ErrorKey}}<p class="error" role="alert">{{t .Data.ErrorKey}}</p>{{end}}
+<form method="post" action="{{.Base}}/nodes/settings" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "admin_cluster_node_settings.node_id"}}
+    <input type="text" name="node_id" value="{{.Data.ID}}" required{{if .Data.IDLocked}} readonly{{else}} pattern="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?" maxlength="63"{{end}}>
+    <small>{{t "admin_cluster_node_settings.node_id_locked"}}</small>
+  </label>
+  <label>{{t "admin_cluster_node_settings.display_name"}}
+    <input type="text" name="display_name" value="{{.Data.DisplayName}}" minlength="1" maxlength="80" required>
+  </label>
+  <label>{{t "admin_cluster_node_settings.public_url"}}
+    <input type="url" name="public_url" value="{{.Data.PublicURL}}" placeholder="https://node.example.com">
+    <small>{{t "admin_cluster_node_settings.public_url_help"}}</small>
+  </label>
+  <button type="submit">{{t "admin_cluster_node_settings.save"}}</button>
+</form>
+{{end}}

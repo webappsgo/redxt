@@ -6,9 +6,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,7 +18,9 @@ import (
 
 	mdns "github.com/miekg/dns"
 	"github.com/webappsgo/redxt/src/cli"
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/pidfile"
@@ -160,6 +164,9 @@ func TestStartWithUnreadableSecretsFailsClosed(t *testing.T) {
 	if !found {
 		t.Fatal("health did not report secrets_unreadable as degraded")
 	}
+	if got := server.healthProbe(context.Background()).State.DegradedReasons; !slices.Contains(got, healthSecretsUnreadable) {
+		t.Fatalf("health degraded reasons = %v, want %q", got, healthSecretsUnreadable)
+	}
 }
 
 func TestStartWithInvalidOperatorTokenRemainsAvailableAndDegraded(t *testing.T) {
@@ -184,6 +191,9 @@ func TestStartWithInvalidOperatorTokenRemainsAvailableAndDegraded(t *testing.T) 
 	}
 	if !found {
 		t.Fatal("health did not report server_token_invalid as degraded")
+	}
+	if got := server.healthProbe(context.Background()).State.DegradedReasons; !slices.Contains(got, healthServerTokenInvalid) {
+		t.Fatalf("health degraded reasons = %v, want %q", got, healthServerTokenInvalid)
 	}
 }
 
@@ -377,9 +387,9 @@ func TestSetupTokenIsStoredHashedOnly(t *testing.T) {
 	}
 	setupToken := server.SetupToken
 
-	stored, _, _, err := database.GetSecret(context.Background(), server.ServerDB, security.SecretSetupToken)
+	stored, err := security.ReadSetupTokenHash(filepath.Join(server.Paths.Config, security.SetupTokenFilename))
 	if err != nil {
-		t.Fatalf("reading the stored setup token: %v", err)
+		t.Fatalf("reading the stored setup token file: %v", err)
 	}
 	if stored == setupToken {
 		t.Fatalf("the setup token was stored in plaintext")
@@ -418,6 +428,38 @@ func TestSetupTokenIsStoredHashedOnly(t *testing.T) {
 	}
 }
 
+func TestIncompleteSetupKeepsTokenUntilAdminCommit(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	if server.SetupToken == "" {
+		t.Fatal("first startup did not create a pending setup token")
+	}
+	if _, err := database.ExecContext(context.Background(), server.UsersDB, database.TimeoutWrite,
+		`INSERT INTO admins (username, email, password_hash, disabled, source) VALUES (?, ?, ?, 1, 'setup_pending')`,
+		"disabled-primary", "disabled@example.test", "unused-test-hash"); err != nil {
+		t.Fatalf("insert disabled primary admin: %v", err)
+	}
+	token, err := server.ensureSetupToken(context.Background())
+	if err != nil {
+		t.Fatalf("ensureSetupToken with a disabled primary admin: %v", err)
+	}
+	if token != "" {
+		t.Fatal("an incomplete setup caused a second setup token to be issued")
+	}
+	if _, err := os.Stat(filepath.Join(server.Paths.Config, security.SetupTokenFilename)); err != nil {
+		t.Fatalf("pending setup token was removed before setup completed: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), server.UsersDB, database.TimeoutWrite,
+		`UPDATE admins SET disabled = 0, source = 'local' WHERE username = ?`, "disabled-primary"); err != nil {
+		t.Fatalf("activate primary admin: %v", err)
+	}
+	if token, err = server.ensureSetupToken(context.Background()); err != nil || token != "" {
+		t.Fatalf("ensureSetupToken after setup completion = %q, %v; want empty token", token, err)
+	}
+	if _, err := os.Stat(filepath.Join(server.Paths.Config, security.SetupTokenFilename)); !os.IsNotExist(err) {
+		t.Fatalf("pending setup token still exists after setup completed: %v", err)
+	}
+}
+
 func TestServerBannerUsesResolvedHostAndSetupURL(t *testing.T) {
 	server, _ := startForTest(t, testArgs(t))
 	server.FirstRun = true
@@ -443,6 +485,9 @@ func TestServerBannerUsesResolvedHostAndSetupURL(t *testing.T) {
 	}
 	if !strings.HasSuffix(info.SetupURL, server.Config.AdminBasePath()+"/setup") {
 		t.Fatalf("setup URL %q does not use the configured admin path", info.SetupURL)
+	}
+	if !strings.HasPrefix(info.SetupURL, strings.TrimRight(info.URLs[0], "/")) {
+		t.Fatalf("setup URL %q does not use the first resolved listener URL %q", info.SetupURL, info.URLs[0])
 	}
 	if server.SetupToken != "" && strings.Contains(info.SetupURL, server.SetupToken) {
 		t.Fatal("setup token was included in the startup banner information")
@@ -799,6 +844,29 @@ func TestStartServesHealthInDatabaseMaintenance(t *testing.T) {
 	if maintenanceResponse.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(maintenanceBody), "Maintenance mode") || !strings.Contains(string(maintenanceBody), "Suggested checks") {
 		t.Fatalf("maintenance dashboard = %d %s", maintenanceResponse.StatusCode, maintenanceBody)
 	}
+	maintenanceHTML := string(maintenanceBody)
+	for _, expected := range []string{"database_connection", "Database connection failed", "Reason", "Message", "Since", "Automatic recovery is enabled", "local CLI", `<footer class="admin-footer">`} {
+		if !strings.Contains(maintenanceHTML, expected) {
+			t.Errorf("maintenance dashboard is missing %q: %s", expected, maintenanceHTML)
+		}
+	}
+	for _, forbidden := range []string{"<nav", "site-footer", "admin-sidebar", "server.yml", "secrets.yml"} {
+		if strings.Contains(maintenanceHTML, forbidden) {
+			t.Errorf("maintenance dashboard includes forbidden shell/config content %q", forbidden)
+		}
+	}
+	postRequest, err := http.NewRequest(http.MethodPost, urls[0]+running.Config.AdminBasePath(), strings.NewReader("action=restore"))
+	if err != nil {
+		t.Fatalf("build maintenance POST request: %v", err)
+	}
+	postResponse, err := http.DefaultClient.Do(postRequest)
+	if err != nil {
+		t.Fatalf("POST maintenance dashboard: %v", err)
+	}
+	_ = postResponse.Body.Close()
+	if postResponse.StatusCode != http.StatusServiceUnavailable || postResponse.Header.Get("X-Maintenance-Mode") != "true" {
+		t.Fatalf("maintenance POST status/header = %d/%q, want %d/true", postResponse.StatusCode, postResponse.Header.Get("X-Maintenance-Mode"), http.StatusServiceUnavailable)
+	}
 	styleRequest, err := http.NewRequest(http.MethodGet, urls[0]+"/static/css/maintenance.css?v="+version.AssetStamp(), nil)
 	if err != nil {
 		t.Fatalf("build maintenance stylesheet request: %v", err)
@@ -873,5 +941,59 @@ func TestStartServesHealthInDatabaseMaintenance(t *testing.T) {
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("recovered health status = %d, want %d", response.StatusCode, http.StatusOK)
+	}
+}
+
+func TestMaintenanceHealthDisablesSelfHealingWhenAttemptsAreExhausted(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Maintenance.SelfHealing.MaxAttempts = 1
+	server := &Server{Config: cfg}
+	server.enterDatabaseMaintenance()
+	state := server.maintenanceHealth()
+	if state == nil || state.SelfHealing.Enabled || !state.SelfHealing.Exhausted || state.SelfHealing.NextAttempt != nil {
+		t.Fatalf("exhausted maintenance state = %+v, want disabled and exhausted with no next attempt", state)
+	}
+}
+
+func TestMaintenancePageLocalizesCountsAndTimestamps(t *testing.T) {
+	t.Setenv("TZ", "America/Los_Angeles")
+	cfg := config.DefaultConfig()
+	cfg.Server.I18n.Enabled = true
+	stamp := time.Date(2026, time.January, 5, 12, 3, 4, 0, time.UTC)
+	lastAttempt := stamp.Add(-time.Minute)
+	nextAttempt := stamp.Add(time.Minute)
+	state := &health.MaintenanceInfo{
+		Reason: "database_connection", Message: "Database connection failed", Since: stamp,
+		SelfHealing: health.SelfHealingInfo{Enabled: true, Attempts: 1234, LastAttempt: &lastAttempt, NextAttempt: &nextAttempt},
+	}
+	handler, err := newDatabaseMaintenancePanel(cfg, func() *health.MaintenanceInfo { return state })
+	if err != nil {
+		t.Fatalf("new maintenance panel: %v", err)
+	}
+	request := func(host string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://"+host+"/?lang=de", nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	for _, test := range []struct {
+		host, display string
+	}{
+		{host: "redxt.onion", display: "05.01.2026 12:03:04 UTC"},
+		{host: "example.test", display: "05.01.2026 04:03:04 PST"},
+	} {
+		response := request(test.host)
+		body := response.Body.String()
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, "1.234") || !strings.Contains(body, test.display) || !strings.Contains(body, "datetime=\"2026-01-05T12:03:04Z\"") {
+			t.Errorf("maintenance page for %s = %d %s; want localized count, %q, and canonical UTC datetime", test.host, response.Code, body, test.display)
+		}
+		if !strings.Contains(body, i18n.Translate("de", "maintenance.contact_unavailable")) {
+			t.Errorf("maintenance page for %s omits the localized missing-contact notice", test.host)
+		}
+	}
+	cfg.Server.Contact.Admin.Email = "private@example.test"
+	configuredContact := request("example.test")
+	if strings.Contains(configuredContact.Body.String(), i18n.Translate("de", "maintenance.contact_unavailable")) || strings.Contains(configuredContact.Body.String(), "private@example.test") {
+		t.Fatal("maintenance page showed the contact notice or exposed a configured email address")
 	}
 }

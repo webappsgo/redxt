@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/common/httputil"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/health"
 )
 
@@ -50,6 +52,91 @@ func TestBuildHealthResponseFillsTheStaticHalf(t *testing.T) {
 	}
 	if doc.Features.Cache.Fallback {
 		t.Error("features.cache.fallback = true, want false with the in-process memory backend")
+	}
+}
+
+func TestHealthHTMLDisplaysDebugModeSuffix(t *testing.T) {
+	page := healthHTML(health.Response{Mode: "debug [debugging]"}, "en")
+	if !strings.Contains(page, `<span class="badge badge-debug">Debug (debugging)</span>`) {
+		t.Fatalf("health page did not preserve the debug mode label:\n%s", page)
+	}
+}
+
+func TestHealthHTMLLocalizesVisibleHealthLabelsAndValues(t *testing.T) {
+	doc := health.Response{
+		Status: health.StatusHealthy,
+		Mode:   "production",
+		Cluster: health.ClusterInfo{
+			Enabled: true, Status: health.ClusterConnected, NodeCount: 1234567,
+			Role: "primary", Primary: "https://primary.example.test",
+		},
+		Features: health.FeaturesInfo{MultiUser: true},
+		Checks:   okChecks(),
+	}
+	page := healthHTML(doc, "es")
+	for _, want := range []string{
+		"Todos los sistemas funcionan", "Producción", "Versión", "Número de nodos",
+		"1.234.567", "Conectado", "Principal", "Multiusuario: Habilitado",
+		"Componente", "Estado", "Copiar URL principal",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("Spanish health page lacks %q:\n%s", want, page)
+		}
+	}
+	for _, lang := range []string{"en", "es", "de", "fr", "it", "ar", "zh", "ja"} {
+		localized := healthHTML(doc, lang)
+		for _, want := range []string{
+			healthUI(lang, "operational"), healthUI(lang, "version"),
+			healthUI(lang, "component"), healthUI(lang, "enabled"),
+			healthUI(lang, "primary_url"), healthUI(lang, "copy"),
+		} {
+			if !strings.Contains(localized, want) {
+				t.Errorf("health page for %s lacks localized value %q", lang, want)
+			}
+		}
+		if strings.Contains(localized, "health.ui.") {
+			t.Errorf("health page for %s leaked translation keys:\n%s", lang, localized)
+		}
+		if healthRoleLabel(lang, "member") == "health.ui.member" {
+			t.Errorf("health page role label for %s is missing", lang)
+		}
+	}
+}
+
+func TestBuildHealthResponsePreservesResolvedModeLabel(t *testing.T) {
+	o := testOptions(t)
+	o.Mode = "debug [debugging]"
+	doc := BuildHealthResponse(o, HealthSnapshot{Checks: okChecks()})
+	if doc.Mode != o.Mode {
+		t.Fatalf("health mode = %q, want %q", doc.Mode, o.Mode)
+	}
+}
+
+func TestHealthResponseUsesResolvedBranding(t *testing.T) {
+	o := testOptions(t)
+	o.Config.Server.Branding.Title = "Redxt DNS"
+	o.Config.Server.Branding.Tagline = config.LocalizedText{
+		IsMap: true, Translations: map[string]string{"en": "English tagline", "de": "Deutscher Slogan"},
+	}
+	o.Config.Server.Branding.Description = config.LocalizedText{
+		IsMap: true, Translations: map[string]string{"en": "English description", "de": "Deutsche Beschreibung"},
+	}
+
+	doc := BuildHealthResponse(o, HealthSnapshot{Checks: okChecks()})
+	if doc.Project.Name != "Redxt DNS" || doc.Project.Tagline != "English tagline" || doc.Project.Description != "English description" {
+		t.Fatalf("default health branding = %+v", doc.Project)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, o.Config.APIBasePath()+"/server/healthz?lang=de", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	NewHealthHandler(o, httputil.NegotiateAPI).ServeHTTP(response, request)
+	var localized health.Response
+	if err := json.Unmarshal(response.Body.Bytes(), &localized); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if localized.Project.Name != "Redxt DNS" || localized.Project.Tagline != "Deutscher Slogan" || localized.Project.Description != "Deutsche Beschreibung" {
+		t.Fatalf("localized health branding = %+v", localized.Project)
 	}
 }
 
@@ -261,6 +348,25 @@ func TestHealthHTMLUsesLocalizedGenericCheckLabel(t *testing.T) {
 	}
 }
 
+func TestHealthHTMLUsesHumanLabelsForDegradedReasons(t *testing.T) {
+	doc := health.Response{
+		Project:         health.ProjectInfo{Name: "Example"},
+		Status:          health.StatusDegraded,
+		DegradedReasons: []string{"server_token_invalid", "secrets_unreadable", "config_conflict"},
+		Timestamp:       time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
+	}
+
+	page := healthHTML(doc, "en")
+	for _, want := range []string{"Degraded reasons", "Invalid server token", "Secrets file cannot be read", "Conflicting legacy configuration keys"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("health page lacks human degraded-reason label %q:\n%s", want, page)
+		}
+	}
+	if strings.Contains(page, "server_token_invalid") || strings.Contains(page, "secrets_unreadable") || strings.Contains(page, "config_conflict") {
+		t.Errorf("health page exposed internal degraded-reason keys:\n%s", page)
+	}
+}
+
 func TestHealthHTMLUsesLocalizedStatLabelsAndFallback(t *testing.T) {
 	o := testOptions(t)
 	doc := BuildHealthResponse(o, HealthSnapshot{Stats: health.StatsInfo{RequestsTotal: 7}})
@@ -271,6 +377,28 @@ func TestHealthHTMLUsesLocalizedStatLabelsAndFallback(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("health page lacks localized stat label %q", want)
 		}
+	}
+}
+
+func TestHealthHTMLFormatsCompactUptimeAsHumanDuration(t *testing.T) {
+	doc := health.Response{Uptime: "2d 5h 30m"}
+	page := healthHTML(doc, "en")
+	if !strings.Contains(page, "2 days 5 hours") || strings.Contains(page, "2d 5h 30m") {
+		t.Fatalf("health page uptime is not human-readable:\n%s", page)
+	}
+	for compact, want := range map[string]string{
+		"45s":      "45 seconds",
+		"24m":      "24 minutes",
+		"2h 16m":   "2 hours 16 minutes",
+		"1d 1h 4m": "1 day 1 hour",
+	} {
+		if got := humanUptime(compact, "en"); got != want {
+			t.Errorf("humanUptime(%q) = %q, want %q", compact, got, want)
+		}
+	}
+	localized := healthHTML(doc, "fr")
+	if !strings.Contains(localized, "2 jours 5 heures") {
+		t.Errorf("health uptime is not localized in French:\n%s", localized)
 	}
 }
 
@@ -322,6 +450,43 @@ func TestHealthHTMLRendersSectionsInSpecOrderAndEscapesCopyValues(t *testing.T) 
 	}
 	if strings.Contains(page, "I2P state") {
 		t.Error("health page displayed disabled I2P details")
+	}
+}
+
+func TestHealthHTMLAlwaysRendersLocalizedSectionsWhenClusterIsDisabled(t *testing.T) {
+	doc := health.Response{
+		Status:    health.StatusHealthy,
+		Timestamp: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
+		Checks:    okChecks(),
+	}
+	page := healthHTML(doc, "es")
+	if !strings.Contains(page, "Última comprobación:") {
+		t.Error("health page did not localize its last-checked label")
+	}
+	sections := []string{
+		`aria-labelledby="health-version"`,
+		`aria-labelledby="health-runtime"`,
+		`aria-labelledby="health-cluster"`,
+		`aria-labelledby="health-features"`,
+		`aria-labelledby="health-checks"`,
+		`aria-labelledby="health-stats"`,
+	}
+	last := -1
+	for _, section := range sections {
+		position := strings.Index(page, section)
+		if position <= last {
+			t.Fatalf("section %q is missing or out of order in health page", section)
+		}
+		last = position
+	}
+	for _, want := range []string{
+		`<h2 id="health-version">Versión y compilación</h2>`,
+		`<h2 id="health-cluster">Clúster</h2>`,
+		`<dt>Estado</dt><dd>Deshabilitado</dd>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("health page is missing %q", want)
+		}
 	}
 }
 

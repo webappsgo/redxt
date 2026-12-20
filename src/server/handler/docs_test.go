@@ -35,6 +35,74 @@ func TestTheDocumentedSurfaceIsWellFormed(t *testing.T) {
 	}
 }
 
+func TestOrgAgentReportDocumentsItsRequestBody(t *testing.T) {
+	reg := documented(t)
+	operation, ok := reg.Operation("orgs.agents.report")
+	if !ok {
+		t.Fatal("registry omitted orgs.agents.report")
+	}
+	if operation.RequestType != "AgentReportInput" {
+		t.Fatalf("orgs.agents.report request type = %q, want AgentReportInput", operation.RequestType)
+	}
+
+	doc, err := swagger.BuildDocument(swagger.Options{
+		Registry: reg, APIBasePath: "/api/v1",
+		Info: swagger.DocumentInfo{Title: "redxt", Version: "test"},
+	})
+	if err != nil {
+		t.Fatalf("build OpenAPI document: %v", err)
+	}
+	path := doc.Paths["/api/v1/orgs/{slug}/agents/report"]
+	if path.Post == nil || path.Post.RequestBody == nil {
+		t.Fatal("orgs.agents.report is missing its OpenAPI request body")
+	}
+	if got := path.Post.RequestBody.Content["application/json"].Schema.Ref; got != "#/components/schemas/AgentReportInput" {
+		t.Errorf("orgs.agents.report request schema = %q, want AgentReportInput reference", got)
+	}
+}
+
+func TestBINDMigrationReportDocumentsPermissiveSettings(t *testing.T) {
+	reg := documented(t)
+	doc, err := swagger.BuildDocument(swagger.Options{
+		Registry: reg, APIBasePath: "/api/v1",
+		Info: swagger.DocumentInfo{Title: "redxt", Version: "test"},
+	})
+	if err != nil {
+		t.Fatalf("build OpenAPI document: %v", err)
+	}
+	report := doc.Components.Schemas["BINDMigrationReport"]
+	field, ok := report.Properties["permissive_settings"]
+	if !ok || field.Type != "array" || field.Items == nil || field.Items.Type != "string" {
+		t.Fatalf("BINDMigrationReport.permissive_settings schema = %+v, want string array", field)
+	}
+	for _, name := range report.Required {
+		if name == "permissive_settings" {
+			return
+		}
+	}
+	t.Fatal("BINDMigrationReport.permissive_settings is not required")
+}
+
+func TestPublicDatasetRoutesDocumentCVEAndGenericEntries(t *testing.T) {
+	reg := documented(t)
+	for _, id := range []string{"data.search", "data.read"} {
+		operation, ok := reg.Operation(id)
+		if !ok {
+			t.Fatalf("registry omitted %s", id)
+		}
+		if operation.ResponseKind != swagger.KindJSON || operation.ResponseType != "" {
+			t.Errorf("%s response = (%q, %q), want a free-form JSON response for dataset-dependent representations", id, operation.ResponseKind, operation.ResponseType)
+		}
+		if !strings.Contains(operation.Description, "organization dataset") {
+			t.Errorf("%s description does not mention generic organization datasets: %q", id, operation.Description)
+		}
+	}
+	search, _ := reg.Operation("data.search")
+	if !search.ResponseList {
+		t.Error("data.search response is not documented as a list")
+	}
+}
+
 func TestEveryServedRouteIsDocumented(t *testing.T) {
 	reg := documented(t)
 
@@ -126,6 +194,7 @@ func TestNoCredentialMaterialIsDocumentedAsReadable(t *testing.T) {
 		"RecoveryKeyEnrollment": true,
 		"IssuedToken":           true,
 		"IssuedInvite":          true,
+		"TSIGKeyCreated":        true,
 	}
 	forbidden := []string{"password", "hash", "secret", "seed"}
 

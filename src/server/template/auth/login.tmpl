@@ -10,6 +10,15 @@
   </label>
   <button type="submit">{{t "auth.login_button"}}</button>
 </form>
+{{range .Data.ExternalProviders}}
+<p><a href="{{$.Base}}/server/auth/oidc/{{.Name}}">{{.DisplayName}}</a></p>
+{{end}}
+<form id="primary-passkey-login" method="post" action="{{.Base}}/server/auth/passkey/primary/challenge" data-verify="{{.Base}}/server/auth/passkey/primary/verify" data-error="{{t "auth.login_error"}}" data-unsupported="{{t "auth.passkey_unsupported"}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "auth.passkey_signin"}}</button>
+  <div id="primary-passkey-login-result" aria-live="polite"></div>
+</form>
+<script src="{{.Base}}/server/auth/primary-passkey.js" defer></script>
 <p><a href="{{.Base}}/server/auth/password/forgot">{{t "public.pages.forgot_password"}}</a></p>
 {{if .Data.RegistrationOpen}}<p><a href="{{.Base}}/server/auth/register">{{t "public.pages.create_account"}}</a></p>{{end}}
 {{end}}

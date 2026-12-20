@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/health"
 )
 
@@ -29,8 +30,26 @@ func TestRunHealthHealthy(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("RunHealth() = %d, want 0 (stderr: %s)", code, errOut.String())
 	}
-	if !bytes.Contains(out.Bytes(), []byte("Status:   healthy")) {
+	if !bytes.Contains(out.Bytes(), []byte("Status:   Healthy")) {
 		t.Errorf("RunHealth() output missing status line: %s", out.String())
+	}
+}
+
+func TestRunHealthOutputUsesClientLanguage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy})
+	}))
+	defer srv.Close()
+
+	client := NewHTTPClient(srv.URL, "")
+	client.Language = "ja"
+	var out, errOut bytes.Buffer
+	if code := RunHealth(client, &out, &errOut); code != 0 {
+		t.Fatalf("RunHealth() = %d, stderr = %q", code, errOut.String())
+	}
+	if !bytes.Contains(out.Bytes(), []byte(i18n.Translate("ja", "health.ui.project"))) || !bytes.Contains(out.Bytes(), []byte(i18n.Translate("ja", "health.ui.healthy"))) {
+		t.Fatalf("health output = %q, want Japanese labels", out.String())
 	}
 }
 
@@ -68,6 +87,25 @@ func TestRunHealthUnhealthy(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("RunHealth() = %d, want 1", code)
 	}
+	if errOut.Len() == 0 {
+		t.Fatal("RunHealth() should explain the non-healthy result on stderr")
+	}
+}
+
+func TestRunHealthRestartRequiredIsFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusRestartRequired})
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	if code := RunHealth(NewHTTPClient(srv.URL, ""), &out, &errOut); code != 1 {
+		t.Fatalf("RunHealth() = %d, want 1 (stderr: %s)", code, errOut.String())
+	}
+	if errOut.Len() == 0 {
+		t.Fatal("RunHealth() should explain the restart-required result on stderr")
+	}
 }
 
 func TestRunHealthTokenRevokedExitsWithAuthError(t *testing.T) {
@@ -85,6 +123,9 @@ func TestRunHealthTokenRevokedExitsWithAuthError(t *testing.T) {
 	}
 	if !bytes.Contains(errOut.Bytes(), []byte("token has been revoked")) {
 		t.Errorf("RunHealth() stderr = %q, want a token-revoked message", errOut.String())
+	}
+	if !bytes.HasPrefix(errOut.Bytes(), []byte("Error: ")) {
+		t.Errorf("RunHealth() stderr = %q, want an Error: diagnostic", errOut.String())
 	}
 }
 
@@ -105,6 +146,9 @@ func TestRunHealthTokenExpiredExitsWithAuthError(t *testing.T) {
 	}
 	if !bytes.Contains(errOut.Bytes(), []byte("token has expired")) {
 		t.Errorf("RunHealth() stderr = %q, want a token-expired message", errOut.String())
+	}
+	if !bytes.HasPrefix(errOut.Bytes(), []byte("Error: ")) {
+		t.Errorf("RunHealth() stderr = %q, want an Error: diagnostic", errOut.String())
 	}
 }
 

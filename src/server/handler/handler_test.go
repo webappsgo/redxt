@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
@@ -26,11 +27,12 @@ import (
 // point: a handler that works in isolation but is unreachable over HTTP
 // is not wired in, and only a routed request proves otherwise.
 type testServer struct {
-	handler *Handler
-	svc     *service.Service
-	db      *database.DB
-	mux     http.Handler
-	base    string
+	handler  *Handler
+	svc      *service.Service
+	db       *database.DB
+	serverDB *database.DB
+	mux      http.Handler
+	base     string
 }
 
 // newTestServer builds a running Regular User surface over a real
@@ -75,6 +77,9 @@ func newTestServer(t *testing.T) *testServer {
 	h, err := New(Options{
 		Service: svc, Config: cfg, Templates: pages,
 		ResolveOrigin: func(*http.Request) (string, string) { return "https", "https://example.test" },
+		SecurityID: func(context.Context, string, time.Time) (string, int64, bool, error) {
+			return "sec_0123456789abcdef", time.Now().Add(time.Hour).Unix(), true, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("handler.New: %v", err)
@@ -84,6 +89,11 @@ func newTestServer(t *testing.T) *testServer {
 	for _, prefix := range h.WebPrefixes() {
 		mux.Handle(prefix, h.Web())
 	}
+	mux.Handle("GET /{$}", h.Index())
+	mux.Handle("/server/security", h.SecurityWeb())
+	mux.Handle("/server/security/", h.SecurityWeb())
+	mux.Handle("/server/contact", h.SecurityWeb())
+	mux.Handle("/server/contact/", h.SecurityWeb())
 	for _, prefix := range h.APIPrefixes() {
 		mux.Handle(prefix, h.API())
 	}
@@ -134,6 +144,14 @@ func (ts *testServer) do(t *testing.T, method, path string, form url.Values, coo
 	return rec
 }
 
+func TestLocaleCatalogIsNotServedAsJSONRoute(t *testing.T) {
+	ts := newTestServer(t)
+	response := ts.do(t, http.MethodGet, "/locales/en.json", nil)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("locale catalog route status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
 // register creates an account through the mounted registration route.
 func (ts *testServer) register(t *testing.T, username, email, password string) {
 	t.Helper()
@@ -177,6 +195,68 @@ func (ts *testServer) account(t *testing.T, username string) *http.Cookie {
 	return ts.login(t, username, password)
 }
 
+func TestRequiredPasswordChangeWebAndAPIRoutes(t *testing.T) {
+	t.Run("web form rotates the session", func(t *testing.T) {
+		ts := newTestServer(t)
+		cookie := ts.account(t, "requiredweb")
+		var userID int64
+		if err := ts.db.QueryRow(`SELECT id FROM users WHERE username = ?`, "requiredweb").Scan(&userID); err != nil {
+			t.Fatalf("read account id: %v", err)
+		}
+		if _, err := ts.db.Exec(`UPDATE users SET must_change_pw = 1 WHERE id = ?`, userID); err != nil {
+			t.Fatalf("set forced-change state: %v", err)
+		}
+
+		page := ts.do(t, http.MethodGet, "/server/auth/password/change-required", nil, cookie)
+		if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="new_password"`) || strings.Contains(page.Body.String(), "current_password") {
+			t.Fatalf("forced-change page status/body = %d/%s", page.Code, page.Body.String())
+		}
+		updated := ts.do(t, http.MethodPost, "/server/auth/password/change-required", url.Values{"new_password": {"New-Password-93"}}, cookie)
+		if updated.Code != http.StatusSeeOther || updated.Header().Get("Location") != "/users" {
+			t.Fatalf("forced-change submit status/location = %d/%q, body %s", updated.Code, updated.Header().Get("Location"), updated.Body.String())
+		}
+		var replacement *http.Cookie
+		for _, candidate := range updated.Result().Cookies() {
+			if candidate.Name == cookie.Name && candidate.Value != "" {
+				replacement = candidate
+			}
+		}
+		if replacement == nil || replacement.Value == cookie.Value {
+			t.Fatal("forced-change form did not rotate the browser session")
+		}
+		if _, _, err := ts.svc.ResolveSession(context.Background(), cookie.Value); err == nil {
+			t.Fatal("old browser session still resolves after forced password change")
+		}
+	})
+
+	t.Run("API response preserves the caller credential", func(t *testing.T) {
+		ts := newTestServer(t)
+		ts.account(t, "requiredapi")
+		var userID int64
+		if err := ts.db.QueryRow(`SELECT id FROM users WHERE username = ?`, "requiredapi").Scan(&userID); err != nil {
+			t.Fatalf("read account id: %v", err)
+		}
+		if _, err := ts.db.Exec(`UPDATE users SET must_change_pw = 1 WHERE id = ?`, userID); err != nil {
+			t.Fatalf("set forced-change state: %v", err)
+		}
+		issued, err := ts.svc.IssueLoginToken(context.Background(), userID)
+		if err != nil {
+			t.Fatalf("issue API login token: %v", err)
+		}
+		request := httptest.NewRequest(http.MethodPost, ts.base+"/server/auth/password/change-required", strings.NewReader(`{"new_password":"New-Password-93"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+issued.Secret)
+		response := httptest.NewRecorder()
+		ts.mux.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"changed": true`) {
+			t.Fatalf("API forced-change status/body = %d/%s", response.Code, response.Body.String())
+		}
+		if _, err := ts.svc.AuthenticateToken(context.Background(), issued.Secret); err != nil {
+			t.Fatalf("API password change invalidated its existing token: %v", err)
+		}
+	})
+}
+
 // TestWebPagesAreReachableWithoutCredentials covers the no-JS entry
 // points PART 16 requires to work before anything else does.
 func TestWebPagesAreReachableWithoutCredentials(t *testing.T) {
@@ -203,8 +283,15 @@ func TestWebPagesAreReachableWithoutCredentials(t *testing.T) {
 			if !strings.Contains(body, tt.want) {
 				t.Errorf("body does not contain %q", tt.want)
 			}
-			if strings.Count(body, "<script") != 1 || !strings.Contains(body, `<script src="/static/js/app.js?v=`) {
-				t.Errorf("page must load only the external optional PWA enhancement script")
+			expectedScripts := 1
+			if tt.name == "sign in" {
+				expectedScripts = 2
+				if !strings.Contains(body, `<script src="/server/auth/primary-passkey.js" defer></script>`) {
+					t.Errorf("sign-in page is missing its external passkey enhancement script")
+				}
+			}
+			if strings.Count(body, "<script") != expectedScripts || !strings.Contains(body, `<script src="/static/js/app.js?v=`) {
+				t.Errorf("page loaded %d scripts, want %d including the external PWA enhancement", strings.Count(body, "<script"), expectedScripts)
 			}
 		})
 	}
@@ -237,6 +324,10 @@ func TestUserNotificationCenterAndAPIStayOwnerScoped(t *testing.T) {
 	page := ts.do(t, http.MethodGet, "/users/notifications", nil, firstSession)
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "First owner only") || !strings.Contains(page.Body.String(), "clear-notifications-dialog") {
 		t.Fatalf("notification center response = %d: %s", page.Code, page.Body.String())
+	}
+	clearPage := ts.do(t, http.MethodGet, "/users/notifications/clear", nil, firstSession)
+	if clearPage.Code != http.StatusOK || !strings.Contains(clearPage.Body.String(), "Clear all notifications?") || !strings.Contains(clearPage.Body.String(), `method="post" action="/users/notifications/clear"`) {
+		t.Fatalf("no-JavaScript clear confirmation = %d: %s", clearPage.Code, clearPage.Body.String())
 	}
 	api := ts.do(t, http.MethodGet, ts.base+"/users/notifications", nil, firstSession)
 	if api.Code != http.StatusOK || !strings.Contains(api.Body.String(), firstItem.ID) || strings.Contains(api.Body.String(), "Second owner only") {
@@ -402,15 +493,28 @@ func TestUserTokensPageManagesTokensAndMatchesJSONAPI(t *testing.T) {
 		"org":        {"token-team"},
 		"role":       {"viewer"},
 	}, session, csrf)
-	if issued.Code != http.StatusOK || !strings.Contains(issued.Body.String(), "API token") {
-		t.Fatalf("issue token response = %d, want one-time token page (%s)", issued.Code, issued.Body.String())
+	if issued.Code != http.StatusSeeOther || issued.Header().Get("Location") != "/users/tokens" {
+		t.Fatalf("issue token response = %d, location %q; want redirect to token page", issued.Code, issued.Header().Get("Location"))
 	}
-	if strings.Contains(issued.Body.String(), `data-copy="`) || !strings.Contains(issued.Body.String(), `class="copy-value api-token long-string"`) || !strings.Contains(issued.Body.String(), `data-js-copy`) {
-		t.Fatal("one-time token copy control must read the visible credential without placing it in an attribute")
+	var viewCookie *http.Cookie
+	for _, candidate := range issued.Result().Cookies() {
+		if candidate.Name == tokenViewCookieName {
+			viewCookie = candidate
+		}
 	}
-	listed := ts.do(t, http.MethodGet, "/users/tokens", nil, session)
+	if viewCookie == nil || viewCookie.Value == "" || strings.Contains(viewCookie.Value, "usr_") {
+		t.Fatal("token view cookie must name the token without containing its secret")
+	}
+	listed := ts.do(t, http.MethodGet, "/users/tokens", nil, session, viewCookie)
+	if listed.Header().Get("Cache-Control") != "no-store" || !strings.Contains(listed.Body.String(), `class="copy-value api-token long-string"`) || strings.Contains(listed.Body.String(), `data-copy="`) || !strings.Contains(listed.Body.String(), `data-js-copy`) || !strings.Contains(listed.Body.String(), "usr_") {
+		t.Fatal("one-time token view must show the visible credential without caching it or placing it in an attribute")
+	}
 	if !strings.Contains(listed.Body.String(), "build-tool") || !strings.Contains(listed.Body.String(), `action="/users/tokens/`) {
 		t.Fatalf("token page does not list the created token with its revoke form: %s", listed.Body.String())
+	}
+	listedAgain := ts.do(t, http.MethodGet, "/users/tokens", nil, session)
+	if strings.Contains(listedAgain.Body.String(), `class="copy-value api-token long-string"`) {
+		t.Fatal("created token secret was shown again after its one-use view")
 	}
 
 	webJSONRequest := httptest.NewRequest(http.MethodGet, "/users/tokens", nil)
@@ -450,8 +554,21 @@ func TestUserTokensPageManagesTokensAndMatchesJSONAPI(t *testing.T) {
 	}
 	rotatePath := "/users/tokens/" + strconv.FormatInt(listedTokens.Data[0].ID, 10) + "/rotate"
 	rotated := ts.do(t, http.MethodPost, rotatePath, url.Values{"csrf_token": {csrf.Value}}, session, csrf)
-	if rotated.Code != http.StatusOK || !strings.Contains(rotated.Body.String(), "usr_") {
-		t.Fatalf("rotate response = %d, want one-time replacement secret (%s)", rotated.Code, rotated.Body.String())
+	if rotated.Code != http.StatusSeeOther || rotated.Header().Get("Location") != "/users/tokens" {
+		t.Fatalf("rotate response = %d, location %q; want redirect to token page", rotated.Code, rotated.Header().Get("Location"))
+	}
+	var rotatedViewCookie *http.Cookie
+	for _, candidate := range rotated.Result().Cookies() {
+		if candidate.Name == tokenViewCookieName {
+			rotatedViewCookie = candidate
+		}
+	}
+	if rotatedViewCookie == nil {
+		t.Fatal("rotation did not issue a one-use token view cookie")
+	}
+	rotatedPage := ts.do(t, http.MethodGet, "/users/tokens", nil, session, rotatedViewCookie)
+	if rotatedPage.Code != http.StatusOK || rotatedPage.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rotatedPage.Body.String(), "usr_") {
+		t.Fatalf("rotated token one-time view = %d %s", rotatedPage.Code, rotatedPage.Body.String())
 	}
 	tokenDetail := ts.do(t, http.MethodGet, ts.base+"/users/tokens/"+strconv.FormatInt(listedTokens.Data[0].ID, 10), nil, session)
 	if tokenDetail.Code != http.StatusOK || !strings.Contains(tokenDetail.Body.String(), `"prefix"`) || !strings.Contains(tokenDetail.Body.String(), `"last4"`) || strings.Contains(tokenDetail.Body.String(), `"secret"`) {
@@ -878,9 +995,13 @@ func TestIsPublicPathDrawsTheLineAtTheAPI(t *testing.T) {
 		{name: "an organization page", path: "/orgs/acme/members", want: true},
 		{name: "the api profile route", path: ts.base + "/users/ada", want: true},
 		{name: "the public API text route", path: ts.base + "/server/about.txt", want: true},
+		{name: "primary admin passkey challenge", path: ts.base + "/server/auth/passkey/primary/challenge", want: true},
+		{name: "primary admin passkey verification", path: ts.base + "/server/auth/passkey/primary/verify", want: true},
 		{name: "the public profile text route", path: ts.base + "/users/ada.txt", want: true},
 		{name: "the MCP help API", path: ts.base + "/server/help/mcp", want: true},
 		{name: "the DPO API", path: ts.base + "/server/dpo", want: true},
+		{name: "the public data search API", path: ts.base + "/data/cve/search", want: true},
+		{name: "the public data record API", path: ts.base + "/data/cve/CVE-2025-0001", want: true},
 		{name: "the api account route", path: ts.base + "/users", want: false},
 		{name: "the protected account text route", path: ts.base + "/users.txt", want: false},
 		{name: "the api security route", path: ts.base + "/users/security", want: false},

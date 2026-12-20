@@ -45,6 +45,37 @@ func openTestDB(t *testing.T) *database.DB {
 	return db
 }
 
+func TestReadOnlyTaskViewsReadPersistedTasksAndHistory(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	started := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
+	finished := started.Add(1500 * time.Millisecond)
+	if _, err := database.ExecContext(ctx, db, database.TimeoutWrite, `
+		INSERT INTO scheduler_tasks (name, schedule, enabled, last_run_at, next_run_at)
+		VALUES (?, ?, ?, ?, ?)`, "test_task", "@every 1h", 1, started, finished.Add(time.Hour)); err != nil {
+		t.Fatalf("insert task: %v", err)
+	}
+	if _, err := database.ExecContext(ctx, db, database.TimeoutWrite, `
+		INSERT INTO scheduler_history (task_name, node_id, status, message, duration_ms, started_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, "test_task", "node-a", "success", "completed", 1500, started, finished); err != nil {
+		t.Fatalf("insert history: %v", err)
+	}
+	tasks, err := ReadOnlyTasks(ctx, db, map[string]string{"test_task": "Test task"})
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("ReadOnlyTasks() = (%#v, %v), want one task", tasks, err)
+	}
+	if tasks[0].Description != "Test task" || tasks[0].LastStatus != "success" || tasks[0].LastRunAt == nil || !tasks[0].LastRunAt.Equal(started) {
+		t.Fatalf("ReadOnlyTasks() returned incomplete status: %#v", tasks[0])
+	}
+	history, err := ReadOnlyHistory(ctx, db, "test_task", 0)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("ReadOnlyHistory() = (%#v, %v), want one record", history, err)
+	}
+	if history[0].Duration != 1500*time.Millisecond || history[0].Message != "completed" {
+		t.Fatalf("ReadOnlyHistory() returned incomplete record: %#v", history[0])
+	}
+}
+
 func TestSchedulerRunsDueTask(t *testing.T) {
 	db := openTestDB(t)
 	metrics := &fakeMetrics{}
@@ -87,6 +118,107 @@ func TestSchedulerRunsDueTask(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Fatalf("handler called %d times, want 1", got)
+	}
+}
+
+func TestSchedulerReconfigureDefersTaskChangesUntilRunningTaskFinishes(t *testing.T) {
+	db := openTestDB(t)
+	started := make(chan struct{})
+	finish := make(chan struct{})
+	sched := New(db, "node-a", time.UTC, time.Hour, nil, noopLogger{})
+	if err := sched.Register(Task{
+		Name: "reloadable", Schedule: "@every 1h", Enabled: true,
+		Run: func(context.Context) error {
+			close(started)
+			<-finish
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := sched.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := sched.Stop(ctx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	})
+	sched.mu.Lock()
+	sched.entries["reloadable"].next = sched.nowFn()
+	sched.mu.Unlock()
+	sched.tick()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("task did not start")
+	}
+	zone, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	if err := sched.Reconfigure(context.Background(), zone, 2*time.Hour, []TaskSettings{{
+		Name: "reloadable", Schedule: "@every 2h", Enabled: false,
+		RetryOnFail: true, RetryDelay: 3 * time.Minute, Timeout: 2 * time.Hour,
+	}}); err != nil {
+		t.Fatalf("Reconfigure: %v", err)
+	}
+	row, err := loadTask(context.Background(), db, "reloadable")
+	if err != nil || row.schedule != "@every 2h" || row.enabled {
+		t.Fatalf("persisted task after reconfigure = (%#v, %v), want disabled @every 2h", row, err)
+	}
+	sched.mu.Lock()
+	if sched.timezone.String() != "Asia/Tokyo" || sched.catchUpWindow != 2*time.Hour ||
+		sched.entries["reloadable"].task.Schedule != "@every 1h" || sched.entries["reloadable"].pendingTask == nil {
+		sched.mu.Unlock()
+		t.Fatal("in-flight task did not retain its active settings and queue the reload")
+	}
+	sched.mu.Unlock()
+	close(finish)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		sched.mu.Lock()
+		task := sched.entries["reloadable"].task
+		running := sched.entries["reloadable"].running
+		sched.mu.Unlock()
+		if !running && task.Schedule == "@every 2h" && !task.Enabled && task.RetryOnFail &&
+			task.RetryDelay == 3*time.Minute && task.Timeout == 2*time.Hour {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("new task settings were not applied after the in-flight task finished")
+}
+
+func TestSchedulerReconfigureCatchUpWindowKeepsNextRun(t *testing.T) {
+	db := openTestDB(t)
+	sched := New(db, "node-a", time.UTC, time.Hour, nil, noopLogger{})
+	if err := sched.Register(Task{Name: "reloadable", Schedule: "@every 1h", Enabled: true}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := sched.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := sched.Stop(ctx); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	})
+	sched.mu.Lock()
+	nextRun := sched.entries["reloadable"].next
+	sched.mu.Unlock()
+	if err := sched.Reconfigure(context.Background(), time.UTC, 2*time.Hour, nil); err != nil {
+		t.Fatalf("Reconfigure: %v", err)
+	}
+	sched.mu.Lock()
+	gotNextRun := sched.entries["reloadable"].next
+	sched.mu.Unlock()
+	if !gotNextRun.Equal(nextRun) {
+		t.Fatalf("next run changed from %s to %s when only the catch-up window changed", nextRun, gotNextRun)
 	}
 }
 
@@ -186,7 +318,7 @@ func TestSchedulerClusterAwareSkipsWhenLockHeld(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
 
-	got, err := acquireLock(context.Background(), db, "scheduler:cluster_task", "other-node", now)
+	got, err := acquireLock(context.Background(), db, "scheduler:cluster_task", "other-node", now, time.Hour)
 	if err != nil {
 		t.Fatalf("acquireLock: %v", err)
 	}
@@ -227,6 +359,15 @@ func TestSchedulerClusterAwareSkipsWhenLockHeld(t *testing.T) {
 
 	if got := atomic.LoadInt32(&calls); got != 0 {
 		t.Fatalf("handler ran %d times, want 0 (lock held by another node)", got)
+	}
+}
+
+func TestTaskLockTTLUsesTwiceTaskTimeoutWithTenMinuteMinimum(t *testing.T) {
+	if got := taskLockTTL(time.Hour); got != 2*time.Hour {
+		t.Fatalf("taskLockTTL(1h) = %s, want 2h", got)
+	}
+	if got := taskLockTTL(3 * time.Minute); got != 10*time.Minute {
+		t.Fatalf("taskLockTTL(3m) = %s, want 10m", got)
 	}
 }
 
@@ -274,6 +415,83 @@ func TestExecutePersistsCanonicalSuccessStatus(t *testing.T) {
 	}
 	if status != "success" {
 		t.Fatalf("scheduler history status = %q, want %q", status, "success")
+	}
+}
+
+func TestExecuteReportsOnlyFinalTaskFailures(t *testing.T) {
+	db := openTestDB(t)
+	sched := New(db, "node-a", time.UTC, time.Hour, nil, noopLogger{})
+	type reportedFailure struct {
+		name string
+		err  error
+	}
+	var failures []reportedFailure
+	sched.SetErrorHandler(func(_ context.Context, name string, err error) {
+		failures = append(failures, reportedFailure{name: name, err: err})
+	})
+	wantErr := errors.New("task failed")
+	sched.execute(context.Background(), Task{
+		Name: "task_failure",
+		Run:  func(context.Context) error { return wantErr },
+	})
+	var attempts int
+	sched.execute(context.Background(), Task{
+		Name: "task_retry_success", RetryOnFail: true, RetryDelay: time.Nanosecond,
+		Run: func(context.Context) error {
+			attempts++
+			if attempts == 1 {
+				return wantErr
+			}
+			return nil
+		},
+	})
+	if len(failures) != 1 || failures[0].name != "task_failure" || !errors.Is(failures[0].err, wantErr) {
+		t.Fatalf("reported failures = %#v, want only task_failure", failures)
+	}
+	if attempts != 2 {
+		t.Fatalf("retry attempts = %d, want 2", attempts)
+	}
+}
+
+func TestExecuteUsesBoundedRetryScheduleAndPredicate(t *testing.T) {
+	db := openTestDB(t)
+	sched := New(db, "node-a", time.UTC, time.Hour, nil, noopLogger{})
+	var attempts int
+	sched.execute(context.Background(), Task{
+		Name: "task_bounded_retries", RetryOnFail: true,
+		RetryDelays: []time.Duration{time.Nanosecond, time.Nanosecond, time.Nanosecond},
+		RetryIf:     func(error) bool { return true },
+		Run:         func(context.Context) error { attempts++; return errors.New("transient") },
+	})
+	if attempts != 4 {
+		t.Fatalf("attempts = %d, want initial attempt plus three retries", attempts)
+	}
+	attempts = 0
+	sched.execute(context.Background(), Task{
+		Name: "task_retry_predicate", RetryOnFail: true,
+		RetryDelays: []time.Duration{time.Nanosecond, time.Nanosecond},
+		RetryIf:     func(error) bool { return false },
+		Run:         func(context.Context) error { attempts++; return errors.New("permanent") },
+	})
+	if attempts != 1 {
+		t.Fatalf("non-retryable attempts = %d, want 1", attempts)
+	}
+}
+
+func TestExecutePassesConfiguredTaskDeadline(t *testing.T) {
+	db := openTestDB(t)
+	sched := New(db, "node-a", time.UTC, time.Hour, nil, noopLogger{})
+	finished := make(chan error, 1)
+	sched.execute(context.Background(), Task{
+		Name: "task_timeout", Timeout: 10 * time.Millisecond,
+		Run: func(ctx context.Context) error {
+			<-ctx.Done()
+			finished <- ctx.Err()
+			return ctx.Err()
+		},
+	})
+	if err := <-finished; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("task context error = %v, want deadline exceeded", err)
 	}
 }
 

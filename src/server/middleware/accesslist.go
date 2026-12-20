@@ -49,6 +49,8 @@ type BlocklistOptions struct {
 
 	// Contains reports whether an IP is blocked. Nil matches nothing.
 	Contains func(ip string) bool
+	// PersistentIPBlocked checks manual and automatically persisted IP blocks.
+	PersistentIPBlocked func(ip string) bool
 	// MatchDomain reports whether a request target is covered by a domain source.
 	MatchDomain func(target string) bool
 	// OnBlocked records a rejected request for aggregate blocklist statistics.
@@ -100,7 +102,7 @@ func Allowlist(opts AllowlistOptions) Middleware {
 // caught by a broad CIDR block, and before the rate limiter so a blocked
 // client costs no counter write.
 func Blocklist(opts BlocklistOptions) Middleware {
-	if opts.CurrentSettings == nil && (!opts.Enabled || opts.Contains == nil && opts.MatchDomain == nil) {
+	if opts.CurrentSettings == nil && (!opts.Enabled || opts.Contains == nil && opts.MatchDomain == nil) && opts.PersistentIPBlocked == nil {
 		return passthrough
 	}
 	clientIP := opts.ClientIP
@@ -117,13 +119,16 @@ func Blocklist(opts BlocklistOptions) Middleware {
 			if opts.CurrentSettings != nil {
 				settings = opts.CurrentSettings()
 			}
-			if !settings.Enabled {
+			if !settings.Enabled && opts.PersistentIPBlocked == nil {
 				next.ServeHTTP(w, req)
 				return
 			}
 			ip := clientIP(req)
-			blockedIP := opts.Contains != nil && opts.Contains(ip)
-			blockedDomain := !IsAllowlisted(req.Context()) && opts.MatchDomain != nil && requestHasBlockedDomain(req, opts.MatchDomain)
+			blockedIP := opts.PersistentIPBlocked != nil && opts.PersistentIPBlocked(ip)
+			if settings.Enabled && opts.Contains != nil && opts.Contains(ip) {
+				blockedIP = true
+			}
+			blockedDomain := settings.Enabled && !IsAllowlisted(req.Context()) && opts.MatchDomain != nil && requestHasBlockedDomain(req, opts.MatchDomain)
 			if !IsAllowlisted(req.Context()) && (blockedIP || blockedDomain) {
 				if opts.OnBlocked != nil {
 					opts.OnBlocked()

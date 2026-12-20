@@ -1,7 +1,69 @@
 {{define "content"}}
-<header class="page-header"><h1 class="page-title">Security report keypair</h1></header>
-<nav aria-label="Security"><a href="{{.Base}}/security/reports">Reports</a> · <a href="{{.Base}}/security/policy">Policy</a> · <a href="{{.Base}}/security/thanks">Acknowledgments</a> · <a href="{{.Base}}/security/keypair">Keypair</a></nav>
-{{if .Data.ImportWarning}}<p role="alert">The imported key identity does not match the configured security contact. Review the fingerprint and confirm the identity mismatch only if this import is intentional.</p>{{end}}
-{{if .Data.Active}}<section class="admin-card"><h2>Active keypair</h2><p>Fingerprint: <code class="long-string">{{.Data.Fingerprint}}</code></p><p>Created: {{.Data.CreatedAt.Format "2006-01-02 15:04:05 UTC"}}</p><p>Expires: {{.Data.ExpiresAt.Format "2006-01-02 15:04:05 UTC"}}</p><p><a href="{{.Base}}/security/keypair/public">Download public key</a></p><form method="post" action="{{.Base}}/security/keypair/rotate"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">Rotate keypair</button></form><form method="post" action="{{.Base}}/security/keypair/republish"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">Republish to keyservers</button></form><form method="post" action="{{.Base}}/security/keypair/private/export"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><h3>Export private key</h3><label>Administrator password <input name="password" type="password" autocomplete="current-password" required></label><label>Reason <input name="reason" maxlength="500" required></label><button type="submit">Export decrypted private key</button></form></section><section class="admin-card"><h2>Delete keypair</h2><p>Deleting both keys removes the <code>Encryption:</code> line from security.txt and makes stored and in-flight PGP-encrypted reports undecryptable. Retention will still purge stored reports on schedule.</p><form method="post" action="{{.Base}}/security/keypair/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label>Administrator password <input name="password" type="password" autocomplete="current-password" required></label><label>Type DELETE PGP KEY to confirm <input name="confirmation" autocomplete="off" required></label><button type="submit">Delete keypair</button></form></section>{{else}}<p>No security report keypair exists.</p><form method="post" action="{{.Base}}/security/keypair/generate"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">Generate keypair</button></form>{{end}}
-<section class="admin-card"><h2>Import private key</h2><p>Import a backup or migrated <code>pgp.priv.asc</code>. The upload is encrypted with the installation secret before it is saved.</p><form method="post" enctype="multipart/form-data" action="{{.Base}}/security/keypair/private/import"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label>Private key file <input type="file" name="private_key" accept=".asc,application/pgp-keys" required></label><label>Administrator password <input name="password" type="password" autocomplete="current-password" required></label>{{if .Data.ImportWarning}}<label><input type="checkbox" name="allow_mismatch" value="1" required> I confirm this key identity mismatch is intentional</label>{{end}}<button type="submit">Import private key</button></form></section>
+<header class="page-header"><h1 class="page-title">{{t "admin_security.keypair_title"}}</h1></header>
+<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/reports">{{t "admin_security.reports"}}</a> · <a href="{{.Base}}/security/policy">{{t "admin_security.policy"}}</a> · <a href="{{.Base}}/security/thanks">{{t "admin_security.acknowledgments"}}</a> · <a href="{{.Base}}/security/keypair">{{t "admin_security.keypair"}}</a></nav>
+<p><a href="{{.Base}}/security/encryption">{{t "admin_security.encryption_key_settings"}}</a></p>
+{{if .Data.ImportWarning}}<p role="alert">{{t "admin_security.import_identity_warning"}}</p>{{end}}
+{{if .Data.Active}}
+<section class="admin-card">
+  <h2>{{t "admin_security.active_keypair"}}</h2>
+  <p>{{t "admin_security.fingerprint"}}: <code class="long-string">{{.Data.Fingerprint}}</code></p>
+  <p>{{t "admin_security.created"}}: <time datetime="{{.Data.CreatedAtRFC3339}}">{{.Data.CreatedAtDisplay}}</time></p>
+  <p>{{t "admin_security.expires"}}: <time datetime="{{.Data.ExpiresAtRFC3339}}">{{.Data.ExpiresAtDisplay}}</time></p>
+  <p><a href="{{.Base}}/security/keypair/public">{{t "admin_security.download_public_key"}}</a></p>
+  <form method="post" action="{{.Base}}/security/keypair/rotate" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <h3>{{t "admin_security.rotate_keypair"}}</h3>
+    <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
+    <label>{{t "admin_security.rotate_confirmation"}} <input name="confirm" autocomplete="off" required></label>
+    <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
+    <button type="submit">{{t "admin_security.rotate_keypair"}}</button>
+  </form>
+  <form method="post" action="{{.Base}}/security/keypair/publish"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_security.republish_keyservers"}}</button></form>
+  <form method="post" action="{{.Base}}/security/keypair/export" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <h3>{{t "admin_security.export_private_key"}}</h3>
+    <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
+    <label>{{t "admin_security.export_confirmation"}} <input name="confirm" autocomplete="off" required></label>
+    <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
+    <button type="submit">{{t "admin_security.export_decrypted_key"}}</button>
+  </form>
+</section>
+<section class="admin-card">
+  <h2>{{t "admin_security.delete_keypair"}}</h2>
+  <p>{{t "admin_security.delete_keypair_warning"}}</p>
+  <form method="post" action="{{.Base}}/security/keypair/delete" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
+    <label>{{t "admin_security.delete_confirmation"}} <input name="confirm" autocomplete="off" required></label>
+    <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
+    <button type="submit">{{t "admin_security.delete_keypair"}}</button>
+  </form>
+</section>
+{{else}}
+<p>{{t "admin_security.no_keypair"}}</p>
+<form method="post" action="{{.Base}}/security/keypair/generate"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_security.generate_keypair"}}</button></form>
+{{end}}
+<section class="admin-card">
+  <h2>{{t "admin_security.rotate_installation_secret"}}</h2>
+  <form method="post" action="{{.Base}}/security/keypair/installation-secret/rotate" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
+    <label>{{t "admin_security.rotate_secret_confirmation"}} <input name="confirm" autocomplete="off" required></label>
+    <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
+    <button type="submit">{{t "admin_security.rotate_installation_secret"}}</button>
+  </form>
+</section>
+<section class="admin-card">
+  <h2>{{t "admin_security.import_private_key"}}</h2>
+  <p>{{t "admin_security.import_key_help"}}</p>
+  <form method="post" enctype="multipart/form-data" action="{{.Base}}/security/keypair/import" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>{{t "admin_security.private_key_file"}} <input type="file" name="private_key" accept=".asc,application/pgp-keys" required></label>
+    <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
+    <label>{{t "admin_security.import_confirmation"}} <input name="confirm" autocomplete="off" required></label>
+    <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
+    {{if .Data.ImportWarning}}<label><input type="checkbox" name="allow_mismatch" value="1" required>{{t "admin_security.confirm_identity_mismatch"}}</label>{{end}}
+    <button type="submit">{{t "admin_security.import_private_key"}}</button>
+  </form>
+</section>
 {{end}}

@@ -17,13 +17,14 @@ var (
 
 // TaskStatus is the administrative view of a registered task.
 type TaskStatus struct {
-	Name       string
-	Schedule   string
-	Enabled    bool
-	Running    bool
-	LastRunAt  *time.Time
-	LastStatus string
-	NextRunAt  *time.Time
+	Name        string
+	Description string
+	Schedule    string
+	Enabled     bool
+	Running     bool
+	LastRunAt   *time.Time
+	LastStatus  string
+	NextRunAt   *time.Time
 }
 
 // RunRecord is one persisted scheduler execution.
@@ -35,6 +36,77 @@ type RunRecord struct {
 	Duration   time.Duration
 	StartedAt  time.Time
 	FinishedAt *time.Time
+}
+
+// ReadOnlyTasks returns persisted task state without requiring a running
+// scheduler instance. descriptions supplies the operator-facing labels loaded
+// from the merged configuration.
+func ReadOnlyTasks(ctx context.Context, db *database.DB, descriptions map[string]string) ([]TaskStatus, error) {
+	rows, cancel, err := database.QueryContext(ctx, db, database.TimeoutComplex,
+		`SELECT name, schedule, enabled, last_run_at, next_run_at,
+			COALESCE((SELECT status FROM scheduler_history WHERE task_name = scheduler_tasks.name ORDER BY started_at DESC, id DESC LIMIT 1), '')
+		 FROM scheduler_tasks ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	var tasks []TaskStatus
+	for rows.Next() {
+		var task TaskStatus
+		var enabled int
+		var lastRun, nextRun sql.NullTime
+		if err := rows.Scan(&task.Name, &task.Schedule, &enabled, &lastRun, &nextRun, &task.LastStatus); err != nil {
+			return nil, err
+		}
+		task.Enabled = enabled != 0
+		task.Description = descriptions[task.Name]
+		if lastRun.Valid {
+			t := lastRun.Time
+			task.LastRunAt = &t
+		}
+		if nextRun.Valid {
+			t := nextRun.Time
+			task.NextRunAt = &t
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, rows.Err()
+}
+
+// ReadOnlyHistory returns persisted executions without requiring the task to
+// be registered in a running scheduler instance.
+func ReadOnlyHistory(ctx context.Context, db *database.DB, name string, limit int) ([]RunRecord, error) {
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, cancel, err := database.QueryContext(ctx, db, database.TimeoutComplex, `
+		SELECT task_name, node_id, status, message, duration_ms, started_at, finished_at
+		FROM scheduler_history WHERE task_name = ? ORDER BY started_at DESC, id DESC LIMIT ?`, name, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	var history []RunRecord
+	for rows.Next() {
+		var record RunRecord
+		var duration int64
+		var finished sql.NullTime
+		if err := rows.Scan(&record.TaskName, &record.NodeID, &record.Status, &record.Message, &duration, &record.StartedAt, &finished); err != nil {
+			return nil, err
+		}
+		record.Duration = time.Duration(duration) * time.Millisecond
+		if finished.Valid {
+			t := finished.Time
+			record.FinishedAt = &t
+		}
+		history = append(history, record)
+	}
+	return history, rows.Err()
 }
 
 // Tasks lists persisted tasks with the live running state for this node.
@@ -51,8 +123,10 @@ func (s *Scheduler) Tasks(ctx context.Context) ([]TaskStatus, error) {
 
 	s.mu.Lock()
 	running := make(map[string]bool, len(s.entries))
+	descriptions := make(map[string]string, len(s.entries))
 	for name, entry := range s.entries {
 		running[name] = entry.running
+		descriptions[name] = entry.task.Description
 	}
 	s.mu.Unlock()
 
@@ -66,6 +140,7 @@ func (s *Scheduler) Tasks(ctx context.Context) ([]TaskStatus, error) {
 		}
 		task.Enabled = enabled != 0
 		task.Running = running[task.Name]
+		task.Description = descriptions[task.Name]
 		if lastRun.Valid {
 			t := lastRun.Time
 			task.LastRunAt = &t

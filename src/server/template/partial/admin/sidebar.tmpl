@@ -1,9 +1,15 @@
-{{define "admin/sidebar"}}<nav id="admin-navigation" class="admin-navigation" aria-label="{{t "nav.admin"}}">
+{{define "admin/sidebar"}}<nav id="navigation" class="admin-navigation" aria-label="{{t "nav.admin"}}">
   {{if .AdminName}}
     <a href="{{.Base}}/" {{if eq .AdminSection "dashboard"}}aria-current="page"{{end}}>{{t "nav.dashboard"}}</a>
     <a href="{{.Base}}/settings" {{if eq .AdminSection "settings"}}aria-current="page"{{end}}>{{t "nav.settings"}}</a>
+    <a href="{{.Base}}/announcements" {{if eq .AdminSection "announcements"}}aria-current="page"{{end}}>Announcements</a>
+    {{if .MultiUserEnabled}}<a href="{{.Base}}/users" {{if eq .AdminSection "users"}}aria-current="page"{{end}}>Users</a>{{end}}
     <a href="{{.Base}}/privacy" {{if eq .AdminSection "privacy"}}aria-current="page"{{end}}>Privacy</a>
     <a href="{{.Base}}/network/geoip" {{if eq .AdminSection "geoip"}}aria-current="page"{{end}}>{{t "admin_geoip.title"}}</a>
+    <a href="{{.Base}}/boot-assets" {{if eq .AdminSection "boot_assets"}}aria-current="page"{{end}}>{{t "admin_boot_assets.nav"}}</a>
+    <a href="{{.Base}}/tftp/access" {{if eq .AdminSection "tftp"}}aria-current="page"{{end}}>{{t "admin_tftp.nav"}}</a>
+    <a href="{{.Base}}/dns/forwarding" {{if eq .AdminSection "dns_forwarding"}}aria-current="page"{{end}}>{{t "admin_dns_forwarding.nav"}}</a>
+    <a href="{{.Base}}/dns/client-credentials" {{if eq .AdminSection "dns_client_credentials"}}aria-current="page"{{end}}>{{t "admin_dns_forwarding.client_credentials"}}</a>
     <a href="{{.Base}}/network/blocklists" {{if eq .AdminSection "blocklists"}}aria-current="page"{{end}}>{{t "admin_blocklists.nav"}}</a>
     <a href="{{.Base}}/tracking" {{if eq .AdminSection "tracking"}}aria-current="page"{{end}}>{{t "admin_tracking.nav"}}</a>
     <a href="{{.Base}}/pages" {{if eq .AdminSection "pages"}}aria-current="page"{{end}}>{{t "admin_pages.nav"}}</a>
@@ -14,6 +20,8 @@
     <a href="{{.Base}}/email" {{if eq .AdminSection "email"}}aria-current="page"{{end}}>{{t "admin_email.nav"}}</a>
     <a href="{{.Base}}/security/reports" {{if eq .AdminSection "security"}}aria-current="page"{{end}}>Security reports</a>
     <a href="{{.Base}}/security/locked-accounts" {{if eq .AdminSection "locked_accounts"}}aria-current="page"{{end}}>{{t "admin_security.locked_accounts"}}</a>
+    <a href="{{.Base}}/security/blocked-ips" {{if eq .AdminSection "blocked_ips"}}aria-current="page"{{end}}>Blocked IPs</a>
+    <a href="{{.Base}}/security/allowlist" {{if eq .AdminSection "allowlist"}}aria-current="page"{{end}}>{{t "admin.allowlist.nav"}}</a>
     <a href="{{.Base}}/security/auth" {{if eq .AdminSection "auth_settings"}}aria-current="page"{{end}}>{{t "admin_security.auth_settings"}}</a>
     <a href="{{.Base}}/security/tokens" {{if eq .AdminSection "tokens"}}aria-current="page"{{end}}>{{t "tokens.nav"}}</a>
     <a href="{{.Base}}/ssl" {{if eq .AdminSection "ssl"}}aria-current="page"{{end}}>{{t "admin_ssl.nav"}}</a>

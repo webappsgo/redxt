@@ -1,0 +1,56 @@
+{{define "content"}}
+<header class="page-header">
+  <h1 class="page-title">{{t "admin_boot_assets.add_title"}}</h1>
+  <p class="admin-muted">{{t "admin_boot_assets.add_lead"}}</p>
+  <p><a class="btn" href="{{.Base}}/boot-assets">{{t "admin_boot_assets.back_to_library"}}</a></p>
+</header>
+
+{{if .Data.Error}}
+<section class="admin-error" role="alert" aria-live="assertive">{{.Data.Error}}</section>
+{{end}}
+{{if .Notice}}
+<section class="admin-notice" role="status" aria-live="polite">{{.Notice}}</section>
+{{end}}
+
+<section class="admin-panel" aria-labelledby="boot-asset-upload-title">
+  <h2 id="boot-asset-upload-title">{{t "admin_boot_assets.upload_title"}}</h2>
+  <p>{{tf "admin_boot_assets.upload_limit" "limit" .Data.UploadMaxBytesDisplay}}</p>
+  <form method="post" action="{{.Base}}/boot-assets/add" enctype="multipart/form-data" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label for="boot-asset-file">{{t "admin_boot_assets.file"}}</label>
+    <input id="boot-asset-file" type="file" name="file" required aria-describedby="boot-asset-file-help">
+    <small id="boot-asset-file-help">{{t "admin_boot_assets.file_help"}}</small>
+
+    <label for="boot-asset-name">{{t "admin_boot_assets.name"}}</label>
+    <input id="boot-asset-name" type="text" name="name" value="{{.Data.Name}}" autocomplete="off" aria-describedby="boot-asset-name-help">
+    <small id="boot-asset-name-help">{{t "admin_boot_assets.name_help"}}</small>
+
+    <label for="boot-asset-upload-digest">{{t "admin_boot_assets.expected_digest"}}</label>
+    <input id="boot-asset-upload-digest" class="long-string" type="text" name="expected_digest" value="{{.Data.ExpectedDigest}}" maxlength="64" pattern="[a-fA-F0-9]{64}" spellcheck="false" autocomplete="off" aria-describedby="boot-asset-upload-digest-help">
+    <small id="boot-asset-upload-digest-help">{{t "admin_boot_assets.expected_digest_help"}}</small>
+
+    <button class="btn btn-primary" type="submit">{{t "admin_boot_assets.upload_submit"}}</button>
+  </form>
+</section>
+
+<section class="admin-panel" aria-labelledby="boot-asset-import-title">
+  <h2 id="boot-asset-import-title">{{t "admin_boot_assets.import_title"}}</h2>
+  <p>{{t "admin_boot_assets.import_lead"}}</p>
+  <form method="post" action="{{.Base}}/boot-assets/import" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label for="boot-asset-url">{{t "admin_boot_assets.import_url"}}</label>
+    <input id="boot-asset-url" class="long-string" type="url" name="url" value="{{.Data.URL}}" required autocomplete="url" aria-describedby="boot-asset-url-help">
+    <small id="boot-asset-url-help">{{t "admin_boot_assets.import_url_help"}}</small>
+
+    <label for="boot-asset-max-size">{{t "admin_boot_assets.max_size"}}</label>
+    <input id="boot-asset-max-size" type="number" name="max_size" value="{{.Data.MaxSize}}" min="1" max="{{.Data.ImportMaxBytes}}" step="1" required aria-describedby="boot-asset-max-size-help">
+    <small id="boot-asset-max-size-help">{{tf "admin_boot_assets.max_size_help" "limit" .Data.ImportMaxBytesDisplay}}</small>
+
+    <label for="boot-asset-import-digest">{{t "admin_boot_assets.expected_digest"}}</label>
+    <input id="boot-asset-import-digest" class="long-string" type="text" name="expected_digest" value="{{.Data.ExpectedDigest}}" maxlength="64" pattern="[a-fA-F0-9]{64}" spellcheck="false" autocomplete="off" aria-describedby="boot-asset-import-digest-help">
+    <small id="boot-asset-import-digest-help">{{t "admin_boot_assets.expected_digest_help"}}</small>
+
+    <button class="btn btn-primary" type="submit">{{t "admin_boot_assets.import_submit"}}</button>
+  </form>
+</section>
+{{end}}

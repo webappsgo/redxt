@@ -25,6 +25,82 @@ func TestGetSecretMissing(t *testing.T) {
 	}
 }
 
+func TestStoreAndReadPreviousEncryptionKey(t *testing.T) {
+	db := openServerDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	until := now.Add(30 * 24 * time.Hour)
+	if err := StorePreviousEncryptionKey(ctx, db, "v2:wrapped-old-key", until); err != nil {
+		t.Fatalf("StorePreviousEncryptionKey: %v", err)
+	}
+	wrapped, gotUntil, err := PreviousEncryptionKey(ctx, db, now)
+	if err != nil || wrapped != "v2:wrapped-old-key" || !gotUntil.Equal(until) {
+		t.Fatalf("PreviousEncryptionKey = (%q, %s, %v), want stored wrapped key and deadline", wrapped, gotUntil, err)
+	}
+	if err := StorePreviousEncryptionKey(ctx, db, "v3:replacement", until.Add(time.Hour)); !errors.Is(err, ErrPreviousEncryptionKeyExists) {
+		t.Fatalf("second StorePreviousEncryptionKey error = %v, want ErrPreviousEncryptionKeyExists", err)
+	}
+	wrapped, gotUntil, err = PreviousEncryptionKey(ctx, db, now)
+	if err != nil || wrapped != "v2:wrapped-old-key" || !gotUntil.Equal(until) {
+		t.Fatalf("previous key after rejected rotation = (%q, %s, %v)", wrapped, gotUntil, err)
+	}
+	if _, _, err := PreviousEncryptionKey(ctx, db, until); !errors.Is(err, ErrSecretNotFound) {
+		t.Fatalf("expired PreviousEncryptionKey error = %v, want ErrSecretNotFound", err)
+	}
+	if pruned, err := PrunePreviousEncryptionKey(ctx, db, until); err != nil || !pruned {
+		t.Fatalf("PrunePreviousEncryptionKey = (%v, %v), want true", pruned, err)
+	}
+	if err := StorePreviousEncryptionKey(ctx, db, "v3:next-old-key", until.Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("store after grace-window cleanup: %v", err)
+	}
+}
+
+func TestStorePreviousEncryptionKeyRollsBackBothRows(t *testing.T) {
+	db := openServerDB(t)
+	if _, err := db.Exec(`CREATE TRIGGER fail_previous_key_deadline BEFORE INSERT ON app_secrets WHEN NEW.name = 'encryption_key_previous_until' BEGIN SELECT RAISE(FAIL, 'injected failure'); END`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+	err := StorePreviousEncryptionKey(context.Background(), db, "v2:wrapped-old-key", time.Now().Add(30*24*time.Hour))
+	if err == nil {
+		t.Fatal("StorePreviousEncryptionKey succeeded despite injected second-row failure")
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name IN (?, ?)`, "encryption_key_previous", "encryption_key_previous_until").Scan(&count); err != nil {
+		t.Fatalf("count previous key rows: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("previous-key rows after failed transaction = %d, want 0", count)
+	}
+}
+
+func TestRecoverPreviousEncryptionKeyReplacesMetadataAtomically(t *testing.T) {
+	db := openServerDB(t)
+	ctx := context.Background()
+	until := time.Now().UTC().Truncate(time.Second).Add(30 * 24 * time.Hour)
+	if err := StorePreviousEncryptionKey(ctx, db, "old-wrapped-key", until); err != nil {
+		t.Fatal(err)
+	}
+	recoveredUntil := until.Add(time.Hour)
+	if err := RecoverPreviousEncryptionKey(ctx, db, "recovered-wrapped-key", recoveredUntil); err != nil {
+		t.Fatalf("recover previous encryption key: %v", err)
+	}
+	wrapped, gotUntil, err := PreviousEncryptionKey(ctx, db, time.Now())
+	if err != nil || wrapped != "recovered-wrapped-key" || !gotUntil.Equal(recoveredUntil) {
+		t.Fatalf("recovered metadata = (%q, %s, %v)", wrapped, gotUntil, err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER fail_recovered_key_deadline BEFORE INSERT ON app_secrets WHEN NEW.name = 'encryption_key_previous_until' BEGIN SELECT RAISE(FAIL, 'injected failure'); END`); err != nil {
+		t.Fatalf("create recovery failure trigger: %v", err)
+	}
+	err = RecoverPreviousEncryptionKey(ctx, db, "failed-recovery-key", recoveredUntil.Add(time.Hour))
+	if err == nil {
+		t.Fatal("recovery succeeded despite injected second-row failure")
+	}
+	wrapped, gotUntil, err = PreviousEncryptionKey(ctx, db, time.Now())
+	if err != nil || wrapped != "recovered-wrapped-key" || !gotUntil.Equal(recoveredUntil) {
+		t.Fatalf("failed recovery changed existing metadata = (%q, %s, %v)", wrapped, gotUntil, err)
+	}
+}
+
 func TestDNSValidatedAtCanBeSetAndCleared(t *testing.T) {
 	db := openServerDB(t)
 	ctx := context.Background()
@@ -203,6 +279,33 @@ func TestRotateSecret(t *testing.T) {
 	}
 }
 
+func TestRotateSecretWithPreviousStoresCanonicalGraceRows(t *testing.T) {
+	db := openServerDB(t)
+	ctx := context.Background()
+	if _, _, err := EnsureSecret(ctx, db, "installation_secret", constantSecret("v1-value")); err != nil {
+		t.Fatalf("EnsureSecret: %v", err)
+	}
+	until := time.Now().UTC().Add(time.Hour)
+	if err := RotateSecretWithPrevious(ctx, db, "installation_secret", 1, "v2-value", until); err != nil {
+		t.Fatalf("RotateSecretWithPrevious: %v", err)
+	}
+	value, version, _, err := GetSecret(ctx, db, "installation_secret")
+	if err != nil || value != "v2-value" || version != 2 {
+		t.Fatalf("current secret = (%q, %d, %v), want v2-value v2", value, version, err)
+	}
+	previous, _, _, err := GetSecret(ctx, db, "installation_secret_previous")
+	if err != nil || previous != "v1-value" {
+		t.Fatalf("previous secret = (%q, %v), want v1-value", previous, err)
+	}
+	deadline, _, _, err := GetSecret(ctx, db, "installation_secret_previous_until")
+	if err != nil || deadline != FormatTime(until) {
+		t.Fatalf("previous deadline = (%q, %v), want %q", deadline, err, FormatTime(until))
+	}
+	if err := RotateSecretWithPrevious(ctx, db, "installation_secret", 2, "v3-value", until.Add(time.Hour)); !errors.Is(err, ErrPreviousSecretExists) {
+		t.Fatalf("second rotation error = %v, want ErrPreviousSecretExists", err)
+	}
+}
+
 func TestRotateSecretMissing(t *testing.T) {
 	db := openServerDB(t)
 	err := RotateSecret(context.Background(), db, "cookie_signing_key", constantSecret("x"), time.Hour)
@@ -266,6 +369,27 @@ func TestPruneSecrets(t *testing.T) {
 	}
 	if value != "v2" || version != 2 {
 		t.Errorf("current = %q v%d, want v2 v2", value, version)
+	}
+}
+
+func TestPrunePreviousSecretHonorsGraceDeadline(t *testing.T) {
+	db := openServerDB(t)
+	ctx := context.Background()
+	if _, _, err := EnsureSecret(ctx, db, "installation_secret", constantSecret("v1")); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().UTC().Add(time.Hour)
+	if err := RotateSecretWithPrevious(ctx, db, "installation_secret", 1, "v2", until); err != nil {
+		t.Fatal(err)
+	}
+	if pruned, err := PrunePreviousSecret(ctx, db, "installation_secret", time.Now().UTC()); err != nil || pruned {
+		t.Fatalf("early prune = (%v, %v), want false", pruned, err)
+	}
+	if pruned, err := PrunePreviousSecret(ctx, db, "installation_secret", until); err != nil || !pruned {
+		t.Fatalf("expired prune = (%v, %v), want true", pruned, err)
+	}
+	if _, _, _, err := GetSecret(ctx, db, "installation_secret_previous"); !errors.Is(err, ErrSecretNotFound) {
+		t.Fatalf("previous secret after expiry = %v, want ErrSecretNotFound", err)
 	}
 }
 

@@ -187,6 +187,33 @@ func TestApplyCopiesRestartReasons(t *testing.T) {
 	}
 }
 
+func TestApplyReportsDegradedReasonsOnlyWithoutAComponentFailure(t *testing.T) {
+	reasons := []string{"config_conflict", "secrets_unreadable", "server_token_invalid"}
+	r := &Response{Checks: allOK()}
+	r.Apply(State{DegradedReasons: reasons}, nil)
+	reasons[0] = "mutated"
+	if r.Status != StatusDegraded || strings.Join(r.DegradedReasons, ",") != "config_conflict,secrets_unreadable,server_token_invalid" {
+		t.Fatalf("degraded response = status %q reasons %v", r.Status, r.DegradedReasons)
+	}
+	r.Checks.Cache = CheckDegraded
+	r.Apply(State{DegradedReasons: []string{"server_token_invalid"}}, nil)
+	if r.DegradedReasons != nil {
+		t.Fatalf("component failure should explain degraded status, got reasons %v", r.DegradedReasons)
+	}
+}
+
+func TestTextRendersDegradedReasonsAfterStatus(t *testing.T) {
+	r := sample()
+	r.Status = StatusDegraded
+	r.DegradedReasons = []string{"server_token_invalid"}
+	out := r.Text()
+	statusIndex := strings.Index(out, "status: degraded")
+	reasonsIndex := strings.Index(out, "degraded_reasons: server_token_invalid")
+	if statusIndex < 0 || reasonsIndex <= statusIndex {
+		t.Fatalf("text output omitted or misplaced degraded reasons:\n%s", out)
+	}
+}
+
 func TestMaintenanceDetailsAreOrderedAndOmittedAfterRecovery(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	r := &Response{

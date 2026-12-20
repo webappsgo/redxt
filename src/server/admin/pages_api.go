@@ -11,6 +11,7 @@ import (
 	"github.com/webappsgo/redxt/src/common/markdown"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/security"
+	"github.com/webappsgo/redxt/src/user"
 )
 
 type pageAPIContent struct {
@@ -29,11 +30,10 @@ func pageContent(entry config.BrandingContent) pageAPIContent {
 func (h *Handler) contactPageAPIView() map[string]any {
 	contact := h.config.Server.Pages.Contact
 	return map[string]any{
-		"enabled":          contact.Enabled,
-		"captcha":          contact.Captcha,
-		"captcha_site_key": contact.CaptchaSiteKey,
-		"success_message":  contact.SuccessMessage,
-		"antispam":         contact.Antispam,
+		"enabled":         contact.Enabled,
+		"recipient_email": h.config.Server.Contact.General.Email,
+		"captcha":         contact.Captcha,
+		"success_message": contact.SuccessMessage,
 	}
 }
 
@@ -156,15 +156,15 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 			}
 			var input struct {
 				Enabled        *bool   `json:"enabled"`
+				RecipientEmail *string `json:"recipient_email"`
 				Captcha        *string `json:"captcha"`
-				CaptchaSiteKey *string `json:"captcha_site_key"`
-				CaptchaSecret  *string `json:"captcha_secret_key"`
 				SuccessMessage *string `json:"success_message"`
 			}
 			if !decodePageJSON(w, r, &input) {
 				return
 			}
 			previous := h.config.Server.Pages.Contact
+			previousRecipient := h.config.Server.Contact.General.Email
 			candidate := previous
 			if input.Enabled != nil {
 				candidate.Enabled = *input.Enabled
@@ -172,11 +172,19 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 			if input.Captcha != nil {
 				candidate.Captcha = strings.ToLower(strings.TrimSpace(*input.Captcha))
 			}
-			if input.CaptchaSiteKey != nil {
-				candidate.CaptchaSiteKey = strings.TrimSpace(*input.CaptchaSiteKey)
-			}
-			if input.CaptchaSecret != nil {
-				candidate.CaptchaSecretKey = strings.TrimSpace(*input.CaptchaSecret)
+			if input.RecipientEmail != nil {
+				recipient := strings.TrimSpace(*input.RecipientEmail)
+				if recipient != "" {
+					validated, err := user.ValidateEmail(recipient)
+					if err != nil {
+						validation := apierror.New(apierror.CodeValidationFailed)
+						validation.HTTPStatusCode = http.StatusUnprocessableEntity
+						_ = apierror.SendError(w, validation)
+						return
+					}
+					recipient = validated
+				}
+				h.config.Server.Contact.General.Email = recipient
 			}
 			if input.SuccessMessage != nil {
 				candidate.SuccessMessage = strings.TrimSpace(*input.SuccessMessage)
@@ -188,10 +196,11 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 			h.config.Server.Pages.Contact = candidate
 			if err := h.config.Save(); err != nil {
 				h.config.Server.Pages.Contact = previous
+				h.config.Server.Contact.General.Email = previousRecipient
 				_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 				return
 			}
-			_ = apierror.SendOK(w, map[string]any{"enabled": candidate.Enabled, "captcha": candidate.Captcha, "captcha_site_key": candidate.CaptchaSiteKey})
+			_ = apierror.SendOK(w, h.contactPageAPIView())
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -253,7 +262,11 @@ func (h *Handler) apiPagePreview(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeMethodNotAllowed)
 		return
 	}
-	if _, ok := h.authorizeAdminAPI(w, r, security.HashToken(h.config.Server.Token)); !ok {
+	auth, ok := h.authorizeAdminAPI(w, r, security.HashToken(h.config.Server.Token))
+	if !ok {
+		return
+	}
+	if !h.requireGlobalAdminAPI(w, auth) {
 		return
 	}
 	name := r.PathValue("page")

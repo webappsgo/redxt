@@ -12,9 +12,7 @@ import (
 	"github.com/webappsgo/redxt/src/paths"
 )
 
-// BinaryName is the project binary name used for process-identity checks.
-// An exact base-name match is required - substring matching would also
-// match redxt-cli and redxt-agent.
+// BinaryName is the server binary name used by Check and Write.
 const BinaryName = "redxt"
 
 // isProcessRunning reports whether a process with the given PID exists.
@@ -45,6 +43,12 @@ func detectContainer() bool {
 // running and is our binary. It removes stale or corrupt PID files.
 // Returns: (isRunning bool, pid int, err error)
 func Check(pidPath string) (bool, int, error) {
+	return CheckAs(pidPath, BinaryName)
+}
+
+// CheckAs checks whether pidPath belongs to a running process with the
+// exact executable base name binaryName.
+func CheckAs(pidPath, binaryName string) (bool, int, error) {
 	data, err := os.ReadFile(pidPath)
 	if os.IsNotExist(err) {
 		return false, 0, nil
@@ -64,7 +68,7 @@ func Check(pidPath string) (bool, int, error) {
 		return false, 0, nil
 	}
 
-	if !isOurProcess(pid) {
+	if !isOurProcess(pid, binaryName) {
 		_ = os.Remove(pidPath)
 		return false, 0, nil
 	}
@@ -76,11 +80,17 @@ func Check(pidPath string) (bool, int, error) {
 // Containers are skipped entirely - the runtime supervises the process, and
 // a namespace-local PID in a PID file is wrong when read across namespaces.
 func Write(pidPath string) error {
+	return WriteAs(pidPath, BinaryName)
+}
+
+// WriteAs writes the current PID after checking for another process with
+// the exact executable base name binaryName.
+func WriteAs(pidPath, binaryName string) error {
 	if IsContainer() {
 		return nil
 	}
 
-	running, existingPID, err := Check(pidPath)
+	running, existingPID, err := CheckAs(pidPath, binaryName)
 	if err != nil {
 		return err
 	}

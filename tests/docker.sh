@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# @@License : WTFPL
+# @@License : MIT
 #
 # Phase 2 binary validation in Docker Alpine, per AI.md PART 29
 # "tests/docker.sh". Builds server + redxt-cli + redxt-agent with
@@ -11,20 +11,18 @@ PROJECT_NAME=$(sed -n 's/^project_name:[[:space:]]*//p' IDEA.md | head -n 1)
 PROJECT_ORG=$(sed -n 's/^project_org:[[:space:]]*//p' IDEA.md | head -n 1)
 INTERNAL_NAME=$(sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md | head -n 1)
 TASK_DIR=
-if [ -n "${BINDIR:-}" ]; then
-  BIN_DIR=$BINDIR
-else
-  BIN_DIR=binaries
-fi
+PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}}"
+BIN_DIR="${BINDIR:-$PROJECT_TMP_DIR/go/bin}"
 BIN_DIR_HOST=$(realpath -m -- "$BIN_DIR")
-GO_CACHE="${GO_CACHE:-$HOME/go/pkg/mod}"
-GO_BUILD="${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}"
-mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}" "$GO_CACHE" "$GO_BUILD" "$BIN_DIR_HOST"
-TASK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-XXXXXX")
+GO_CACHE="${GO_CACHE:-$PROJECT_TMP_DIR/go/mod}"
+GO_BUILD="${GO_BUILD:-$PROJECT_TMP_DIR/go/build}"
+mkdir -p "$PROJECT_TMP_DIR/runs" "$GO_CACHE" "$GO_BUILD" "$BIN_DIR_HOST"
+TASK_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
 BUILD_TMP="$TASK_DIR/go-tmp"
-mkdir -p "$BUILD_TMP"
+RUNTIME_DIR="$TASK_DIR/runtime"
+mkdir -p "$BUILD_TMP" "$RUNTIME_DIR"
 __cleanup_build() {
-  rm -rf -- "$TASK_DIR"
+  rm -r -- "$TASK_DIR"
 }
 trap __cleanup_build EXIT INT TERM
 
@@ -66,15 +64,21 @@ echo "Testing in Docker (Alpine)..."
 timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
   --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]')" \
   -v "$BIN_DIR_HOST:/app" \
+  -v "$RUNTIME_DIR:/project-tmp" \
   -e PROJECT_ORG="$PROJECT_ORG" \
   -e INTERNAL_NAME="$INTERNAL_NAME" \
   alpine:latest sh -c "
     set -e
 
+    failures=0
+    __fail() {
+        echo \"ERROR: \$*\" >&2
+        failures=\$((failures + 1))
+    }
+
     apk add --no-cache curl bash file jq >/dev/null
 
-    mkdir -p \"/tmp/\$PROJECT_ORG\"
-    TEST_DIR=\$(mktemp -d \"/tmp/\$PROJECT_ORG/\$INTERNAL_NAME-XXXXXX\")
+    TEST_DIR=/project-tmp
     if ! id -u "\$INTERNAL_NAME" >/dev/null 2>&1; then
         addgroup -S "\$INTERNAL_NAME"
         adduser -S -D -H -G "\$INTERNAL_NAME" "\$INTERNAL_NAME"
@@ -86,7 +90,6 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
             kill "\$SERVER_PID" 2>/dev/null || true
             wait "\$SERVER_PID" 2>/dev/null || true
         fi
-        rm -rf \"\$TEST_DIR\"
     }
     trap __cleanup EXIT
 
@@ -121,19 +124,18 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
         sleep 1
     done
     if [ \"\$HEALTH_CODE\" != '200' ]; then
-        echo \"FAILED: server did not become healthy (HTTP \$HEALTH_CODE after \$ATTEMPT seconds)\"
-        sed -E 's/(setup token: )[[:xdigit:]]+/\1xxxxx/I; s/((token|password|secret)[=: ]+)[^ ,]+/\1xxxxx/I' \"\$TEST_DIR/server.log\"
+        __fail \"server did not become healthy (HTTP \$HEALTH_CODE after \$ATTEMPT seconds)\"
+        sed -E 's/(setup token: )[[:xdigit:]]+/\1xxxxx/I; s/((token|password|secret)[=: ]+)[^ ,]+/\1xxxxx/I' \"\$TEST_DIR/server.log\" >&2
         exit 1
     fi
     echo '=== Health Endpoint Tests ==='
-    curl -q -LSsf http://localhost:64580/server/healthz >/dev/null || { echo 'FAILED: /server/healthz'; exit 1; }
-    curl -q -LSsf -H 'Accept: application/json' http://localhost:64580/server/healthz | jq . >/dev/null || { echo 'FAILED: /server/healthz JSON'; exit 1; }
-    curl -q -LSsf -H 'Accept: text/plain' http://localhost:64580/server/healthz >/dev/null || { echo 'FAILED: /server/healthz text/plain'; exit 1; }
+    if ! curl -q -LSsf http://localhost:64580/server/healthz >/dev/null; then __fail '/server/healthz'; fi
+    if ! curl -q -LSsf -H 'Accept: application/json' http://localhost:64580/server/healthz | jq . >/dev/null; then __fail '/server/healthz JSON'; fi
+    if ! curl -q -LSsf -H 'Accept: text/plain' http://localhost:64580/server/healthz >/dev/null; then __fail '/server/healthz text/plain'; fi
     API_HEALTH=\$(curl -q -LSsf -H 'Accept: application/json' http://localhost:64580/api/v1/server/healthz)
     if ! printf '%s' "\$API_HEALTH" | jq . >/dev/null; then
-        echo 'FAILED: /api/v1/server/healthz did not return JSON'
-        printf '%s\n' "\$API_HEALTH"
-        exit 1
+        __fail '/api/v1/server/healthz did not return JSON'
+        printf '%s\n' "\$API_HEALTH" >&2
     fi
 
     echo '=== Admin Auth Tests ==='
@@ -141,36 +143,42 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
     if [ \"\$HTTP_CODE\" = '302' ] || [ \"\$HTTP_CODE\" = '303' ] || [ \"\$HTTP_CODE\" = '401' ]; then
         echo '✓ Admin route reachable/gated'
     else
-        echo \"✗ FAILED: unexpected admin route status \$HTTP_CODE\"
-        exit 1
+        __fail \"unexpected admin route status \$HTTP_CODE\"
     fi
 
-    if grep -Eiq 'setup token: [a-f0-9]{32}' "\$TEST_DIR/server.log"; then
-        echo 'FAILED: setup token was disclosed to noninteractive output'
-        exit 1
+    if grep -Ei -- 'setup token: [a-f0-9]{32}' "\$TEST_DIR/server.log" >/dev/null; then
+        __fail 'setup token was disclosed to noninteractive output'
     fi
     echo '✓ Setup token stayed undisclosed to noninteractive output'
 
     echo '=== Binary Rename Tests ==='
     cp /app/${PROJECT_NAME} /app/renamed-server
     chmod +x /app/renamed-server
-    if /app/renamed-server --help 2>&1 | grep -q -- 'renamed-server'; then
+    if SERVER_HELP=\$(/app/renamed-server --help 2>&1); then
+      if printf '%s\n' \"\$SERVER_HELP\" | grep -- 'renamed-server' >/dev/null; then
         echo '✓ Server binary rename works (--help shows actual name)'
+      else
+        __fail 'Server --help does not show renamed binary name'
+      fi
     else
-        echo '✗ FAILED: Server --help does not show renamed binary name'
+        __fail 'renamed server --help failed'
     fi
 
     echo '=== Client Tests (if exists) ==='
     if [ -f /app/${PROJECT_NAME}-cli ]; then
-        /app/${PROJECT_NAME}-cli --version || echo 'FAILED: CLI --version'
-        /app/${PROJECT_NAME}-cli --help || echo 'FAILED: CLI --help'
+        if ! /app/${PROJECT_NAME}-cli --version; then __fail 'CLI --version failed'; fi
+        if ! /app/${PROJECT_NAME}-cli --help; then __fail 'CLI --help failed'; fi
 
         cp /app/${PROJECT_NAME}-cli /app/renamed-cli
         chmod +x /app/renamed-cli
-        if /app/renamed-cli --help 2>&1 | grep -q -- 'renamed-cli'; then
+        if CLI_HELP=\$(/app/renamed-cli --help 2>&1); then
+          if printf '%s\n' \"\$CLI_HELP\" | grep -- 'renamed-cli' >/dev/null; then
             echo '✓ CLI binary rename works'
+          else
+            __fail 'CLI --help does not show renamed binary name'
+          fi
         else
-            echo '✗ FAILED: CLI --help does not show renamed binary name'
+            __fail 'renamed CLI --help failed'
         fi
 
         if CLI_HEALTH=\$(/app/${PROJECT_NAME}-cli --server http://localhost:64580 health); then
@@ -178,41 +186,48 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
         else
             CLI_HEALTH_EXIT=\$?
         fi
-        CLI_HEALTH_STATUS=\$(printf '%s\n' \"\$CLI_HEALTH\" | sed -n 's/^Status:[[:space:]]*//p')
+        CLI_HEALTH_STATUS=\$(printf '%s\n' \"\$CLI_HEALTH\" | sed -n 's/^Status:[[:space:]]*//p' | tr '[:upper:]' '[:lower:]')
         case \"\$CLI_HEALTH_STATUS:\$CLI_HEALTH_EXIT\" in
-            healthy:0|restart_required:0|degraded:1|unhealthy:1|maintenance:1|shutting_down:1)
+            healthy:0|degraded:1|unhealthy:1|restart_required:1|maintenance:1|shutting_down:1)
                 echo \"✓ CLI health command reported \$CLI_HEALTH_STATUS with exit \$CLI_HEALTH_EXIT\"
                 ;;
             *)
-                echo \"FAILED: CLI health status \$CLI_HEALTH_STATUS disagrees with exit \$CLI_HEALTH_EXIT\"
-                printf '%s\n' \"\$CLI_HEALTH\"
-                exit 1
+                __fail \"CLI health status \$CLI_HEALTH_STATUS disagrees with exit \$CLI_HEALTH_EXIT\"
+                printf '%s\n' \"\$CLI_HEALTH\" >&2
                 ;;
         esac
     else
-        echo 'client not built - skipping'
+        echo 'SKIP: client not built' >&2
     fi
 
     echo '=== Agent Tests (if exists) ==='
     if [ -f /app/${PROJECT_NAME}-agent ]; then
-        /app/${PROJECT_NAME}-agent --version || echo 'FAILED: Agent --version'
-        /app/${PROJECT_NAME}-agent --help || echo 'FAILED: Agent --help'
+        if ! /app/${PROJECT_NAME}-agent --version; then __fail 'agent --version failed'; fi
+        if ! /app/${PROJECT_NAME}-agent --help; then __fail 'agent --help failed'; fi
 
         cp /app/${PROJECT_NAME}-agent /app/renamed-agent
         chmod +x /app/renamed-agent
-        if /app/renamed-agent --help 2>&1 | grep -q -- 'renamed-agent'; then
+        if AGENT_HELP=\$(/app/renamed-agent --help 2>&1); then
+          if printf '%s\n' \"\$AGENT_HELP\" | grep -- 'renamed-agent' >/dev/null; then
             echo '✓ Agent binary rename works'
+          else
+            __fail 'Agent --help does not show renamed binary name'
+          fi
         else
-            echo '✗ FAILED: Agent --help does not show renamed binary name'
+            __fail 'renamed agent --help failed'
         fi
     else
-        echo 'Agent not built - skipping'
+        echo 'SKIP: agent not built' >&2
     fi
 
     echo '=== Stopping Server ==='
     kill \$SERVER_PID
     wait \$SERVER_PID 2>/dev/null || true
 
+    if [ \"\$failures\" -gt 0 ]; then
+        echo \"ERROR: \$failures test(s) failed\" >&2
+        exit 1
+    fi
     echo '=== All tests passed ==='
 "
 

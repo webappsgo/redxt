@@ -2,14 +2,14 @@
 <header class="page-header"><h1 class="page-title">{{t "admin_blocklists.title"}}</h1><p class="admin-muted">{{t "admin_blocklists.lead"}}</p></header>
 {{if .Data.Error}}<section class="admin-panel"><p role="alert" aria-live="assertive">{{.Data.Error}}</p></section>{{end}}
 <section class="admin-card-grid blocklist-status-grid" aria-label="{{t "admin_blocklists.status"}}">
-  <article class="admin-card"><h2>{{t "admin_blocklists.total_rules"}}</h2><p class="blocklist-stat">{{.Data.TotalRules}}</p></article>
-  <article class="admin-card"><h2>{{t "admin_blocklists.blocked_today"}}</h2><p class="blocklist-stat">{{.Data.BlockedToday}}</p></article>
-  <article class="admin-card"><h2>{{t "admin_blocklists.last_updated"}}</h2><p class="blocklist-stat blocklist-value">{{if .Data.LastUpdated}}{{.Data.LastUpdated}}{{else}}{{t "admin_blocklists.never_updated"}}{{end}}</p></article>
+  <article class="admin-card"><h2>{{t "admin_blocklists.total_rules"}}</h2><p class="blocklist-stat">{{.Data.TotalRulesDisplay}}</p></article>
+  <article class="admin-card"><h2>{{t "admin_blocklists.blocked_today"}}</h2><p class="blocklist-stat">{{.Data.BlockedTodayDisplay}}</p></article>
+  <article class="admin-card"><h2>{{t "admin_blocklists.last_updated"}}</h2><p class="blocklist-stat blocklist-value">{{if .Data.LastUpdated}}<time datetime="{{.Data.LastUpdated}}">{{.Data.LastUpdatedDisplay}}</time>{{else}}{{t "admin_blocklists.never_updated"}}{{end}}</p></article>
 </section>
 
 <section class="admin-panel" aria-labelledby="blocklists-settings-title">
   <h2 id="blocklists-settings-title">{{t "admin_blocklists.settings"}}</h2>
-  <form method="post" action="{{.Base}}/network/blocklists/settings" class="admin-form blocklist-settings-form">
+  <form method="post" action="{{.Base}}/network/blocklists" class="admin-form blocklist-settings-form">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">
     <label><input type="checkbox" name="enabled" value="1" {{if .Data.Enabled}}checked{{end}}> {{t "admin_blocklists.enabled"}}</label>
     <label><input type="checkbox" name="auto_update" value="1" {{if .Data.AutoUpdate}}checked{{end}}> {{t "admin_blocklists.auto_update"}}</label>
@@ -40,25 +40,29 @@
       <dl class="blocklist-source-details">
         <div><dt>{{t "admin_blocklists.type"}}</dt><dd>{{if eq .Type "ip"}}{{t "admin_blocklists.ip_type"}}{{else if eq .Type "domain"}}{{t "admin_blocklists.domain_type"}}{{else}}{{.Type}}{{end}}</dd></div>
         <div><dt>{{t "admin_blocklists.format"}}</dt><dd>{{if eq .Format "auto"}}{{t "admin_blocklists.format_auto"}}{{else if eq .Format "plain"}}{{t "admin_blocklists.format_plain"}}{{else if eq .Format "cidr"}}{{t "admin_blocklists.format_cidr"}}{{else if eq .Format "hosts"}}{{t "admin_blocklists.format_hosts"}}{{else}}{{.Format}}{{end}}</dd></div>
-        <div><dt>{{t "admin_blocklists.rules"}}</dt><dd>{{.RuleCount}}</dd></div>
-        <div><dt>{{t "admin_blocklists.file_size"}}</dt><dd>{{.FileSize}} {{t "admin_blocklists.bytes"}}</dd></div>
-        <div><dt>{{t "admin_blocklists.last_updated"}}</dt><dd>{{if .LastUpdated}}{{.LastUpdated}}{{else}}{{t "admin_blocklists.never_updated"}}{{end}}</dd></div>
+        <div><dt>{{t "admin_blocklists.rules"}}</dt><dd>{{.RuleCountDisplay}}</dd></div>
+        <div><dt>{{t "admin_blocklists.file_size"}}</dt><dd>{{.FileSizeDisplay}}</dd></div>
+        <div><dt>{{t "admin_blocklists.last_updated"}}</dt><dd>{{if .LastUpdated}}<time datetime="{{.LastUpdated}}">{{.LastUpdatedDisplay}}</time>{{else}}{{t "admin_blocklists.never_updated"}}{{end}}</dd></div>
       </dl>
       {{if .LastError}}<p class="blocklist-source-error"><strong>{{t "admin_blocklists.source_error"}}</strong> <code>{{if eq .LastError "missing"}}{{t "admin_blocklists.error_missing"}}{{else if eq .LastError "stale"}}{{t "admin_blocklists.error_stale"}}{{else if eq .LastError "invalid"}}{{t "admin_blocklists.error_invalid"}}{{else if eq .LastError "too_large"}}{{t "admin_blocklists.error_too_large"}}{{else}}{{t "admin_blocklists.error_unavailable"}}{{end}}</code></p>{{end}}
       <div class="blocklist-source-actions">
-        {{if and $.Data.Enabled .Enabled}}<form method="post" action="{{$.Base}}/network/blocklists/sources/{{.Name}}/update">
+        {{if and $.Data.Enabled .Enabled}}<form method="post" action="{{$.Base}}/network/blocklists/update/{{.Name}}">
           <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
           <button type="submit">{{t "admin_blocklists.update_source"}}</button>
         </form>{{end}}
         {{if not .ReadOnly}}
-        <form method="post" action="{{$.Base}}/network/blocklists/sources/{{.Name}}/enabled">
+        <form method="post" action="{{$.Base}}/network/blocklists/sources/{{.Name}}" class="admin-form blocklist-source-edit">
           <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-          <input type="hidden" name="enabled" value="{{if .Enabled}}false{{else}}true{{end}}">
-          <button type="submit">{{if .Enabled}}{{t "admin_blocklists.disable_source"}}{{else}}{{t "admin_blocklists.enable_source"}}{{end}}</button>
+          <input type="hidden" name="enabled" value="0">
+          <label>{{t "admin_blocklists.type"}}<select name="type"><option value="ip" {{if eq .Type "ip"}}selected{{end}}>{{t "admin_blocklists.ip_type"}}</option><option value="domain" {{if eq .Type "domain"}}selected{{end}}>{{t "admin_blocklists.domain_type"}}</option></select></label>
+          <label>{{t "admin_blocklists.url"}}<input name="url" type="url" value="{{.URL}}" required></label>
+          <label>{{t "admin_blocklists.format"}}<select name="format"><option value="auto" {{if eq .Format "auto"}}selected{{end}}>{{t "admin_blocklists.format_auto"}}</option><option value="plain" {{if eq .Format "plain"}}selected{{end}}>{{t "admin_blocklists.format_plain"}}</option><option value="cidr" {{if eq .Format "cidr"}}selected{{end}}>{{t "admin_blocklists.format_cidr"}}</option><option value="hosts" {{if eq .Format "hosts"}}selected{{end}}>{{t "admin_blocklists.format_hosts"}}</option></select></label>
+          <label><input type="checkbox" name="enabled" value="true" {{if .Enabled}}checked{{end}}> {{t "admin_blocklists.enabled"}}</label>
+          <button type="submit">{{t "admin_blocklists.save_all"}}</button>
         </form>
         <form method="post" action="{{$.Base}}/network/blocklists/sources/{{.Name}}/remove">
           <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-          <label class="blocklist-confirm-remove"><input type="checkbox" required> {{t "admin_blocklists.confirm_remove"}}</label>
+          <label class="blocklist-confirm-remove">{{t "admin_blocklists.confirm_remove"}}<input name="confirm" autocomplete="off" required></label>
           <button type="submit">{{t "admin_blocklists.remove_source"}}</button>
         </form>
         {{end}}
@@ -76,7 +80,7 @@
   <p class="admin-muted">{{t "admin_blocklists.add_help"}}</p>
   <form method="post" action="{{.Base}}/network/blocklists/sources" class="admin-form blocklist-add-form">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-    <label>{{t "admin_blocklists.name"}}<input name="name" pattern="[a-z0-9][a-z0-9_-]{0,63}" maxlength="64" autocomplete="off" required></label>
+    <label>{{t "admin_blocklists.name"}}<input name="id" pattern="[a-z0-9][a-z0-9_-]{0,63}" maxlength="64" autocomplete="off" required></label>
     <label>{{t "admin_blocklists.type"}}<select name="type" required><option value="ip">{{t "admin_blocklists.ip_type"}}</option><option value="domain">{{t "admin_blocklists.domain_type"}}</option></select></label>
     <label>{{t "admin_blocklists.url"}}<input type="url" name="url" pattern="https://.*" maxlength="2048" autocomplete="url" required></label>
     <label>{{t "admin_blocklists.format"}}<select name="format"><option value="auto">{{t "admin_blocklists.format_auto"}}</option><option value="plain">{{t "admin_blocklists.format_plain"}}</option><option value="cidr">{{t "admin_blocklists.format_cidr"}}</option><option value="hosts">{{t "admin_blocklists.format_hosts"}}</option></select></label>

@@ -27,6 +27,36 @@ func TestLocaleRegistryMatchesEmbeddedCatalogs(t *testing.T) {
 	}
 }
 
+func TestFlattenNestedPluralGroups(t *testing.T) {
+	input := map[string]any{"duration": map[string]any{"seconds": map[string]any{"one": "{count} second", "other": "{count} seconds"}}}
+	flattened := make(map[string]map[string]string)
+	if err := flattenPlurals(input, "", flattened); err != nil {
+		t.Fatalf("flattenPlurals: %v", err)
+	}
+	if got := flattened["duration.seconds"]["other"]; got != "{count} seconds" {
+		t.Fatalf("duration.seconds.other = %q, want %q", got, "{count} seconds")
+	}
+}
+
+func TestLoadingMessageExistsInEveryLocale(t *testing.T) {
+	for _, language := range Supported() {
+		key := "common.loading"
+		if got := Translate(language, key); got == key || strings.TrimSpace(got) == "" {
+			t.Errorf("Translate(%q, %q) = %q, want a loading label", language, key, got)
+		}
+	}
+}
+
+func TestDateTimeLayoutsExistInEveryLocale(t *testing.T) {
+	for _, language := range Supported() {
+		for _, key := range []string{"format.date", "format.time", "format.datetime", "format.am", "format.pm"} {
+			if got := Translate(language, key); got == key || strings.TrimSpace(got) == "" {
+				t.Errorf("Translate(%q, %q) = %q, want a locale-specific format", language, key, got)
+			}
+		}
+	}
+}
+
 func TestHealthCheckLabelsExistInEveryLocale(t *testing.T) {
 	for _, language := range Supported() {
 		key := "health.check.database"
@@ -46,6 +76,20 @@ func TestHealthStatLabelsExistInEveryLocale(t *testing.T) {
 			translationKey := "health.stat." + key
 			if got := Translate(language, translationKey); got == translationKey {
 				t.Errorf("Translate(%q, %q) returned the key", language, translationKey)
+			}
+		}
+	}
+}
+
+func TestHealthDegradedReasonLabelsExistInEveryLocale(t *testing.T) {
+	for _, language := range Supported() {
+		if got := Translate(language, "health.degraded_reasons_title"); got == "health.degraded_reasons_title" {
+			t.Errorf("Translate(%q, %q) returned the key", language, "health.degraded_reasons_title")
+		}
+		for _, reason := range []string{"server_token_invalid", "secrets_unreadable", "config_conflict"} {
+			key := "health.degraded_reasons." + reason
+			if got := Translate(language, key); got == key {
+				t.Errorf("Translate(%q, %q) returned the key", language, key)
 			}
 		}
 	}
@@ -263,6 +307,28 @@ func TestEveryLocaleHasEveryEnglishKey(t *testing.T) {
 		missing := MissingKeys(lang)
 		if len(missing) != 0 {
 			t.Errorf("locale %q is missing keys present in en: %v", lang, missing)
+		}
+	}
+}
+
+func TestSetupWizardStringsAreLocalized(t *testing.T) {
+	english := catalogs[DefaultLanguage].messages
+	for _, lang := range Supported() {
+		if lang == DefaultLanguage {
+			continue
+		}
+		for key, value := range english {
+			if !strings.HasPrefix(key, "admin_panel.setup_") && !strings.HasPrefix(key, "admin_panel.restore_reauth_") && key != "admin_panel.confirm_password" {
+				continue
+			}
+			translated, ok := catalogs[lang].messages[key]
+			if !ok || strings.TrimSpace(translated) == "" {
+				t.Errorf("locale %q has no translation for %q", lang, key)
+				continue
+			}
+			if translated == value && (lang != "fr" || key != "admin_panel.setup_mode_production") {
+				t.Errorf("locale %q still uses the English setup text for %q", lang, key)
+			}
 		}
 	}
 }

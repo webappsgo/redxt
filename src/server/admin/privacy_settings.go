@@ -3,9 +3,7 @@ package admin
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/webappsgo/redxt/src/common/markdown"
 	"github.com/webappsgo/redxt/src/config"
@@ -43,9 +41,10 @@ func (h *Handler) privacySettingsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := privacySettingsData{Privacy: h.config.Server.Privacy, Sharing: privacyTextRows(h.config.Server.Privacy.Data.Sharing), Services: privacyServiceRows(h.config.Server.Privacy.ThirdParty.Services), Extension: h.privacyExtension()}
-	page := h.page(w, r, "Privacy settings", data)
+	title := h.translate(w, r, "admin_privacy.title")
+	page := h.page(w, r, title, data)
 	if r.URL.Query().Get("saved") == "1" {
-		page.Notice = "Privacy settings saved."
+		page.Notice = h.translate(w, r, "admin_privacy.saved")
 	}
 	if err := h.templates.Render(w, http.StatusOK, "adminprivacy", page); err != nil {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
@@ -76,19 +75,13 @@ func (h *Handler) savePrivacySettings(w http.ResponseWriter, r *http.Request) {
 	if candidate.Data.Sold {
 		candidate.Consent.MessageIfSold = strings.TrimSpace(r.PostFormValue("consent_message_sold"))
 	}
-	candidate.Consent.Policy.Text = strings.TrimSpace(r.PostFormValue("policy_text"))
-	candidate.Consent.Policy.URL = strings.TrimSpace(r.PostFormValue("policy_url"))
-	candidate.Consent.Policy.Version = strings.TrimSpace(r.PostFormValue("policy_version"))
-	candidate.Consent.Buttons.Accept = strings.TrimSpace(r.PostFormValue("button_accept"))
-	candidate.Consent.Buttons.Decline = strings.TrimSpace(r.PostFormValue("button_decline"))
-	candidate.Cookies.Essential.Enabled = true
-	candidate.Cookies.Essential.Description = strings.TrimSpace(r.PostFormValue("cookie_essential"))
-	candidate.Cookies.Preferences.Enabled = r.PostFormValue("cookie_preferences_enabled") == "on"
-	candidate.Cookies.Preferences.Description = strings.TrimSpace(r.PostFormValue("cookie_preferences"))
-	candidate.Cookies.Analytics.Enabled = r.PostFormValue("cookie_analytics_enabled") == "on"
-	candidate.Cookies.Analytics.Description = strings.TrimSpace(r.PostFormValue("cookie_analytics"))
-	candidate.Cookies.Analytics.DescriptionSuffixNotSold = strings.TrimSpace(r.PostFormValue("cookie_analytics_not_sold"))
-	candidate.Cookies.Analytics.DescriptionSuffixSold = strings.TrimSpace(r.PostFormValue("cookie_analytics_sold"))
+	candidate.Consent.PolicyText = strings.TrimSpace(r.PostFormValue("policy_text"))
+	candidate.Consent.PolicyURL = strings.TrimSpace(r.PostFormValue("policy_url"))
+	candidate.Consent.PolicyVersion = strings.TrimSpace(r.PostFormValue("policy_version"))
+	candidate.Consent.ButtonsAccept = strings.TrimSpace(r.PostFormValue("button_accept"))
+	candidate.Consent.ButtonsDecline = strings.TrimSpace(r.PostFormValue("button_decline"))
+	candidate.Cookies.PreferencesEnabled = r.PostFormValue("cookie_preferences_enabled") == "on"
+	candidate.Cookies.AnalyticsEnabled = r.PostFormValue("cookie_analytics_enabled") == "on"
 	sharing, err := parseSharingRows(r.PostFormValue("sharing"))
 	if err != nil {
 		h.renderPrivacySettingsError(w, r, http.StatusBadRequest, candidate, extension)
@@ -194,35 +187,7 @@ func parsePrivacyServiceRows(value string) ([]config.ThirdPartyService, error) {
 }
 
 func validatePrivacySettings(value config.Privacy) error {
-	fields := []string{value.Retention.Period, value.Consent.Message, value.Consent.MessageIfSold, value.Consent.PreferencesText, value.Consent.Policy.Text, value.Consent.Policy.URL, value.Consent.Policy.Version, value.Consent.Buttons.Accept, value.Consent.Buttons.Decline, value.Cookies.Essential.Description, value.Cookies.Preferences.Description, value.Cookies.Analytics.Description, value.Cookies.Analytics.DescriptionSuffixNotSold, value.Cookies.Analytics.DescriptionSuffixSold}
-	for _, field := range fields {
-		if !utf8.ValidString(field) || len(field) > 8192 {
-			return fmt.Errorf("privacy field is invalid or too long")
-		}
-	}
-	if value.Retention.Period == "" || value.Consent.Message == "" {
-		return fmt.Errorf("retention period and consent message are required")
-	}
-	if value.Data.Sold && value.Consent.MessageIfSold == "" {
-		return fmt.Errorf("the sold-data consent message is required")
-	}
-	if policy := strings.TrimSpace(value.Consent.Policy.URL); policy != "" && !validPrivacyURL(policy) {
-		return fmt.Errorf("cookie policy URL must be HTTPS or a local path")
-	}
-	for _, service := range value.ThirdParty.Services {
-		if !utf8.ValidString(service.Name+service.Purpose+service.DataSent+service.PolicyURL) || len(service.Name) > 200 || len(service.Purpose) > 1000 || len(service.DataSent) > 1000 || len(service.PolicyURL) > 2048 {
-			return fmt.Errorf("third-party service field is invalid or too long")
-		}
-		if service.PolicyURL != "" && !validPrivacyURL(service.PolicyURL) {
-			return fmt.Errorf("third-party policy URL must be HTTPS or a local path")
-		}
-	}
-	return nil
-}
-
-func validPrivacyURL(value string) bool {
-	parsed, err := url.ParseRequestURI(value)
-	return err == nil && (parsed.IsAbs() && parsed.Scheme == "https" || !parsed.IsAbs() && strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//"))
+	return config.ValidatePrivacy(value)
 }
 
 func (h *Handler) renderPrivacySettingsError(w http.ResponseWriter, r *http.Request, status int, privacy config.Privacy, extension string) {
@@ -231,7 +196,7 @@ func (h *Handler) renderPrivacySettingsError(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	data := privacySettingsData{Privacy: privacy, Sharing: privacyTextRows(privacy.Data.Sharing), Services: privacyServiceRows(privacy.ThirdParty.Services), Extension: extension}
-	page := h.page(w, r, "Privacy settings", data)
+	page := h.page(w, r, h.translate(w, r, "admin_privacy.title"), data)
 	page.Error = h.translate(w, r, "admin_panel.settings_validation_error")
 	if err := h.templates.Render(w, status, "adminprivacy", page); err != nil {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)

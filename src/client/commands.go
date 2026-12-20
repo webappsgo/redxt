@@ -7,6 +7,7 @@ import (
 	"io"
 
 	outputcolor "github.com/webappsgo/redxt/src/common/color"
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/health"
 )
 
@@ -36,6 +37,7 @@ func RunHealthWithFormat(client *HTTPClient, out, errOut io.Writer, format strin
 // RunHealthWithOutputPolicy applies the terminal output preferences to the
 // human-readable health result. JSON remains machine-readable.
 func RunHealthWithOutputPolicy(client *HTTPClient, out, errOut io.Writer, format string, forceColor, configuredColor, configuredEmoji *bool) int {
+	lang := client.outputLanguage()
 	var resp health.Response
 	httpResp, err := client.Get("/server/healthz", &resp)
 	if err != nil {
@@ -45,42 +47,66 @@ func RunHealthWithOutputPolicy(client *HTTPClient, out, errOut io.Writer, format
 			// message and exit with the authentication-error
 			// code so shell pipelines see the failure. The
 			// cached token was already cleared by HTTPClient.
-			_, _ = fmt.Fprintf(errOut, "error: your API token has been revoked. Run '%s login' to re-authenticate.\n", BinaryName())
+			writeClientHealthError(errOut, lang, "token_revoked", map[string]string{"program": BinaryName()})
 			return ExitAuthError
 		}
 		if errors.Is(err, ErrTokenExpired) {
 			// Same handling as TOKEN_REVOKED per AI.md's "Same
 			// behavior on 401 TOKEN_EXPIRED" instruction.
-			_, _ = fmt.Fprintf(errOut, "error: your API token has expired. Run '%s login' to re-authenticate.\n", BinaryName())
+			writeClientHealthError(errOut, lang, "token_expired", map[string]string{"program": BinaryName()})
 			return ExitAuthError
 		}
-		_, _ = fmt.Fprintf(errOut, "health check failed: %s\n", err)
+		writeClientHealthError(errOut, lang, "check_failed", map[string]string{"error": err.Error()})
 		return 1
 	}
 	if httpResp.StatusCode >= 500 && resp.Status == "" {
-		_, _ = fmt.Fprintf(errOut, "health check failed: server returned HTTP %d\n", httpResp.StatusCode)
+		writeClientHealthError(errOut, lang, "http_failed", map[string]string{"status_code": fmt.Sprint(httpResp.StatusCode)})
 		return 1
 	}
 
 	if format == "json" {
 		if err := json.NewEncoder(out).Encode(resp); err != nil {
-			_, _ = fmt.Fprintf(errOut, "health output failed: %s\n", err)
+			writeClientHealthError(errOut, lang, "output_failed", map[string]string{"error": err.Error()})
 			return 1
 		}
 	} else {
-		_, _ = fmt.Fprintf(out, "Project:  %s\n", resp.Project.Name)
+		_, _ = fmt.Fprintf(out, "%s:  %s\n", i18n.Translate(lang, "health.ui.project"), resp.Project.Name)
 		useColor := outputcolor.ColorEnabledWithConfig(forceColor, configuredColor)
 		useEmoji := outputcolor.EmojiEnabled(configuredEmoji)
-		_, _ = fmt.Fprintf(out, "Status:   %s\n", outputcolor.StatusLabel(resp.Status, useColor, useEmoji))
-		_, _ = fmt.Fprintf(out, "Version:  %s\n", resp.Version)
-		_, _ = fmt.Fprintf(out, "Mode:     %s\n", resp.Mode)
-		_, _ = fmt.Fprintf(out, "Uptime:   %s\n", resp.Uptime)
+		statusText := i18n.Translate(lang, clientHealthStatusKey(resp.Status))
+		_, _ = fmt.Fprintf(out, "%s:   %s\n", i18n.Translate(lang, "health.ui.status"), outputcolor.StatusLabelText(resp.Status, statusText, useColor, useEmoji))
+		_, _ = fmt.Fprintf(out, "%s:  %s\n", i18n.Translate(lang, "health.ui.version"), resp.Version)
+		_, _ = fmt.Fprintf(out, "%s:     %s\n", i18n.Translate(lang, "health.ui.mode"), resp.Mode)
+		_, _ = fmt.Fprintf(out, "%s:   %s\n", i18n.Translate(lang, "health.ui.uptime"), resp.Uptime)
 	}
 
-	switch resp.Status {
-	case health.StatusHealthy, health.StatusRestartRequired:
+	if resp.Status == health.StatusHealthy {
 		return 0
-	default:
-		return 1
 	}
+	writeClientHealthError(errOut, lang, "reported", map[string]string{"status": i18n.Translate(lang, clientHealthStatusKey(resp.Status))})
+	return 1
+}
+
+func clientHealthStatusKey(status string) string {
+	switch status {
+	case health.StatusHealthy:
+		return "health.ui.healthy"
+	case health.StatusDegraded:
+		return "health.ui.degraded"
+	case health.StatusRestartRequired:
+		return "health.ui.restart_required"
+	case health.StatusUnhealthy:
+		return "health.ui.unhealthy"
+	case health.StatusMaintenance:
+		return "health.ui.maintenance_in_progress"
+	case health.StatusShuttingDown:
+		return "health.ui.shutting_down"
+	default:
+		return "health.ui.unknown_status"
+	}
+}
+
+func writeClientHealthError(out io.Writer, lang, key string, values map[string]string) {
+	message := i18n.TranslateFormat(lang, "health.cli."+key, values)
+	_, _ = fmt.Fprintf(out, "%s: %s\n", i18n.Translate(lang, "common.error"), message)
 }

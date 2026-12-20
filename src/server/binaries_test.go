@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/security"
 )
 
 func writeReleaseBundle(t *testing.T, dir string, assets map[string][]byte) {
@@ -164,5 +165,89 @@ func TestAgentBinaryDownloadRequiresAgentScope(t *testing.T) {
 	NewAgentBinaryHandler(o).ServeHTTP(response, request)
 	if response.Code != http.StatusOK || requestedScope != "agent" {
 		t.Fatalf("agent download status/scope = %d/%q, want 200/agent", response.Code, requestedScope)
+	}
+}
+
+func TestUserAgentBinaryDownloadRequiresUserOwnedAgentToken(t *testing.T) {
+	dataDir := t.TempDir()
+	filename := paths.ProjectName() + "-agent-linux-amd64"
+	writeReleaseBundle(t, filepath.Join(dataDir, "agent"), map[string][]byte{filename: []byte("agent binary")})
+	o := testOptions(t)
+	o.Paths.Data = dataDir
+	userToken, err := security.GenerateToken(security.PrefixUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgToken, err := security.GenerateToken(security.PrefixOrg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.VerifyBinaryToken = func(_ context.Context, token, scope string) bool {
+		return token == userToken && scope == "agent"
+	}
+	request := httptest.NewRequest(http.MethodGet, "/users/agents/agent/binaries/"+filename, nil)
+	request.SetPathValue("filename", filename)
+	request.Header.Set("Authorization", "Bearer "+userToken)
+	response := httptest.NewRecorder()
+	NewUserAgentBinaryHandler(o).ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("user agent download status = %d, want 200", response.Code)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/users/agents/agent/binaries/"+filename, nil)
+	request.SetPathValue("filename", filename)
+	request.Header.Set("Authorization", "Bearer "+orgToken)
+	response = httptest.NewRecorder()
+	NewUserAgentBinaryHandler(o).ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("org token on user agent download status = %d, want 401", response.Code)
+	}
+}
+
+func TestOrgAgentBinaryDownloadRequiresMatchingOrganizationAgentToken(t *testing.T) {
+	dataDir := t.TempDir()
+	filename := paths.ProjectName() + "-agent-linux-amd64"
+	writeReleaseBundle(t, filepath.Join(dataDir, "agent"), map[string][]byte{filename: []byte("agent binary")})
+	o := testOptions(t)
+	o.Paths.Data = dataDir
+	orgToken, err := security.GenerateToken(security.PrefixOrg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userToken, err := security.GenerateToken(security.PrefixUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.VerifyOrgAgentBinaryToken = func(_ context.Context, token, slug string) bool {
+		return token == orgToken && slug == "acme"
+	}
+	request := httptest.NewRequest(http.MethodGet, "/orgs/acme/agents/agent/binaries/"+filename, nil)
+	request.SetPathValue("slug", "acme")
+	request.SetPathValue("filename", filename)
+	request.Header.Set("Authorization", "Bearer "+orgToken)
+	response := httptest.NewRecorder()
+	NewOrgAgentBinaryHandler(o).ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != "agent binary" {
+		t.Fatalf("matching org agent binary download = %d %q", response.Code, response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/orgs/other/agents/agent/binaries/"+filename, nil)
+	request.SetPathValue("slug", "other")
+	request.SetPathValue("filename", filename)
+	request.Header.Set("Authorization", "Bearer "+orgToken)
+	response = httptest.NewRecorder()
+	NewOrgAgentBinaryHandler(o).ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("org token on mismatched organization route = %d, want 401", response.Code)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/orgs/acme/agents/agent/binaries/"+filename, nil)
+	request.SetPathValue("slug", "acme")
+	request.SetPathValue("filename", filename)
+	request.Header.Set("Authorization", "Bearer "+userToken)
+	response = httptest.NewRecorder()
+	NewOrgAgentBinaryHandler(o).ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("user token on org agent download = %d, want 401", response.Code)
 	}
 }

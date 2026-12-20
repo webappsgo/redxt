@@ -1,0 +1,27 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_users.title"}}</h1><p>{{t "admin_users.description"}}</p></header>
+{{if .Data.ErrorKey}}<p class="error" role="alert">{{t .Data.ErrorKey}}</p>{{end}}
+{{if .Data.Delivery}}<p role="status">{{if eq .Data.Delivery "sent"}}{{t "admin_users.activation_sent"}}{{else}}{{t "admin_users.activation_unavailable"}} <a href="{{.Data.ActivationURL}}">{{.Data.ActivationURL}}</a>{{end}}</p>{{end}}
+<section aria-labelledby="create-user-heading">
+  <h2 id="create-user-heading">{{t "admin_users.create_user"}}</h2>
+  <form method="post" action="{{.Base}}/users" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>{{t "admin_users.username"}}<input name="username" autocomplete="off" required></label>
+    <label>{{t "admin_users.email"}}<input type="email" name="email" autocomplete="email" required></label>
+    <label>{{t "admin_users.role"}}<select name="role"><option value="user" selected>{{t "admin_users.roles.user"}}</option><option value="moderator">{{t "admin_users.roles.moderator"}}</option><option value="admin">{{t "admin_users.roles.admin"}}</option></select></label>
+    <button type="submit">{{t "admin_users.create_account"}}</button>
+  </form>
+</section>
+<section aria-labelledby="user-list-heading">
+  <h2 id="user-list-heading">{{t "admin_users.accounts"}} ({{.Data.TotalDisplay}})</h2>
+  {{if .Data.Users}}
+  <div class="table-scroll"><table><thead><tr><th>{{t "admin_users.username"}}</th><th>{{t "admin_users.email"}}</th><th>{{t "admin_users.role"}}</th><th>{{t "admin_users.status"}}</th></tr></thead><tbody>
+  {{range .Data.Users}}<tr><td>{{.Username}}</td><td>{{.Email}}</td><td>{{if eq .Role "admin"}}{{t "admin_users.roles.admin"}}{{else if eq .Role "moderator"}}{{t "admin_users.roles.moderator"}}{{else}}{{t "admin_users.roles.user"}}{{end}}</td><td>{{if eq .Status "pending_activation"}}{{t "admin_users.statuses.pending_activation"}}{{else if eq .Status "active"}}{{t "admin_users.statuses.active"}}{{else if eq .Status "suspended"}}{{t "admin_users.statuses.suspended"}}{{else if eq .Status "pending"}}{{t "admin_users.statuses.pending"}}{{else}}{{t "admin_users.statuses.unknown"}}{{end}}</td></tr>{{end}}
+  </tbody></table></div>
+  {{else}}<p>{{t "admin_users.empty"}}</p>{{end}}
+  <nav aria-label="{{t "admin_users.pagination"}}">
+    {{if .Data.HasPrevious}}<a href="{{.Base}}/users?limit={{.Data.Limit}}&amp;offset={{.Data.Previous}}">{{t "admin_users.previous"}}</a>{{end}}
+    {{if .Data.HasNext}}<a href="{{.Base}}/users?limit={{.Data.Limit}}&amp;offset={{.Data.Next}}">{{t "admin_users.next"}}</a>{{end}}
+  </nav>
+</section>
+{{end}}

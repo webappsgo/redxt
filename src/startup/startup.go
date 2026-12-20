@@ -13,11 +13,13 @@ package startup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	osuser "os/user"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -30,18 +32,24 @@ import (
 	"github.com/webappsgo/redxt/src/cli"
 	"github.com/webappsgo/redxt/src/common/banner"
 	"github.com/webappsgo/redxt/src/common/color"
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/cve"
 	"github.com/webappsgo/redxt/src/daemon"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/dhcpv4"
+	"github.com/webappsgo/redxt/src/dhcpv6"
 	dnsservice "github.com/webappsgo/redxt/src/dns"
 	"github.com/webappsgo/redxt/src/geoip"
+	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/logging"
 	"github.com/webappsgo/redxt/src/metrics"
 	"github.com/webappsgo/redxt/src/mode"
 	"github.com/webappsgo/redxt/src/overlay"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/pidfile"
+	"github.com/webappsgo/redxt/src/rotation"
 	"github.com/webappsgo/redxt/src/scheduler"
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server"
@@ -50,6 +58,7 @@ import (
 	signals "github.com/webappsgo/redxt/src/signal"
 	"github.com/webappsgo/redxt/src/ssl"
 	svcmgr "github.com/webappsgo/redxt/src/svcmgr"
+	tftpservice "github.com/webappsgo/redxt/src/tftp"
 	"github.com/webappsgo/redxt/src/update"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
@@ -70,6 +79,7 @@ const (
 )
 
 var ErrDaemonized = errors.New("startup: daemon started")
+var ErrEscalated = errors.New("startup: continued in elevated process")
 
 // readyHook is called once the sequence has completed step 20 and is
 // about to block in step 21. It is the single point at which a caller
@@ -87,8 +97,17 @@ var daemonChildDetector = daemon.IsChild
 // IO carries the process streams so the sequence can be driven under
 // test without touching the real stdout and stderr.
 type IO struct {
-	Out io.Writer
-	Err io.Writer
+	Out     io.Writer
+	Err     io.Writer
+	Program string
+}
+
+func (streams IO) diagnostic(format string, args ...any) {
+	program := streams.Program
+	if program == "" {
+		program = paths.ProjectName()
+	}
+	_, _ = fmt.Fprintf(streams.Err, "%s: %s\n", program, fmt.Sprintf(format, args...))
 }
 
 // Server is a started server: every subsystem the sequence brought up,
@@ -101,11 +120,18 @@ type Server struct {
 	// Mode is the resolved application mode.
 	Mode mode.State
 	// Log is the configured logger.
-	Log *logging.Logger
+	Log          *logging.Logger
+	streams      IO
+	cliOptions   *cli.Options
+	consoleColor bool
 	// ServerDB holds the operational tables.
-	ServerDB *database.DB
+	ServerDB        *database.DB
+	allowlistLookup *middleware.AllowlistLookup
+	ipBlockLookup   *middleware.IPBlockLookup
 	// UsersDB holds the identity tables.
 	UsersDB *database.DB
+	// EncryptionKeys reads current and grace-period encryption keys.
+	EncryptionKeys *security.KeyRing
 	// FirstRun reports whether this run created the configuration.
 	FirstRun bool
 	// SetupToken is the one-time first-run token. It is empty on every
@@ -113,25 +139,39 @@ type Server struct {
 	SetupToken string
 	// Started is the instant the sequence began, which the health
 	// document (PART 13) reports as the process uptime.
-	Started                time.Time
-	serviceIdentity        svcmgr.Identity
-	systemPrivilegeMode    bool
-	privilegedListeners    privilegedListeners
-	earlySettings          config.StartupSettings
-	updateCandidate        bool
-	updateAttemptedVersion string
-	updatePreviousVersion  string
-	stagedUpdateWarning    bool
-	updateWatchdog         *time.Timer
+	Started                  time.Time
+	agentHealth              *agentHealthRegistry
+	clusterInstanceID        string
+	serviceIdentity          svcmgr.Identity
+	systemPrivilegeMode      bool
+	privilegedListeners      privilegedListeners
+	earlySettings            config.StartupSettings
+	updateCandidate          bool
+	agentSigningKeyGenerated bool
+	updateAttemptedVersion   string
+	updatePreviousVersion    string
+	stagedUpdateWarning      bool
+	updateWatchdog           *time.Timer
 	// HTTP is the listener set from PART 14, held so shutdown can drain
 	// it before the databases behind it close.
 	HTTP *server.Server
 	// DNS is the Do53 UDP/TCP service backed by verified authoritative zones.
 	DNS *dnsservice.Service
+	// DNSRootHints contains the bootstrap root servers used by recursive DNS.
+	DNSRootHints *dnsservice.RootHintsManager
+	// DNSResolver is the iterative engine and its configured-forwarder health state.
+	DNSResolver *dnsservice.IterativeResolver
 	// DoT serves the same authoritative zone data through the shared TLS manager.
 	DoT *dnsservice.DoTService
 	// DoQ serves the same authoritative zone data over QUIC using the shared TLS manager.
 	DoQ *dnsservice.DoQService
+	// TFTP serves the published read-only boot assets.
+	TFTP              *tftpservice.Service
+	tftpHealthReady   atomic.Bool
+	DHCPv4            *dhcpv4.Service
+	DHCPv6            *dhcpv6.Service
+	dhcpv4HealthReady atomic.Bool
+	dhcpv6HealthReady atomic.Bool
 	// DNSQuery is the shared authoritative engine for Do53 and encrypted DNS transports.
 	DNSQuery *dnsservice.Authoritative
 	// SSL is the certificate manager from PART 15. It is nil when no
@@ -153,16 +193,38 @@ type Server struct {
 	GeoIP             *geoip.Service
 	geoIPUpdateCancel context.CancelFunc
 	geoIPUpdateWG     sync.WaitGroup
+	CVE               *cve.Updater
+	Trivy             *cve.TrivyUpdater
+	cveUpdateCancel   context.CancelFunc
+	cveUpdateWG       sync.WaitGroup
 	// Blocklists is the immutable last-good request-filter snapshot manager.
 	Blocklists            *blocklist.Manager
 	blocklistSources      []blocklist.Source
 	blocklistMu           sync.RWMutex
 	blocklistUpdateCancel context.CancelFunc
 	blocklistUpdateWG     sync.WaitGroup
+	publicIPRefreshCancel context.CancelFunc
+	publicIPRefreshWG     sync.WaitGroup
+	learnedOriginUpdates  chan learnedOriginObservation
+	learnedOriginCancel   context.CancelFunc
+	learnedOriginWG       sync.WaitGroup
 	// Backup is the PART 22 backup service. It is always non-nil once the
 	// databases are open, because the scheduler's daily and hourly tasks
 	// and the admin panel both drive it.
-	Backup                 *backup.Service
+	Backup        *backup.Service
+	adminNotifier interface {
+		NotifyBackupResult(context.Context, bool, string)
+		NotifyServerLifecycle(context.Context, bool)
+		NotifySchedulerFailure(context.Context, string)
+		NotifyDatabaseFailure(context.Context, time.Time, string)
+		NotifyDiskLow(context.Context, string, int, uint64, int)
+	}
+	healthNotificationMu   sync.Mutex
+	databaseFailureCount   int
+	databaseFailureSince   time.Time
+	databaseLastAlert      time.Time
+	diskAlerts             map[string]time.Time
+	lifecycleStarted       bool
 	healthCache            cache.Cache
 	healthCacheUnavailable atomic.Bool
 	firstRunOperatorToken  string
@@ -183,7 +245,28 @@ type Server struct {
 	securityMu    sync.Mutex
 	// scheduler is the PART 19 internal task runner, held so Shutdown
 	// can drain it before the databases it writes to close.
-	scheduler *scheduler.Scheduler
+	scheduler                 *scheduler.Scheduler
+	configSyncCancel          context.CancelFunc
+	configSyncWG              sync.WaitGroup
+	configWatchCancel         context.CancelFunc
+	configWatchWG             sync.WaitGroup
+	configReloadMu            sync.Mutex
+	clusterFileMu             sync.Mutex
+	clusterFileVersion        int64
+	clusterFileSynced         bool
+	clusterNodeID             string
+	clusterSecretsMu          sync.Mutex
+	clusterSecretVersion      int64
+	clusterSecretKeys         []string
+	clusterSecretStateMu      sync.Mutex
+	clusterSecretRevisions    map[string]int64
+	clusterPGPVersion         int64
+	clusterAssetMu            sync.Mutex
+	clusterAssetBaseline      map[string]string
+	clusterBootAssetSyncMu    sync.Mutex
+	clusterBootAssetsSeen     map[int64]clusterBootAssetState
+	clusterBootAssetsReady    atomic.Bool
+	clusterBootAssetsRequired bool
 	// restoreRequested queues a verified restore to run after listeners
 	// and database handles have been shut down.
 	restoreRequested chan func() error
@@ -220,6 +303,13 @@ type Server struct {
 	maintenanceExhausted   bool
 	maintenanceCancel      context.CancelFunc
 	maintenanceWG          sync.WaitGroup
+	clusterJoinCancel      context.CancelFunc
+	clusterJoinWG          sync.WaitGroup
+	clusterJoinMaintenance atomic.Bool
+	clusterJoinSince       time.Time
+	clusterJoinAttempt     time.Time
+	clusterJoinNextAttempt *time.Time
+	clusterJoinAttempts    int
 	// acmeCancel stops a first-issuance attempt still in flight, and
 	// acmeWG waits for it, so no goroutine outlives shutdown.
 	acmeCancel context.CancelFunc
@@ -249,7 +339,7 @@ func Run(ctx context.Context, args []string, streams IO) int {
 
 	server, err := Start(ctx, opts, streams)
 	if err != nil {
-		if errors.Is(err, ErrDaemonized) {
+		if errors.Is(err, ErrDaemonized) || errors.Is(err, ErrEscalated) {
 			return ExitOK
 		}
 		if errors.Is(err, update.ErrRestartRequired) {
@@ -273,6 +363,10 @@ func Run(ctx context.Context, args []string, streams IO) int {
 
 	// Step 20: the startup banner and the startup log lines.
 	server.announce(streams)
+	server.lifecycleStarted = true
+	if server.adminNotifier != nil {
+		server.adminNotifier.NotifyServerLifecycle(context.Background(), true)
+	}
 	readyHook(server)
 
 	// Step 21: block until a shutdown signal or a cancelled context.
@@ -287,6 +381,18 @@ func Run(ctx context.Context, args []string, streams IO) int {
 	var doqErrors <-chan error
 	if server.DoQ != nil {
 		doqErrors = server.DoQ.Errors
+	}
+	var tftpErrors <-chan error
+	if server.TFTP != nil {
+		tftpErrors = server.TFTP.Errors
+	}
+	var dhcpv4Errors <-chan error
+	if server.DHCPv4 != nil {
+		dhcpv4Errors = server.DHCPv4.Errors
+	}
+	var dhcpv6Errors <-chan error
+	if server.DHCPv6 != nil {
+		dhcpv6Errors = server.DHCPv6.Errors
 	}
 	var restoreAction func() error
 	updateRestart := false
@@ -313,6 +419,27 @@ func Run(ctx context.Context, args []string, streams IO) int {
 			err = errors.Join(err, shutdownErr)
 		}
 		_, _ = fmt.Fprintf(streams.Err, "%s: DoQ listener stopped: %v\n", name, err)
+		return ExitFailure
+	case err := <-tftpErrors:
+		server.Log.Errorf("TFTP listener stopped: %v", err)
+		if shutdownErr := server.Shutdown(); shutdownErr != nil {
+			err = errors.Join(err, shutdownErr)
+		}
+		_, _ = fmt.Fprintf(streams.Err, "%s: TFTP listener stopped: %v\n", name, err)
+		return ExitFailure
+	case err := <-dhcpv4Errors:
+		server.Log.Errorf("DHCPv4 listener stopped: %v", err)
+		if shutdownErr := server.Shutdown(); shutdownErr != nil {
+			err = errors.Join(err, shutdownErr)
+		}
+		_, _ = fmt.Fprintf(streams.Err, "%s: DHCPv4 listener stopped: %v\n", name, err)
+		return ExitFailure
+	case err := <-dhcpv6Errors:
+		server.Log.Errorf("DHCPv6 listener stopped: %v", err)
+		if shutdownErr := server.Shutdown(); shutdownErr != nil {
+			err = errors.Join(err, shutdownErr)
+		}
+		_, _ = fmt.Fprintf(streams.Err, "%s: DHCPv6 listener stopped: %v\n", name, err)
 		return ExitFailure
 	case <-ctx.Done():
 		server.Log.Infof("Context cancelled, shutting down")
@@ -353,15 +480,16 @@ func Run(ctx context.Context, args []string, streams IO) int {
 // starting anything. The second return value reports whether the
 // process is finished.
 func handleImmediate(ctx context.Context, opts *cli.Options, name string, streams IO) (int, bool) {
+	streams.Program = name
 	switch {
 	case opts.Help:
-		_, _ = fmt.Fprint(streams.Out, cli.Help(name))
+		_, _ = fmt.Fprint(streams.Out, cli.Help(name, opts.Lang))
 		return ExitOK, true
 	case opts.Version:
 		_, _ = fmt.Fprintln(streams.Out, version.String(name))
 		return ExitOK, true
 	case opts.Shell != "":
-		return cli.RunShell(opts.Shell, opts.ShellName, name, streams.Out, streams.Err), true
+		return cli.RunShell(opts.Shell, opts.ShellName, name, streams.Out, streams.Err, opts.Lang), true
 	case opts.Status:
 		return statusCommand(ctx, opts, streams), true
 	case opts.Update != "":
@@ -381,15 +509,26 @@ func statusCommand(ctx context.Context, opts *cli.Options, streams IO) int {
 	resolved := paths.ResolveWith(overridesFrom(opts))
 	cfg, err := config.Load(resolved)
 	if err != nil {
-		_, _ = fmt.Fprintf(streams.Err, "status: %v\n", err)
+		streams.diagnostic("status: %v", err)
 		return ExitFailure
 	}
 
 	target := cli.StatusOptions{
-		Address: cfg.Server.Listen,
-		Port:    cfg.Server.Port,
-		BaseURL: cfg.Server.BaseURL,
+		Address:  cfg.Server.Listen,
+		Port:     cfg.Server.Port,
+		BaseURL:  cfg.Server.BaseURL,
+		Program:  streams.Program,
+		Language: i18n.ResolveOutputLanguage(opts.Lang, cfg.Server.I18n.DefaultLanguage),
 	}
+	forceColor, err := color.ParseColorFlag(opts.Color)
+	if err != nil {
+		streams.diagnostic("status: %v", err)
+		return ExitUsage
+	}
+	configuredColor, _ := color.ParseOutputColor(cfg.Server.Output.Color)
+	target.ForceColor = forceColor
+	target.ConfiguredColor = configuredColor
+	target.ConfiguredEmoji = cfg.Server.Output.Emoji
 	if opts.Address != "" {
 		target.Address = opts.Address
 	}
@@ -410,10 +549,17 @@ func statusCommand(ctx context.Context, opts *cli.Options, streams IO) int {
 func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) {
 	// Step 6: run context. The privilege level is locked the moment the
 	// paths package initializes, before anything can drop privileges.
+	instanceID, err := newProcessClusterInstanceID()
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
-		Started:          time.Now(),
-		restoreRequested: make(chan func() error, 1),
-		restartRequested: make(chan struct{}, 1),
+		Started:           time.Now(),
+		clusterInstanceID: instanceID,
+		streams:           streams,
+		cliOptions:        opts,
+		restoreRequested:  make(chan func() error, 1),
+		restartRequested:  make(chan struct{}, 1),
 	}
 
 	// Step 7: resolve every path once, CLI flag over environment
@@ -470,23 +616,54 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	}
 	var privilegeWarnings []string
 	var permissionRepairs []string
-	if runtime.GOOS != "windows" {
-		if err := paths.RepairAllPermissions(s.Paths, paths.PermissionRepairOptions{
-			OnRepair: func(path string, oldMode, newMode os.FileMode) {
-				permissionRepairs = append(permissionRepairs, fmt.Sprintf("repaired permissions for %s: %04o -> %04o", path, oldMode.Perm(), newMode.Perm()))
-			},
-			OnWarning: func(path string, fileMode os.FileMode, err error) {
-				privilegeWarnings = append(privilegeWarnings, fmt.Sprintf("could not repair permissions for %s (mode %04o): %v", path, fileMode.Perm(), err))
-			},
-		}); err != nil {
-			return nil, err
+	var auditGroupID int
+	var auditGroupEnabled bool
+	auditFilename := filepath.Join(s.Paths.Logs, config.DefaultConfig().Server.Logs.Audit.Filename)
+	if s.systemPrivilegeMode {
+		auditPermissions := config.PeekAuditPermissions(s.Paths)
+		auditFilename = filepath.Join(s.Paths.Logs, auditPermissions.Filename)
+		if auditPermissions.Group != "" {
+			group, groupErr := osuser.LookupGroup(auditPermissions.Group)
+			if groupErr != nil {
+				privilegeWarnings = append(privilegeWarnings, fmt.Sprintf("unknown audit log group %q; using private audit permissions", auditPermissions.Group))
+			} else if _, scanErr := fmt.Sscan(group.Gid, &auditGroupID); scanErr != nil {
+				privilegeWarnings = append(privilegeWarnings, fmt.Sprintf("invalid audit log group %q; using private audit permissions", auditPermissions.Group))
+			} else {
+				auditGroupEnabled = true
+			}
 		}
+	}
+	permissionOptions := paths.PermissionRepairOptions{
+		AuditGroupEnabled: auditGroupEnabled,
+		AuditFilename:     auditFilename,
+		OnRepair: func(path string, oldMode, newMode os.FileMode) {
+			permissionRepairs = append(permissionRepairs, fmt.Sprintf("repaired permissions for %s: %04o -> %04o", path, oldMode.Perm(), newMode.Perm()))
+		},
+		OnACLRepair: func(path string) {
+			permissionRepairs = append(permissionRepairs, fmt.Sprintf("repaired private ACL for %s: inherited ACL -> service, System, and Administrators only", path))
+		},
+		OnWarning: func(path string, fileMode os.FileMode, err error) {
+			privilegeWarnings = append(privilegeWarnings, fmt.Sprintf("could not repair permissions for %s (mode %04o): %v", path, fileMode.Perm(), err))
+		},
+	}
+	if err := paths.RepairAllPermissions(s.Paths, permissionOptions); err != nil {
+		return nil, err
 	}
 	if s.systemPrivilegeMode {
 		warn := func(format string, values ...any) {
 			privilegeWarnings = append(privilegeWarnings, fmt.Sprintf(format, values...))
 		}
 		if err := chownStartupPaths(s.Paths, s.serviceIdentity, warn); err != nil {
+			return nil, err
+		}
+		if auditFilename != "" {
+			if err := prepareAuditLogPermissions(s.Paths.Logs, auditFilename, s.serviceIdentity, auditGroupID, auditGroupEnabled); err != nil {
+				return nil, err
+			}
+		}
+	} else if runtime.GOOS != "windows" {
+		identity := svcmgr.Identity{UID: os.Getuid(), GID: os.Getgid()}
+		if err := prepareAuditLogPermissions(s.Paths.Logs, auditFilename, identity, 0, false); err != nil {
 			return nil, err
 		}
 	}
@@ -496,6 +673,13 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	s.Mode = mode.Resolve(resolveModeSource(opts.Mode, s.Paths), opts.DebugFlag())
 
 	s.earlySettings = config.PeekStartupSettings(s.Paths, cliPorts, opts.Address)
+	if opts.Mode != "" {
+		s.earlySettings.Mode = string(s.Mode.Mode)
+		s.earlySettings.ModeSource = "command-line flag --mode"
+	} else if os.Getenv("MODE") != "" {
+		s.earlySettings.Mode = string(s.Mode.Mode)
+		s.earlySettings.ModeSource = "environment variable MODE"
+	}
 	if !s.systemPrivilegeMode && !pidfile.IsContainer() && s.earlySettings.PIDFile {
 		if err := paths.EnsurePIDFile(s.Paths.PIDFile, paths.DirMode()); err != nil {
 			return nil, err
@@ -512,6 +696,25 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		}
 		_, _ = fmt.Fprintf(streams.Out, "Daemon started with PID %d\n", pid)
 		return nil, ErrDaemonized
+	}
+	if runtime.GOOS != "windows" && s.earlySettings.Listen == "::" && !supportsIPv6Listener() {
+		s.earlySettings.Listen = "0.0.0.0"
+		privilegeWarnings = append(privilegeWarnings, "IPv6 listener is unavailable; using IPv4 address 0.0.0.0")
+	}
+
+	if runtime.GOOS != "windows" {
+		listeners, bindErr := bindPrivilegedListeners(s.earlySettings.ListenerConfig())
+		if bindErr != nil {
+			var portErr *privilegedPortBindError
+			if !s.systemPrivilegeMode && errors.As(bindErr, &portErr) && isPermissionBindError(portErr.Err) {
+				if tryPrivilegeEscalation("cli.port_escalation_required", os.Args[1:], streams) {
+					return nil, ErrEscalated
+				}
+				return nil, portPrivilegeError(portErr, cli.BinaryName())
+			}
+			return nil, bindErr
+		}
+		s.privilegedListeners = listeners
 	}
 
 	// A first run is decided before the configuration is loaded,
@@ -530,10 +733,11 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	// step has somewhere to report a failure.
 	defaults := config.DefaultConfig()
 	logger, err := logging.New(defaults.Server.Logs, s.Paths.Logs, logging.Options{
-		Debug:        s.Mode.Debug,
-		Console:      streams.Out,
-		ConsoleColor: useColor,
-		Version:      version.Version(),
+		Debug:         s.Mode.Debug,
+		Console:       streams.Out,
+		ConsoleColor:  useColor,
+		Version:       version.Version(),
+		AuditFileMode: auditLogMode(s.systemPrivilegeMode, auditGroupEnabled),
 	})
 	if err != nil {
 		return nil, err
@@ -573,18 +777,40 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		})
 	}
 	if pending.RolledBack {
+		notice := update.RollbackNotice{
+			PreviousVersion: pending.PreviousVersion, AttemptedVersion: pending.AttemptedVersion,
+			FailureStage: "readiness", Reason: "candidate_did_not_reach_readiness",
+		}
+		var noticeErr error
+		if s.systemPrivilegeMode {
+			noticeErr = update.WriteRollbackNoticeForOwner(s.Paths.Data, notice, s.serviceIdentity.UID, s.serviceIdentity.GID)
+		} else {
+			noticeErr = update.WriteRollbackNotice(s.Paths.Data, notice)
+		}
+		if noticeErr != nil {
+			s.Log.Audit(logging.AuditEntry{
+				Event: "update.rollback_failed", Category: logging.CategoryServer,
+				Severity: logging.SeverityError,
+				Actor:    logging.AuditActor{Type: logging.ActorSystem, ID: "startup"},
+				Details: map[string]any{
+					"previous_version": pending.PreviousVersion, "attempted_version": pending.AttemptedVersion,
+					"failure_stage": "notification", "reason": "rollback_notice_write_failed",
+				},
+				Result: logging.ResultFailure,
+			})
+		}
 		s.Log.Audit(logging.AuditEntry{
 			Event: "update.rollback_started", Category: logging.CategoryServer,
 			Severity: logging.SeverityWarn,
 			Actor:    logging.AuditActor{Type: logging.ActorSystem, ID: "startup"},
-			Details:  map[string]any{"previous_version": pending.PreviousVersion, "attempted_version": pending.AttemptedVersion, "failure_stage": "readiness", "reason": "candidate did not reach readiness"},
+			Details:  map[string]any{"previous_version": pending.PreviousVersion, "attempted_version": pending.AttemptedVersion, "failure_stage": "readiness", "reason": "candidate_did_not_reach_readiness"},
 			Result:   logging.ResultSuccess,
 		})
 		s.Log.Audit(logging.AuditEntry{
 			Event: "update.rolled_back", Category: logging.CategoryServer,
 			Severity: logging.SeverityWarn,
 			Actor:    logging.AuditActor{Type: logging.ActorSystem, ID: "startup"},
-			Details:  map[string]any{"previous_version": pending.PreviousVersion, "attempted_version": pending.AttemptedVersion, "failure_stage": "readiness", "reason": "candidate did not reach readiness"},
+			Details:  map[string]any{"previous_version": pending.PreviousVersion, "attempted_version": pending.AttemptedVersion, "failure_stage": "readiness", "reason": "candidate_did_not_reach_readiness"},
 			Result:   logging.ResultSuccess,
 		})
 		return nil, s.unwind(update.ErrRestartRequired)
@@ -600,23 +826,25 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 			os.Exit(ExitFailure)
 		})
 	}
-	if s.earlySettings.Listen == "::" && !supportsIPv6Listener() {
-		s.earlySettings.Listen = "0.0.0.0"
-		s.Log.Warnf("IPv6 listener is unavailable; using IPv4 address 0.0.0.0")
-	}
-	if s.systemPrivilegeMode {
-		listeners, bindErr := bindPrivilegedListeners(s.earlySettings.ListenerConfig())
-		if bindErr != nil {
-			return nil, s.unwind(bindErr)
-		}
-		s.privilegedListeners = listeners
-	}
-
 	// Step 13: load the configuration. An invalid value is replaced
 	// with its default and warned about; it never fails startup.
-	cfg, err := config.LoadWithPortFallback(s.Paths, s.earlySettings.HTTPPort)
+	cfg, err := config.LoadWithStartupSettings(s.Paths, s.earlySettings)
 	if err != nil {
 		return nil, s.unwind(err)
+	}
+	if s.systemPrivilegeMode && cfg.Server.Logs.Audit.Group != "" && !auditGroupEnabled {
+		cfg.Server.Logs.Audit.Group = ""
+	}
+	if !s.systemPrivilegeMode && cfg.Server.Logs.Audit.Group != "" {
+		s.Log.Warnf("server.logs.audit.group is ignored outside system service mode")
+		cfg.Server.Logs.Audit.Group = ""
+	}
+	if !s.systemPrivilegeMode && runtime.GOOS != "windows" {
+		identity := svcmgr.Identity{UID: os.Getuid(), GID: os.Getgid()}
+		filename := filepath.Join(s.Paths.Logs, cfg.Server.Logs.Audit.Filename)
+		if err := prepareAuditLogPermissions(s.Paths.Logs, filename, identity, 0, false); err != nil {
+			return nil, s.unwind(err)
+		}
 	}
 	applyCLIOverrides(cfg, opts)
 	s.earlySettings.Apply(cfg)
@@ -708,6 +936,9 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		if err := chownStartupPaths(s.Paths, s.serviceIdentity, s.Log.Warnf); err != nil {
 			return nil, s.unwind(err)
 		}
+		if err := prepareAuditLogPermissions(s.Paths.Logs, auditFilename, s.serviceIdentity, auditGroupID, auditGroupEnabled); err != nil {
+			return nil, s.unwind(err)
+		}
 		if err := svcmgr.DropPrivileges(s.serviceIdentity.UID, s.serviceIdentity.GID); err != nil {
 			return nil, s.unwind(err)
 		}
@@ -721,7 +952,28 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		}
 		s.enterDatabaseMaintenance()
 		s.Log.Errorf("Database initialization failed; starting in maintenance mode: %v", err)
-	} else if err := s.startDNS(); err != nil {
+	} else {
+		s.clusterBootAssetsRequired = s.ServerDB.Driver() == database.DriverPostgres
+		if err := s.syncClusterBootAssets(ctx); err != nil {
+			s.Log.Warnf("Cluster PXE assets are not ready on this node")
+		} else {
+			s.clusterBootAssetsReady.Store(true)
+		}
+		if err := s.reconfigureLoggerFromCurrentConfig(); err != nil {
+			return nil, s.unwind(err)
+		}
+		if err := s.startDNS(); err != nil {
+			return nil, s.unwind(err)
+		}
+	}
+	if s.UsersDB != nil && s.ServerDB != nil {
+		if err := s.startDHCP(ctx); err != nil {
+			return nil, s.unwind(err)
+		}
+	} else {
+		s.closeDHCPPrebound()
+	}
+	if err := s.startTFTP(ctx); err != nil {
 		return nil, s.unwind(err)
 	}
 
@@ -734,6 +986,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	// lookup function by value. Missing datasets trigger a bounded
 	// background first-run update and never fail server startup.
 	s.startGeoIP(ctx)
+	s.startCVE(ctx)
 	// Load blocklist last-good copies before constructing the middleware.
 	// Missing sources refresh asynchronously and do not delay readiness.
 	s.startBlocklists(ctx)
@@ -746,9 +999,11 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 
 	// Step 18: the listeners, the middleware chain, and the certificate
 	// manager (PART 14 and PART 15).
+	s.Config.EnableRestartDeferral()
 	if err := s.startHTTP(ctx); err != nil {
 		return nil, s.unwind(err)
 	}
+	s.startAutomatedClusterJoin(ctx)
 	s.configureSMTP(ctx)
 
 	// The PART 32 overlay networks attach to the running HTTP server,
@@ -763,7 +1018,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		return nil, s.unwind(err)
 	}
 
-	if s.FirstRun && s.ServerDB != nil {
+	if s.ServerDB != nil && s.UsersDB != nil {
 		token, err := s.ensureSetupToken(ctx)
 		if err != nil {
 			return nil, s.unwind(err)
@@ -789,6 +1044,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		}
 		s.Log.Infof("Update candidate %s reached readiness", s.updateAttemptedVersion)
 	}
+	s.startConfigFileWatcher(ctx)
 
 	return s, nil
 }
@@ -813,10 +1069,11 @@ func (s *Server) writePIDFile() error {
 // failure has nowhere to be reported.
 func (s *Server) reconfigureLogging(streams IO, useColor bool) error {
 	replacement, err := logging.New(s.Config.Server.Logs, s.Paths.Logs, logging.Options{
-		Debug:        s.Mode.Debug,
-		Console:      streams.Out,
-		ConsoleColor: useColor,
-		Version:      version.Version(),
+		Debug:         s.Mode.Debug,
+		Console:       streams.Out,
+		ConsoleColor:  useColor,
+		Version:       version.Version(),
+		AuditFileMode: auditLogMode(s.systemPrivilegeMode, s.Config.Server.Logs.Audit.Group != ""),
 	})
 	if err != nil {
 		return err
@@ -824,7 +1081,24 @@ func (s *Server) reconfigureLogging(streams IO, useColor bool) error {
 
 	previous := s.Log
 	s.Log = replacement
+	s.consoleColor = useColor
 	return previous.Close()
+}
+
+func auditLogMode(systemMode, groupEnabled bool) os.FileMode {
+	if systemMode && groupEnabled {
+		return 0o640
+	}
+	return 0o600
+}
+
+func (s *Server) reconfigureLoggerFromCurrentConfig() error {
+	configuredColor, err := color.ParseOutputColor(s.Config.Server.Output.Color)
+	if err != nil {
+		return err
+	}
+	useColor := color.ColorEnabledWithConfig(s.forceColor, configuredColor)
+	return s.reconfigureLogging(s.streams, useColor)
 }
 
 // openDatabases performs step 15.
@@ -837,14 +1111,34 @@ func (s *Server) openDatabases(ctx context.Context) error {
 	if err := database.EnsureServerSchema(ctx, serverDB); err != nil {
 		return err
 	}
+	allowlistEntries, err := loadAllowlistEntries(ctx, serverDB, s.Config.Server.Security.Allowlist)
+	if err != nil {
+		return fmt.Errorf("load allowlist entries: %w", err)
+	}
+	s.allowlistLookup, err = middleware.NewAllowlistLookup(allowlistEntries)
+	if err != nil {
+		return fmt.Errorf("compile allowlist entries: %w", err)
+	}
+	ipBlockEntries, err := loadIPBlockEntries(ctx, serverDB)
+	if err != nil {
+		return fmt.Errorf("load persistent IP blocks: %w", err)
+	}
+	s.ipBlockLookup, err = middleware.NewIPBlockLookup(ipBlockEntries)
+	if err != nil {
+		return fmt.Errorf("compile persistent IP blocks: %w", err)
+	}
 
 	usersDB, err := database.OpenUsers(s.Config.Server.Database, s.Paths.DB)
 	if err != nil {
 		return err
 	}
 	s.UsersDB = usersDB
-	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
+	if err := database.EnsureUsersSchema(ctx, usersDB, legacyTOTPEncryptor(s.Config)); err != nil {
 		return err
+	}
+	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite,
+		`DELETE FROM app_secrets WHERE name = 'setup_token_hash'`); err != nil {
+		return fmt.Errorf("remove legacy database setup-token hash: %w", err)
 	}
 	if _, _, err := database.EnsureSecret(ctx, serverDB, security.SecretInstallation, security.GenerateSecret); err != nil {
 		return fmt.Errorf("initialize installation secret: %w", err)
@@ -854,6 +1148,51 @@ func (s *Server) openDatabases(ctx context.Context) error {
 			return fmt.Errorf("initialize %s: %w", name, err)
 		}
 	}
+	if !s.Config.SecretsUnavailable() {
+		rotationService := rotation.Service{Config: s.Config, ServerDB: serverDB, UsersDB: usersDB}
+		keyRing, _, err := rotationService.RecoverEncryptionKeyRotation(ctx)
+		if err != nil {
+			return fmt.Errorf("recover encryption key rotation: %w", err)
+		}
+		s.EncryptionKeys = keyRing
+	}
+	if serverDB.Driver() == database.DriverPostgres {
+		if err := s.syncInitialClusterConfig(ctx); err != nil {
+			return err
+		}
+		if err := s.initializeClusterPGP(ctx); err != nil {
+			return fmt.Errorf("initialize cluster PGP keys: %w", err)
+		}
+	}
+	if !s.Config.SecretsUnavailable() {
+		rotationService := rotation.Service{Config: s.Config, ServerDB: serverDB, UsersDB: usersDB}
+		if _, err := rotationService.RecoverInstallationSecretRotation(ctx); err != nil {
+			return fmt.Errorf("recover installation secret rotation: %w", err)
+		}
+	}
+	if !s.Config.SecretsUnavailable() {
+		created, err := ensureAgentSigningKey(ctx, serverDB, s.Config, security.GenerateAgentSigningKey)
+		if err != nil {
+			return fmt.Errorf("initialize agent instruction signing key: %w", err)
+		}
+		if created {
+			s.agentSigningKeyGenerated = true
+			if err := s.Config.Save(); err != nil {
+				return fmt.Errorf("persist agent instruction signing key: %w", err)
+			}
+			s.agentSigningKeyGenerated = false
+			if s.Log != nil {
+				s.Log.Audit(logging.AuditEntry{
+					Event: "config.secret_generated", Category: logging.CategoryConfiguration,
+					Severity: logging.SeverityInfo, Actor: logging.AuditActor{Type: logging.ActorSystem, ID: "startup"},
+					Details: map[string]any{"name": "server.agents.signing_key"}, Result: logging.ResultSuccess,
+				})
+			}
+		}
+	}
+	if serverDB.Driver() == database.DriverPostgres {
+		s.startClusterConfigSync(ctx)
+	}
 	if err := s.recoverSecurityPGP(ctx); err != nil {
 		return fmt.Errorf("recover security key rotation: %w", err)
 	}
@@ -862,29 +1201,77 @@ func (s *Server) openDatabases(ctx context.Context) error {
 	return nil
 }
 
-// ensureSetupToken generates the one-time first-run token. Only its
-// hash reaches the database, and the plaintext is returned for a single
-// console line — it is never logged.
+func (s *Server) syncInitialClusterConfig(ctx context.Context) error {
+	nodeID, err := s.nodeIdentityID(ctx)
+	if err != nil {
+		return fmt.Errorf("identify cluster config writer: %w", err)
+	}
+	shared, err := s.Config.SharedValues()
+	if err != nil {
+		return fmt.Errorf("collect shared configuration: %w", err)
+	}
+	initialized, err := database.InitializeClusterConfig(ctx, s.ServerDB, shared, "node:"+nodeID)
+	if err != nil {
+		return fmt.Errorf("initialize cluster configuration: %w", err)
+	}
+	if _, err := database.EnsureClusterIdentity(ctx, s.ServerDB, s.Config.Server.ApplicationName); err != nil {
+		return fmt.Errorf("initialize cluster identity: %w", err)
+	}
+	if key := s.Config.ClusterAPIKey(); key != "" && s.Config.ClusterAPIServer() == "" {
+		if _, err := database.InitializeClusterAPIKey(ctx, s.ServerDB, key); err != nil {
+			return fmt.Errorf("initialize cluster API key: %w", err)
+		}
+	}
+	clusterAPIKeyEnabled, err := database.HasClusterAPIKey(ctx, s.ServerDB)
+	if err != nil {
+		return fmt.Errorf("check cluster API key state: %w", err)
+	}
+	if clusterAPIKeyEnabled && s.Log != nil {
+		s.Log.Warnf("CLUSTER_API_KEY is enabled: a non-expiring, unlimited global admin key. Not recommended; remove it when automation no longer needs it.")
+	}
+	s.clusterNodeID = nodeID
+	if err := s.initializeClusterSharedSecrets(ctx, nodeID); err != nil {
+		return err
+	}
+	s.Config.SetClusterSecretWriter(s.publishClusterSecretValues)
+	snapshot, err := database.ReadClusterConfig(ctx, s.ServerDB)
+	if err != nil {
+		return fmt.Errorf("read cluster configuration: %w", err)
+	}
+	if initialized {
+		if err := s.seedClusterAssets(ctx, snapshot, nodeID); err != nil {
+			return err
+		}
+		snapshot, err = database.ReadClusterConfig(ctx, s.ServerDB)
+		if err != nil {
+			return fmt.Errorf("read cluster assets after initialization: %w", err)
+		}
+	}
+	if err := s.applyClusterConfigSnapshot(snapshot); err != nil {
+		return fmt.Errorf("load cluster configuration: %w", err)
+	}
+	return nil
+}
+
+// ensureSetupToken creates a file-backed first-run token only when setup is pending.
 func (s *Server) ensureSetupToken(ctx context.Context) (string, error) {
-	token, err := security.GenerateSetupToken()
+	complete, err := setupIsComplete(ctx, s.UsersDB)
 	if err != nil {
 		return "", err
 	}
-
-	stored, _, err := database.EnsureSecret(ctx, s.ServerDB, security.SecretSetupToken, func() (string, error) {
-		return security.HashToken(token), nil
-	})
-	if err != nil {
-		return "", err
+	path := filepath.Join(s.Paths.Config, security.SetupTokenFilename)
+	if complete {
+		return "", security.RemoveSetupTokenHash(path)
 	}
+	return security.EnsureSetupTokenHash(path)
+}
 
-	// A token already present means an earlier first run created one
-	// that was never consumed; that token cannot be recovered from its
-	// hash, so nothing is displayed.
-	if stored != security.HashToken(token) {
-		return "", nil
-	}
-	return token, nil
+func setupIsComplete(ctx context.Context, usersDB *database.DB) (bool, error) {
+	var primary bool
+	err := database.QueryRowContext(ctx, usersDB, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&primary) },
+		`SELECT EXISTS(SELECT 1 FROM admins WHERE source <> 'setup_pending')`)
+	return primary, err
 }
 
 // announce performs step 20.
@@ -954,11 +1341,35 @@ func (s *Server) shutdownWithRestore(afterDatabaseClose func() error) error {
 		s.updateWatchdog = nil
 	}
 	s.shuttingDown = true
+	if s.clusterJoinCancel != nil {
+		s.clusterJoinCancel()
+		s.clusterJoinCancel = nil
+	}
+	s.clusterJoinWG.Wait()
+	if s.lifecycleStarted && s.adminNotifier != nil {
+		s.adminNotifier.NotifyServerLifecycle(context.Background(), false)
+		s.lifecycleStarted = false
+	}
 	if s.maintenanceCancel != nil {
 		s.maintenanceCancel()
 		s.maintenanceCancel = nil
 	}
 	s.maintenanceWG.Wait()
+	if s.configSyncCancel != nil {
+		s.configSyncCancel()
+		s.configSyncCancel = nil
+	}
+	s.configSyncWG.Wait()
+	if s.configWatchCancel != nil {
+		s.configWatchCancel()
+		s.configWatchCancel = nil
+	}
+	s.configWatchWG.Wait()
+	if s.publicIPRefreshCancel != nil {
+		s.publicIPRefreshCancel()
+		s.publicIPRefreshCancel = nil
+	}
+	s.publicIPRefreshWG.Wait()
 
 	// The listeners go first: no new request may arrive while the
 	// databases that would serve it are closing.
@@ -969,12 +1380,23 @@ func (s *Server) shutdownWithRestore(afterDatabaseClose func() error) error {
 	if err := s.stopHTTP(); err != nil {
 		errs = append(errs, err)
 	}
+	if s.learnedOriginCancel != nil {
+		s.learnedOriginCancel()
+		s.learnedOriginCancel = nil
+	}
+	s.learnedOriginWG.Wait()
 	if err := s.stopRateLimitCounters(); err != nil {
 		errs = append(errs, fmt.Errorf("flush rate-limit counters: %w", err))
 	}
 	if s.healthCache != nil {
 		errs = append(errs, s.healthCache.Close())
 		s.healthCache = nil
+	}
+	if err := s.stopTFTP(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.stopDHCP(); err != nil {
+		errs = append(errs, err)
 	}
 	if err := s.stopDNS(); err != nil {
 		errs = append(errs, err)
@@ -993,6 +1415,19 @@ func (s *Server) shutdownWithRestore(afterDatabaseClose func() error) error {
 		s.geoIPUpdateWG.Wait()
 		errs = append(errs, s.GeoIP.Close())
 		s.GeoIP = nil
+	}
+	if s.cveUpdateCancel != nil {
+		s.cveUpdateCancel()
+		s.cveUpdateCancel = nil
+	}
+	s.cveUpdateWG.Wait()
+	if s.CVE != nil {
+		health.Unregister("cve_nvd")
+		s.CVE = nil
+	}
+	if s.Trivy != nil {
+		health.Unregister("trivy_db")
+		s.Trivy = nil
 	}
 	if s.blocklistUpdateCancel != nil {
 		s.blocklistUpdateCancel()
@@ -1067,22 +1502,30 @@ func overridesFrom(opts *cli.Options) paths.Overrides {
 // applyCLIOverrides puts the command line on top of the configuration,
 // which is the highest priority in the PART 12 precedence chain.
 func applyCLIOverrides(cfg *config.Config, opts *cli.Options) {
+	if opts == nil {
+		return
+	}
 	if opts.I2PSet {
 		cfg.Server.I2P.Enabled = opts.I2P
+		cfg.SetSource("server.i2p.enabled", "command-line flag --i2p")
 	}
 	if opts.Address != "" {
 		cfg.Server.Listen = opts.Address
+		cfg.SetSource("server.listen", "command-line flag --address")
 	}
 	if ports, err := opts.Ports(); err == nil && len(ports) > 0 {
 		cfg.Server.Port = ports[0]
+		cfg.SetSource("server.port", "command-line flag --port")
 		// A second --port value names the TLS listener, which PART 15
 		// keeps separate from the plaintext one.
 		if len(ports) > 1 {
 			cfg.Server.SSL.Port = ports[1]
+			cfg.SetSource("server.ssl.port", "command-line flag --port")
 		}
 	}
 	if opts.BaseURL != "" {
 		cfg.Server.BaseURL = opts.BaseURL
+		cfg.SetSource("server.baseurl", "command-line flag --baseurl")
 	}
 }
 

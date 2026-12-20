@@ -8,6 +8,7 @@ import (
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/health"
+	"github.com/webappsgo/redxt/src/security"
 )
 
 func (s *Server) enterDatabaseMaintenance() {
@@ -31,6 +32,13 @@ func (s *Server) enterDatabaseMaintenance() {
 func (s *Server) maintenanceHealth() *health.MaintenanceInfo {
 	s.maintenanceMu.RLock()
 	defer s.maintenanceMu.RUnlock()
+	if s.clusterJoinMaintenance.Load() {
+		return &health.MaintenanceInfo{
+			Reason: "cluster_join", Message: "Waiting to join the configured cluster", Since: s.clusterJoinSince,
+			SelfHealing: health.SelfHealingInfo{Enabled: true, Attempts: s.clusterJoinAttempts,
+				LastAttempt: timePointer(s.clusterJoinAttempt), NextAttempt: timePointerValue(s.clusterJoinNextAttempt)},
+		}
+	}
 	if !s.databaseMaintenance.Load() {
 		return nil
 	}
@@ -39,7 +47,7 @@ func (s *Server) maintenanceHealth() *health.MaintenanceInfo {
 		Message: "Database connection failed",
 		Since:   s.maintenanceSince,
 		SelfHealing: health.SelfHealingInfo{
-			Enabled:     true,
+			Enabled:     !s.maintenanceExhausted,
 			Exhausted:   s.maintenanceExhausted,
 			Attempts:    s.maintenanceAttempts,
 			LastAttempt: timePointer(s.maintenanceAttempt),
@@ -71,12 +79,12 @@ func (s *Server) startDatabaseSelfHealing(parent context.Context) {
 				return
 			}
 			if err := s.recoverDatabaseServices(ctx); err == nil {
-				s.databaseMaintenance.Store(false)
 				s.maintenanceMu.Lock()
 				s.maintenanceNextAttempt = nil
 				s.maintenanceMu.Unlock()
+				s.refreshHealthSnapshotState(ctx, false)
+				s.databaseMaintenance.Store(false)
 				s.Log.Infof("Database connection recovered; exiting maintenance mode")
-				s.refreshHealthSnapshot(ctx)
 				return
 			}
 
@@ -117,7 +125,7 @@ func (s *Server) recordDatabaseRetry() bool {
 }
 
 func (s *Server) recoverDatabaseServices(ctx context.Context) error {
-	serverDB, usersDB, err := openDatabaseHandles(ctx, s.Config.Server.Database, s.Paths.DB)
+	serverDB, usersDB, err := openDatabaseHandles(ctx, s.Config, s.Paths.DB)
 	if err != nil {
 		return err
 	}
@@ -181,8 +189,8 @@ func (s *Server) recoverDatabaseServices(ctx context.Context) error {
 	return nil
 }
 
-func openDatabaseHandles(ctx context.Context, cfg config.Database, dir string) (*database.DB, *database.DB, error) {
-	serverDB, err := database.OpenServer(cfg, dir)
+func openDatabaseHandles(ctx context.Context, cfg *config.Config, dir string) (*database.DB, *database.DB, error) {
+	serverDB, err := database.OpenServer(cfg.Server.Database, dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -190,12 +198,16 @@ func openDatabaseHandles(ctx context.Context, cfg config.Database, dir string) (
 		_ = serverDB.Close()
 		return nil, nil, err
 	}
-	usersDB, err := database.OpenUsers(cfg, dir)
+	if _, _, err := database.EnsureSecret(ctx, serverDB, security.SecretCSRF, security.GenerateSecret); err != nil {
+		_ = serverDB.Close()
+		return nil, nil, err
+	}
+	usersDB, err := database.OpenUsers(cfg.Server.Database, dir)
 	if err != nil {
 		_ = serverDB.Close()
 		return nil, nil, err
 	}
-	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
+	if err := database.EnsureUsersSchema(ctx, usersDB, legacyTOTPEncryptor(cfg)); err != nil {
 		_ = serverDB.Close()
 		_ = usersDB.Close()
 		return nil, nil, err

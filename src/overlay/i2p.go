@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/webappsgo/redxt/src/config"
@@ -604,14 +605,15 @@ func startSAMEepsite(ctx context.Context, cfg *config.I2P, keysPath string, i2pB
 // port is allocated inside startDedicatedI2P (only when I2P is enabled AND
 // a provider is available).
 type I2PManager struct {
-	mu      sync.Mutex
-	service *I2PService
-	config  *config.I2P
-	paths   paths.Paths
-	log     Logger
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	service  *I2PService
+	provider atomic.Int32
+	config   *config.I2P
+	paths    paths.Paths
+	log      Logger
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 }
 
 // NewI2PManager creates a new I2P manager with the given configuration.
@@ -641,6 +643,15 @@ func (im *I2PManager) Start() error {
 }
 
 func (im *I2PManager) startLocked() error {
+	im.provider.Store(int32(I2PProviderNone))
+	if !im.config.Enabled {
+		return nil
+	}
+	if _, err := resolveI2PDBinary(im.config); err == nil {
+		im.provider.Store(int32(I2PProviderI2PD))
+	} else if samReachable(im.config.SAMAddress) {
+		im.provider.Store(int32(I2PProviderSAM))
+	}
 	service, err := startDedicatedI2P(im.ctx, im.config, im.paths, im.log)
 	if err != nil {
 		return err
@@ -665,6 +676,7 @@ func (im *I2PManager) UpdateConfig(cfg *config.I2P) error {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 	im.config = cfg
+	im.provider.Store(int32(I2PProviderNone))
 	if im.service != nil {
 		_ = im.service.Close()
 		im.service = nil
@@ -712,6 +724,11 @@ func (im *I2PManager) Service() *I2PService {
 	}
 	defer im.mu.Unlock()
 	return im.service
+}
+
+// Provider returns the selected provider even while its router is starting.
+func (im *I2PManager) Provider() I2PProvider {
+	return I2PProvider(im.provider.Load())
 }
 
 // Close stops the health monitor and the provider. This runs synchronously

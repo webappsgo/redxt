@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/webappsgo/redxt/src/common/clioutput"
+	"github.com/webappsgo/redxt/src/config"
 )
 
 // Options holds every value redxt-agent accepts on the command line.
@@ -30,6 +33,7 @@ type Options struct {
 
 	Server    string
 	TokenFile string
+	Org       string
 
 	Mode     string
 	Debug    bool
@@ -39,8 +43,10 @@ type Options struct {
 
 	// Status requests a one-shot connectivity health check
 	// (exit 0=healthy, 1=unhealthy) instead of starting the agent.
-	Status bool
-	Update string
+	Status      bool
+	Update      string
+	Service     string
+	ServiceArgs []string
 
 	// Args holds any leftover positional arguments (e.g. the
 	// documented but not-yet-implemented status/test/register
@@ -62,33 +68,36 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	var o Options
 
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name)) }
+	fs.SetOutput(clioutput.PrefixErrorOutput(errOut))
+	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name, agentHelpLanguage(args))) }
 
-	fs.BoolVar(&o.Help, "help", false, "Show help")
-	fs.BoolVar(&o.Help, "h", false, "Show help")
-	fs.BoolVar(&o.Version, "version", false, "Show version")
-	fs.BoolVar(&o.Version, "v", false, "Show version")
+	fs.Var(config.NewBooleanFlagValue(&o.Help, "help"), "help", "Show help")
+	fs.Var(config.NewBooleanFlagValue(&o.Help, "h"), "h", "Show help")
+	fs.Var(config.NewBooleanFlagValue(&o.Version, "version"), "version", "Show version")
+	fs.Var(config.NewBooleanFlagValue(&o.Version, "v"), "v", "Show version")
 	fs.StringVar(&o.Shell, "shell", "", "Shell integration: completions, init, help")
 	fs.StringVar(&o.Config, "config", "", "Config directory (default: platform config dir)")
 	fs.StringVar(&o.Data, "data", "", "Data directory override")
 	fs.StringVar(&o.Log, "log", "", "Log directory override")
 	fs.StringVar(&o.Server, "server", "", "Server URL to connect to")
 	fs.StringVar(&o.TokenFile, "token-file", "", "Read authentication token from file or stdin (-)")
+	fs.StringVar(&o.Org, "org", "", "Organization slug for org-scoped tokens")
 	fs.StringVar(&o.Mode, "mode", "", "Application mode: production, development, debug")
-	fs.BoolVar(&o.Debug, "debug", false, "Enable debug logging")
+	debugFlag := config.NewConfigBooleanFlagValue(&o.Debug, "--debug")
+	fs.Var(debugFlag, "debug", "Enable debug logging")
 	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, on, off (or another truthy/falsey value)")
 	fs.StringVar(&o.Lang, "lang", "", "Language for output")
-	fs.BoolVar(&o.Status, "status", false, "Show agent health (exit 0=healthy, 1=unhealthy)")
+	fs.Var(config.NewBooleanFlagValue(&o.Status, "status"), "status", "Show agent health (exit 0=healthy, 1=unhealthy)")
+	fs.StringVar(&o.Service, "service", "", "Service management")
 	fs.StringVar(&o.Update, "update", "", "Check or install an update: check, yes")
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(normalizeShellHelp(normalizeService(args))); err != nil {
 		return nil, err
 	}
 
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "debug" {
-			o.DebugSet = true
+			o.DebugSet = debugFlag.WasSet()
 		}
 	})
 
@@ -100,11 +109,29 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 		rest = rest[1:]
 	}
 	o.Args = rest
+	if o.Service != "" {
+		o.ServiceArgs = rest
+	}
 	if o.Update != "" && o.Update != "check" && o.Update != "yes" {
 		return nil, fmt.Errorf("invalid --update value %q (expected check or yes)", o.Update)
 	}
 
 	return &o, nil
+}
+
+func normalizeService(args []string) []string {
+	for i, arg := range args {
+		if arg == "--service" {
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				return append(append(append([]string{}, args[:i]...), arg, args[i+1], "--"), args[i+2:]...)
+			}
+			if i+1 < len(args) && (args[i+1] == "--install" || args[i+1] == "--uninstall" || args[i+1] == "--disable" || args[i+1] == "--help") {
+				return append(append(append([]string{}, args[:i]...), arg+"="+args[i+1]), args[i+2:]...)
+			}
+			return append(append([]string{}, args[:i]...), append([]string{"--service=help"}, args[i+1:]...)...)
+		}
+	}
+	return args
 }
 
 // DebugFlag returns nil when --debug was never given, so the
@@ -116,4 +143,17 @@ func (o *Options) DebugFlag() *bool {
 	}
 	debug := o.Debug
 	return &debug
+}
+
+func normalizeShellHelp(args []string) []string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--shell" && args[i+1] == "--help" {
+			normalized := make([]string, 0, len(args)-1)
+			normalized = append(normalized, args[:i]...)
+			normalized = append(normalized, "--shell=help")
+			normalized = append(normalized, args[i+2:]...)
+			return normalized
+		}
+	}
+	return args
 }

@@ -1,5 +1,6 @@
 {{define "admin/header"}}<header class="admin-header">
   <a class="admin-brand" href="{{.Base}}/">{{.AppName}}</a>
+  {{if .Maintenance}}<span class="badge badge-warning" role="status">{{t "maintenance.title"}}</span>{{else}}
   <div class="admin-header-actions">
     {{if .AdminName}}
     {{if .NotificationCenter.Enabled}}{{template "public/notification_bell" .}}{{end}}
@@ -21,4 +22,5 @@
     </form>
     {{end}}
   </div>
+  {{end}}
 </header>{{end}}

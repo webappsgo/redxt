@@ -2,16 +2,18 @@ package model
 
 import "time"
 
-// Domain is one custom_domains row: an organization-owned hostname that
-// serves a redxt surface under the organization's own name, per PART 36.
+// Domain is one custom_domains row owned by a user or organization, per
+// PART 36. OrgID identifies the organization whose surfaces it serves.
 //
 // White-labelling in redxt is cosmetic only. A custom domain changes the
 // hostname a page is served from; it never changes which organization's
 // data is visible, which is still decided by the org scoping on every
 // query.
 type Domain struct {
-	ID    int64
-	OrgID int64
+	ID        int64
+	OwnerType string
+	OwnerID   int64
+	OrgID     int64
 	// Name is the fully qualified domain, lowercased and without a
 	// trailing dot.
 	Name string
@@ -25,21 +27,26 @@ type Domain struct {
 	VerificationStatus string
 	// VerificationToken is the value expected in the TXT record. It is
 	// compared in constant time.
-	VerificationToken string
-	VerifiedAt        time.Time
-	LastCheckAt       time.Time
-	CheckCount        int
-	SSLEnabled        bool
-	// SSLStatus is none, pending, issued, or failed.
-	SSLStatus     string
-	SSLChallenge  string
-	SSLIssuedAt   time.Time
-	SSLExpiresAt  time.Time
-	SSLLastError  string
-	Status        string
-	SuspendReason string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	VerificationToken     string
+	VerificationExpiresAt time.Time
+	VerifiedAt            time.Time
+	LastCheckAt           time.Time
+	CheckCount            int
+	SSLEnabled            bool
+	// SSLStatus is none, pending, active, expired, or error per PART 36.
+	SSLStatus      string
+	SSLChallenge   string
+	SSLProvider    string
+	SSLCredentials string
+	SSLCertPEM     string
+	SSLKeyPEM      string
+	SSLIssuedAt    time.Time
+	SSLExpiresAt   time.Time
+	SSLLastError   string
+	Status         string
+	SuspendReason  string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // Domain purposes. Each names a surface IDEA.md already defines, so a
@@ -74,8 +81,9 @@ const (
 const (
 	SSLNone    = "none"
 	SSLPending = "pending"
-	SSLIssued  = "issued"
-	SSLFailed  = "failed"
+	SSLIssued  = "active"
+	SSLExpired = "expired"
+	SSLFailed  = "error"
 )
 
 // Domain lifecycle status values.
@@ -94,6 +102,17 @@ func (d Domain) Verified() bool {
 // proven and the domain activated.
 func (d Domain) Servable() bool {
 	return d.Verified() && d.Status == DomainActive
+}
+
+// SSLUsable reports whether a required custom-domain certificate is stored
+// and has not expired. Certificate issuance and key-pair validation happen
+// before the service marks SSLStatus as active.
+func (d Domain) SSLUsable(now time.Time) bool {
+	if !d.SSLEnabled {
+		return true
+	}
+	return d.SSLStatus == SSLIssued && !d.SSLExpiresAt.IsZero() && now.Before(d.SSLExpiresAt) &&
+		d.SSLCertPEM != "" && d.SSLKeyPEM != ""
 }
 
 // ValidPurpose reports whether name is one of the accepted purposes.

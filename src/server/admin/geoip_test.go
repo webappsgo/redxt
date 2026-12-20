@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/security"
@@ -77,19 +78,23 @@ func TestGeoIPPolicyFormParsing(t *testing.T) {
 
 func TestGeoIPAdminPageShowsPolicyDatabaseDetailsAndPresetLoader(t *testing.T) {
 	h, svc, setupToken := newTestHandler(t, nil)
+	h.config.Server.I18n.Enabled = true
 	h.config.Server.GeoIP.Presets = map[string][]string{"north_america": {"CA", "US"}}
+	buildAt := time.Date(2026, time.January, 5, 14, 3, 7, 0, time.UTC)
 	h.geoIPDatabases = func() []GeoIPDatabaseState {
-		return []GeoIPDatabaseState{{File: "user-country.mmdb", DatabaseType: "Country", Size: 123, LastUpdated: "2026-12-01T03:00:00Z"}}
+		return []GeoIPDatabaseState{{File: "user-country.mmdb", DatabaseType: "Country", BuildEpoch: uint(buildAt.Unix()), Size: 123, LastUpdated: "2026-12-01T03:00:00Z"}}
 	}
 	sessionToken := createAdmin(t, svc, setupToken)
 	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/network/geoip?preset=allow:north_america", nil)
+	req.Host = "redxt-example.onion"
+	req.Header.Set("Accept-Language", "de")
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
 	response := httptest.NewRecorder()
 	h.Web().ServeHTTP(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET GeoIP page status=%d body=%s", response.Code, response.Body.String())
 	}
-	for _, want := range []string{"user-country.mmdb", "Country", "123", "2026-12-01T03:00:00Z", `name="preset"`, `name="content_restrictions"`, `value="allow:north_america" selected`} {
+	for _, want := range []string{"user-country.mmdb", "Country", "123 Byte", `<time datetime="2026-01-05T14:03:07Z">05.01.2026 14:03:07 UTC</time>`, `<time datetime="2026-12-01T03:00:00Z">01.12.2026 03:00:00 UTC</time>`, `name="preset"`, `name="content_restrictions"`, `value="allow:north_america" selected`} {
 		if !strings.Contains(response.Body.String(), want) {
 			t.Errorf("GeoIP page is missing %q", want)
 		}

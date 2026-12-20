@@ -444,6 +444,9 @@ func TestI2PManagerUpdateConfigDisablingStopsService(t *testing.T) {
 	if err := im.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	if got := im.Provider(); got != I2PProviderI2PD {
+		t.Fatalf("Provider() = %q, want i2pd while running", got.String())
+	}
 	if im.Service() == nil {
 		t.Fatal("expected a running service")
 	}
@@ -456,8 +459,33 @@ func TestI2PManagerUpdateConfigDisablingStopsService(t *testing.T) {
 	if im.Service() != nil {
 		t.Error("expected service to be nil after disabling I2P")
 	}
+	if got := im.Provider(); got != I2PProviderNone {
+		t.Errorf("Provider() after disabling = %q, want none", got.String())
+	}
 
 	if err := im.Close(); err != nil {
 		t.Errorf("Close: %v", err)
+	}
+}
+
+func TestI2PManagerReportsProviderWhenBootstrapFails(t *testing.T) {
+	withFakeBinaryFS(t, map[string]bool{"/usr/bin/i2pd": true}, "")
+	tmp := t.TempDir()
+	withFakeI2PDCertificates(t, tmp)
+	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data")}
+	cfg := baseI2PConfig()
+
+	origStart := startI2PDProcess
+	startI2PDProcess = func(context.Context, string, []string) (*exec.Cmd, error) {
+		return nil, errors.New("i2pd failed to start")
+	}
+	t.Cleanup(func() { startI2PDProcess = origStart })
+
+	im := NewI2PManager(context.Background(), cfg, p, nil)
+	if err := im.Start(); err == nil {
+		t.Fatal("Start() error = nil, want i2pd startup failure")
+	}
+	if got := im.Provider(); got != I2PProviderI2PD {
+		t.Fatalf("Provider() after bootstrap failure = %q, want i2pd", got.String())
 	}
 }

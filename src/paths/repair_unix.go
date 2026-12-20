@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func repairAllPermissions(p Paths, options PermissionRepairOptions) error {
@@ -126,6 +127,10 @@ func repairAllPermissions(p Paths, options PermissionRepairOptions) error {
 	return nil
 }
 
+func enforcePrivateFileACL(string) error {
+	return nil
+}
+
 func repairMode(path string, directory, private bool, generalDir, generalFile os.FileMode, options PermissionRepairOptions) error {
 	old, err := os.Lstat(path)
 	if err != nil {
@@ -144,11 +149,14 @@ func repairMode(path string, directory, private bool, generalDir, generalFile os
 			want = 0o700
 		}
 	}
-	if options.AuditGroupEnabled && options.AuditFilename != "" && filepath.Clean(path) == filepath.Clean(options.AuditFilename) {
-		want = 0o640
+	if !directory && isAuditLogPath(path, options.AuditFilename) {
+		want = 0o600
+		if options.AuditGroupEnabled {
+			want = 0o640
+		}
 	}
-	if options.AuditGroupEnabled && directory && filepath.Clean(path) == filepath.Clean(filepath.Dir(options.AuditFilename)) {
-		want = 0o2750
+	if options.AuditGroupEnabled && directory && options.AuditFilename != "" && filepath.Clean(path) == filepath.Clean(filepath.Dir(options.AuditFilename)) {
+		want = os.ModeSetgid | 0o750
 	}
 	oldMode := old.Mode().Perm() | old.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky)
 	if oldMode == want {
@@ -167,6 +175,32 @@ func repairMode(path string, directory, private bool, generalDir, generalFile os
 		options.OnRepair(path, oldMode, want)
 	}
 	return nil
+}
+
+func isAuditLogPath(path, configuredPath string) bool {
+	if configuredPath == "" || filepath.Clean(filepath.Dir(path)) != filepath.Clean(filepath.Dir(configuredPath)) {
+		return false
+	}
+	name := filepath.Base(path)
+	configuredName := filepath.Base(configuredPath)
+	if name == configuredName {
+		return true
+	}
+	extension := filepath.Ext(configuredName)
+	stem := strings.TrimSuffix(configuredName, extension)
+	rotated := strings.TrimPrefix(name, stem+".")
+	rotated = strings.TrimSuffix(rotated, ".gz")
+	if extension != "" {
+		if !strings.HasSuffix(rotated, extension) {
+			return false
+		}
+		rotated = strings.TrimSuffix(rotated, extension)
+	}
+	if len(rotated) != len("20060102-150405") {
+		return false
+	}
+	_, err := time.ParseInLocation("20060102-150405", rotated, time.UTC)
+	return err == nil
 }
 
 func isPrivate(path string, roots []string) bool {

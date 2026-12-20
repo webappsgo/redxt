@@ -239,7 +239,7 @@ func TestHTMLDocument(t *testing.T) {
 		`<meta name="viewport" content="width=device-width, initial-scale=1">`,
 		"<title>Zones</title>",
 		`<main id="main-content" class="site-main">`,
-		`<link rel="stylesheet" href="/static/css/app.css?v=`,
+		`<link rel="stylesheet" href="/static/css/public.css?v=`,
 		"<p>body</p>",
 	} {
 		if !strings.Contains(doc, want) {

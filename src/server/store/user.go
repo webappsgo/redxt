@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/server/model"
@@ -14,7 +15,36 @@ import (
 const userColumns = `id, username, email, email_verified, notification_email,
 	password_hash, password_changed_at, must_change_pw, display_name, bio, location, website, avatar_url,
 	avatar_type, timezone, role, visibility, org_visibility, status,
-	failed_logins, locked_until, permanent_locked, last_login_at, created_at, updated_at`
+	account_status, failed_logins, locked_until, permanent_locked, last_login_at, created_at, updated_at,
+	source, external_id, groups, last_sync`
+
+func externalSource(value string) string {
+	if value == "" {
+		return "local"
+	}
+	return value
+}
+
+func accountStatus(value string) string {
+	if value == "" {
+		return model.StatusActive
+	}
+	return value
+}
+
+func externalGroups(value string) string {
+	if value == "" {
+		return "[]"
+	}
+	return value
+}
+
+func nullableTime(value time.Time) any {
+	if value.IsZero() {
+		return nil
+	}
+	return database.FormatTime(value)
+}
 
 // scanUser reads one row in userColumns order. The timestamp columns are
 // scanned into any because the supported drivers disagree on whether a
@@ -23,14 +53,14 @@ func scanUser(scan func(...any) error) (model.User, error) {
 	var (
 		u                                                                  model.User
 		emailVerified, mustChange, orgVisibility, failedN, permanentLocked int
-		passwordChanged, lockedUntil, lastLogin, created, upd              any
+		passwordChanged, lockedUntil, lastLogin, created, upd, lastSync    any
 	)
 	err := scan(
 		&u.ID, &u.Username, &u.Email, &emailVerified, &u.NotificationEmail,
 		&u.PasswordHash, &passwordChanged, &mustChange, &u.DisplayName, &u.Bio, &u.Location, &u.Website,
 		&u.AvatarURL, &u.AvatarType, &u.Timezone, &u.Role, &u.Visibility,
-		&orgVisibility, &u.Status, &failedN, &lockedUntil, &permanentLocked, &lastLogin,
-		&created, &upd,
+		&orgVisibility, &u.Status, &u.AccountStatus, &failedN, &lockedUntil, &permanentLocked, &lastLogin,
+		&created, &upd, &u.Source, &u.ExternalID, &u.Groups, &lastSync,
 	)
 	if err != nil {
 		return model.User{}, err
@@ -45,6 +75,7 @@ func scanUser(scan func(...any) error) (model.User, error) {
 	u.LastLoginAt = database.ScanTime(lastLogin)
 	u.CreatedAt = database.ScanTime(created)
 	u.UpdatedAt = database.ScanTime(upd)
+	u.LastSyncAt = database.ScanTime(lastSync)
 	return u, nil
 }
 
@@ -58,14 +89,14 @@ func (s *Store) CreateUser(ctx context.Context, u model.User) (model.User, error
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
 		`INSERT INTO users (username, email, email_verified, notification_email,
 			password_hash, display_name, bio, location, website, avatar_url,
-			timezone, role, visibility, org_visibility, status,
-			password_changed_at, must_change_pw, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			timezone, role, visibility, org_visibility, status, account_status,
+			password_changed_at, must_change_pw, created_at, updated_at, source, external_id, groups, last_sync)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.Username, u.Email, boolInt(u.EmailVerified), u.NotificationEmail,
 		u.PasswordHash, u.DisplayName, u.Bio, u.Location, u.Website,
 		u.AvatarURL, u.Timezone, u.Role, u.Visibility,
-		boolInt(u.OrgVisibility), u.Status, database.FormatTime(ts), boolInt(u.MustChangePassword),
-		database.FormatTime(ts), database.FormatTime(ts))
+		boolInt(u.OrgVisibility), u.Status, accountStatus(u.AccountStatus), database.FormatTime(ts), boolInt(u.MustChangePassword),
+		database.FormatTime(ts), database.FormatTime(ts), externalSource(u.Source), u.ExternalID, externalGroups(u.Groups), nullableTime(u.LastSyncAt))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return model.User{}, ErrConflict
@@ -78,6 +109,33 @@ func (s *Store) CreateUser(ctx context.Context, u model.User) (model.User, error
 		return s.UserByUsername(ctx, u.Username)
 	}
 	return s.UserByID(ctx, id)
+}
+
+// UserByExternalIdentity matches the immutable provider subject, never a username or email.
+func (s *Store) UserByExternalIdentity(ctx context.Context, source, externalID string) (model.User, error) {
+	if source == "" || source == "local" || externalID == "" {
+		return model.User{}, ErrNotFound
+	}
+	var u model.User
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error {
+		var scanErr error
+		u, scanErr = scanUser(row.Scan)
+		return scanErr
+	}, `SELECT `+userColumns+` FROM users WHERE source = ? AND external_id = ?`, source, externalID)
+	return u, notFound(err)
+}
+
+// UpdateExternalUser refreshes provider-owned fields without changing local identity or credentials.
+func (s *Store) UpdateExternalUser(ctx context.Context, u model.User) error {
+	if u.ID < 1 || u.Source == "" || u.Source == "local" || u.ExternalID == "" || len(u.ExternalID) > 255 {
+		return ErrNotFound
+	}
+	_, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE users SET email = ?, display_name = ?, role = ?, groups = ?, last_sync = ?, updated_at = ?
+		 WHERE id = ? AND source = ? AND external_id = ?`,
+		u.Email, u.DisplayName, u.Role, externalGroups(u.Groups), nullableTime(u.LastSyncAt), database.FormatTime(now()),
+		u.ID, u.Source, u.ExternalID)
+	return err
 }
 
 // UserByID reads one user by primary key.
@@ -190,7 +248,8 @@ func (s *Store) UpdatePasswordWithHistory(ctx context.Context, userID int64, has
 		if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&oldHash); err != nil {
 			return notFound(err)
 		}
-		ts := database.FormatTime(now())
+		changedAt := now()
+		ts := database.FormatTime(changedAt)
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_pw = 0,
 				failed_logins = 0, locked_until = NULL, permanent_locked = 0, updated_at = ?
@@ -201,12 +260,12 @@ func (s *Store) UpdatePasswordWithHistory(ctx context.Context, userID int64, has
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO password_history (user_id, hash, created_at) VALUES (?, ?, ?)`, userID, oldHash, ts); err != nil {
+			`INSERT INTO password_history (account_kind, account_id, hash, created_at) VALUES ('user', ?, ?, ?)`, userID, oldHash, changedAt.Unix()); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx,
-			`DELETE FROM password_history WHERE user_id = ? AND id NOT IN (
-				SELECT id FROM password_history WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+			`DELETE FROM password_history WHERE account_kind = 'user' AND account_id = ? AND id NOT IN (
+				SELECT id FROM password_history WHERE account_kind = 'user' AND account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 			)`, userID, userID, historyCount)
 		return err
 	})
@@ -232,7 +291,7 @@ func (s *Store) PasswordHistory(ctx context.Context, userID int64, limit int) ([
 		return nil, nil
 	}
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
-		`SELECT hash FROM password_history WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, userID, limit)
+		`SELECT hash FROM password_history WHERE account_kind = 'user' AND account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, userID, limit)
 	if err != nil {
 		return nil, err
 	}

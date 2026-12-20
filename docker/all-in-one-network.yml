@@ -1,0 +1,29 @@
+name: redxt
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "1"
+
+services:
+  redxt:
+    image: ghcr.io/webappsgo/redxt:latest-aio
+    container_name: redxt-app
+    hostname: redxt
+    network_mode: host
+    restart: always
+    pull_policy: always
+    logging: *default-logging
+    environment:
+      PORT: 64580
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - ./volumes/config:/config:z
+      - ./volumes/data:/data:z
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/redxt", "--status"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 90s

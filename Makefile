@@ -48,23 +48,21 @@ DEBUG_LDFLAGS := \
 	-X 'main.OfficialSite=$(OFFICIAL_SITE)'
 DEBUG_GCFLAGS := all=-N -l
 
-# Directories
-BINDIR := binaries
-RELDIR := releases
-BINDIR_ABS := $(abspath $(BINDIR))
-BINDIR_EXTERNAL_MOUNT := $(if $(filter /%,$(BINDIR)),-v $(BINDIR_ABS):$(BINDIR_ABS))
+# Temporary build output and caches stay outside the checkout.
+TMP_ROOT ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+BINDIR = $(PROJECT_TMP_DIR)/go/bin
+RELDIR = $(PROJECT_TMP_DIR)/go/release
 
-# Go directories (persistent across builds)
-# GO_CACHE: module download cache — safe to share across concurrent builds (Go file-locks writes)
-# GO_BUILD: compile cache — scoped per project to prevent corruption when multiple projects build concurrently
-GO_CACHE  ?= $(HOME)/go/pkg/mod
-GO_BUILD  ?= $(HOME)/.cache/go-build/$(PROJECT_NAME)
+# Go module and build caches are isolated to this project.
+GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
+GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
 
 # Build targets (space-separated — consumed by shell for-loops; all 8 platforms)
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64
 
-# Resource limits — overrideable; prevents any single container from starving concurrent agent builds
-DOCKER_MEM        ?= 4g
+# Resource limits — 8 GiB keeps the full gate within its test peak; govulncheck is bounded separately below.
+DOCKER_MEM        ?= 8g
 DOCKER_CPUS       ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT    ?= 3600
@@ -76,10 +74,11 @@ GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthchec
 	--name $(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]') \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v $(PWD):/app \
-	$(BINDIR_EXTERNAL_MOUNT) \
+	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app \
+	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
 	-e CGO_ENABLED=0 \
 	-e GOFLAGS=-buildvcs=false
 GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
@@ -96,10 +95,7 @@ build: clean
 	@echo "Building version $(VERSION)..."
 
 	# Tidy, download, local build and every platform in one toolchain container.
-	@mkdir -p "$${TMPDIR:-/tmp}/$(PROJECT_ORG)"
-	@TEMP_DIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)-XXXXXX"); \
-	trap 'rm -rf "$$TEMP_DIR"' EXIT; \
-	$(GO_DOCKER_RUN) -v "$$TEMP_DIR:/tmp" -e TMPDIR=/tmp -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c ' \
+	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c ' \
 		set -e; \
 		go mod tidy; \
 		go mod download; \
@@ -203,18 +199,16 @@ docker:
 # =============================================================================
 test:
 	@echo "Running tests with coverage..."
-	@mkdir -p "$${TMPDIR:-/tmp}/$(PROJECT_ORG)"
-	@TEMP_DIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)-XXXXXX"); \
-	trap 'rm -rf "$$TEMP_DIR"' EXIT; \
-	$(GO_DOCKER_RUN) -v "$$TEMP_DIR:/tmp" -e TMPDIR=/tmp casjaysdev/go:latest sh -c ' \
+	@mkdir -p $(PROJECT_TMP_DIR)/runs $(GO_CACHE) $(GO_BUILD)
+	@$(GO_DOCKER) sh -c ' \
 		set -e; \
-		mkdir -p "$${TMPDIR:-/tmp}/$(PROJECT_ORG)"; \
-		COVDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)-XXXXXX"); \
-		trap '\''rm -rf "$$COVDIR"'\'' EXIT; \
+		mkdir -p "$$PROJECT_TMP_DIR/runs"; \
+		COVDIR=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); \
+		trap '\''rm -r -- "$$COVDIR"'\'' EXIT; \
 		go mod download; \
 		go vet ./...; \
 		staticcheck ./...; \
-		govulncheck ./...; \
+		GOMEMLIMIT=4GiB govulncheck ./...; \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi; \
 		mkdir -p "$$COVDIR/data"; \
 		TMPDIR="$$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
@@ -224,7 +218,7 @@ test:
 		if [ $$(echo "$$COVERAGE < 60" | bc -l) -eq 1 ]; then echo "ERROR: Coverage is $$COVERAGE%, must be >= 60%" >&2; exit 1; fi; \
 		echo "Tests complete - Coverage: $$COVERAGE% (>= 60% required) ✓"'
 	@echo "Running the binary checks (start, --help, --version, CLI)..."
-	@./tests/run_tests.sh
+	@PROJECT_TMP_DIR="$(PROJECT_TMP_DIR)" BINDIR="$(BINDIR)" GO_CACHE="$(GO_CACHE)" GO_BUILD="$(GO_BUILD)" DOCKER_TIMEOUT="$(DOCKER_TIMEOUT)" "$(PWD)/tests/run_tests.sh"
 
 # =============================================================================
 # CLEAN - Remove build artifacts

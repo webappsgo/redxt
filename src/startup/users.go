@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -50,12 +51,19 @@ func (s *Server) openUsers(adminSvc *admin.Service) (*handler.Handler, error) {
 	if err != nil && !s.Config.SecretsUnavailable() {
 		return nil, err
 	}
+	keys := s.EncryptionKeys
+	if keys == nil {
+		keys = security.NewKeyRing(cipher)
+	}
 
 	svc, err := service.New(service.Options{
-		Store:   store.New(s.UsersDB),
-		Config:  s.Config,
-		Cipher:  cipher,
-		DataDir: s.Paths.Data,
+		Store:        store.New(s.UsersDB),
+		ServerDB:     s.ServerDB,
+		Config:       s.Config,
+		Cipher:       cipher,
+		KeyRing:      keys,
+		DataDir:      s.Paths.Data,
+		PrivacyAudit: s.recordPrivacyAudit,
 		SecurityEvent: func(_ context.Context, event string, details map[string]any) error {
 			attrs := make([]slog.Attr, 0, len(details))
 			for key, value := range details {
@@ -63,6 +71,24 @@ func (s *Server) openUsers(adminSvc *admin.Service) (*handler.Handler, error) {
 			}
 			s.Log.Security(event, attrs...)
 			return nil
+		},
+		UserNotificationEmail: func(ctx context.Context, recipient, templateName string, values map[string]string) error {
+			mailCfg := s.Config.Server.Notifications.Email
+			_, smtpAvailable := s.Config.SMTPTransport()
+			if !smtpAvailable {
+				return nil
+			}
+			message, loadErr := notify.Load(filepath.Dir(s.Config.Path()), templateName)
+			if loadErr != nil {
+				return loadErr
+			}
+			base := notify.Vars(notify.GlobalVarInput{
+				AppName: s.Config.Server.ApplicationName, AppURL: s.Config.Server.PublicOrigin,
+				FQDN: s.Config.Server.FQDN, AdminEmail: mailCfg.From.Email,
+				RecipientEmail: recipient, Now: time.Now(),
+			})
+			rendered := notify.RenderTemplate(message, notify.Merge(base, values))
+			return s.sendContactMail(ctx, recipient, rendered.Subject, rendered.Body, "")
 		},
 	})
 	if err != nil {
@@ -73,6 +99,9 @@ func (s *Server) openUsers(adminSvc *admin.Service) (*handler.Handler, error) {
 	// holds the server's own certificate, which is what keeps PART 36
 	// from growing a second TLS path beside PART 15.
 	svc.SetCertManager(s.SSL)
+	if err := svc.LoadDomainCertificates(context.Background()); err != nil {
+		return nil, err
+	}
 
 	pages, err := template.New()
 	if err != nil {
@@ -80,9 +109,13 @@ func (s *Server) openUsers(adminSvc *admin.Service) (*handler.Handler, error) {
 	}
 
 	return handler.New(handler.Options{
+		CacheDir:     s.Paths.Cache,
+		DataDir:      s.Paths.Data,
+		CVE:          s.CVE,
 		Service:      svc,
 		Config:       s.Config,
 		Templates:    pages,
+		URLVars:      s.URLVars,
 		ClientIP:     middleware.ClientIPFunc(s.URLVars),
 		AdminService: adminSvc,
 		IsHTTPS: func(req *http.Request) bool {
@@ -299,8 +332,8 @@ func captchaVerifyProvider(db *database.DB) func(context.Context, string, string
 	}
 }
 
-func securityStatusProvider(db *database.DB) func(context.Context, string, string) (handler.SecurityStatus, error) {
-	return func(ctx context.Context, trackingID, token string) (handler.SecurityStatus, error) {
+func securityStatusProvider(db *database.DB) func(context.Context, string, string, bool) (handler.SecurityStatus, error) {
+	return func(ctx context.Context, trackingID, token string, consume bool) (handler.SecurityStatus, error) {
 		var result handler.SecurityStatus
 		err := database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
 			var tokenHash string
@@ -319,9 +352,11 @@ func securityStatusProvider(db *database.DB) func(context.Context, string, strin
 			if last := database.ScanTime(lastUsedRaw); !last.IsZero() && last.UTC().Format("2006-01-02") == now.Format("2006-01-02") {
 				return database.ErrSecretNotFound
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE security_reports SET token_last_used = ? WHERE tracking_id = ?`, now.Format("2006-01-02"), trackingID)
-			if err != nil {
-				return err
+			if consume {
+				_, err := tx.ExecContext(ctx, `UPDATE security_reports SET token_last_used = ? WHERE tracking_id = ?`, now.Format("2006-01-02"), trackingID)
+				if err != nil {
+					return err
+				}
 			}
 			if date := database.ScanTime(disclosureRaw); !date.IsZero() {
 				result.DisclosureDate = date.UTC().Format("2006-01-02")
@@ -482,5 +517,9 @@ func (s *Server) sendContactMail(ctx context.Context, recipient, subject, body, 
 	if fromName == "" {
 		fromName = s.Config.Server.ApplicationName
 	}
-	return notify.SendWithReplyTo(ctx, notify.SMTPConfig{Host: mailCfg.SMTP.Host, Port: mailCfg.SMTP.Port, Username: mailCfg.SMTP.Username, Password: mailCfg.SMTP.Password, TLS: mailCfg.SMTP.TLS}, fromName+" <"+fromEmail+">", recipient, replyTo, subject, body)
+	smtp, available := s.Config.SMTPTransport()
+	if !available {
+		return fmt.Errorf("SMTP transport is unavailable")
+	}
+	return notify.SendWithReplyTo(ctx, notify.SMTPConfig{Host: smtp.Host, Port: smtp.Port, Username: smtp.Username, Password: smtp.Password, TLS: smtp.TLS}, fromName+" <"+fromEmail+">", recipient, replyTo, subject, body)
 }

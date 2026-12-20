@@ -6,18 +6,53 @@ import (
 	"net/url"
 	"strings"
 
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/scheduler"
 )
 
 type schedulerPageData struct {
-	Tasks       []scheduler.TaskStatus
+	Tasks       []schedulerTaskPageItem
 	HistoryTask string
-	History     []scheduler.RunRecord
+	History     []schedulerHistoryPageItem
+}
+
+type schedulerTaskPageItem struct {
+	scheduler.TaskStatus
+	HasLastRun        bool
+	LastRunDisplay    string
+	LastRunRFC3339    string
+	HasNextRun        bool
+	NextRunDisplay    string
+	NextRunRFC3339    string
+	LastStatusDisplay string
+}
+
+type schedulerHistoryPageItem struct {
+	scheduler.RunRecord
+	StartedAtDisplay  string
+	StartedAtRFC3339  string
+	HasFinishedAt     bool
+	FinishedAtDisplay string
+	FinishedAtRFC3339 string
+	DurationDisplay   string
+	StatusDisplay     string
+}
+
+func schedulerStatusTranslationKey(status string) string {
+	switch status {
+	case "success":
+		return "admin_scheduler.result_success"
+	case "failed":
+		return "admin_scheduler.result_failed"
+	default:
+		return "admin_scheduler.result_unknown"
+	}
 }
 
 func (h *Handler) schedulerPage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireAdmin(w, r); !ok {
+	admin, ok := h.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	manager := h.schedulerManager()
@@ -25,7 +60,7 @@ func (h *Handler) schedulerPage(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, http.StatusServiceUnavailable, "adminscheduler", h.translate(w, r, "admin_scheduler.title"), schedulerPageData{}, h.translate(w, r, "admin_scheduler.unavailable"))
 		return
 	}
-	data, err := h.loadSchedulerPage(r, manager)
+	data, err := h.loadSchedulerPage(w, r, manager, admin.ID)
 	if err != nil {
 		h.renderErr(w, r, http.StatusInternalServerError, "adminscheduler", h.translate(w, r, "admin_scheduler.title"), schedulerPageData{}, h.translate(w, r, "admin_scheduler.load_error"))
 		return
@@ -42,13 +77,29 @@ func (h *Handler) schedulerPage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) loadSchedulerPage(r *http.Request, manager *scheduler.Scheduler) (schedulerPageData, error) {
+func (h *Handler) loadSchedulerPage(w http.ResponseWriter, r *http.Request, manager *scheduler.Scheduler, adminID int64) (schedulerPageData, error) {
 	data := schedulerPageData{}
 	tasks, err := manager.Tasks(r.Context())
 	if err != nil {
 		return data, err
 	}
-	data.Tasks = tasks
+	lang, zone, dateFormat, timeFormat := h.adminDisplaySettings(w, r, adminID)
+	data.Tasks = make([]schedulerTaskPageItem, 0, len(tasks))
+	for _, task := range tasks {
+		item := schedulerTaskPageItem{TaskStatus: task, HasLastRun: task.LastRunAt != nil, HasNextRun: task.NextRunAt != nil}
+		if task.LastStatus != "" {
+			item.LastStatusDisplay = h.translate(w, r, schedulerStatusTranslationKey(task.LastStatus))
+		}
+		if task.LastRunAt != nil {
+			view := formatAdminAgentTime(*task.LastRunAt, lang, zone, dateFormat, timeFormat)
+			item.LastRunDisplay, item.LastRunRFC3339 = view.Display, view.RFC3339
+		}
+		if task.NextRunAt != nil {
+			view := formatAdminAgentTime(*task.NextRunAt, lang, zone, dateFormat, timeFormat)
+			item.NextRunDisplay, item.NextRunRFC3339 = view.Display, view.RFC3339
+		}
+		data.Tasks = append(data.Tasks, item)
+	}
 	selected := r.URL.Query().Get("task")
 	if selected == "" {
 		return data, nil
@@ -56,8 +107,25 @@ func (h *Handler) loadSchedulerPage(r *http.Request, manager *scheduler.Schedule
 	for _, task := range tasks {
 		if task.Name == selected {
 			data.HistoryTask = selected
-			data.History, err = manager.History(r.Context(), selected, 100)
-			return data, err
+			history, historyErr := manager.History(r.Context(), selected, 100)
+			if historyErr != nil {
+				return data, historyErr
+			}
+			data.History = make([]schedulerHistoryPageItem, 0, len(history))
+			for _, record := range history {
+				started := formatAdminAgentTime(record.StartedAt, lang, zone, dateFormat, timeFormat)
+				item := schedulerHistoryPageItem{
+					RunRecord: record, StartedAtDisplay: started.Display, StartedAtRFC3339: started.RFC3339,
+					HasFinishedAt: record.FinishedAt != nil, DurationDisplay: commonformat.DurationInLanguage(record.Duration, lang),
+					StatusDisplay: h.translate(w, r, schedulerStatusTranslationKey(record.Status)),
+				}
+				if record.FinishedAt != nil {
+					finished := formatAdminAgentTime(*record.FinishedAt, lang, zone, dateFormat, timeFormat)
+					item.FinishedAtDisplay, item.FinishedAtRFC3339 = finished.Display, finished.RFC3339
+				}
+				data.History = append(data.History, item)
+			}
+			return data, nil
 		}
 	}
 	return data, nil
@@ -76,12 +144,8 @@ func (h *Handler) updateScheduledTask(w http.ResponseWriter, r *http.Request) {
 		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_panel.form_error")
 		return
 	}
-	name := strings.TrimSpace(formValue(r, "task"))
-	mode := formValue(r, "schedule_preset")
-	schedule := mode
-	if mode == "custom" {
-		schedule = strings.TrimSpace(formValue(r, "schedule_custom"))
-	}
+	name := r.PathValue("id")
+	schedule := strings.TrimSpace(formValue(r, "schedule"))
 	if name == "" || schedule == "" {
 		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_scheduler.validation_error")
 		return
@@ -90,16 +154,19 @@ func (h *Handler) updateScheduledTask(w http.ResponseWriter, r *http.Request) {
 		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_scheduler.validation_error")
 		return
 	}
-	enabled := formValue(r, "enabled") == "1"
+	task, err := h.scheduledTaskStatus(r, manager, name)
+	if err != nil {
+		status, key := schedulerError(err)
+		h.renderSchedulerError(w, r, status, key)
+		return
+	}
+	enabled := task.Enabled
 	backupTask := name == "backup_daily" || name == "backup_hourly"
 	if name == "backup_daily" && !validFiveFieldCron(schedule) {
 		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_scheduler.validation_error")
 		return
 	}
-	previous := h.config.Server.Scheduler.Tasks[name]
-	if previous.Schedule == "" {
-		previous = config.DefaultConfig().Server.Scheduler.Tasks[name]
-	}
+	previous := h.backupTaskConfig(name, task)
 	if err := manager.Update(r.Context(), name, schedule, enabled); err != nil {
 		status, key := schedulerError(err)
 		h.renderSchedulerError(w, r, status, key)
@@ -109,12 +176,7 @@ func (h *Handler) updateScheduledTask(w http.ResponseWriter, r *http.Request) {
 		if h.config.Server.Scheduler.Tasks == nil {
 			h.config.Server.Scheduler.Tasks = make(map[string]config.SchedulerTask)
 		}
-		updatedTask := previous
-		updatedTask.Schedule = schedule
-		updatedTask.Enabled = enabled
-		h.config.Server.Scheduler.Tasks[name] = updatedTask
-		if err := h.config.Save(); err != nil {
-			h.config.Server.Scheduler.Tasks[name] = previous
+		if err := h.saveBackupTaskConfig(name, schedule, enabled, previous); err != nil {
 			_ = manager.Update(r.Context(), name, previous.Schedule, previous.Enabled)
 			h.renderSchedulerError(w, r, http.StatusInternalServerError, "admin_scheduler.update_error")
 			return
@@ -136,7 +198,7 @@ func (h *Handler) runScheduledTask(w http.ResponseWriter, r *http.Request) {
 		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_panel.form_error")
 		return
 	}
-	name := strings.TrimSpace(formValue(r, "task"))
+	name := r.PathValue("id")
 	if name == "" {
 		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_scheduler.validation_error")
 		return
@@ -147,6 +209,90 @@ func (h *Handler) runScheduledTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/scheduler?result=started&task="+url.QueryEscape(name))
+}
+
+func (h *Handler) enableScheduledTask(w http.ResponseWriter, r *http.Request) {
+	h.setScheduledTaskEnabled(w, r, true)
+}
+
+func (h *Handler) disableScheduledTask(w http.ResponseWriter, r *http.Request) {
+	h.setScheduledTaskEnabled(w, r, false)
+}
+
+func (h *Handler) setScheduledTaskEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	manager := h.schedulerManager()
+	if manager == nil {
+		h.renderSchedulerError(w, r, http.StatusServiceUnavailable, "admin_scheduler.unavailable")
+		return
+	}
+	if err := parseForm(r); err != nil {
+		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_panel.form_error")
+		return
+	}
+	name := r.PathValue("id")
+	task, err := h.scheduledTaskStatus(r, manager, name)
+	if err != nil {
+		status, key := schedulerError(err)
+		h.renderSchedulerError(w, r, status, key)
+		return
+	}
+	previous := h.backupTaskConfig(name, task)
+	if err := manager.Update(r.Context(), name, task.Schedule, enabled); err != nil {
+		status, key := schedulerError(err)
+		h.renderSchedulerError(w, r, status, key)
+		return
+	}
+	if name == "backup_daily" || name == "backup_hourly" {
+		if err := h.saveBackupTaskConfig(name, task.Schedule, enabled, previous); err != nil {
+			_ = manager.Update(r.Context(), name, previous.Schedule, previous.Enabled)
+			h.renderSchedulerError(w, r, http.StatusInternalServerError, "admin_scheduler.update_error")
+			return
+		}
+	}
+	redirect(w, r, h.config.AdminBasePath()+"/scheduler?result=saved&task="+url.QueryEscape(name))
+}
+
+func (h *Handler) scheduledTaskStatus(r *http.Request, manager *scheduler.Scheduler, name string) (scheduler.TaskStatus, error) {
+	tasks, err := manager.Tasks(r.Context())
+	if err != nil {
+		return scheduler.TaskStatus{}, err
+	}
+	for _, task := range tasks {
+		if task.Name == name {
+			return task, nil
+		}
+	}
+	return scheduler.TaskStatus{}, scheduler.ErrTaskNotFound
+}
+
+func (h *Handler) backupTaskConfig(name string, task scheduler.TaskStatus) config.SchedulerTask {
+	previous := h.config.Server.Scheduler.Tasks[name]
+	if previous.Schedule == "" {
+		previous = config.DefaultConfig().Server.Scheduler.Tasks[name]
+	}
+	if previous.Schedule == "" {
+		previous.Schedule = task.Schedule
+	}
+	previous.Enabled = task.Enabled
+	return previous
+}
+
+func (h *Handler) saveBackupTaskConfig(name, schedule string, enabled bool, previous config.SchedulerTask) error {
+	if h.config.Server.Scheduler.Tasks == nil {
+		h.config.Server.Scheduler.Tasks = make(map[string]config.SchedulerTask)
+	}
+	updated := previous
+	updated.Schedule = schedule
+	updated.Enabled = enabled
+	h.config.Server.Scheduler.Tasks[name] = updated
+	if err := h.config.Save(); err != nil {
+		h.config.Server.Scheduler.Tasks[name] = previous
+		return err
+	}
+	return nil
 }
 
 func (h *Handler) schedulerManager() *scheduler.Scheduler {
@@ -173,7 +319,11 @@ func (h *Handler) renderSchedulerError(w http.ResponseWriter, r *http.Request, s
 	manager := h.schedulerManager()
 	data := schedulerPageData{}
 	if manager != nil {
-		loaded, err := h.loadSchedulerPage(r, manager)
+		admin, ok := h.requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		loaded, err := h.loadSchedulerPage(w, r, manager, admin.ID)
 		if err == nil {
 			data = loaded
 		}

@@ -36,12 +36,17 @@ type Document struct {
 // Resolve returns the first candidate that identifies this project and the
 // candidates attempted before it. An invalid explicit source is an error.
 func Resolve(ctx context.Context, candidates []Candidate, project string, client *http.Client) (string, []string, error) {
+	return ResolveWithLanguage(ctx, candidates, project, client, "")
+}
+
+// ResolveWithLanguage sends the caller's resolved language on autodiscovery requests.
+func ResolveWithLanguage(ctx context.Context, candidates []Candidate, project string, client *http.Client, language string) (string, []string, error) {
 	var tried []string
 	for _, candidate := range candidates {
 		if strings.TrimSpace(candidate.URL) == "" {
 			continue
 		}
-		resolved, _, err := Discover(ctx, candidate.URL, project, client)
+		resolved, _, err := DiscoverWithLanguage(ctx, candidate.URL, project, client, language)
 		if err == nil {
 			return resolved, tried, nil
 		}
@@ -120,6 +125,11 @@ func Verify(ctx context.Context, rawURL, project string, client *http.Client) (s
 // Discover confirms the project identity and returns the discovery metadata.
 // Requests deliberately carry no credentials until the candidate is trusted.
 func Discover(ctx context.Context, rawURL, project string, client *http.Client) (string, Document, error) {
+	return DiscoverWithLanguage(ctx, rawURL, project, client, "")
+}
+
+// DiscoverWithLanguage sends the caller's resolved language on autodiscovery requests.
+func DiscoverWithLanguage(ctx context.Context, rawURL, project string, client *http.Client, language string) (string, Document, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
@@ -131,6 +141,9 @@ func Discover(ctx context.Context, rawURL, project string, client *http.Client) 
 		return "", Document{}, errors.New("invalid server discovery request")
 	}
 	request.Header.Set("Accept", "application/json")
+	if strings.TrimSpace(language) != "" {
+		request.Header.Set("Accept-Language", language)
+	}
 	if client == nil {
 		client = &http.Client{Timeout: 4 * time.Second}
 	}

@@ -21,12 +21,12 @@ func (s *Store) ClaimPrivacyExportRequest(ctx context.Context, worker string, at
 	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		var id string
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM privacy_requests
-			WHERE kind = 'export' AND status = 'queued' AND available_at <= ? ORDER BY created_at, id LIMIT 1`, at.Unix()).Scan(&id); err != nil {
+			WHERE kind = 'export' AND status = 'queued' AND run_after <= ? ORDER BY created_at, id LIMIT 1`, at.Unix()).Scan(&id); err != nil {
 			return notFound(err)
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'processing', claimed_at = ?,
 			claimed_by = ?, attempts = attempts + 1, updated_at = ? WHERE id = ? AND kind = 'export'
-			AND status = 'queued' AND available_at <= ?`, at.Unix(), worker, at.Unix(), id, at.Unix())
+			AND status = 'queued' AND run_after <= ?`, at.Unix(), worker, at.Unix(), id, at.Unix())
 		if err := affected(result, err); err != nil {
 			return err
 		}
@@ -55,8 +55,8 @@ func (s *Store) RetryPrivacyExport(ctx context.Context, id, worker string, at ti
 		delay = 24 * time.Hour
 	}
 	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE privacy_requests SET status = 'queued', available_at = ?, updated_at = ?, claimed_at = NULL,
-		claimed_by = '', error_code = '' WHERE id = ? AND kind = 'export' AND status = 'processing' AND claimed_by = ?`,
+		`UPDATE privacy_requests SET status = 'queued', run_after = ?, updated_at = ?, claimed_at = NULL,
+		claimed_by = NULL, error_code = NULL WHERE id = ? AND kind = 'export' AND status = 'processing' AND claimed_by = ?`,
 		at.Add(delay).Unix(), at.Unix(), id, worker)
 	if err := affected(result, err); err != nil {
 		return PrivacyRequest{}, err

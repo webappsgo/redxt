@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -53,7 +54,8 @@ func TestAdminPasskeyAPIListsRenamesAndRevokesOwnCredential(t *testing.T) {
 	webRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	webPage := httptest.NewRecorder()
 	h.Web().ServeHTTP(webPage, webRequest)
-	for _, want := range []string{keys[0].PublicID, "/rename", "/revoke", `name="csrf_token"`} {
+	for _, want := range []string{keys[0].PublicID, "/rename", "/delete", `name="current_password"`, `name="csrf_token"`,
+		"admin-recovery-regenerate", "/passkey/reauth/challenge", `name="credential"`} {
 		if webPage.Code != http.StatusOK || !strings.Contains(webPage.Body.String(), want) {
 			t.Fatalf("admin passkey page missing %q: %d %s", want, webPage.Code, webPage.Body.String())
 		}
@@ -89,5 +91,81 @@ func TestAdminPasskeyAPIListsRenamesAndRevokesOwnCredential(t *testing.T) {
 	}
 	if again := call(http.MethodDelete, path, ""); again.Code != http.StatusNotFound {
 		t.Fatalf("repeat revoke status = %d, body=%s", again.Code, again.Body.String())
+	}
+}
+
+func TestAdminTOTPDisableRequiresPasswordAndExactlyOneFactor(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	session := createAdmin(t, svc, setupToken)
+	account, err := svc.store.PrimaryAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bearer, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(context.Background(), svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope) VALUES (?, ?, 'mfa-disable-test', ?, ?, ?)`,
+		string(security.OwnerAdmin), account.ID, security.HashToken(bearer), security.TokenPrefixDisplay(bearer), string(security.ScopeGlobal)); err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetSecurityCipher(cipher)
+	setup, err := svc.StartAdminTOTP(context.Background(), account.ID, "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("StartAdminTOTP: %v", err)
+	}
+	totpCode, err := security.TOTPCode(setup.Secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := svc.ConfirmAdminTOTP(context.Background(), account.ID, totpCode)
+	if err != nil {
+		t.Fatalf("ConfirmAdminTOTP: %v", err)
+	}
+	if err := svc.AcknowledgeAdminRecoveryKeys(context.Background(), account.ID, recovery.AcknowledgementID); err != nil {
+		t.Fatalf("AcknowledgeAdminRecoveryKeys: %v", err)
+	}
+	webRequest := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/"+account.Username+"/profile/security", nil)
+	webRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	webResponse := httptest.NewRecorder()
+	h.Web().ServeHTTP(webResponse, webRequest)
+	for _, field := range []string{`name="current_password"`, `name="totp_code"`, `name="recovery_key"`} {
+		if webResponse.Code != http.StatusOK || !strings.Contains(webResponse.Body.String(), field) {
+			t.Fatalf("TOTP disable form is missing %s: %d %s", field, webResponse.Code, webResponse.Body.String())
+		}
+	}
+	base := h.config.APIBasePath() + "/server/" + strings.TrimPrefix(h.config.AdminBasePath(), "/server/") + "/" + account.Username + "/profile/security/totp/disable"
+	call := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, base, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		jsonAPIForTest(h).ServeHTTP(response, req)
+		return response
+	}
+	for _, body := range []string{
+		`{"current_password":"correct horse battery staple"}`,
+		`{"current_password":"correct horse battery staple","totp_code":"` + totpCode + `","recovery_key":"` + recovery.RecoveryKeys[0] + `"}`,
+	} {
+		if response := call(body); response.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("invalid factor combination returned %d, want 422: %s", response.Code, response.Body.String())
+		}
+	}
+	wrongPassword := call(`{"current_password":"wrong","recovery_key":"` + recovery.RecoveryKeys[0] + `"}`)
+	if wrongPassword.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password returned %d, want 401: %s", wrongPassword.Code, wrongPassword.Body.String())
+	}
+	disabled := call(`{"current_password":"correct horse battery staple","recovery_key":"` + recovery.RecoveryKeys[0] + `"}`)
+	if disabled.Code != http.StatusOK || !strings.Contains(disabled.Body.String(), `"totp_enabled": false`) {
+		t.Fatalf("valid recovery-key disable returned %d: %s", disabled.Code, disabled.Body.String())
+	}
+	reused := call(`{"current_password":"correct horse battery staple","recovery_key":"` + recovery.RecoveryKeys[0] + `"}`)
+	if reused.Code != http.StatusUnauthorized {
+		t.Fatalf("reused recovery key returned %d, want 401: %s", reused.Code, reused.Body.String())
 	}
 }

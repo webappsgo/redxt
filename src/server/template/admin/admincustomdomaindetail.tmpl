@@ -1,0 +1,33 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Domain.Domain}}</h1></header>
+<dl>
+  <dt>Owner</dt><dd>{{.Data.Domain.OwnerType}} {{.Data.Domain.OwnerID}}</dd>
+  <dt>Organization</dt><dd>{{.Data.Domain.OrgID}}</dd>
+  <dt>Verification</dt><dd>{{.Data.Domain.VerificationStatus}}</dd>
+  <dt>Status</dt><dd>{{.Data.Domain.Status}}</dd>
+  <dt>SSL</dt><dd>{{.Data.Domain.SSLStatus}}</dd>
+</dl>
+<form method="post" action="{{.Base}}/domains/{{.Data.Domain.Domain}}/suspend">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>Reason<input name="reason" required></label>
+  <button type="submit">Suspend domain</button>
+</form>
+<form method="post" action="{{.Base}}/domains/{{.Data.Domain.Domain}}/unsuspend">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">Unsuspend domain</button>
+</form>
+<h2>Force delete</h2>
+<p>Type the exact domain name to delete this claim.</p>
+<form method="post" action="{{.Base}}/domains/{{.Data.Domain.Domain}}/delete">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>Confirm domain name<input name="confirm" autocomplete="off" required></label>
+  <button type="submit">Delete domain</button>
+</form>
+<h2>Audit history</h2>
+{{if .Data.Audit}}
+<ul>{{range .Data.Audit}}<li>{{.Event}} — {{.ActorType}} {{.ActorID}} — <time datetime="{{.CreatedAtRFC3339}}">{{.CreatedAtDisplay}}</time></li>{{end}}</ul>
+{{else}}
+<p>No audit events are recorded.</p>
+{{end}}
+<p><a href="{{.Base}}/domains">Back to custom domains</a></p>
+{{end}}

@@ -1,2 +1,100 @@
 @layer pages {
+  .blocklist-value {
+    word-break: break-all;
+    overflow-wrap: break-word;
+  }
+
+  .admin-footer {
+    padding: 0.5rem 1rem;
+    background: var(--bg-subtle);
+    border-top: 1px solid var(--border);
+    color: var(--fg-muted);
+    font-size: 0.875rem;
+    text-align: center;
+  }
+
+  .admin-footer-content {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+  }
+
+  .admin-footer a {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+
+  .admin-footer a:hover {
+    color: var(--accent-fg);
+  }
+
+  .admin-footer-separator {
+    color: var(--fg-muted);
+  }
+
+  .admin-footer-status {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    gap: 0.375rem;
+    white-space: nowrap;
+  }
+
+  .admin-footer-status-indicator {
+    font-size: 0.75rem;
+    line-height: 1;
+  }
+
+  .admin-footer-status-indicator.status-ok {
+    color: var(--color-success-fg);
+  }
+
+  .admin-footer-status-indicator.status-warning {
+    color: var(--color-warning-fg);
+  }
+
+  .admin-footer-status-indicator.status-error {
+    color: var(--color-error-fg);
+  }
+
+  .admin-notification-preferences-table {
+    overflow-x: auto;
+  }
+
+  .admin-notification-preferences-table table {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  .admin-notification-preferences-table th:first-child {
+    width: 48%;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-notification-preferences-table td,
+  .admin-notification-preferences-table th:not(:first-child) {
+    width: 26%;
+  }
+
+  .admin-notification-category {
+    display: block;
+    color: var(--fg-muted);
+    font-size: 0.875rem;
+  }
+
+  .admin-notification-choice {
+    display: flex;
+    min-height: 44px;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .admin-notification-choice input {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: 0 0 auto;
+  }
 }

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,16 @@ type Logger interface {
 	Infof(format string, args ...any)
 	Warnf(format string, args ...any)
 	Errorf(format string, args ...any)
+}
+
+// ManualUpdateAuditEvent describes a lifecycle event from a supervised
+// update without exposing filesystem paths or credentials.
+type ManualUpdateAuditEvent struct {
+	Event            string
+	PreviousVersion  string
+	AttemptedVersion string
+	FailureStage     string
+	Reason           string
 }
 
 // Release is one GitHub Releases API entry.
@@ -608,6 +619,12 @@ func (c *Client) Update(ctx context.Context, currentVersion, branch, binaryPath,
 // UpdateWithDataDir runs the explicit manual update flow using the already
 // resolved data directory for one-shot attempt and readiness markers.
 func (c *Client) UpdateWithDataDir(ctx context.Context, currentVersion, branch, dataDir, binaryPath, serviceName string) (*Release, error) {
+	return c.UpdateWithDataDirAudited(ctx, currentVersion, branch, dataDir, binaryPath, serviceName, nil)
+}
+
+// UpdateWithDataDirAudited runs a manual update and reports finalization or
+// rollback events to the caller's configured audit log.
+func (c *Client) UpdateWithDataDirAudited(ctx context.Context, currentVersion, branch, dataDir, binaryPath, serviceName string, audit func(ManualUpdateAuditEvent)) (*Release, error) {
 	release, err := c.CheckLatest(ctx, currentVersion, branch)
 	if err != nil {
 		return nil, err
@@ -618,11 +635,16 @@ func (c *Client) UpdateWithDataDir(ctx context.Context, currentVersion, branch, 
 	if err := c.prepareManualUpdate(ctx, release, currentVersion, dataDir, binaryPath); err != nil {
 		return nil, err
 	}
-	if err := restartService(serviceName); err != nil {
-		return release, err
+	restartErr := restartService(serviceName)
+	if restartErr != nil {
+		executable, executableErr := filepath.EvalSymlinks(binaryPath)
+		windowsService := runtime.GOOS == "windows" && executableErr == nil && isWindowsServiceInstall(executable)
+		if !windowsService {
+			return release, restartErr
+		}
 	}
-	if err := superviseManualUpdate(dataDir, binaryPath, release.TagName, serviceName); err != nil {
-		return release, err
+	if err := superviseManualUpdate(dataDir, binaryPath, release.TagName, serviceName, audit); err != nil {
+		return release, errors.Join(restartErr, err)
 	}
 	return release, nil
 }

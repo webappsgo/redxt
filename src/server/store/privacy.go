@@ -102,10 +102,18 @@ func (s *Store) CreatePrivacyRequest(ctx context.Context, userID int64, binding,
 			}
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO privacy_subjects (subject_ref, user_id, created_at)
+			VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING`, request.SubjectID, userID, at.Unix()); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT subject_ref FROM privacy_subjects WHERE user_id = ?`, userID).Scan(&request.SubjectID); err != nil {
+			return err
+		}
+		activeKey := request.SubjectID + ":" + request.Kind
 		result, err = tx.ExecContext(ctx, `INSERT INTO privacy_requests
-			(id, user_id, subject_id, kind, status, created_at, updated_at, available_at, status_capability_hash)
-			VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-			request.ID, request.UserID, request.SubjectID, request.Kind, at.Unix(), at.Unix(), request.AvailableAt.Unix(), statusCapabilityHash)
+			(id, kind, user_id, subject_ref, status, active_key, created_at, updated_at, run_after, status_hash)
+			VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			request.ID, request.Kind, request.UserID, request.SubjectID, activeKey, at.Unix(), at.Unix(), request.AvailableAt.Unix(), statusCapabilityHash)
 		if err != nil {
 			return err
 		}
@@ -134,10 +142,10 @@ func (s *Store) CompletePrivacyExport(ctx context.Context, id, worker, path stri
 	}
 	at = at.UTC().Truncate(time.Second)
 	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE privacy_requests SET status = 'ready', export_path = ?, export_size = ?, ready_at = ?, updated_at = ?,
-		terminal_at = ?, claimed_at = NULL, claimed_by = ''
+		`UPDATE privacy_requests SET status = 'ready', file_path = ?, file_size = ?, updated_at = ?,
+		active_key = subject_ref || ':' || kind || ':' || id, claimed_at = NULL, claimed_by = NULL
 		WHERE id = ? AND kind = 'export' AND status = 'processing' AND claimed_by = ?`,
-		path, size, at.Unix(), at.Unix(), at.Unix(), id, worker)
+		path, size, at.Unix(), id, worker)
 	if err := affected(result, err); err != nil {
 		return PrivacyRequest{}, err
 	}
@@ -151,9 +159,9 @@ func (s *Store) FailPrivacyRequest(ctx context.Context, id, worker, code string,
 	}
 	at = at.UTC().Truncate(time.Second)
 	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE privacy_requests SET status = 'failed', error_code = ?, updated_at = ?, terminal_at = ?,
-		status_capability_expires_at = CASE WHEN kind = 'delete' THEN ? ELSE NULL END,
-		claimed_at = NULL, claimed_by = ''
+		`UPDATE privacy_requests SET status = 'failed', error_code = ?, updated_at = ?, finished_at = ?,
+		status_expires_at = CASE WHEN kind = 'delete' THEN ? ELSE NULL END,
+		active_key = subject_ref || ':' || kind || ':' || id, claimed_at = NULL, claimed_by = NULL
 		WHERE id = ? AND status = 'processing' AND claimed_by = ?`,
 		code, at.Unix(), at.Unix(), at.Add(30*24*time.Hour).Unix(), id, worker)
 	if err := affected(result, err); err != nil {
@@ -217,8 +225,8 @@ func (s *Store) CancelPrivacyDeletion(ctx context.Context, userID int64, binding
 			}
 			return err
 		}
-		result, err = tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'cancelled', updated_at = ?, terminal_at = ?,
-			status_capability_expires_at = ?
+		result, err = tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'cancelled', updated_at = ?, finished_at = ?,
+			status_expires_at = ?, active_key = subject_ref || ':' || kind || ':' || id
 			WHERE id = ? AND user_id = ? AND kind = 'delete' AND status = 'queued'`,
 			at.Unix(), at.Unix(), at.Add(30*24*time.Hour).Unix(), id, userID)
 		if err := affected(result, err); err != nil {
@@ -240,11 +248,11 @@ func (s *Store) ClaimPrivacyRequest(ctx context.Context, worker string, at time.
 	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		var id string
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM privacy_requests
-			WHERE status = 'queued' AND available_at <= ? ORDER BY created_at, id LIMIT 1`, at.Unix()).Scan(&id); err != nil {
+			WHERE status = 'queued' AND run_after <= ? ORDER BY created_at, id LIMIT 1`, at.Unix()).Scan(&id); err != nil {
 			return notFound(err)
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'processing', claimed_at = ?,
-			claimed_by = ?, attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'queued' AND available_at <= ?`,
+			claimed_by = ?, attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'queued' AND run_after <= ?`,
 			at.Unix(), worker, at.Unix(), id, at.Unix())
 		if err := affected(result, err); err != nil {
 			return err
@@ -265,12 +273,12 @@ func (s *Store) ClaimPrivacyDeletion(ctx context.Context, worker string, at time
 	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		var id string
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM privacy_requests
-			WHERE kind = 'delete' AND status = 'queued' AND available_at <= ? ORDER BY created_at, id LIMIT 1`, at.Unix()).Scan(&id); err != nil {
+			WHERE kind = 'delete' AND status = 'queued' AND run_after <= ? ORDER BY created_at, id LIMIT 1`, at.Unix()).Scan(&id); err != nil {
 			return notFound(err)
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'processing', claimed_at = ?,
 			claimed_by = ?, attempts = attempts + 1, updated_at = ?
-			WHERE id = ? AND kind = 'delete' AND status = 'queued' AND available_at <= ?`,
+			WHERE id = ? AND kind = 'delete' AND status = 'queued' AND run_after <= ?`,
 			at.Unix(), worker, at.Unix(), id, at.Unix())
 		if err := affected(result, err); err != nil {
 			return err
@@ -283,10 +291,11 @@ func (s *Store) ClaimPrivacyDeletion(ctx context.Context, worker string, at time
 
 // RecoverAbandonedPrivacyRequests requeues work whose worker stopped for at
 // least 15 minutes, failing the third lost attempt with a stable error code.
-func (s *Store) RecoverAbandonedPrivacyRequests(ctx context.Context, at time.Time) (int, int, error) {
+func (s *Store) RecoverAbandonedPrivacyRequests(ctx context.Context, at time.Time) (int, []PrivacyRequest, error) {
 	at = at.UTC().Truncate(time.Second)
 	cutoff := at.Add(-15 * time.Minute).Unix()
-	requeued, failed := 0, 0
+	requeued := 0
+	var failedRequests []PrivacyRequest
 	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id, attempts FROM privacy_requests
 			WHERE status = 'processing' AND claimed_at <= ? ORDER BY claimed_at, id`, cutoff)
@@ -316,18 +325,23 @@ func (s *Store) RecoverAbandonedPrivacyRequests(ctx context.Context, at time.Tim
 		for _, request := range requests {
 			if request.attempts >= 3 {
 				_, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'failed', error_code = 'worker_lost',
-					updated_at = ?, terminal_at = ?, claimed_at = NULL, claimed_by = '',
-					status_capability_expires_at = CASE WHEN kind = 'delete' THEN ? ELSE NULL END
+					updated_at = ?, finished_at = ?, claimed_at = NULL, claimed_by = NULL,
+					active_key = subject_ref || ':' || kind || ':' || id,
+					status_expires_at = CASE WHEN kind = 'delete' THEN ? ELSE NULL END
 					WHERE id = ? AND status = 'processing' AND claimed_at <= ?`,
 					at.Unix(), at.Unix(), at.Add(30*24*time.Hour).Unix(), request.id, cutoff)
 				if err != nil {
 					return err
 				}
-				failed++
+				failedRequest, err := privacyRequestByID(ctx, tx, request.id)
+				if err != nil {
+					return err
+				}
+				failedRequests = append(failedRequests, failedRequest)
 				continue
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'queued', available_at = ?,
-				updated_at = ?, claimed_at = NULL, claimed_by = ''
+			_, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'queued', run_after = ?,
+				updated_at = ?, claimed_at = NULL, claimed_by = NULL
 				WHERE id = ? AND status = 'processing' AND claimed_at <= ?`, at.Unix(), at.Unix(), request.id, cutoff)
 			if err != nil {
 				return err
@@ -336,7 +350,10 @@ func (s *Store) RecoverAbandonedPrivacyRequests(ctx context.Context, at time.Tim
 		}
 		return nil
 	})
-	return requeued, failed, err
+	if err != nil {
+		return requeued, nil, err
+	}
+	return requeued, failedRequests, nil
 }
 
 // ConsumePrivacyStatusCapability reveals one terminal deletion result once.
@@ -350,15 +367,15 @@ func (s *Store) ConsumePrivacyStatusCapability(ctx context.Context, id, capabili
 	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		scan := tx.QueryRowContext(ctx, `SELECT `+privacyRequestColumns+` FROM privacy_requests
 			WHERE id = ? AND kind = 'delete' AND status IN ('completed', 'failed', 'cancelled')
-			AND status_capability_hash = ? AND status_capability_used_at IS NULL
-			AND status_capability_expires_at > ?`, id, capabilityHash, at.Unix()).Scan
+			AND status_hash = ? AND status_used_at IS NULL
+			AND status_expires_at > ?`, id, capabilityHash, at.Unix()).Scan
 		current, err := scanPrivacyRequest(scan)
 		if err != nil {
 			return notFound(err)
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status_capability_used_at = ?, updated_at = ?
+		result, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status_used_at = ?, updated_at = ?
 			WHERE id = ? AND kind = 'delete' AND status IN ('completed', 'failed', 'cancelled')
-			AND status_capability_hash = ? AND status_capability_used_at IS NULL AND status_capability_expires_at > ?`,
+			AND status_hash = ? AND status_used_at IS NULL AND status_expires_at > ?`,
 			at.Unix(), at.Unix(), id, capabilityHash, at.Unix())
 		if err := affected(result, err); err != nil {
 			return err
@@ -373,10 +390,11 @@ func (s *Store) ConsumePrivacyStatusCapability(ctx context.Context, id, capabili
 	return request, err
 }
 
-const privacyRequestColumns = `id, COALESCE(user_id, 0), subject_id, kind, status, created_at, updated_at,
-	available_at, COALESCE(claimed_at, 0), claimed_by, attempts, error_code, export_path, export_size,
-	COALESCE(ready_at, 0), COALESCE(terminal_at, 0), status_capability_hash,
-	COALESCE(status_capability_expires_at, 0), COALESCE(status_capability_used_at, 0)`
+const privacyRequestColumns = `id, COALESCE(user_id, 0), subject_ref, kind, status, created_at, updated_at,
+	run_after, COALESCE(claimed_at, 0), COALESCE(claimed_by, ''), attempts, COALESCE(error_code, ''),
+	COALESCE(file_path, ''), COALESCE(file_size, 0),
+	CASE WHEN status = 'ready' THEN updated_at ELSE 0 END, COALESCE(finished_at, 0),
+	COALESCE(status_hash, ''), COALESCE(status_expires_at, 0), COALESCE(status_used_at, 0)`
 
 type privacyScanner func(...any) error
 

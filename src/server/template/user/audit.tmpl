@@ -4,10 +4,10 @@
   <tr><th>{{t "public.pages.audit.when"}}</th><th>{{t "public.pages.audit.event"}}</th><th>{{t "public.pages.audit.actor"}}</th><th>{{t "public.pages.audit.target"}}</th></tr>
   {{range .Data.Entries}}
   <tr>
-    <td>{{.CreatedAt}}</td>
-    <td>{{.Event}}</td>
-    <td>{{.ActorType}} {{.ActorID}}</td>
-    <td>{{.TargetID}}</td>
+    <td>{{if .CreatedAt.Display}}<time datetime="{{.CreatedAt.RFC3339}}">{{.CreatedAt.Display}}</time>{{else}}—{{end}}</td>
+    <td>{{.Entry.Event}}</td>
+    <td>{{.Entry.ActorType}} {{.Entry.ActorID}}</td>
+    <td>{{.Entry.TargetID}}</td>
   </tr>
   {{end}}
 </table>

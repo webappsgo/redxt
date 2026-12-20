@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,6 +149,9 @@ func TestStartAndShutdownServeRequests(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET /server/healthz status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
+	if got := resp.Header.Get("X-Robots-Tag"); got != "noindex, nofollow" {
+		t.Errorf("GET /server/healthz X-Robots-Tag = %q, want noindex, nofollow", got)
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -159,6 +163,110 @@ func TestStartAndShutdownServeRequests(t *testing.T) {
 	case err := <-srv.Err():
 		t.Fatalf("Err() reported %v, want no error after a graceful shutdown", err)
 	default:
+	}
+}
+
+func TestReloadTimeoutsSwapsServerBehindExistingListener(t *testing.T) {
+	o := testOptions(t)
+	o.Config.Server.Port = config.RandomUnusedPort()
+	srv, err := New(o)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	extraListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() error = %v", err)
+	}
+	srv.ServeExtra(extraListener, "test overlay")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown() error = %v", err)
+		}
+	})
+
+	addr := srv.httpLn.Addr().String()
+	previous := srv.http
+	extraAddr := extraListener.Addr().String()
+	previousExtra := srv.extra[0].server
+	o.Config.Limit.ReadTimeout = config.Duration(7 * time.Second)
+	o.Config.Limit.WriteTimeout = config.Duration(9 * time.Second)
+	o.Config.Limit.IdleTimeout = config.Duration(11 * time.Second)
+	if err := srv.ReloadTimeouts(); err != nil {
+		t.Fatalf("ReloadTimeouts() error = %v", err)
+	}
+	if srv.http == previous {
+		t.Fatal("ReloadTimeouts() retained the previous HTTP server")
+	}
+	if srv.extra[0].server == previousExtra {
+		t.Fatal("ReloadTimeouts() retained the previous overlay server")
+	}
+	if srv.httpLn.Addr().String() != addr {
+		t.Fatalf("listener address changed to %q, want %q", srv.httpLn.Addr(), addr)
+	}
+	if srv.http.ReadTimeout != 7*time.Second || srv.http.WriteTimeout != 9*time.Second || srv.http.IdleTimeout != 11*time.Second {
+		t.Fatalf("reloaded timeouts = (%s, %s, %s), want (7s, 9s, 11s)", srv.http.ReadTimeout, srv.http.WriteTimeout, srv.http.IdleTimeout)
+	}
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	for _, target := range []string{addr, extraAddr} {
+		resp, err := client.Get("http://" + target + "/server/healthz")
+		if err != nil {
+			t.Fatalf("GET %s after timeout reload error = %v", target, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s after timeout reload status = %d, want %d", target, resp.StatusCode, http.StatusOK)
+		}
+	}
+}
+
+func TestAdminPathReloadUsesRunningRootRouter(t *testing.T) {
+	o := testOptions(t)
+	o.Config.Server.Port = config.RandomUnusedPort()
+	o.Routes.Admin = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("admin")) })
+	o.Routes.AdminAPI = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("admin-api")) })
+	srv, err := New(o)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown() error = %v", err)
+		}
+	})
+
+	oldBase := o.Config.AdminBasePath()
+	o.Config.Server.AdminPath = "control-room"
+	newBase := o.Config.AdminBasePath()
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{oldBase + "/users", http.StatusNotFound},
+		{newBase + "/users", http.StatusOK},
+		{o.Config.APIBasePath() + oldBase + "/users", http.StatusNotFound},
+		{o.Config.APIBasePath() + newBase + "/users", http.StatusOK},
+	} {
+		response, err := client.Get("http://" + srv.httpLn.Addr().String() + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s error = %v", tc.path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != tc.want {
+			t.Errorf("GET %s status = %d, want %d", tc.path, response.StatusCode, tc.want)
+		}
 	}
 }
 

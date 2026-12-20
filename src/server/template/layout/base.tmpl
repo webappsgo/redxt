@@ -1,12 +1,13 @@
 {{define "base"}}
 {{template "partial/head" .}}
 {{block "skip_links" .}}{{template "partial/skip_links" .}}{{end}}
+{{template "public/announcements" .}}
 {{block "banner_dock" .}}{{template "partial/banner_dock" .}}{{end}}
 {{block "nav_toggle" .}}{{end}}
 {{block "body" .}}{{end}}
 {{block "nav_drawer" .}}{{end}}
 {{template "partial/toast" .}}
-{{template "partial/confirm_dialog" .}}
+{{block "confirm_dialog" .}}{{template "partial/confirm_dialog" .}}{{end}}
 {{.TrackingNoscript}}
 {{block "scripts" .}}{{template "partial/scripts" .}}{{end}}
 {{end}}

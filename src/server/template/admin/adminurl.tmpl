@@ -1,0 +1,35 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_url.title"}}</h1></header>
+<p>{{t "admin_url.description"}}</p>
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
+{{if .Data.ShowHTTPOriginNotice}}<p role="status">{{t "admin_url.http_notice"}}</p>{{end}}
+<form method="post" action="{{.Base}}/url" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "admin_url.learning"}}
+    <input type="checkbox" name="learning" value="on" {{if .Data.Learning}}checked{{end}}{{if .Data.LearningReadOnly}}disabled{{end}}>
+  </label>
+  <label>{{t "admin_url.min_samples"}}
+    <input type="number" name="min_samples" min="1" value="{{.Data.MinSamples}}" required{{if .Data.MinSamplesReadOnly}} readonly{{end}}>
+  </label>
+  <label>{{t "admin_url.sample_window"}}
+    <input type="text" name="sample_window" value="{{.Data.SampleWindow}}" required{{if .Data.SampleWindowReadOnly}} readonly{{end}}>
+  </label>
+  <label>{{t "admin_url.log_changes"}}
+    <input type="checkbox" name="log_changes" value="on" {{if .Data.LogChanges}}checked{{end}}{{if .Data.LogChangesReadOnly}}disabled{{end}}>
+  </label>
+  <label>{{t "admin_url.live_reload"}}
+    <input type="checkbox" name="live_reload" value="on" {{if .Data.LiveReload}}checked{{end}}{{if .Data.LiveReloadReadOnly}}disabled{{end}}>
+  </label>
+  <label>{{t "admin_url.public_origin"}}
+    <input type="url" name="public_origin" value="{{.Data.PublicOrigin}}" placeholder="https://example.com"{{if .Data.PublicOriginReadOnly}} readonly{{end}}>
+    <small>{{t "admin_url.origin_help"}}</small>
+    <small>{{t "admin_url.setting_source"}}: {{.Data.PublicOriginSource}}{{if .Data.PublicOriginReadOnly}} ({{t "admin_url.read_only"}}){{end}}</small>
+  </label>
+  <button type="submit">{{t "admin_url.save"}}</button>
+</form>
+<section aria-labelledby="detected-domains-heading">
+  <h2 id="detected-domains-heading">{{t "admin_url.detected_domains"}}</h2>
+  {{if .Data.DetectedDomains}}<ul>{{range .Data.DetectedDomains}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>{{t "admin_url.no_domains"}}</p>{{end}}
+  <p>{{t "admin_url.wildcard"}}: {{if .Data.InferredWildcard}}{{.Data.InferredWildcard}}{{else}}{{t "admin_url.none"}}{{end}}</p>
+</section>
+{{end}}

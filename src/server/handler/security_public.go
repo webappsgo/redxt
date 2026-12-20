@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/markdown"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/securitypolicy"
 	"github.com/webappsgo/redxt/src/server/template"
 )
 
@@ -61,7 +63,7 @@ func NewPublicSecurityHandler(cfg *config.Config, pages *template.Set, securityI
 
 // SetContactProviders installs the storage and signing operations needed by
 // the public contact and vulnerability-report flow.
-func (h *Handler) SetContactProviders(submit func(context.Context, SecurityReportInput) (string, bool, bool, error), status func(context.Context, string, string) (SecurityStatus, error), mac func(context.Context, string, string) (string, bool, error), issue func(context.Context) (string, string, error), verify func(context.Context, string, string) (bool, error), deliver func(context.Context, string, string, string, string, string) error, invalid func(context.Context, string, string, string) error, event func(context.Context, string, map[string]any) error, clientIP func(*http.Request) string) {
+func (h *Handler) SetContactProviders(submit func(context.Context, SecurityReportInput) (string, bool, bool, error), status func(context.Context, string, string, bool) (SecurityStatus, error), mac func(context.Context, string, string) (string, bool, error), issue func(context.Context) (string, string, error), verify func(context.Context, string, string) (bool, error), deliver func(context.Context, string, string, string, string, string) error, invalid func(context.Context, string, string, string) error, event func(context.Context, string, map[string]any) error, clientIP func(*http.Request) string) {
 	h.securitySubmit, h.securityStatus, h.contactMAC = submit, status, mac
 	h.captchaIssue, h.captchaVerify = issue, verify
 	h.contactDeliver, h.securityIDInvalid = deliver, invalid
@@ -118,8 +120,10 @@ func (h *Handler) SecurityWeb() http.Handler {
 	mux.HandleFunc("GET /server/security", h.webSecurityOverview)
 	mux.HandleFunc("GET /server/security/policy", h.webSecurityPolicy)
 	mux.HandleFunc("GET /server/security/thanks", h.webSecurityThanks)
+	mux.HandleFunc("GET /server/security/report-received", h.webSecurityReportReceived)
 	mux.HandleFunc("GET /server/security/report/{tracking_id}", h.webSecurityReportStatus)
 	mux.HandleFunc("GET /server/contact", h.webContact)
+	mux.HandleFunc("GET /server/contact/received", h.webContactReceived)
 	mux.HandleFunc("POST /server/contact", h.webContactPost)
 	return mux
 }
@@ -172,9 +176,9 @@ func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error
 		contacts = append(contacts, securityContact{Type: "email", Value: "mailto:" + email})
 	}
 	expires := time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
-	policy := strings.TrimSpace(h.config.Server.Security.Policy)
+	policy := strings.TrimSpace(h.config.Web.Security.Policy)
 	if policy == "" {
-		policy = securityPolicy(h.config.Server.ApplicationName, requestHost(origin))
+		policy = securitypolicy.Default(h.config.Server.ApplicationName, requestHost(origin))
 		if h.overlayAddresses != nil {
 			onion, i2p := h.overlayAddresses()
 			if onion != "" {
@@ -185,8 +189,7 @@ func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error
 			}
 		}
 	} else {
-		policy = strings.ReplaceAll(policy, "{app_name}", h.config.Server.ApplicationName)
-		policy = strings.ReplaceAll(policy, "{fqdn}", requestHost(origin))
+		policy = securitypolicy.Resolve(policy, h.config.Server.ApplicationName, requestHost(origin))
 	}
 	policyHTML := markdown.Render(policy, 1)
 	publicKey, fingerprint := "", ""
@@ -284,6 +287,12 @@ func (h *Handler) webSecurityThanks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lang := h.requestLanguage(w, r)
+	zone := h.serverDisplayZone(r)
+	for i := range entries {
+		if !entries[i].Date.IsZero() {
+			entries[i].DateText = commonformat.FormatDateWithPreferences(entries[i].Date.In(zone), lang, "auto")
+		}
+	}
 	h.render(w, r, http.StatusOK, "securitythanks", i18n.Translate(lang, "public.security.thanks_title"), publicSecurityPage{Thanks: entries})
 }
 
@@ -336,7 +345,9 @@ func (h *Handler) loadSecurityThanks(r *http.Request) ([]SecurityThanksEntry, er
 		return nil, err
 	}
 	for i := range entries {
-		entries[i].DateText = entries[i].Date.UTC().Format("2006")
+		if !entries[i].Date.IsZero() {
+			entries[i].DateText = entries[i].Date.UTC().Format("2006-01-02")
+		}
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Date.After(entries[j].Date) })
 	return entries, nil
@@ -348,8 +359,4 @@ func (h *Handler) absoluteURL(r *http.Request, path string) string {
 	}
 	_, origin := h.resolveOrigin(r)
 	return origin + strings.TrimSuffix(h.config.Server.BaseURL, "/") + path
-}
-
-func securityPolicy(appName, fqdn string) string {
-	return fmt.Sprintf("# Scope\nThe %s application served at %s, including its API.\n\n# Out of scope\nDenial of service and volumetric testing, social engineering of operators or users, physical attacks, findings in third-party services or dependencies without an exploitable path here, automated scanner output without a demonstrated impact, and missing best-practice headers on non-sensitive pages.\n\n# Coordinated disclosure\nPlease report privately through /server/security and allow 90 days from the report to publish; the window ends early once a fix is released, and may be extended by agreement.\n\n# Safe harbor\nGood-faith research that follows this policy, avoids privacy violations and service disruption, accesses only what is needed to show the issue and stops when it has done so is authorized, and no legal action will be taken for it.\n\n# Reporting\nA link to /server/security\n", appName, fqdn)
 }

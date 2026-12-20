@@ -1,0 +1,65 @@
+{{define "content"}}
+<header class="page-header">
+  <h1 class="page-title">{{t "admin_boot_assets.title"}}</h1>
+  <p class="admin-muted">{{t "admin_boot_assets.lead"}}</p>
+  <p><a class="btn btn-primary" href="{{.Base}}/boot-assets/add">{{t "admin_boot_assets.add"}}</a></p>
+</header>
+
+{{if .Data.Error}}
+<section class="admin-error" role="alert" aria-live="assertive">{{.Data.Error}}</section>
+{{end}}
+{{if .Notice}}
+<section class="admin-notice" role="status" aria-live="polite">{{.Notice}}</section>
+{{end}}
+
+<section class="admin-panel" aria-labelledby="boot-assets-library-title">
+  <h2 id="boot-assets-library-title">{{t "admin_boot_assets.library"}}</h2>
+  {{if .Data.Assets}}
+  <div class="admin-card-grid">
+    {{range .Data.Assets}}
+    <article class="admin-card" aria-labelledby="boot-asset-{{.ID}}-title">
+      <header class="blocklist-source-heading">
+        <h3 id="boot-asset-{{.ID}}-title" class="long-string">{{.Name}}</h3>
+        <span>{{t (printf "admin_boot_assets.state_%s" .State)}}</span>
+      </header>
+      <dl class="admin-info-list">
+        <dt>{{t "admin_boot_assets.filename"}}</dt><dd class="long-string">{{.OriginalFilename}}</dd>
+        <dt>{{t "admin_boot_assets.size"}}</dt><dd>{{.SizeDisplay}}</dd>
+        <dt>{{t "admin_boot_assets.checksum"}}</dt><dd><code class="long-string">{{.SHA256}}</code></dd>
+        <dt>{{t "admin_boot_assets.source"}}</dt><dd>{{t (printf "admin_boot_assets.source_%s" .SourceKind)}}</dd>
+        {{if .SourceHost}}<dt>{{t "admin_boot_assets.source_host"}}</dt><dd class="long-string">{{.SourceHost}}</dd>{{end}}
+        <dt>{{t "admin_boot_assets.verification"}}</dt><dd>{{t (printf "admin_boot_assets.verification_%s" .VerificationStatus)}}</dd>
+        <dt>{{t "admin_boot_assets.references"}}</dt><dd>{{.ReferenceCount}}</dd>
+        <dt>{{t "admin_boot_assets.created_at"}}</dt><dd><time datetime="{{.CreatedAt}}">{{.CreatedAtDisplay}}</time></dd>
+      </dl>
+      {{if eq .State "published"}}
+        {{if eq .ReferenceCount 0}}
+        <form method="post" action="{{$.Base}}/boot-assets/{{.ID}}/delete" class="admin-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+          <label for="boot-asset-{{.ID}}-confirm">{{tf "admin_boot_assets.confirm_remove" "name" .Name}}</label>
+          <input id="boot-asset-{{.ID}}-confirm" type="text" name="confirm" autocomplete="off" required>
+          <button class="btn btn-danger" type="submit">{{t "admin_boot_assets.remove"}}</button>
+        </form>
+        {{else}}
+        <p class="admin-muted">{{tf "admin_boot_assets.in_use" "count" (printf "%d" .ReferenceCount)}}</p>
+        {{end}}
+      {{else if eq .State "revoked"}}
+      <p class="admin-muted">{{t "admin_boot_assets.revoked"}}</p>
+      {{end}}
+    </article>
+    {{end}}
+  </div>
+  {{else}}
+  <p>{{t "admin_boot_assets.empty"}}</p>
+  <p><a class="btn btn-primary" href="{{.Base}}/boot-assets/add">{{t "admin_boot_assets.add_first"}}</a></p>
+  {{end}}
+</section>
+
+{{if or .Data.HasPrevious .Data.HasNext}}
+<nav class="admin-pagination" aria-label="{{t "admin_boot_assets.pagination"}}">
+  {{if .Data.HasPrevious}}<a href="{{.Base}}/boot-assets?offset={{.Data.PreviousOffset}}">{{t "admin_boot_assets.previous"}}</a>{{end}}
+  <span>{{tf "admin_boot_assets.page" "page" .Data.PageDisplay}}</span>
+  {{if .Data.HasNext}}<a href="{{.Base}}/boot-assets?offset={{.Data.NextOffset}}">{{t "admin_boot_assets.next"}}</a>{{end}}
+</nav>
+{{end}}
+{{end}}

@@ -1,0 +1,156 @@
+{{define "content"}}
+<header class="page-header stack">
+  <h1 class="page-title">Shared component gallery</h1>
+  <p class="page-lead">Review component states in light and dark themes, in both writing directions. Hover or focus controls to inspect their interactive states.</p>
+</header>
+{{range .Data.Variants}}
+<section class="stack component-gallery-theme" data-theme="{{.Theme}}" dir="{{.Direction}}">
+  <h2>{{.Theme}} theme · {{.Direction}} direction</h2>
+  <section class="stack" aria-labelledby="gallery-actions-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-actions-{{.Theme}}-{{.Direction}}">Actions and fields</h3>
+    <div class="cluster">
+      <button class="btn btn-primary" type="button">Primary</button>
+      <button class="btn btn-secondary" type="button">Secondary</button>
+      <button class="btn btn-danger" type="button">Danger</button>
+      <button class="btn btn-ghost" type="button">Ghost</button>
+      <button class="btn btn-icon" type="button" aria-label="Refresh">↻</button>
+      <button class="btn btn-secondary btn--block" type="button">Block action</button>
+      <button class="btn btn-secondary" type="button" disabled>Disabled</button>
+      <button class="btn btn-primary" type="button" aria-busy="true">Loading</button>
+      <button class="btn btn-secondary btn-sm" type="button">Small</button>
+      <button class="btn btn-secondary btn-lg" type="button">Large</button>
+      <button class="btn btn-secondary btn-xl" type="button">Extra large</button>
+      <button class="btn btn-secondary" type="button" aria-pressed="true">Pressed</button>
+      <a class="btn btn-secondary" href="#gallery-focus-{{.Theme}}-{{.Direction}}">Focusable link</a>
+    </div>
+    <div class="grid">
+      <div class="form-group">
+        <label class="form-group-label" for="gallery-input-{{.Theme}}-{{.Direction}}">Text input</label>
+        <input class="input" id="gallery-input-{{.Theme}}-{{.Direction}}" value="Default value">
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="gallery-invalid-{{.Theme}}-{{.Direction}}">Invalid input</label>
+        <input class="input" id="gallery-invalid-{{.Theme}}-{{.Direction}}" aria-invalid="true" value="Invalid value">
+        <p class="form-group-error" role="alert">Enter a valid value.</p>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="gallery-select-{{.Theme}}-{{.Direction}}">Select</label>
+        <select class="input" id="gallery-select-{{.Theme}}-{{.Direction}}"><option>Default</option><option>Second option</option></select>
+      </div>
+      <div class="form-group"><label class="form-group-label" for="gallery-textarea-{{.Theme}}-{{.Direction}}">Text area</label><textarea class="input" id="gallery-textarea-{{.Theme}}-{{.Direction}}">A multi-line value</textarea></div>
+      <div class="form-group">
+        <label class="form-group-label" for="gallery-readonly-{{.Theme}}-{{.Direction}}">Read-only input</label>
+        <input class="input" id="gallery-readonly-{{.Theme}}-{{.Direction}}" value="Read-only value" readonly>
+      </div>
+      <div class="form-group"><label class="form-group-label" for="gallery-small-{{.Theme}}-{{.Direction}}">Small input</label><input class="input input-sm" id="gallery-small-{{.Theme}}-{{.Direction}}" value="Small"></div>
+      <div class="form-group"><label class="form-group-label" for="gallery-large-{{.Theme}}-{{.Direction}}">Large input</label><input class="input input-lg" id="gallery-large-{{.Theme}}-{{.Direction}}" value="Large"></div>
+      <div class="form-group"><label class="form-group-label" for="gallery-disabled-{{.Theme}}-{{.Direction}}">Disabled input</label><input class="input" id="gallery-disabled-{{.Theme}}-{{.Direction}}" value="Disabled" disabled></div>
+    </div>
+    <div class="cluster">
+      <label class="check"><input class="check-box" type="checkbox"><span class="check-label">Unchecked</span></label>
+      <label class="check"><input class="check-box" type="checkbox" checked><span class="check-label">Checked</span></label>
+      <label class="check"><input class="check-box" type="checkbox" disabled><span class="check-label">Disabled</span></label>
+      <label class="check"><input class="check-box" type="checkbox" checked disabled><span class="check-label">Checked and disabled</span></label>
+      <label class="check"><input class="check-box" type="checkbox" data-indeterminate aria-label="Indeterminate checkbox"><span class="check-label">Indeterminate checkbox</span></label>
+      <label class="check"><input class="check-box" type="radio" name="gallery-radio-{{.Theme}}-{{.Direction}}"><span class="check-label">Radio off</span></label>
+      <label class="check"><input class="check-box" type="radio" name="gallery-radio-{{.Theme}}-{{.Direction}}" checked><span class="check-label">Radio on</span></label>
+      <label class="check"><input class="check-box" type="radio" name="gallery-radio-disabled-{{.Theme}}-{{.Direction}}" disabled><span class="check-label">Radio disabled</span></label>
+      <label class="toggle"><input type="checkbox" class="toggle-input"><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">Off toggle</span></label>
+      <label class="toggle"><input type="checkbox" class="toggle-input" checked><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">On toggle</span></label>
+      <label class="toggle toggle-sm"><input type="checkbox" class="toggle-input"><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">Small toggle</span></label>
+      <label class="toggle toggle-lg"><input type="checkbox" class="toggle-input" checked><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">Large toggle</span></label>
+      <label class="toggle"><input type="checkbox" class="toggle-input" disabled><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">Disabled toggle</span></label>
+      <label class="toggle toggle-lg"><input type="checkbox" class="toggle-input" checked disabled><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">On and disabled toggle</span></label>
+    </div>
+    <div class="cluster"><div class="tile tile-sm" role="checkbox" aria-checked="false" tabindex="0"><span class="tile-icon icon" aria-hidden="true">◇</span><span class="tile-label">Small option</span></div><div class="tile tile-lg" role="checkbox" aria-checked="true" tabindex="0"><span class="tile-icon icon" aria-hidden="true">✓</span><span class="tile-label">Selected option</span></div><div class="tile tile-xl" role="checkbox" aria-checked="false" aria-disabled="true"><span class="tile-icon icon" aria-hidden="true">○</span><span class="tile-label">Disabled option</span></div></div>
+  </section>
+
+  <section class="stack" aria-labelledby="gallery-feedback-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-feedback-{{.Theme}}-{{.Direction}}">Feedback and status</h3>
+    <div class="cluster">
+      <span class="badge badge-ok">Active</span><span class="badge badge-warning">Warning</span><span class="badge badge-error">Error</span><span class="badge badge-info">Information</span><span class="badge badge-neutral">Neutral</span>
+      <span class="badge badge-ok badge-sm">Small</span><span class="badge badge-info badge-lg">Large</span>
+      <span class="badge badge-production">Production</span><span class="badge badge-development">Development</span><span class="badge badge-debug">Debug</span>
+    </div>
+    <div class="alert alert-info" role="status"><strong class="alert-title">Information</strong><span>This is an informational message.</span></div>
+    <div class="alert alert-success" role="status"><strong class="alert-title">Success</strong><span>The action completed.</span></div>
+    <div class="alert alert-warning" role="alert"><strong class="alert-title">Warning</strong><span>Review this before continuing.</span></div>
+    <div class="alert alert-error" role="alert"><strong class="alert-title">Error</strong><span>The action could not be completed.</span></div>
+    <div class="status status-ok">Healthy</div><div class="status status-warning">Degraded</div><div class="status status-error">Unavailable</div>
+    <div class="empty-state empty-state-lg"><span class="icon icon-hero" aria-hidden="true">○</span><h4 class="empty-state-title">No results</h4><p class="empty-state-message">Try a different search or clear a filter.</p><a class="btn btn-secondary" href="#gallery-search-{{.Theme}}-{{.Direction}}">Search again</a></div>
+    <div class="empty-state empty-state-xl"><span class="empty-state-icon icon icon-hero" aria-hidden="true">◇</span><h4 class="empty-state-title">Nothing here yet</h4><p class="empty-state-message">Create an item to get started.</p></div>
+  </section>
+
+  <section class="stack" aria-labelledby="gallery-overlay-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-overlay-{{.Theme}}-{{.Direction}}">Toasts, dialogs, menus, and navigation</h3>
+    <div class="toast-container" aria-label="Toast examples"><div class="toast toast-success" role="status"><span class="toast-icon" aria-hidden="true">✓</span><span class="toast-message">Saved successfully</span><button class="toast-close" type="button" aria-label="Dismiss">×</button></div><div class="toast toast-info" role="status"><span class="toast-icon" aria-hidden="true">i</span><span class="toast-message">Information notice</span><button class="toast-close" type="button" aria-label="Dismiss">×</button></div><div class="toast toast-warning" role="alert"><span class="toast-icon" aria-hidden="true">!</span><span class="toast-message">Warning notice</span><button class="toast-close" type="button" aria-label="Dismiss">×</button></div><div class="toast toast-error" role="alert"><span class="toast-icon" aria-hidden="true">×</span><span class="toast-message">Error notice</span><button class="toast-close" type="button" aria-label="Dismiss">×</button></div></div>
+    <button class="btn btn-secondary" type="button" data-dialog-open="gallery-dialog-{{.Theme}}-{{.Direction}}">Open modal</button>
+    <dialog class="modal" id="gallery-dialog-{{.Theme}}-{{.Direction}}" aria-modal="true" aria-labelledby="gallery-dialog-title-{{.Theme}}-{{.Direction}}"><div class="modal-body"><h4 id="gallery-dialog-title-{{.Theme}}-{{.Direction}}">Dialog example</h4><p>The native dialog traps focus and displays a backdrop when opened.</p></div><div class="modal-actions"><form method="dialog"><button class="btn btn-ghost" type="submit">Cancel</button></form><form method="dialog"><button class="btn btn-primary" type="submit">Continue</button></form></div></dialog>
+    <button class="btn btn-secondary" type="button" popovertarget="gallery-popover-{{.Theme}}-{{.Direction}}">Open popover</button>
+    <div class="modal" id="gallery-popover-{{.Theme}}-{{.Direction}}" popover="auto"><div class="modal-body"><h4>Popover example</h4><p>Use Escape or the popover's close control to dismiss.</p><button class="btn btn-ghost" type="button" popovertarget="gallery-popover-{{.Theme}}-{{.Direction}}" popovertargetaction="hide">Close</button></div></div>
+    <details class="menu"><summary>More actions</summary><div class="dropdown-content"><a class="dropdown-item" href="#gallery-menu">Open item</a><a class="dropdown-item" href="#gallery-menu">Another item</a></div></details>
+    <nav class="nav-links" aria-label="Example navigation"><a class="nav-link" href="#gallery-nav-home">Home</a><a class="nav-link" href="#gallery-nav-current" aria-current="page">Current page</a></nav>
+  </section>
+
+  <section class="stack" aria-labelledby="gallery-search-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-search-{{.Theme}}-{{.Direction}}">Search and results</h3>
+    <form class="search-form" role="search" method="get" action="/debug/components">
+      <div class="search-form-row">
+        <label class="visually-hidden" for="gallery-query-{{.Theme}}-{{.Direction}}">Search</label>
+        <input class="input" id="gallery-query-{{.Theme}}-{{.Direction}}" name="q" type="search" value="dns records" placeholder="Search">
+        <button class="btn btn-primary" type="submit">Search</button>
+      </div>
+      <div class="filter-bar">
+        <div class="filter-bar-field"><label class="form-group-label" for="gallery-sort-{{.Theme}}-{{.Direction}}">Sort by</label><select class="input input-sm" id="gallery-sort-{{.Theme}}-{{.Direction}}" name="sort"><option>Relevance</option><option>Newest</option></select></div>
+        <a class="btn btn-ghost btn-sm" href="/debug/components">Reset filters</a>
+      </div>
+    </form>
+    <form class="search-form" role="search" method="get" action="/debug/components">
+      <div class="search-form-row"><label class="visually-hidden" for="gallery-invalid-query-{{.Theme}}-{{.Direction}}">Search query</label><input class="input" id="gallery-invalid-query-{{.Theme}}-{{.Direction}}" name="q" type="search" aria-invalid="true" aria-describedby="gallery-query-error-{{.Theme}}-{{.Direction}}" value="?"><button class="btn btn-primary" type="submit" aria-busy="true" data-loading-text="Searching...">Searching...</button></div>
+      <p class="form-group-error" id="gallery-query-error-{{.Theme}}-{{.Direction}}" role="alert">Enter a valid search query.</p>
+    </form>
+    <p class="text-muted" role="status">3 results</p>
+    <ol class="result-list">
+      <li class="result-item"><a class="result-title" href="#gallery-result">DNS records</a><p class="result-meta">Example source · <time datetime="2026-12-05">December 5, 2026</time></p><p class="result-desc">A result description with a long token-like value that wraps safely: 2001:db8:1234:5678:90ab:cdef:0123:4567</p><ul class="tag-list"><li class="tag">DNS</li><li class="tag">Example</li></ul><div class="result-actions"><a class="btn btn-secondary btn-sm" href="#gallery-result">View result</a></div></li>
+      <li class="result-item"><a class="result-title" href="#gallery-long-result">A deliberately long result title demonstrates safe wrapping for narrow screens</a><p class="result-meta">Another source · <time datetime="2026-12-04">December 4, 2026</time></p><p class="result-desc">https://example.invalid/a/very/long/path/that/must/wrap/without/widening/the/page/or/causing/horizontal/overflow</p></li>
+    </ol>
+    <div class="empty-state"><h4 class="empty-state-title">No results for “unmatched query”</h4><p class="empty-state-message">Clear a filter or try another search.</p><a class="btn btn-secondary" href="/debug/components">Clear filters</a></div>
+  </section>
+
+  <section class="stack" aria-labelledby="gallery-navigation-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-navigation-{{.Theme}}-{{.Direction}}">Pagination, tags, and progress</h3>
+    <nav class="pagination" aria-label="Middle result page"><span class="pagination-link" aria-disabled="true">Previous example</span><a class="pagination-link" href="?page=1">1</a><a class="pagination-link" href="?page=2" aria-current="page">2</a><a class="pagination-link" href="?page=3">3</a><a class="pagination-link" href="?page=3" rel="next">Next</a><p class="pagination-info text-muted">Page 2 of 3</p></nav>
+    <nav class="pagination" aria-label="First result page"><span class="pagination-link" aria-disabled="true">Previous</span><a class="pagination-link" href="?page=1" aria-current="page">1</a><a class="pagination-link" href="?page=2" rel="next">Next</a></nav>
+    <nav class="pagination" aria-label="Last result page"><a class="pagination-link" href="?page=2" rel="prev">Previous</a><a class="pagination-link" href="?page=3" aria-current="page">3</a><span class="pagination-link" aria-disabled="true">Next</span></nav>
+    <p class="text-muted">Single page: pagination is hidden.</p>
+    <ul class="tag-list"><li class="tag">Plain tag</li><li class="tag tag--removable"><a href="?q=recent">Recent search</a><span class="tag-meta">yesterday</span><button class="tag-remove" type="button" aria-label="Remove recent search">×</button></li><li class="tag">A-long-tag-value-that-wraps-on-small-screens-without-widening-the-layout</li></ul>
+    <div class="stack"><label for="gallery-progress-{{.Theme}}-{{.Direction}}">Determinate progress</label><progress class="progress progress-sm" id="gallery-progress-{{.Theme}}-{{.Direction}}" value="40" max="100">40%</progress><label for="gallery-progress-indeterminate-{{.Theme}}-{{.Direction}}">Indeterminate progress</label><progress class="progress progress-lg" id="gallery-progress-indeterminate-{{.Theme}}-{{.Direction}}">Working</progress></div>
+  </section>
+
+  <section class="stack" aria-labelledby="gallery-data-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-data-{{.Theme}}-{{.Direction}}">Data display</h3>
+    <dl class="stats-grid grid"><div class="stat"><dt class="stat-label">Zones</dt><dd class="stat-value">12</dd></div><div class="stat"><dt class="stat-label">Long value</dt><dd class="stat-value">2001:db8:1234:5678:90ab:cdef:0123:4567</dd></div></dl>
+    <dl class="info-list"><dt class="info-label">Status</dt><dd class="info-value">Active</dd><dt class="info-label">Description</dt><dd class="info-value">A long value that can wrap without widening its container.</dd></dl>
+    <div class="table-wrapper" tabindex="0"><table class="data-table"><caption>Example records</caption><thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Status</th></tr></thead><tbody><tr><td>example.test</td><td>A</td><td>Active</td></tr><tr><td>long-record-name.example.test</td><td>AAAA</td><td>Pending</td></tr></tbody></table></div>
+    <div class="table-wrapper" tabindex="0"><table class="data-table data-table-sm"><caption>One row, sorted by name</caption><thead><tr><th scope="col" aria-sort="ascending">Name</th><th scope="col">Type</th></tr></thead><tbody><tr><td>example.test</td><td>A</td></tr></tbody></table></div>
+    <div class="table-wrapper" tabindex="0"><table class="data-table"><caption>Empty table</caption><thead><tr><th scope="col">Name</th><th scope="col">Type</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section class="stack" aria-labelledby="gallery-hubs-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-hubs-{{.Theme}}-{{.Direction}}">Hub entries and icons</h3>
+    <ul class="hub-list grid"><li class="hub-item"><a class="hub-link" href="#gallery-hub"><span class="hub-icon icon icon-sm" aria-hidden="true">◇</span><span class="hub-title">Linked hub</span><span class="hub-desc">A linked card with a description.</span></a></li><li class="hub-item"><div class="hub-link"><span class="hub-icon icon icon-lg" aria-hidden="true">○</span><span class="hub-title">Static feature</span><span class="hub-desc">A card that does not link anywhere.</span></div></li></ul>
+    <span class="icon icon-xl" aria-hidden="true">◇</span><span class="icon icon-hero icon--mirror" aria-hidden="true">➜</span>
+  </section>
+
+  <section class="stack" aria-labelledby="gallery-chrome-{{.Theme}}-{{.Direction}}">
+    <h3 id="gallery-chrome-{{.Theme}}-{{.Direction}}">Shared page chrome</h3>
+    <header class="site-header"><a class="site-brand" href="#gallery-brand">redxt example</a><nav class="nav-links" aria-label="Header example"><a class="nav-link" href="#gallery-header-home">Home</a><a class="nav-link" href="#gallery-header-current" aria-current="page">Current</a></nav><div class="site-header-actions"><a class="site-header-link" href="#gallery-account">Account</a><button class="theme-button" type="button" aria-label="Theme">◐</button></div></header>
+    <div class="site-banner site-banner-info" role="status"><span class="site-banner-icon" aria-hidden="true">i</span><span class="site-banner-text">Informational announcement</span></div>
+    <div class="site-banner site-banner-success" role="status"><span class="site-banner-icon" aria-hidden="true">✓</span><span class="site-banner-text">Successful announcement</span></div>
+    <div class="site-banner site-banner-warning" role="alert"><span class="site-banner-icon" aria-hidden="true">!</span><span class="site-banner-text">Warning announcement</span><form class="site-banner-dismiss" method="post" action="/server/announcements/dismiss"><button class="site-banner-close" type="submit" aria-label="Dismiss announcement">×</button></form></div>
+    <div class="site-banner site-banner-error" role="alert"><span class="site-banner-icon" aria-hidden="true">×</span><span class="site-banner-text">Error announcement</span></div>
+    <footer class="site-footer"><p>Example footer · <a class="footer-onion" href="#gallery-footer-onion">Overlay address</a> · <a class="footer-i2p" href="#gallery-footer-i2p">I2P address</a></p></footer>
+  </section>
+</section>
+{{end}}
+{{end}}

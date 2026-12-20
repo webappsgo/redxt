@@ -108,6 +108,7 @@ type Schema struct {
 	Type                 string            `json:"type,omitempty"`
 	Format               string            `json:"format,omitempty"`
 	Description          string            `json:"description,omitempty"`
+	AnyOf                []Schema          `json:"anyOf,omitempty"`
 	Items                *Schema           `json:"items,omitempty"`
 	Properties           map[string]Schema `json:"properties,omitempty"`
 	Required             []string          `json:"required,omitempty"`
@@ -350,6 +351,9 @@ func fieldSchema(f Field) Schema {
 		inner.Format = format
 	}
 	if !f.List {
+		if f.Nullable {
+			return Schema{Description: f.Description, AnyOf: []Schema{inner, {Type: "null"}}}
+		}
 		return inner
 	}
 	return Schema{Type: "array", Description: f.Description, Items: &inner}
@@ -424,11 +428,15 @@ func operationObject(op Operation) *OperationObject {
 	}
 
 	if op.RequestType != "" {
+		requestContentType := op.RequestContentType
+		if requestContentType == "" {
+			requestContentType = "application/json"
+		}
 		obj.RequestBody = &RequestBody{
 			Description: "Request payload.",
 			Required:    true,
 			Content: map[string]MediaType{
-				"application/json": {Schema: Schema{Ref: "#/components/schemas/" + op.RequestType}},
+				requestContentType: {Schema: Schema{Ref: "#/components/schemas/" + op.RequestType}},
 			},
 		}
 	}
@@ -442,7 +450,7 @@ func operationObject(op Operation) *OperationObject {
 		successStatus = http.StatusOK
 	}
 	success := APIResult{Description: "Successful response."}
-	if successStatus != http.StatusNoContent {
+	if !op.ResponseBodyless && successStatus != http.StatusNoContent && successStatus != http.StatusSwitchingProtocols {
 		success.Content = map[string]MediaType{
 			contentType: {Schema: successSchema(op)},
 		}
@@ -461,6 +469,12 @@ func operationObject(op Operation) *OperationObject {
 	}
 	obj.Responses["429"] = APIResult{Description: "Rate limit exceeded.", Content: errContent}
 	obj.Responses["500"] = APIResult{Description: "Unexpected server-side failure.", Content: errContent}
+	for _, status := range op.ErrorStatuses {
+		key := strconv.Itoa(status)
+		if _, exists := obj.Responses[key]; !exists {
+			obj.Responses[key] = APIResult{Description: http.StatusText(status) + ".", Content: errContent}
+		}
+	}
 	return obj
 }
 
@@ -744,7 +758,9 @@ func writeOperation(b *strings.Builder, o Options, req *http.Request, op Operati
 		successStatus = http.StatusOK
 	}
 	b.WriteString(`<h3 class="section-title">Response (` + strconv.Itoa(successStatus) + `)</h3>` + "\n")
-	if op.ResponseKind == KindObject {
+	if op.ResponseBodyless || successStatus == http.StatusNoContent || successStatus == http.StatusSwitchingProtocols {
+		b.WriteString(`<p class="description">Returns no content.</p>` + "\n")
+	} else if op.ResponseKind == KindObject {
 		if t, ok := o.Registry.Type(op.ResponseType); ok {
 			b.WriteString(`          <p class="description">Returned inside the <code>data</code> member of the success envelope`)
 			if op.ResponseList {
@@ -782,6 +798,8 @@ func graphQLExclusionReason(op Operation) string {
 		return "— (binary response)"
 	case op.Internal:
 		return "— (internal)"
+	case op.GraphQLExcluded:
+		return "— (untyped response shape)"
 	case op.Auth != AuthNone:
 		return "— (authentication required)"
 	case op.IsMutation():

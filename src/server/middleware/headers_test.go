@@ -65,6 +65,33 @@ func TestSecurityHeadersAlwaysPresent(t *testing.T) {
 	}
 }
 
+func TestSecurityHeadersUsesLiveCSPSetting(t *testing.T) {
+	cfg := config.DefaultConfig()
+	chain := SecurityHeaders(DefaultHeadersOptions(cfg))(okHandler)
+	first := httptest.NewRecorder()
+	firstRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+	firstRequest.TLS = &tls.ConnectionState{}
+	chain.ServeHTTP(first, firstRequest)
+	if first.Header().Get(HeaderCSP) == "" {
+		t.Fatal("enabled CSP header is missing")
+	}
+	if first.Header().Get(HeaderHSTS) == "" {
+		t.Fatal("enabled HSTS header is missing on TLS")
+	}
+	cfg.Web.CSP.Enabled = false
+	cfg.Web.HSTS.Enabled = false
+	second := httptest.NewRecorder()
+	secondRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+	secondRequest.TLS = &tls.ConnectionState{}
+	chain.ServeHTTP(second, secondRequest)
+	if second.Header().Get(HeaderCSP) != "" {
+		t.Fatalf("disabled CSP header = %q", second.Header().Get(HeaderCSP))
+	}
+	if second.Header().Get(HeaderHSTS) != "" {
+		t.Fatalf("disabled HSTS header = %q", second.Header().Get(HeaderHSTS))
+	}
+}
+
 func TestSecurityHeadersRequestID(t *testing.T) {
 	const fixedID = "0f4d9f2e-6a1b-4c3d-9e8f-1a2b3c4d5e6f"
 

@@ -18,8 +18,12 @@ func (s *Service) ProcessPrivacyExport(ctx context.Context, worker string) (bool
 		return false, errors.New("service: privacy export storage is unavailable")
 	}
 	now := s.now().UTC().Truncate(time.Second)
-	if _, _, err := s.store.RecoverAbandonedPrivacyRequests(ctx, now); err != nil {
+	_, failed, err := s.store.RecoverAbandonedPrivacyRequests(ctx, now)
+	if err != nil {
 		return false, err
+	}
+	for _, request := range failed {
+		s.auditPrivacyRequest(ctx, "compliance.data_request_failed", request, "failed")
 	}
 	request, err := s.store.ClaimPrivacyExportRequest(ctx, worker, now)
 	if errors.Is(err, store.ErrNotFound) {
@@ -75,10 +79,12 @@ func (s *Service) ProcessPrivacyExport(ctx context.Context, worker string) (bool
 		_ = os.Remove(finalPath)
 		return true, s.retryPrivacyExport(ctx, request, worker, err)
 	}
-	if _, err := s.store.CompletePrivacyExport(ctx, request.ID, worker, finalPath, int64(len(encrypted)), now); err != nil {
+	ready, err := s.store.CompletePrivacyExport(ctx, request.ID, worker, finalPath, int64(len(encrypted)), now)
+	if err != nil {
 		_ = os.Remove(finalPath)
 		return true, s.retryPrivacyExport(ctx, request, worker, err)
 	}
+	s.auditPrivacyRequest(ctx, "compliance.data_export_ready", ready, "ready")
 	return true, nil
 }
 

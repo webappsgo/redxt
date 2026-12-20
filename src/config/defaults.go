@@ -1,6 +1,7 @@
 package config
 
 import (
+	"sync"
 	"time"
 
 	"github.com/webappsgo/redxt/src/common/i18n"
@@ -118,8 +119,16 @@ var DefaultCompressionTypes = []string{
 // from server.yml keeps its default without needing a zero check.
 func DefaultConfig() *Config {
 	return &Config{
+		Data: Data{
+			CVE:   CVEData{Source: "https://services.nvd.nist.gov/rest/json/cves/2.0"},
+			Trivy: TrivyData{Source: "ghcr.io/aquasecurity/trivy-db:2"},
+		},
+		pendingRestartMu: &sync.RWMutex{},
 		Web: Web{
-			CORS: "*",
+			CORS:          "*",
+			LLMS:          LLMS{IncludeEndpoints: true, CustomSections: []LLMSSection{}},
+			Announcements: SiteAnnouncements{Enabled: true, Messages: []Announcement{}},
+			UI:            WebUI{Theme: "dark"},
 			Robots: Robots{
 				Allow: []string{"/", "/api"},
 				Deny:  []string{},
@@ -134,10 +143,31 @@ func DefaultConfig() *Config {
 				IncludeSubdomains: true,
 				Preload:           true,
 			},
+			CSP: CSP{Enabled: true},
+		},
+		Limit: LimitSettings{
+			Read: LimitBucket{Requests: 120, Window: 60}, Write: LimitBucket{Requests: 10, Window: 60},
+			Health:       LimitBucket{Requests: 120, Window: 60},
+			Strict:       LimitBucket{Requests: 10, Window: 900},
+			AuthFailures: LimitAuthFailures{Requests: 5, Window: 900, PrefixRequests: 20, GlobalRequests: 1000},
+			FileUpload:   LimitBucket{Requests: 10, Window: 3600},
+			GlobalBurst:  240,
+			MaxBodySize:  ByteSize(10 << 20),
+			ReadTimeout:  Duration(30 * time.Second),
+			WriteTimeout: Duration(30 * time.Second),
+			IdleTimeout:  Duration(120 * time.Second),
 		},
 		DNS: DNS{
-			Enabled: true,
-			Port:    53,
+			Enabled:               true,
+			Port:                  53,
+			QueryLogRetentionDays: 30,
+			Forwarders: DNSForwarderPair{
+				Primary:   DNSForwarder{Profile: "cloudflare-standard", Transport: "udp"},
+				Secondary: DNSForwarder{Profile: "google", Transport: "udp"},
+			},
+			Recursion: DNSRecursion{
+				AllowedCIDRs: []string{},
+			},
 			DoT: DoT{
 				Enabled: true,
 				Port:    853,
@@ -147,19 +177,34 @@ func DefaultConfig() *Config {
 				Port:    853,
 			},
 		},
+		DHCPv4: DHCP{Enabled: true, Port: 67},
+		DHCPv6: DHCP{Enabled: true, Port: 547},
+		TFTP: TFTP{
+			Enabled: true,
+			Port:    69,
+		},
 		Server: Server{
-			Mode:               DefaultMode,
-			PIDFile:            true,
-			Listen:             "::",
-			Port:               0,
-			BaseURL:            "/",
+			PXE:     PXEConfig{MaxUploadBytes: ByteSize(8 << 30)},
+			Mode:    DefaultMode,
+			PIDFile: true,
+			Listen:  "::",
+			Port:    0,
+			BaseURL: "/",
+			URLDetection: URLDetection{
+				Learning: true, MinSamples: 3, SampleWindow: Duration(5 * time.Minute),
+				LogChanges: true, LiveReload: true,
+			},
 			ApplicationName:    DefaultApplicationName,
 			ApplicationTagline: DefaultApplicationTagline,
+			Branding:           Branding{Title: DefaultApplicationName},
 			AdminPath:          DefaultAdminPath,
 			APIVersion:         DefaultAPIVersion,
 			SEO: SEO{
-				Sitemap: Sitemap{MaxURLs: 50000},
-				Feed:    Feed{MaxItems: 50},
+				TitleSeparator: " - ",
+				OpenGraph:      OpenGraph{Enabled: true, Type: "website"},
+				Twitter:        TwitterCard{Enabled: true, Card: "summary_large_image"},
+				Sitemap:        Sitemap{MaxURLs: 50000},
+				Feed:           Feed{MaxItems: 50},
 			},
 			Auth:    ExternalAuth{PartialSessionTTL: Duration(5 * time.Minute)},
 			Contact: Contact{Security: ContactRole{Email: "security@{fqdn}"}},
@@ -312,12 +357,18 @@ func DefaultConfig() *Config {
 
 			Security: Security{
 				EncryptionKeyVersion: 1,
+				Allowlist:            []AllowlistEntry{},
 				Blocklists: SecurityBlocklists{
 					Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true,
 					ExtraSources: []SecurityBlocklistSource{},
 				},
+				IPBlock: SecurityIPBlock{
+					Enabled: true, Escalation: true, FirstDuration: Duration(time.Hour),
+					MaxDuration: Duration(7 * 24 * time.Hour), HistoryRetentionDays: 90,
+				},
 				Reports:  SecurityReports{RetentionDays: 365},
 				Password: PasswordPolicy{MinLength: 8},
+				MFA:      MFAPolicy{Methods: []string{"totp"}},
 				AccountLockout: AccountLockout{
 					SoftLockAttempts: 5, SoftLockWindow: Duration(15 * time.Minute), SoftLockDuration: Duration(15 * time.Minute),
 					HardLockAttempts: 10, HardLockWindow: Duration(time.Hour), HardLockDuration: Duration(time.Hour),
@@ -380,8 +431,11 @@ func DefaultConfig() *Config {
 			},
 
 			Features: Features{
+				DDNS: DDNSProvider{
+					ParentZones:     []string{},
+					MaxHostsPerUser: 0,
+				},
 				CustomDomains: CustomDomains{
-					Enabled:           false,
 					MaxDomainsPerUser: 5,
 					MaxDomainsPerOrg:  20,
 					RequireSSL:        true,
@@ -389,7 +443,6 @@ func DefaultConfig() *Config {
 					AllowSubdomain:    true,
 					AllowWildcard:     false,
 					VerificationTTL:   Duration(24 * time.Hour),
-					SSLRenewalDays:    7,
 					Reserved:          append([]string(nil), DefaultReservedDomains...),
 					BlockedPatterns:   append([]string(nil), DefaultBlockedDomainPatterns...),
 				},
@@ -397,6 +450,8 @@ func DefaultConfig() *Config {
 
 			Notifications: Notifications{
 				RetentionDays: 30,
+				DatabaseError: DatabaseErrorNotification{Enabled: true, Failures: 3, Repeat: Duration(24 * time.Hour)},
+				DiskLow:       DiskLowNotification{Enabled: true, ThresholdPercent: 85, Repeat: Duration(24 * time.Hour)},
 				WebUI: NotificationsWebUI{
 					Position:        DefaultNotificationPosition,
 					Duration:        Duration(3 * time.Second),
@@ -462,14 +517,6 @@ func DefaultConfig() *Config {
 				MaxFiles:        1000000,
 				MaxPathLength:   4096,
 			},
-			Import: Import{
-				MaxArchiveSize:  1 << 30,
-				MaxExpandedSize: 4 << 30,
-				MaxFiles:        10000,
-				MaxFileSize:     512 << 20,
-				MaxRatio:        100,
-			},
-
 			Update: Update{
 				Branch:      DefaultUpdateBranch,
 				AutoInstall: false,
@@ -518,29 +565,15 @@ func defaultPrivacyConfig() Privacy {
 			ShowUntilAcknowledged: true,
 			Message:               "In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data is stored on our servers and is never sold.",
 			MessageIfSold:         "In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data may be shared with or sold to third parties as described in our Privacy Policy.",
-			Policy:                PrivacyPolicy{Text: "Privacy Policy", URL: "/server/privacy", Version: "1"},
-			Buttons:               PrivacyButtons{Decline: "Decline", Accept: "I Agree"},
+			PolicyText:            "Privacy Policy",
+			PolicyURL:             "/server/privacy",
+			PolicyVersion:         "1",
+			ButtonsDecline:        "Decline",
+			ButtonsAccept:         "I Agree",
 			ShowPreferences:       true,
 			PreferencesText:       "Manage Preferences",
 		},
-		Cookies: PrivacyCookies{
-			Essential: PrivacyCookieCategory{
-				Enabled:     true,
-				Description: "Required for the site to function. Includes session management, security tokens (CSRF), and authentication. These cookies are strictly necessary and cannot be disabled.",
-			},
-			Preferences: PrivacyCookieCategory{
-				Enabled:     true,
-				Description: "Remember your settings such as theme (dark/light), language, and UI preferences. Without it nothing is saved and the defaults apply on each visit.",
-			},
-			Analytics: PrivacyAnalyticsCookie{
-				PrivacyCookieCategory: PrivacyCookieCategory{
-					Enabled:     true,
-					Description: "Help us understand how visitors use our site to improve the experience.",
-				},
-				DescriptionSuffixNotSold: "Analytics data is anonymized and never sold.",
-				DescriptionSuffixSold:    "Analytics data may be shared with third parties.",
-			},
-		},
+		Cookies:    PrivacyCookies{PreferencesEnabled: true, AnalyticsEnabled: true},
 		ThirdParty: PrivacyThirdParty{Services: []ThirdPartyService{}},
 	}
 }
@@ -613,24 +646,36 @@ var DefaultMetricsSizeBuckets = []float64{100, 1000, 10000, 100000, 1000000, 100
 // PART 19 "Task Configuration", so every task has a documented
 // schedule even before an operator touches server.yml.
 func defaultSchedulerTasks() map[string]SchedulerTask {
-	return map[string]SchedulerTask{
-		"ssl_renewal":             {Schedule: "0 3 * * *", Enabled: true},
-		"geoip_update":            {Schedule: "0 3 * * 0", Enabled: true},
-		"blocklist_update":        {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
-		"cve_update":              {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
-		"update_check":            {Schedule: "0 6 * * *", Enabled: true},
-		"session_cleanup":         {Schedule: "@every 15m", Enabled: true},
-		"token_cleanup":           {Schedule: "@every 15m", Enabled: true},
-		"privacy_request_worker":  {Schedule: "@every 1m", Enabled: true},
-		"privacy_request_cleanup": {Schedule: "45 3 * * *", Enabled: true},
-		"security_cleanup":        {Schedule: "30 3 * * *", Enabled: true},
-		"keyserver_retry":         {Schedule: "@every 15m", Enabled: true},
-		"log_rotation":            {Schedule: "0 0 * * *", Enabled: true},
+	tasks := map[string]SchedulerTask{
+		"ssl_renewal":                {Schedule: "0 3 * * *", Enabled: true},
+		"geoip_update":               {Schedule: "0 3 * * 0", Enabled: true},
+		"blocklist_update":           {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
+		"cve_update":                 {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
+		"update_check":               {Schedule: "0 6 * * *", Enabled: true},
+		"session_cleanup":            {Schedule: "@every 15m", Enabled: true},
+		"token_cleanup":              {Schedule: "@every 15m", Enabled: true},
+		"dhcp_lease_expiry":          {Schedule: "@every 1m", Enabled: true, Description: "Expire DHCP leases and remove owned DNS records"},
+		"privacy_request_worker":     {Schedule: "@every 1m", Enabled: true},
+		"privacy_request_cleanup":    {Schedule: "45 3 * * *", Enabled: true},
+		"public_ip_refresh":          {Schedule: "@every 12h", Enabled: true},
+		"dns_secondary_sync":         {Schedule: "@every 1m", Enabled: true, Description: "Refresh secondary DNS zones from their configured masters"},
+		"dns_root_hints_refresh":     {Schedule: "@every 5m", Enabled: true, Description: "Refresh root transfers when due by SOA timers and retry unavailable hyperlocal root data"},
+		"dnssec_integrity":           {Schedule: "@every 1h", Enabled: true, Description: "Advance safe DNSSEC ZSK rollovers and check DNSSEC integrity and RDAP registration expiry"},
+		"tftp_agent_policy_refresh":  {Schedule: "@every 30s", Enabled: true, Description: "Refresh TFTP source access from active agent addresses"},
+		"custom_domain_verification": {Schedule: "*/15 * * * *", Enabled: true, Description: "Retry pending domain verifications"},
+		"custom_domain_ssl_renewal":  {Schedule: "0 4 * * *", Enabled: true},
+		"custom_domain_cleanup":      {Schedule: "0 5 * * *", Enabled: true, Description: "Remove unverified domains after TTL"},
+		"security_cleanup":           {Schedule: "30 3 * * *", Enabled: true},
+		"ip_block_cleanup":           {Schedule: "@every 1m", Enabled: true},
+		"keyserver_retry":            {Schedule: "@every 15m", Enabled: true},
+		"log_rotation":               {Schedule: "0 0 * * *", Enabled: true},
 		"backup_daily": {
 			Schedule: "0 2 * * *",
 			Enabled:  true,
 		},
 		"backup_hourly":     {Schedule: "@hourly", Enabled: false},
+		"database_check":    {Schedule: "@every 1m", Enabled: true},
+		"disk_check":        {Schedule: "@every 5m", Enabled: true},
 		"healthcheck_self":  {Schedule: "@every 5m", Enabled: true},
 		"health_probe":      {Schedule: "@every 30s", Enabled: true},
 		"tor_health":        {Schedule: "@every 10m", Enabled: true},
@@ -638,6 +683,11 @@ func defaultSchedulerTasks() map[string]SchedulerTask {
 		"cluster_heartbeat": {Schedule: "@every 30s", Enabled: true},
 		"cluster_prune":     {Schedule: "@every 1m", Enabled: true},
 	}
+	for name, task := range tasks {
+		task.Timeout = Duration(time.Hour)
+		tasks[name] = task
+	}
+	return tasks
 }
 
 // DefaultNotificationPosition is the first-run toast anchor, per AI.md

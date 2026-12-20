@@ -16,9 +16,11 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/ssl"
@@ -57,6 +59,8 @@ var (
 	// ErrQuotaExceeded reports that a configured per-user or per-org limit
 	// has been reached.
 	ErrQuotaExceeded = errors.New("service: quota exceeded")
+	// ErrDomainLimit reports that the configured custom-domain cap was reached.
+	ErrDomainLimit = store.ErrDomainLimit
 )
 
 type AccountLockedError struct {
@@ -72,6 +76,8 @@ func (e *AccountLockedError) Unwrap() error { return ErrAccountLocked }
 type Options struct {
 	// Store is the users.db data-access layer.
 	Store *store.Store
+	// ServerDB authorizes and signs assignments for enrolled agents.
+	ServerDB *database.DB
 	// Config is the live server configuration. It is read on every call
 	// rather than snapshotted, so an admin switching registration mode at
 	// runtime takes effect on the next request, as PART 34 requires.
@@ -80,6 +86,8 @@ type Options struct {
 	// merely verifiable, which in PART 34 means TOTP seeds. Passwords are
 	// never encrypted; they are Argon2id hashes.
 	Cipher *security.Cipher
+	// KeyRing reads ciphertext from the active and grace-period keys.
+	KeyRing *security.KeyRing
 	// DataDir stores generated application data, including encrypted user exports.
 	DataDir string
 	// Now returns the current time. Tests replace it; production leaves
@@ -87,22 +95,34 @@ type Options struct {
 	Now func() time.Time
 	// SecurityEvent records authentication security transitions.
 	SecurityEvent func(context.Context, string, map[string]any) error
+	// PrivacyAudit records data-request lifecycle events in the append-only audit log.
+	PrivacyAudit func(context.Context, string, map[string]any) error
+	// UserNotificationEmail sends one rendered notification template when SMTP is available.
+	UserNotificationEmail func(context.Context, string, string, map[string]string) error
+	// BuildURL constructs an absolute URL for a requestless service response, such as DHCP PXE boot data.
+	BuildURL func(string) string
 }
 
 // Service applies the PART 34, 35 and 36 rules on top of the store.
 type Service struct {
-	store         *store.Store
-	config        *config.Config
-	cipher        *security.Cipher
-	dataDir       string
-	clock         func() time.Time
-	securityEvent func(context.Context, string, map[string]any) error
+	store                 *store.Store
+	serverDB              *database.DB
+	config                *config.Config
+	cipher                *security.KeyRing
+	dataDir               string
+	clock                 func() time.Time
+	securityEvent         func(context.Context, string, map[string]any) error
+	privacyAudit          func(context.Context, string, map[string]any) error
+	userNotificationEmail func(context.Context, string, string, map[string]string) error
+	buildURL              func(string) string
 	// resolver performs the DNS lookups custom-domain ownership
 	// verification depends on.
 	resolver Resolver
 	// certs issues certificates for verified custom domains through the
 	// server's existing ACME manager.
-	certs *ssl.Manager
+	certs         *ssl.Manager
+	domainCacheMu sync.Mutex
+	domainCache   map[string]domainResolutionEntry
 }
 
 // New returns a Service. A nil store or config is a programming error
@@ -121,14 +141,23 @@ func New(opts Options) (*Service, error) {
 		clock = time.Now
 	}
 
+	keyRing := opts.KeyRing
+	if keyRing == nil && opts.Cipher != nil {
+		keyRing = security.NewKeyRing(opts.Cipher)
+	}
 	return &Service{
-		store:         opts.Store,
-		config:        opts.Config,
-		cipher:        opts.Cipher,
-		dataDir:       opts.DataDir,
-		clock:         clock,
-		securityEvent: opts.SecurityEvent,
-		resolver:      net.DefaultResolver,
+		store:                 opts.Store,
+		serverDB:              opts.ServerDB,
+		config:                opts.Config,
+		cipher:                keyRing,
+		dataDir:               opts.DataDir,
+		clock:                 clock,
+		securityEvent:         opts.SecurityEvent,
+		privacyAudit:          opts.PrivacyAudit,
+		userNotificationEmail: opts.UserNotificationEmail,
+		buildURL:              opts.BuildURL,
+		resolver:              net.DefaultResolver,
+		domainCache:           make(map[string]domainResolutionEntry),
 	}, nil
 }
 
@@ -162,6 +191,14 @@ func maskedAccountID(kind string, id int64) string {
 // rows the service does not wrap, such as the scheduler's purge tasks.
 func (s *Service) Store() *store.Store {
 	return s.store
+}
+
+// ServerDB returns the server-state database used for shared auth transactions.
+func (s *Service) ServerDB() *database.DB {
+	if s == nil {
+		return nil
+	}
+	return s.serverDB
 }
 
 // users returns the PART 34 configuration block.

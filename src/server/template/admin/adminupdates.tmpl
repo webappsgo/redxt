@@ -29,9 +29,11 @@
   <p>{{t "admin_updates.current_version"}}: <code>{{.Data.CurrentVersion}}</code></p>
   {{if .Data.Checked}}{{if .Data.NoUpdate}}<p role="status">{{t "admin_updates.no_update"}}</p>{{else if .Data.LatestVersion}}<p role="status">{{t "pwa.update.available"}} <code>{{.Data.LatestVersion}}</code></p>{{end}}{{end}}
   <form method="post" action="{{.Base}}/updates/check" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_updates.check"}}</button></form>
-  <form method="post" action="{{.Base}}/updates/install" class="admin-form">
+  <form method="post" action="{{.Base}}/updates/apply" class="admin-form">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-    <label><input type="checkbox" name="confirm" value="1" required> {{t "admin_updates.confirm_install"}}</label>
+    <label for="updates-apply-confirm">{{t "admin_updates.confirm_word"}}
+      <input id="updates-apply-confirm" type="text" name="confirm" autocomplete="off" required>
+    </label>
     <button type="submit">{{t "admin_updates.install"}}</button>
   </form>
 </section>

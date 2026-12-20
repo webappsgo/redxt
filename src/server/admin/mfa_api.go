@@ -93,6 +93,19 @@ func (h *Handler) apiProfileMFA(w http.ResponseWriter, r *http.Request, operator
 		w.Header().Set("Cache-Control", "no-store")
 		h.recordAdminMFAEvent(r, account.Username, "admin.passkey_registration_started", "passkey")
 		_ = apierror.SendOK(w, started)
+	case action == "/passkey/reauth/challenge" && r.Method == http.MethodPost:
+		origin := h.adminWebAuthnOrigin(r)
+		if origin == "" {
+			_ = apierror.SendErrorCode(w, apierror.CodeMaintenance)
+			return
+		}
+		started, err := h.svc.BeginAdminPasskeyReauthentication(r.Context(), account.ID, origin)
+		if err != nil {
+			adminMFAAPIError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		_ = apierror.SendOK(w, started)
 	case action == "/passkey/register" && r.Method == http.MethodPost:
 		var input struct {
 			ChallengeID string          `json:"challenge_id"`
@@ -146,7 +159,7 @@ func (h *Handler) apiProfileMFA(w http.ResponseWriter, r *http.Request, operator
 		}
 		h.recordAdminPasskeyEvent(r, account.Username, "admin.passkey_revoked", publicID)
 		w.WriteHeader(http.StatusNoContent)
-	case (action == "/totp/verify" || action == "/totp/enable") && r.Method == http.MethodPost:
+	case action == "/totp/verify" && r.Method == http.MethodPost:
 		var input struct {
 			Code string `json:"code"`
 		}
@@ -187,18 +200,32 @@ func (h *Handler) apiProfileMFA(w http.ResponseWriter, r *http.Request, operator
 		_ = apierror.SendOK(w, map[string]bool{"mfa_enabled": true})
 	case action == "/totp/disable" && r.Method == http.MethodPost:
 		var input struct {
-			Code        string `json:"code"`
-			RecoveryKey string `json:"recovery_key"`
+			CurrentPassword string `json:"current_password"`
+			TOTPCode        string `json:"totp_code"`
+			RecoveryKey     string `json:"recovery_key"`
 		}
-		if !decodeAdminMFAJSON(w, r, &input) || (strings.TrimSpace(input.Code) == "") == (strings.TrimSpace(input.RecoveryKey) == "") {
+		if !decodeAdminMFAJSON(w, r, &input) || strings.TrimSpace(input.CurrentPassword) == "" {
 			_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 			return
 		}
-		code := input.Code
-		if code == "" {
-			code = input.RecoveryKey
+		totpCode, recoveryKey := strings.TrimSpace(input.TOTPCode), strings.TrimSpace(input.RecoveryKey)
+		if (totpCode == "") == (recoveryKey == "") {
+			_ = apierror.SendError(w, &apierror.Error{
+				Code: apierror.CodeValidationFailed, Message: "Provide exactly one TOTP code or recovery key.",
+				HTTPStatusCode: http.StatusUnprocessableEntity,
+			})
+			return
 		}
-		if err := h.svc.DisableAdminTOTP(r.Context(), account.ID, code); err != nil {
+		valid, err := security.VerifyPassword(input.CurrentPassword, account.PasswordHash)
+		if err != nil || !valid {
+			adminMFAAPIError(w, ErrInvalidCredentials)
+			return
+		}
+		factor := totpCode
+		if factor == "" {
+			factor = recoveryKey
+		}
+		if err := h.svc.DisableAdminTOTP(r.Context(), account.ID, factor); err != nil {
 			adminMFAAPIError(w, err)
 			return
 		}
@@ -206,24 +233,50 @@ func (h *Handler) apiProfileMFA(w http.ResponseWriter, r *http.Request, operator
 		_ = apierror.SendOK(w, map[string]bool{"totp_enabled": false})
 	case action == "/totp/recovery-keys" && r.Method == http.MethodPost:
 		var input struct {
-			Code        string `json:"code"`
-			RecoveryKey string `json:"recovery_key"`
+			CurrentPassword string          `json:"current_password"`
+			TOTPCode        string          `json:"totp_code"`
+			ChallengeID     string          `json:"challenge_id"`
+			Credential      json.RawMessage `json:"credential"`
 		}
-		if !decodeAdminMFAJSON(w, r, &input) || (strings.TrimSpace(input.Code) == "") == (strings.TrimSpace(input.RecoveryKey) == "") {
+		if !decodeAdminMFAJSON(w, r, &input) || strings.TrimSpace(input.CurrentPassword) == "" {
 			_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 			return
 		}
-		code := input.Code
-		if code == "" {
-			code = input.RecoveryKey
+		valid, err := security.VerifyPassword(input.CurrentPassword, account.PasswordHash)
+		if err != nil || !valid {
+			adminMFAAPIError(w, ErrInvalidCredentials)
+			return
 		}
-		keys, err := h.svc.RegenerateAdminRecoveryKeys(r.Context(), account.ID, code)
+		status, err := h.svc.AdminMFA(r.Context(), account.ID)
+		if err != nil {
+			adminMFAAPIError(w, err)
+			return
+		}
+		var keys []string
+		method := "password"
+		if status.TOTPEnabled {
+			if strings.TrimSpace(input.TOTPCode) == "" {
+				_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+				return
+			}
+			method = "TOTP"
+			keys, err = h.svc.RegenerateAdminRecoveryKeys(r.Context(), account.ID, input.TOTPCode)
+		} else if status.PasskeyCount > 0 {
+			if strings.TrimSpace(input.ChallengeID) == "" || len(input.Credential) == 0 {
+				_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+				return
+			}
+			method = "passkey"
+			keys, err = h.svc.RegenerateAdminRecoveryKeysWithPasskey(r.Context(), account.ID, input.ChallengeID, input.Credential)
+		} else {
+			keys, err = h.svc.RegenerateAdminRecoveryKeys(r.Context(), account.ID, "")
+		}
 		if err != nil {
 			adminMFAAPIError(w, err)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		h.recordAdminMFAEvent(r, account.Username, "admin.mfa_recovery_keys_regenerated", "TOTP")
+		h.recordAdminMFAEvent(r, account.Username, "admin.mfa_recovery_keys_regenerated", method)
 		_ = apierror.SendOK(w, map[string][]string{"recovery_keys": keys})
 	default:
 		w.Header().Set("Allow", "GET, POST")

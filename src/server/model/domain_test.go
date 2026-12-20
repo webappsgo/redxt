@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestDomainVerified(t *testing.T) {
 	tests := []struct {
@@ -52,6 +55,30 @@ func TestDomainServable(t *testing.T) {
 			d := Domain{VerificationStatus: tc.verification, Status: tc.status}
 			if got := d.Servable(); got != tc.want {
 				t.Fatalf("Servable() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDomainSSLUsable(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		domain Domain
+		want   bool
+	}{
+		{name: "SSL is not required", domain: Domain{}, want: true},
+		{name: "valid required certificate", domain: Domain{SSLEnabled: true, SSLStatus: SSLIssued, SSLExpiresAt: now.Add(time.Hour), SSLCertPEM: "encrypted cert", SSLKeyPEM: "encrypted key"}, want: true},
+		{name: "certificate pending", domain: Domain{SSLEnabled: true, SSLStatus: SSLPending, SSLExpiresAt: now.Add(time.Hour), SSLCertPEM: "cert", SSLKeyPEM: "key"}},
+		{name: "certificate expired", domain: Domain{SSLEnabled: true, SSLStatus: SSLIssued, SSLExpiresAt: now.Add(-time.Second), SSLCertPEM: "cert", SSLKeyPEM: "key"}},
+		{name: "missing expiry", domain: Domain{SSLEnabled: true, SSLStatus: SSLIssued, SSLCertPEM: "cert", SSLKeyPEM: "key"}},
+		{name: "missing certificate", domain: Domain{SSLEnabled: true, SSLStatus: SSLIssued, SSLExpiresAt: now.Add(time.Hour), SSLKeyPEM: "key"}},
+		{name: "missing private key", domain: Domain{SSLEnabled: true, SSLStatus: SSLIssued, SSLExpiresAt: now.Add(time.Hour), SSLCertPEM: "cert"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.domain.SSLUsable(now); got != tc.want {
+				t.Fatalf("SSLUsable() = %t, want %t", got, tc.want)
 			}
 		})
 	}

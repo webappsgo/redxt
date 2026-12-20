@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/redxt/src/common/i18n"
 )
 
 // HTTPClient wraps net/http with the identity and timeout rules AI.md
@@ -15,9 +17,14 @@ import (
 // never the (possibly renamed) binary, and every request carries the
 // resolved bearer token.
 type HTTPClient struct {
-	BaseURL string
-	Token   string
-	client  *http.Client
+	BaseURL  string
+	Token    string
+	Language string
+	client   *http.Client
+}
+
+func (c *HTTPClient) outputLanguage() string {
+	return i18n.ResolveOutputLanguage(c.Language, "")
 }
 
 // PostJSON sends an authenticated JSON request and decodes its JSON response.
@@ -35,6 +42,7 @@ func (c *HTTPClient) PostJSON(ctx context.Context, path string, body, out any) (
 	}
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", c.outputLanguage())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	resp, err := c.client.Do(req)
@@ -54,9 +62,10 @@ func (c *HTTPClient) PostJSON(ctx context.Context, path string, body, out any) (
 // slash so path joins never produce a double slash.
 func NewHTTPClient(baseURL, token string) *HTTPClient {
 	return &HTTPClient{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		Token:   token,
-		client:  &http.Client{Timeout: 30 * time.Second},
+		BaseURL:  strings.TrimRight(baseURL, "/"),
+		Token:    token,
+		Language: i18n.ResolveOutputLanguage("", ""),
+		client:   &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
@@ -71,6 +80,7 @@ func (c *HTTPClient) GetContext(ctx context.Context, path string, out any) (*htt
 	}
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", c.outputLanguage())
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -98,6 +108,7 @@ func (c *HTTPClient) Get(path string, out any) (*http.Response, error) {
 	}
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", c.outputLanguage())
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}

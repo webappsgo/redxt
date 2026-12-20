@@ -11,6 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/webappsgo/redxt/src/common/clioutput"
+	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/config"
 )
 
 // Options holds every value redxt-cli accepts on the command line.
@@ -54,13 +58,13 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	var o Options
 
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name)) }
+	fs.SetOutput(clioutput.PrefixErrorOutput(errOut))
+	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name, clientBootstrapLanguage(args))) }
 
-	fs.BoolVar(&o.Help, "help", false, "Show help")
-	fs.BoolVar(&o.Help, "h", false, "Show help")
-	fs.BoolVar(&o.Version, "version", false, "Show version")
-	fs.BoolVar(&o.Version, "v", false, "Show version")
+	fs.Var(config.NewBooleanFlagValue(&o.Help, "help"), "help", "Show help")
+	fs.Var(config.NewBooleanFlagValue(&o.Help, "h"), "h", "Show help")
+	fs.Var(config.NewBooleanFlagValue(&o.Version, "version"), "version", "Show version")
+	fs.Var(config.NewBooleanFlagValue(&o.Version, "v"), "v", "Show version")
 	fs.StringVar(&o.Shell, "shell", "", "Shell integration: completions, init, help")
 	fs.StringVar(&o.Server, "server", "", "Server URL")
 	fs.StringVar(&o.Token, "token", "", "API token for authentication")
@@ -68,7 +72,8 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.StringVar(&o.User, "user", "", "Target user or org (@user, +org)")
 	fs.StringVar(&o.Config, "config", "", "Config profile name (default: cli.yml)")
 	fs.StringVar(&o.Update, "update", "", "Update the CLI: check or yes")
-	fs.BoolVar(&o.Debug, "debug", false, "Debug output")
+	debugFlag := config.NewConfigBooleanFlagValue(&o.Debug, "--debug")
+	fs.Var(debugFlag, "debug", "Debug output")
 	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, on, off (or another truthy/falsey value)")
 	fs.StringVar(&o.Lang, "lang", "", "Language for output")
 
@@ -76,13 +81,16 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 		return nil, err
 	}
 	if o.Update != "" && o.Update != "check" && o.Update != "yes" {
-		_, _ = fmt.Fprintf(errOut, "invalid --update value %q; use check or yes\n", o.Update)
+		lang := clientBootstrapLanguage(args)
+		message := i18n.TranslateFormat(lang, "cli.invalid_update_mode", map[string]string{"value": o.Update})
+		usage := i18n.TranslateFormat(lang, "cli.client_usage", map[string]string{"program": name})
+		_, _ = fmt.Fprintf(errOut, "%s: %s\n%s\n", i18n.Translate(lang, "common.error"), message, usage)
 		return nil, fmt.Errorf("invalid --update value")
 	}
 
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "debug" {
-			o.DebugSet = true
+			o.DebugSet = debugFlag.WasSet()
 		}
 	})
 

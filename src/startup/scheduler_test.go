@@ -3,12 +3,16 @@ package startup
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	mdns "github.com/miekg/dns"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/scheduler"
+	"github.com/webappsgo/redxt/src/server/model"
 )
 
 func noopHandler(context.Context) error { return nil }
@@ -20,7 +24,7 @@ func TestConfiguredTaskUsesGlobalTaskClassification(t *testing.T) {
 	globalTasks := []string{
 		"ssl_renewal", "geoip_update", "blocklist_update",
 		"cve_update", "backup_daily", "update_check", "privacy_request_worker",
-		"cluster_prune",
+		"cluster_prune", "dhcp_lease_expiry", "dns_secondary_sync", "dns_root_hints_refresh", "dnssec_integrity",
 	}
 	for _, name := range globalTasks {
 		task := configuredTask(name, defaults[name], noopHandler)
@@ -34,7 +38,8 @@ func TestConfiguredTaskUsesGlobalTaskClassification(t *testing.T) {
 
 	localTasks := []string{
 		"session_cleanup", "token_cleanup", "privacy_request_cleanup", "log_rotation",
-		"healthcheck_self", "health_probe", "tor_health", "cluster_heartbeat",
+		"healthcheck_self", "health_probe", "database_check", "disk_check", "tor_health", "cluster_heartbeat",
+		"custom_domain_ssl_renewal",
 	}
 	for _, name := range localTasks {
 		task := configuredTask(name, defaults[name], noopHandler)
@@ -44,6 +49,137 @@ func TestConfiguredTaskUsesGlobalTaskClassification(t *testing.T) {
 		if err := scheduler.New(nil, "node-a", time.UTC, time.Hour, nil, nil).Register(task); err != nil {
 			t.Errorf("Register(%q): %v", name, err)
 		}
+	}
+}
+
+func TestParentDSMatchesPublishedKSKAndCSK(t *testing.T) {
+	key := &mdns.DNSKEY{
+		Hdr:   mdns.RR_Header{Name: "example.test.", Rrtype: mdns.TypeDNSKEY, Class: mdns.ClassINET},
+		Flags: 257, Protocol: 3, Algorithm: mdns.ED25519, PublicKey: "AQID",
+	}
+	ds := key.ToDS(mdns.SHA256)
+	if ds == nil {
+		t.Fatal("ToDS returned nil")
+	}
+	material := model.DNSSECKey{Role: "KSK", Algorithm: key.Algorithm, Flags: key.Flags, PublicKey: key.PublicKey, State: "published"}
+	if !parentDSMatches("example.test.", []model.DNSSECKey{material}, []*mdns.DS{ds}) {
+		t.Fatal("published KSK DS did not match")
+	}
+	material.State = "retired"
+	if parentDSMatches("example.test.", []model.DNSSECKey{material}, []*mdns.DS{ds}) {
+		t.Fatal("retired key matched parent DS")
+	}
+	material.State = "active"
+	wrong := *ds
+	wrong.Digest = strings.Repeat("0", len(ds.Digest))
+	if parentDSMatches("example.test.", []model.DNSSECKey{material}, []*mdns.DS{&wrong}) {
+		t.Fatal("unrelated parent DS matched")
+	}
+}
+
+func TestParentDSReferencedKeyIDsTracksTheExactKSKAndCSK(t *testing.T) {
+	oldDNSKEY := &mdns.DNSKEY{
+		Hdr:   mdns.RR_Header{Name: "example.test.", Rrtype: mdns.TypeDNSKEY, Class: mdns.ClassINET},
+		Flags: 257, Protocol: 3, Algorithm: mdns.ED25519, PublicKey: "AQID",
+	}
+	newDNSKEY := &mdns.DNSKEY{
+		Hdr:   mdns.RR_Header{Name: "example.test.", Rrtype: mdns.TypeDNSKEY, Class: mdns.ClassINET},
+		Flags: 257, Protocol: 3, Algorithm: mdns.ED25519, PublicKey: "BAUG",
+	}
+	oldDS, newDS := oldDNSKEY.ToDS(mdns.SHA256), newDNSKEY.ToDS(mdns.SHA256)
+	if oldDS == nil || newDS == nil {
+		t.Fatal("ToDS returned nil")
+	}
+	keys := []model.DNSSECKey{
+		{ID: 11, Role: "ksk", Algorithm: oldDNSKEY.Algorithm, Flags: oldDNSKEY.Flags, PublicKey: oldDNSKEY.PublicKey, State: "active"},
+		{ID: 12, PreviousKeyID: 11, Role: "ksk", Algorithm: newDNSKEY.Algorithm, Flags: newDNSKEY.Flags, PublicKey: newDNSKEY.PublicKey, State: "published"},
+	}
+	for _, test := range []struct {
+		name string
+		ds   []*mdns.DS
+		want map[int64]bool
+	}{
+		{name: "previous DS only", ds: []*mdns.DS{oldDS}, want: map[int64]bool{11: true}},
+		{name: "replacement DS only", ds: []*mdns.DS{newDS}, want: map[int64]bool{12: true}},
+		{name: "overlapping DS records", ds: []*mdns.DS{oldDS, newDS}, want: map[int64]bool{11: true, 12: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := parentDSReferencedKeyIDs("example.test.", keys, test.ds); len(got) != len(test.want) || got[11] != test.want[11] || got[12] != test.want[12] {
+				t.Fatalf("parentDSReferencedKeyIDs() = %v, want %v", got, test.want)
+			}
+		})
+	}
+	keys[1].State = "retired"
+	if got := parentDSReferencedKeyIDs("example.test.", keys, []*mdns.DS{oldDS, newDS}); len(got) != 1 || !got[11] {
+		t.Fatalf("retired replacement DS references = %v; want only previous key", got)
+	}
+}
+
+func TestParentDSMismatchNeedsAtLeastOneExpectedDigestAndNoUnknownDS(t *testing.T) {
+	key := &mdns.DNSKEY{
+		Hdr:   mdns.RR_Header{Name: "example.test.", Rrtype: mdns.TypeDNSKEY, Class: mdns.ClassINET},
+		Flags: 257, Protocol: 3, Algorithm: mdns.ED25519, PublicKey: "AQID",
+	}
+	ds := key.ToDS(mdns.SHA256)
+	material := model.DNSSECKey{Role: "CSK", Algorithm: key.Algorithm, Flags: key.Flags, PublicKey: key.PublicKey, State: "active"}
+	if parentDSMatches("example.test.", []model.DNSSECKey{material}, nil) {
+		t.Fatal("missing parent DS matched")
+	}
+	extra := *ds
+	extra.KeyTag++
+	if parentDSMatches("example.test.", []model.DNSSECKey{material}, []*mdns.DS{ds, &extra}) {
+		t.Fatal("stale unrelated parent DS was accepted")
+	}
+}
+
+func TestEarliestSOARRSIGExpiry(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	response := new(mdns.Msg)
+	response.Answer = []mdns.RR{
+		&mdns.RRSIG{Hdr: mdns.RR_Header{Name: "example.test.", Rrtype: mdns.TypeRRSIG, Class: mdns.ClassINET}, TypeCovered: mdns.TypeSOA, Expiration: uint32(now.Add(8 * time.Hour).Unix())},
+		&mdns.RRSIG{Hdr: mdns.RR_Header{Name: "example.test.", Rrtype: mdns.TypeRRSIG, Class: mdns.ClassINET}, TypeCovered: mdns.TypeSOA, Expiration: uint32(now.Add(4 * time.Hour).Unix())},
+		&mdns.RRSIG{Hdr: mdns.RR_Header{Name: "www.example.test.", Rrtype: mdns.TypeRRSIG, Class: mdns.ClassINET}, TypeCovered: mdns.TypeSOA, Expiration: uint32(now.Add(time.Hour).Unix())},
+	}
+	got, err := earliestSOARRSIGExpiry(response, "example.test.")
+	if err != nil || !got.Equal(now.Add(4*time.Hour)) {
+		t.Fatalf("earliestSOARRSIGExpiry = %s, %v; want %s", got, err, now.Add(4*time.Hour))
+	}
+	if _, err := earliestSOARRSIGExpiry(&mdns.Msg{}, "example.test."); err == nil {
+		t.Fatal("missing SOA RRSIG was accepted")
+	}
+}
+
+func TestDNSSecondarySyncTaskRunsEveryMinuteByDefault(t *testing.T) {
+	task, ok := config.DefaultConfig().Server.Scheduler.Tasks["dns_secondary_sync"]
+	if !ok || !task.Enabled || task.Schedule != "@every 1m" {
+		t.Fatalf("dns_secondary_sync default = %+v, present=%t; want enabled every minute", task, ok)
+	}
+	if !scheduler.IsGlobalTask("dns_secondary_sync") {
+		t.Fatal("dns_secondary_sync must have one cluster-wide owner")
+	}
+	dnssecTask, ok := config.DefaultConfig().Server.Scheduler.Tasks["dnssec_integrity"]
+	if !ok || !dnssecTask.Enabled || dnssecTask.Schedule != "@every 1h" {
+		t.Fatalf("dnssec_integrity default = %+v, present=%t; want enabled hourly task", dnssecTask, ok)
+	}
+	if !scheduler.IsGlobalTask("dnssec_integrity") {
+		t.Fatal("dnssec_integrity must have one cluster-wide owner")
+	}
+	rootHintsTask, ok := config.DefaultConfig().Server.Scheduler.Tasks["dns_root_hints_refresh"]
+	if !ok || !rootHintsTask.Enabled || rootHintsTask.Schedule != "@every 5m" {
+		t.Fatalf("dns_root_hints_refresh default = %+v, present=%t; want enabled five-minute due/retry checks", rootHintsTask, ok)
+	}
+	if !scheduler.IsGlobalTask("dns_root_hints_refresh") {
+		t.Fatal("dns_root_hints_refresh must have one cluster-wide owner")
+	}
+}
+
+func TestDHCPLeaseExpiryTaskRunsEveryMinuteByDefault(t *testing.T) {
+	task, ok := config.DefaultConfig().Server.Scheduler.Tasks["dhcp_lease_expiry"]
+	if !ok || !task.Enabled || task.Schedule != "@every 1m" {
+		t.Fatalf("dhcp_lease_expiry default = %+v, present=%t; want enabled every minute", task, ok)
+	}
+	if !scheduler.IsGlobalTask("dhcp_lease_expiry") {
+		t.Fatal("dhcp_lease_expiry must have one cluster-wide owner")
 	}
 }
 
@@ -76,6 +212,27 @@ func TestConfiguredTaskRejectsInvalidSchedule(t *testing.T) {
 	}
 }
 
+func TestHealthProbeRefreshesRegisteredDependenciesBeforeSnapshot(t *testing.T) {
+	const checkKey = "scheduler_refresh_dependency"
+	health.Unregister(checkKey)
+	t.Cleanup(func() { health.Unregister(checkKey) })
+	if err := health.Register(checkKey, false, func() string { return health.CheckOK }); err != nil {
+		t.Fatalf("Register health check: %v", err)
+	}
+	var snapshotValue string
+	refreshHealthSnapshot(context.Background(), func(context.Context) {
+		for _, check := range health.RegisteredChecks() {
+			if check.Key == checkKey {
+				snapshotValue = check.Value
+				return
+			}
+		}
+	})
+	if snapshotValue != health.CheckOK {
+		t.Fatalf("snapshot observed health check %q, want %q", snapshotValue, health.CheckOK)
+	}
+}
+
 func TestTokenCleanupRemovesUsedAndExpiredAuthChallenges(t *testing.T) {
 	db, err := database.Open(config.Database{Type: database.DriverSQLite}, t.TempDir(), database.UsersDBFile, "users")
 	if err != nil {
@@ -96,6 +253,12 @@ func TestTokenCleanupRemovesUsedAndExpiredAuthChallenges(t *testing.T) {
 			t.Fatalf("insert user %d: %v", id, err)
 		}
 	}
+	for _, retention := range []time.Time{now.Add(-time.Second), now.Add(time.Hour)} {
+		if _, err := db.Exec(`INSERT INTO query_logs (client_ip, transport, qname, qtype, retention_until)
+			VALUES ('192.0.2.0/24', 'do53', 'example.test.', 'A', ?)`, database.FormatTime(retention)); err != nil {
+			t.Fatalf("insert query log: %v", err)
+		}
+	}
 	for _, row := range []struct {
 		userID int64
 		expiry time.Time
@@ -103,7 +266,7 @@ func TestTokenCleanupRemovesUsedAndExpiredAuthChallenges(t *testing.T) {
 		{userID: 1, expiry: now.Add(-time.Minute)},
 		{userID: 2, expiry: now.Add(time.Minute)},
 	} {
-		if _, err := db.Exec(`INSERT INTO totp_secrets (user_id, secret_encrypted, confirmed, pending_expires_at) VALUES (?, 'encrypted', 0, ?)`, row.userID, database.FormatTime(row.expiry)); err != nil {
+		if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state, pending_expires_at) VALUES ('user', ?, 'enc:v1:encrypted', 'pending_setup', ?)`, row.userID, row.expiry.Unix()); err != nil {
 			t.Fatalf("insert pending TOTP for user %d: %v", row.userID, err)
 		}
 		if _, err := db.Exec(`INSERT INTO passkeys (user_id, credential_id, public_key, confirmed, pending_expires_at) VALUES (?, ?, 'public-key', 0, ?)`, row.userID+2, fmt.Sprintf("credential-%d", row.userID), database.FormatTime(row.expiry)); err != nil {
@@ -149,9 +312,34 @@ func TestTokenCleanupRemovesUsedAndExpiredAuthChallenges(t *testing.T) {
 			t.Fatalf("insert recovery key set %q: %v", row.setID, err)
 		}
 	}
+	for _, row := range []struct {
+		id      string
+		expires int64
+	}{
+		{id: strings.Repeat("a", 64), expires: unix - 1},
+		{id: strings.Repeat("b", 64), expires: unix + 600},
+	} {
+		if _, err := db.Exec(`INSERT INTO delivery_views (id_hash, owner_type, owner_id, value_enc, page_path, expires_at) VALUES (?, 'admin', 1, 'v1:ciphertext', '/server/admin/nodes/add', ?)`, row.id, row.expires); err != nil {
+			t.Fatalf("insert delivery view %q: %v", row.id, err)
+		}
+	}
 	server := &Server{UsersDB: db, ServerDB: db}
 	if err := server.cleanupExpiredTokens(ctx); err != nil {
 		t.Fatalf("cleanupExpiredTokens: %v", err)
+	}
+	var queryLogs int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM query_logs`).Scan(&queryLogs); err != nil {
+		t.Fatalf("count query logs: %v", err)
+	}
+	if queryLogs != 1 {
+		t.Errorf("query log rows = %d, want only the retained row", queryLogs)
+	}
+	var deliveryViews int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM delivery_views`).Scan(&deliveryViews); err != nil {
+		t.Fatalf("count delivery views: %v", err)
+	}
+	if deliveryViews != 1 {
+		t.Errorf("delivery view rows = %d, want only the live row", deliveryViews)
 	}
 	for _, table := range []string{"webauthn_challenges", "reauth_proofs", "recovery_acknowledgements"} {
 		var count int

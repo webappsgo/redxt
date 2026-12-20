@@ -29,6 +29,7 @@ func TestAdminPagesAPIUpdatePreviewResetAndContactSecret(t *testing.T) {
 		t.Fatalf("insert admin token: %v", err)
 	}
 	h.config.Server.Pages.Contact.CaptchaSecretKey = "never-return-this-secret"
+	h.config.Server.Contact.General.Email = "reports@example.com"
 	api := jsonAPIForTest(h)
 	base := h.config.APIBasePath() + h.config.AdminBasePath() + "/pages"
 	call := func(method, path, body string) *httptest.ResponseRecorder {
@@ -56,8 +57,41 @@ func TestAdminPagesAPIUpdatePreviewResetAndContactSecret(t *testing.T) {
 		t.Fatalf("preview did not sanitize and shift headings: status=%d body=%s", preview.Code, preview.Body.String())
 	}
 	contact := call(http.MethodGet, base+"/contact", "")
-	if contact.Code != http.StatusOK || strings.Contains(contact.Body.String(), h.config.Server.Pages.Contact.CaptchaSecretKey) {
-		t.Fatalf("contact settings response leaked or failed: status=%d body=%s", contact.Code, contact.Body.String())
+	if contact.Code != http.StatusOK || strings.Contains(contact.Body.String(), h.config.Server.Pages.Contact.CaptchaSecretKey) || !strings.Contains(contact.Body.String(), `"recipient_email": "reports@example.com"`) {
+		t.Fatalf("contact settings response leaked, omitted recipient, or failed: status=%d body=%s", contact.Code, contact.Body.String())
+	}
+	contactUpdate := call(http.MethodPatch, base+"/contact", `{"recipient_email":"reports@example.org"}`)
+	if contactUpdate.Code != http.StatusOK || h.config.Server.Contact.General.Email != "reports@example.org" {
+		t.Fatalf("PATCH contact recipient: status=%d body=%s recipient=%q", contactUpdate.Code, contactUpdate.Body.String(), h.config.Server.Contact.General.Email)
+	}
+	invalidRecipient := call(http.MethodPatch, base+"/contact", `{"recipient_email":"not-an-email"}`)
+	if invalidRecipient.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PATCH invalid contact recipient: status=%d body=%s", invalidRecipient.Code, invalidRecipient.Body.String())
+	}
+	clearRecipient := call(http.MethodPatch, base+"/contact", `{"recipient_email":""}`)
+	if clearRecipient.Code != http.StatusOK || h.config.Server.Contact.General.Email != "" {
+		t.Fatalf("PATCH clear contact recipient: status=%d body=%s recipient=%q", clearRecipient.Code, clearRecipient.Body.String(), h.config.Server.Contact.General.Email)
+	}
+	help := call(http.MethodPatch, base+"/help", `{"mcp":"Project tool guide"}`)
+	if help.Code != http.StatusOK || h.config.Server.Pages.Help.MCP != "Project tool guide" {
+		t.Fatalf("PATCH help: status=%d body=%s", help.Code, help.Body.String())
+	}
+	readWriteBearer, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatalf("GenerateToken read-write: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), svc.store.db, database.TimeoutWrite,
+		`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope) VALUES (?, ?, 'pages-read-write-test', ?, ?, ?)`,
+		string(security.OwnerAdmin), admin.ID, security.HashToken(readWriteBearer), security.TokenPrefixDisplay(readWriteBearer), string(security.ScopeReadWrite)); err != nil {
+		t.Fatalf("insert read-write admin token: %v", err)
+	}
+	previewReq := httptest.NewRequest(http.MethodPost, base+"/about/preview", strings.NewReader(`{"body":"preview"}`))
+	previewReq.Header.Set("Authorization", "Bearer "+readWriteBearer)
+	previewReq.Header.Set("Content-Type", "application/json")
+	previewRes := httptest.NewRecorder()
+	api.ServeHTTP(previewRes, previewReq)
+	if previewRes.Code != http.StatusForbidden {
+		t.Fatalf("read-write preview scope: status=%d body=%s", previewRes.Code, previewRes.Body.String())
 	}
 	reset := call(http.MethodDelete, base+"/about", "")
 	if reset.Code != http.StatusOK {

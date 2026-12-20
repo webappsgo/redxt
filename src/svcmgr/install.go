@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 
 	"github.com/webappsgo/redxt/src/pidfile"
 )
@@ -17,15 +18,24 @@ type unitFile struct {
 	Executable bool
 }
 
+var (
+	ErrNoUserServiceAvailable         = errors.New("service: no per-user service manager is available")
+	ErrSystemServiceRequiresElevation = errors.New("service: managing the system service requires administrator privileges")
+)
+
 // unitFiles returns the file(s) init requires, rendered from m.Ctx.
 // InitWindowsSCM has none - the Windows Service Control Manager stores
 // the service definition in the registry, not a file.
 func (m *Manager) unitFiles(init InitSystem) []unitFile {
-	name := m.Ctx.InternalName
+	name := m.Ctx.serviceName()
 	plist := m.Ctx.plistName()
+	path := UnitPath(init, m.Root, name, plist)
+	if m.Ctx.UserService {
+		path = UserUnitPath(init, m.Root, m.Ctx.UserHome, name, plist)
+	}
 	switch init {
 	case InitSystemd:
-		return []unitFile{{UnitPath(init, m.Root, name, plist), RenderSystemd(m.Ctx), false}}
+		return []unitFile{{path, RenderSystemd(m.Ctx), false}}
 	case InitOpenRC:
 		return []unitFile{{UnitPath(init, m.Root, name, plist), RenderOpenRC(m.Ctx), true}}
 	case InitSysVinit:
@@ -39,7 +49,7 @@ func (m *Manager) unitFiles(init InitSystem) []unitFile {
 	case InitRcd:
 		return []unitFile{{UnitPath(init, m.Root, name, plist), RenderRcd(m.Ctx), true}}
 	case InitLaunchd:
-		return []unitFile{{UnitPath(init, m.Root, name, plist), RenderLaunchd(m.Ctx), false}}
+		return []unitFile{{path, RenderLaunchd(m.Ctx), false}}
 	default:
 		return nil
 	}
@@ -60,9 +70,17 @@ type initCommands struct {
 // commandsFor builds the lifecycle commands for init, given the primary
 // unit file path already resolved by unitFiles.
 func (m *Manager) commandsFor(init InitSystem, unitPath string) initCommands {
-	name := m.Ctx.InternalName
+	name := m.Ctx.serviceName()
 	switch init {
 	case InitSystemd:
+		if m.Ctx.UserService {
+			return initCommands{
+				Start: []string{"systemctl", "--user", "start", name}, Stop: []string{"systemctl", "--user", "stop", name},
+				Restart: []string{"systemctl", "--user", "restart", name}, Reload: []string{"systemctl", "--user", "reload", name},
+				Enable: []string{"systemctl", "--user", "enable", name}, Disable: []string{"systemctl", "--user", "disable", name},
+				IsEnabled: []string{"systemctl", "--user", "is-enabled", name},
+			}
+		}
 		return initCommands{
 			Start:     []string{"systemctl", "start", name},
 			Stop:      []string{"systemctl", "stop", name},
@@ -129,6 +147,52 @@ func (m *Manager) commandsFor(init InitSystem, unitPath string) initCommands {
 	}
 }
 
+func (m *Manager) userUnitPath(init InitSystem) string {
+	if m.Ctx.UserHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		m.Ctx.UserHome = home
+	}
+	return UserUnitPath(init, m.Root, m.Ctx.UserHome, m.Ctx.serviceName(), m.Ctx.plistName())
+}
+
+func (m *Manager) selectExistingUserService(init InitSystem) bool {
+	if m.Ctx.UserService {
+		return true
+	}
+	if init == InitWindowsSCM {
+		if _, err := m.Runner.Output("schtasks", "/Query", "/TN", m.Ctx.serviceName()); err == nil {
+			m.Ctx.UserService = true
+			return true
+		}
+		return false
+	}
+	path := m.userUnitPath(init)
+	if path != "" && m.FileLU.Exists(path) {
+		m.Ctx.UserService = true
+		return true
+	}
+	return false
+}
+
+func (m *Manager) requireLifecycleTarget(init InitSystem) error {
+	if m.Elevated || m.selectExistingUserService(init) {
+		return nil
+	}
+	if m.FileLU.Exists(UnitPath(init, m.Root, m.Ctx.serviceName(), m.Ctx.plistName())) {
+		return ErrSystemServiceRequiresElevation
+	}
+	if init == InitWindowsSCM {
+		if status, err := winStatus(m.Ctx.serviceName()); err == nil && status.Installed {
+			return ErrSystemServiceRequiresElevation
+		}
+		return fmt.Errorf("service: no per-user task %s is installed", m.Ctx.serviceName())
+	}
+	return fmt.Errorf("service: no per-user %s service is installed", m.Ctx.serviceName())
+}
+
 // writeUnitFiles writes every file in files to disk, creating parent
 // directories as needed and marking scripts executable per AI.md PART 25.
 func writeUnitFiles(files []unitFile) error {
@@ -156,10 +220,36 @@ func (m *Manager) Install() error {
 	}
 
 	if init == InitWindowsSCM {
-		return winInstall(m.Ctx)
+		if m.Elevated {
+			return winInstall(m.Ctx)
+		}
+		m.Ctx.UserService = true
+		if err := m.prepareUserResources(); err != nil {
+			return err
+		}
+		command := fmt.Sprintf("\"%s\"", m.Ctx.BinaryPath)
+		if err := m.Runner.Run("schtasks", "/Create", "/SC", "ONLOGON", "/TN", m.Ctx.serviceName(), "/TR", command, "/F"); err != nil {
+			return fmt.Errorf("service: creating per-user scheduled task: %w", err)
+		}
+		return nil
 	}
 	if m.Elevated {
 		if err := m.prepareSystemResources(); err != nil {
+			return err
+		}
+	} else {
+		if init != InitSystemd && init != InitLaunchd {
+			return ErrNoUserServiceAvailable
+		}
+		m.Ctx.UserService = true
+		if m.Ctx.UserHome == "" {
+			home, homeErr := os.UserHomeDir()
+			if homeErr != nil {
+				return fmt.Errorf("service: resolving user home: %w", homeErr)
+			}
+			m.Ctx.UserHome = home
+		}
+		if err := m.prepareUserResources(); err != nil {
 			return err
 		}
 	}
@@ -175,13 +265,30 @@ func (m *Manager) Install() error {
 	cmds := m.commandsFor(init, files[0].Path)
 	if len(cmds.Enable) > 0 {
 		if err := m.Runner.Run(cmds.Enable[0], cmds.Enable[1:]...); err != nil {
-			return fmt.Errorf("service: enabling %s: %w", m.Ctx.InternalName, err)
+			return fmt.Errorf("service: enabling %s: %w", m.Ctx.serviceName(), err)
 		}
 	}
 	if err := m.Runner.Run(cmds.Start[0], cmds.Start[1:]...); err != nil {
-		return fmt.Errorf("service: starting %s: %w", m.Ctx.InternalName, err)
+		return fmt.Errorf("service: starting %s: %w", m.Ctx.serviceName(), err)
 	}
-	m.logf("info", "service: installed and started %s (%s)", m.Ctx.InternalName, init)
+	m.logf("info", "service: installed and started %s (%s)", m.Ctx.serviceName(), init)
+	return nil
+}
+
+func (m *Manager) prepareUserResources() error {
+	for _, dir := range []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.CacheDir, m.Ctx.LogDir, filepath.Dir(m.Ctx.PIDFile)} {
+		if dir == "" || dir == "." {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("service: creating user directory %s: %w", dir, err)
+		}
+	}
+	if m.Ctx.BackupDir != "" {
+		if err := os.MkdirAll(m.Ctx.BackupDir, 0o700); err != nil {
+			return fmt.Errorf("service: creating user backup directory %s: %w", m.Ctx.BackupDir, err)
+		}
+	}
 	return nil
 }
 
@@ -245,6 +352,19 @@ var ErrUninstallAborted = errors.New("service: uninstall aborted by operator")
 // for AI.md PART 24's confirmation prompt before doing anything
 // destructive.
 func (m *Manager) Uninstall() (UninstallResult, error) {
+	init, err := m.detectInit()
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	if !m.Elevated && !m.selectExistingUserService(init) {
+		if init == InitWindowsSCM {
+			if status, statusErr := winStatus(m.Ctx.serviceName()); statusErr == nil && status.Installed {
+				return UninstallResult{}, ErrSystemServiceRequiresElevation
+			}
+		} else if m.FileLU.Exists(UnitPath(init, m.Root, m.Ctx.serviceName(), m.Ctx.plistName())) {
+			return UninstallResult{}, ErrSystemServiceRequiresElevation
+		}
+	}
 	confirm := m.Confirm
 	if confirm == nil {
 		confirm = defaultConfirm
@@ -253,14 +373,15 @@ func (m *Manager) Uninstall() (UninstallResult, error) {
 		return UninstallResult{}, ErrUninstallAborted
 	}
 
-	init, err := m.detectInit()
-	if err != nil {
-		return UninstallResult{}, err
-	}
-
 	if init == InitWindowsSCM {
-		if err := winUninstall(m.Ctx); err != nil {
-			return UninstallResult{}, err
+		var uninstallErr error
+		if m.Ctx.UserService {
+			uninstallErr = m.Runner.Run("schtasks", "/Delete", "/TN", m.Ctx.serviceName(), "/F")
+		} else {
+			uninstallErr = winUninstall(m.Ctx)
+		}
+		if uninstallErr != nil {
+			return UninstallResult{}, uninstallErr
 		}
 	} else {
 		files := m.unitFiles(init)
@@ -285,12 +406,14 @@ func (m *Manager) Uninstall() (UninstallResult, error) {
 		}
 	}
 
-	for _, dir := range []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.CacheDir, m.Ctx.LogDir, m.Ctx.BackupDir} {
-		if dir == "" {
-			continue
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			return UninstallResult{}, fmt.Errorf("service: removing %s: %w", dir, err)
+	if !m.Ctx.PreserveData {
+		for _, dir := range []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.CacheDir, m.Ctx.LogDir, m.Ctx.BackupDir} {
+			if dir == "" {
+				continue
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				return UninstallResult{}, fmt.Errorf("service: removing %s: %w", dir, err)
+			}
 		}
 	}
 	if m.Ctx.PIDFile != "" {
@@ -299,8 +422,10 @@ func (m *Manager) Uninstall() (UninstallResult, error) {
 		}
 	}
 
-	if err := m.deleteSystemUser(); err != nil {
-		m.logf("warn", "service: deleting system user %s: %v", m.Ctx.InternalName, err)
+	if !m.Ctx.UserService && !m.Ctx.KeepSystemUser {
+		if err := m.deleteSystemUser(); err != nil {
+			m.logf("warn", "service: deleting system user %s: %v", m.Ctx.serviceName(), err)
+		}
 	}
 
 	return UninstallResult{
@@ -342,8 +467,18 @@ func (m *Manager) Disable() error {
 	if err != nil {
 		return err
 	}
+	if err := m.requireLifecycleTarget(init); err != nil {
+		return err
+	}
 	if init == InitWindowsSCM {
-		return winStop(m.Ctx.InternalName)
+		if m.Ctx.UserService {
+			if err := m.Runner.Run("schtasks", "/Change", "/TN", m.Ctx.serviceName(), "/DISABLE"); err != nil {
+				return err
+			}
+			_ = m.Runner.Run("schtasks", "/End", "/TN", m.Ctx.serviceName())
+			return nil
+		}
+		return winStop(m.Ctx.serviceName())
 	}
 	files := m.unitFiles(init)
 	if len(files) == 0 {
@@ -351,11 +486,11 @@ func (m *Manager) Disable() error {
 	}
 	cmds := m.commandsFor(init, files[0].Path)
 	if err := m.Runner.Run(cmds.Stop[0], cmds.Stop[1:]...); err != nil {
-		return fmt.Errorf("service: stopping %s: %w", m.Ctx.InternalName, err)
+		return fmt.Errorf("service: stopping %s: %w", m.Ctx.serviceName(), err)
 	}
 	if len(cmds.Disable) > 0 {
 		if err := m.Runner.Run(cmds.Disable[0], cmds.Disable[1:]...); err != nil {
-			return fmt.Errorf("service: disabling %s: %w", m.Ctx.InternalName, err)
+			return fmt.Errorf("service: disabling %s: %w", m.Ctx.serviceName(), err)
 		}
 	}
 	return nil
@@ -381,23 +516,37 @@ func (m *Manager) runLifecycle(action string) error {
 	if err != nil {
 		return err
 	}
+	if err := m.requireLifecycleTarget(init); err != nil {
+		return err
+	}
 	if init == InitWindowsSCM {
+		if m.Ctx.UserService {
+			if action == "restart" || action == "reload" {
+				_ = m.Runner.Run("schtasks", "/End", "/TN", m.Ctx.serviceName())
+				return m.Runner.Run("schtasks", "/Run", "/TN", m.Ctx.serviceName())
+			}
+			command := "/Run"
+			if action == "stop" {
+				command = "/End"
+			}
+			return m.Runner.Run("schtasks", command, "/TN", m.Ctx.serviceName())
+		}
 		switch action {
 		case "start":
-			return winStart(m.Ctx.InternalName)
+			return winStart(m.Ctx.serviceName())
 		case "stop":
-			return winStop(m.Ctx.InternalName)
+			return winStop(m.Ctx.serviceName())
 		case "restart":
-			if err := winStop(m.Ctx.InternalName); err != nil {
+			if err := winStop(m.Ctx.serviceName()); err != nil {
 				return err
 			}
-			return winStart(m.Ctx.InternalName)
+			return winStart(m.Ctx.serviceName())
 		case "reload":
 			// The Windows SCM has no reload signal; restart stands in.
-			if err := winStop(m.Ctx.InternalName); err != nil {
+			if err := winStop(m.Ctx.serviceName()); err != nil {
 				return err
 			}
-			return winStart(m.Ctx.InternalName)
+			return winStart(m.Ctx.serviceName())
 		}
 	}
 
@@ -437,7 +586,7 @@ func (m *Manager) runLifecycle(action string) error {
 		return fmt.Errorf("service: unknown lifecycle action %q", action)
 	}
 	if err := m.Runner.Run(cmd[0], cmd[1:]...); err != nil {
-		return fmt.Errorf("service: %s %s: %w", action, m.Ctx.InternalName, err)
+		return fmt.Errorf("service: %s %s: %w", action, m.Ctx.serviceName(), err)
 	}
 	return nil
 }
@@ -451,7 +600,17 @@ func (m *Manager) Status() (Status, error) {
 		return Status{}, err
 	}
 	if init == InitWindowsSCM {
-		return winStatus(m.Ctx.InternalName)
+		if !m.Elevated && m.selectExistingUserService(init) {
+			output, err := m.Runner.Output("schtasks", "/Query", "/TN", m.Ctx.serviceName(), "/FO", "LIST", "/V")
+			if err != nil {
+				return Status{}, err
+			}
+			return Status{Installed: true, AutoStart: true, Running: strings.Contains(strings.ToLower(string(output)), "running")}, nil
+		}
+		return winStatus(m.Ctx.serviceName())
+	}
+	if !m.Elevated {
+		m.selectExistingUserService(init)
 	}
 
 	files := m.unitFiles(init)

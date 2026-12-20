@@ -197,6 +197,13 @@ func (s *Service) Access(ctx context.Context, orgID, userID int64) (OrgAccess, e
 	if err != nil {
 		return OrgAccess{}, ErrNotFound
 	}
+	if tokenRole, restricted := tokenRoleFromContext(ctx); restricted {
+		granted, roleErr := user.ParseRole(tokenRole)
+		if roleErr != nil {
+			return OrgAccess{}, ErrForbidden
+		}
+		role = user.CapRole(role, granted)
+	}
 	return OrgAccess{Org: org, Role: role}, nil
 }
 
@@ -220,6 +227,16 @@ func (s *Service) AccessBySlug(ctx context.Context, slug string, userID int64) (
 		return OrgAccess{}, ErrNotFound
 	}
 	return OrgAccess{Org: org, Role: role}, nil
+}
+
+// OrgIDBySlug resolves an organization slug for a credential already scoped
+// to that organization. Callers must compare the returned ID with the token.
+func (s *Service) OrgIDBySlug(ctx context.Context, slug string) (int64, error) {
+	org, err := s.store.OrgBySlug(ctx, slug)
+	if err != nil {
+		return 0, ErrNotFound
+	}
+	return org.ID, nil
 }
 
 // require resolves access and checks one permission in a single step,

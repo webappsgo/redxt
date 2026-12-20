@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/update"
@@ -51,31 +52,32 @@ var agentDevelVersion = regexp.MustCompile(`^(devel|[0-9a-fA-F]{7,40})$`)
 // maybeUpdateAgent handles explicit checks and installations. The daemon calls
 // the same decision path on connect and on its configured update interval.
 func maybeUpdateAgent(client *HTTPClient, action string, out, errOut io.Writer) int {
+	lang := client.outputLanguage()
 	if client.BaseURL == "" {
-		_, _ = fmt.Fprintln(errOut, "no server configured")
+		writeAgentUpdateError(client, errOut, "no_server", nil)
 		return 1
 	}
 	if client.Token == "" {
-		_, _ = fmt.Fprintln(errOut, "agent updates require an agent token")
+		writeAgentUpdateError(client, errOut, "token_required", nil)
 		return 1
 	}
 	state, err := checkAgentUpdate(client)
 	if err != nil {
-		_, _ = fmt.Fprintf(errOut, "agent update check failed: %v\n", err)
+		writeAgentUpdateError(client, errOut, "check_failed", map[string]string{"error": err.Error()})
 		return 1
 	}
 	doc, platform, release := state.discovery, state.platform, state.release
 	current, ok, available, belowMinimum := state.current, state.published, state.available, state.required
 	if action == "check" {
 		if available {
-			_, _ = fmt.Fprintf(out, "Agent update available: %s (current %s)\n", release.Version, current)
+			_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "update.agent.available", map[string]string{"version": release.Version, "current": current}))
 		} else if !ok {
-			_, _ = fmt.Fprintf(out, "No agent release is published for %s (current %s)\n", platform, current)
+			writeAgentUpdateError(client, errOut, "no_release", map[string]string{"platform": platform, "current": current})
 		} else {
-			_, _ = fmt.Fprintf(out, "Agent is up to date: %s\n", current)
+			_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "update.agent.up_to_date", map[string]string{"version": current}))
 		}
 		if belowMinimum {
-			agentUpdateEvent(errOut, "agent.update_forced", current, doc.AgentMinVersion)
+			writeForcedAgentUpdate(client, errOut, current, doc.AgentMinVersion)
 			return 1
 		}
 		if !ok {
@@ -85,18 +87,18 @@ func maybeUpdateAgent(client *HTTPClient, action string, out, errOut io.Writer) 
 	}
 	if !available {
 		if belowMinimum {
-			agentUpdateEvent(errOut, "agent.update_forced", current, doc.AgentMinVersion)
+			writeForcedAgentUpdate(client, errOut, current, doc.AgentMinVersion)
 			return 1
 		}
 		if !ok {
-			_, _ = fmt.Fprintf(out, "No agent release is published for %s (current %s)\n", platform, current)
+			writeAgentUpdateError(client, errOut, "no_release", map[string]string{"platform": platform, "current": current})
 			return 1
 		}
-		_, _ = fmt.Fprintf(out, "Agent is up to date: %s\n", current)
+		_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "update.agent.up_to_date", map[string]string{"version": current}))
 		return 0
 	}
 	if action != "yes" {
-		_, _ = fmt.Fprintf(out, "Agent update available: %s (run --update yes to install)\n", release.Version)
+		_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "update.agent.install_hint", map[string]string{"version": release.Version}))
 		return 0
 	}
 	return installAgentState(client, state, errOut)
@@ -107,8 +109,8 @@ func installAgentState(client *HTTPClient, state agentUpdateState, errOut io.Wri
 	if state.required {
 		meetsMinimum, err := agentVersionBelowMinimum(state.release.Version, minimum)
 		if err != nil || meetsMinimum {
-			agentUpdateEvent(errOut, "agent.update_forced", state.current, minimum)
-			_, _ = fmt.Fprintf(errOut, "published agent release %s does not meet minimum %s\n", state.release.Version, minimum)
+			writeForcedAgentUpdate(client, errOut, state.current, minimum)
+			writeAgentUpdateError(client, errOut, "published_below_minimum", map[string]string{"version": state.release.Version, "minimum": minimum})
 			return 1
 		}
 	}
@@ -118,7 +120,7 @@ func installAgentState(client *HTTPClient, state agentUpdateState, errOut io.Wri
 		dataDir = dataDirs[0]
 	}
 	if err := writePendingAgentUpdate(dataDir, state.current, state.release.Version); err != nil {
-		_, _ = fmt.Fprintf(errOut, "agent update failed: record pending update: %v\n", err)
+		writeAgentUpdateError(client, errOut, "pending_failed", map[string]string{"error": err.Error()})
 		return 1
 	}
 	if err := installAgentRelease(client, state.discovery.API.CurrentVersion, state.platform, state.release); err != nil {
@@ -128,11 +130,26 @@ func installAgentState(client *HTTPClient, state agentUpdateState, errOut io.Wri
 			event = "agent.update_checksum_invalid"
 		}
 		agentUpdateEvent(errOut, event, state.current, state.release.Version)
-		_, _ = fmt.Fprintf(errOut, "agent update failed: %v\n", err)
+		writeAgentUpdateError(client, errOut, "failed", map[string]string{"error": err.Error()})
 		return 1
 	}
 	// Service managers restart the process after EX_TEMPFAIL (75).
 	return 75
+}
+
+func writeForcedAgentUpdate(client *HTTPClient, out io.Writer, current, minimum string) {
+	agentUpdateEvent(out, "agent.update_forced", current, minimum)
+	writeAgentUpdateError(client, out, "below_minimum", map[string]string{"current": current, "minimum": minimum})
+}
+
+func writeAgentUpdateError(client *HTTPClient, output io.Writer, key string, values map[string]string) {
+	lang := client.outputLanguage()
+	message := i18n.TranslateFormat(lang, "update.agent."+key, values)
+	_, _ = fmt.Fprintf(output, "%s: %s\n", i18n.Translate(lang, "common.error"), message)
+}
+
+func writeAgentUpdateWarning(client *HTTPClient, output io.Writer, key string, values map[string]string) {
+	_, _ = fmt.Fprintln(output, i18n.TranslateFormat(client.outputLanguage(), "update.agent."+key, values))
 }
 
 type pendingAgentUpdate struct {
@@ -284,6 +301,7 @@ func installAgentRelease(client *HTTPClient, apiVersion, platform string, releas
 		return err
 	}
 	req.Header.Set("User-Agent", UserAgent())
+	req.Header.Set("Accept-Language", client.outputLanguage())
 	req.Header.Set("Authorization", "Bearer "+client.Token)
 	req.Header.Set("Accept", "application/octet-stream")
 	resp, err := http.DefaultClient.Do(req)

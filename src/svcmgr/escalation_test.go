@@ -14,16 +14,19 @@ func TestDetectEscalationMethodsElevatedShortCircuits(t *testing.T) {
 
 func TestDetectEscalationMethodsLinuxOrder(t *testing.T) {
 	pl := newFakePathLookup("doas", "pkexec", "su", "sudo")
+	pl.allowed["sudo -n true"] = true
+	pl.allowed["doas -n true"] = true
 	got, err := DetectEscalationMethods("linux", false, pl)
 	if err != nil {
 		t.Fatalf("DetectEscalationMethods: %v", err)
 	}
-	want := []Method{MethodSudo, MethodSu, MethodPkexec, MethodDoas}
+	want := []Method{MethodSudo, MethodDoas}
 	assertMethodsEqual(t, got, want)
 }
 
 func TestDetectEscalationMethodsLinuxFiltersUnavailable(t *testing.T) {
 	pl := newFakePathLookup("doas")
+	pl.allowed["doas -n true"] = true
 	got, err := DetectEscalationMethods("linux", false, pl)
 	if err != nil {
 		t.Fatalf("DetectEscalationMethods: %v", err)
@@ -37,11 +40,18 @@ func TestDetectEscalationMethodsDarwinOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetectEscalationMethods: %v", err)
 	}
-	assertMethodsEqual(t, got, []Method{MethodSudo, MethodOsascript})
+	want := []Method{}
+	groups := currentGroupNames()
+	if groups["admin"] || groups["sudo"] || groups["wheel"] {
+		want = append(want, MethodSudo)
+	}
+	assertMethodsEqual(t, got, want)
 }
 
 func TestDetectEscalationMethodsBSDOrder(t *testing.T) {
 	pl := newFakePathLookup("su", "sudo", "doas")
+	pl.allowed["doas -n true"] = true
+	pl.allowed["sudo -n true"] = true
 	cases := []string{"freebsd", "openbsd", "netbsd"}
 	for _, goos := range cases {
 		t.Run(goos, func(t *testing.T) {
@@ -49,17 +59,15 @@ func TestDetectEscalationMethodsBSDOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DetectEscalationMethods(%s): %v", goos, err)
 			}
-			assertMethodsEqual(t, got, []Method{MethodDoas, MethodSudo, MethodSu})
+			assertMethodsEqual(t, got, []Method{MethodDoas, MethodSudo})
 		})
 	}
 }
 
-func TestDetectEscalationMethodsWindows(t *testing.T) {
-	got, err := DetectEscalationMethods("windows", false, newFakePathLookup())
-	if err != nil {
-		t.Fatalf("DetectEscalationMethods: %v", err)
-	}
-	assertMethodsEqual(t, got, []Method{MethodUAC, MethodRunas})
+func TestDetectedWindowsMethodsRequireAdminMembershipAndInteractiveSession(t *testing.T) {
+	assertMethodsEqual(t, detectedWindowsMethods(false, true), nil)
+	assertMethodsEqual(t, detectedWindowsMethods(true, false), nil)
+	assertMethodsEqual(t, detectedWindowsMethods(true, true), []Method{MethodUAC, MethodRunas})
 }
 
 func TestDetectEscalationMethodsUnsupportedGOOS(t *testing.T) {
@@ -70,6 +78,7 @@ func TestDetectEscalationMethodsUnsupportedGOOS(t *testing.T) {
 
 func TestDetectEscalationReturnsFirstAvailable(t *testing.T) {
 	pl := newFakePathLookup("doas")
+	pl.allowed["doas -n true"] = true
 	got, err := DetectEscalation("linux", false, pl)
 	if err != nil {
 		t.Fatalf("DetectEscalation: %v", err)
@@ -104,10 +113,10 @@ func TestEscalationCommand(t *testing.T) {
 	}{
 		{"none", MethodNone, []string{"/usr/local/bin/redxt", "--service", "--install"}},
 		{"sudo", MethodSudo, []string{"sudo", "/usr/local/bin/redxt", "--service", "--install"}},
-		{"su", MethodSu, []string{"su", "-c", "'/usr/local/bin/redxt' '--service' '--install'"}},
 		{"pkexec", MethodPkexec, []string{"pkexec", "/usr/local/bin/redxt", "--service", "--install"}},
 		{"doas", MethodDoas, []string{"doas", "/usr/local/bin/redxt", "--service", "--install"}},
-		{"runas", MethodRunas, []string{"runas", "/user:Administrator", "/usr/local/bin/redxt", "--service", "--install"}},
+		{"runas", MethodRunas, []string{"__redxt_windows_escalation__", "runas", "/usr/local/bin/redxt", "--service", "--install"}},
+		{"uac", MethodUAC, []string{"__redxt_windows_escalation__", "uac", "/usr/local/bin/redxt", "--service", "--install"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

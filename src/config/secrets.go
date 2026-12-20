@@ -1,15 +1,18 @@
 package config
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/security"
 	"gopkg.in/yaml.v3"
 )
@@ -352,6 +355,7 @@ func persistableSecretValues(cfg *Config) []storedSecret {
 			add("server.security.encryption_key_version", cfg.Server.Security.EncryptionKeyVersion)
 		}
 	}
+	add("server.agents.signing_key", cfg.Server.Agents.SigningKey)
 	add("server.notifications.email.smtp.password", cfg.Server.Notifications.Email.SMTP.Password)
 	add("server.cache.password", cfg.Server.Cache.Password)
 	if urlHasCredential(cfg.Server.Cache.URL) {
@@ -380,6 +384,9 @@ func persistableSecretValues(cfg *Config) []storedSecret {
 	if providers := providerSecretEntries(cfg.Server.Auth.LDAP.Providers, "bind_password"); len(providers) > 0 {
 		values = append(values, storedSecret{path: []string{"server", "auth", "ldap", "providers"}, value: providers})
 	}
+	if providers := generatedSAMLPrivateKeyEntries(cfg.Server.Auth.SAML.Providers); len(providers) > 0 {
+		values = append(values, storedSecret{path: []string{"server", "auth", "saml", "providers"}, value: providers})
+	}
 	for _, role := range contactRoles(&cfg.Server.Contact) {
 		webhooks := make(map[string]string)
 		for transport, url := range role.role.Webhooks {
@@ -406,8 +413,119 @@ func hasPersistableSecrets(cfg *Config) bool {
 	return len(persistableSecretValues(cfg)) > 0
 }
 
+// ClusterSecretValues returns the complete persisted secret set in a stable
+// YAML representation. The encryption key itself is delivered separately
+// during cluster join and must never be stored in srv_secrets.
+func (c *Config) ClusterSecretValues() (map[string]string, error) {
+	if c == nil {
+		return map[string]string{}, nil
+	}
+	secrets := persistableSecretValues(c)
+	values := make(map[string]string, len(secrets))
+	for _, secret := range secrets {
+		key := strings.Join(secret.path, ".")
+		if key == "server.security.encryption_key" || key == "security.encryption_key" {
+			continue
+		}
+		encoded, err := yaml.Marshal(secret.value)
+		if err != nil {
+			return nil, fmt.Errorf("config: encode cluster secret %s", key)
+		}
+		values[key] = string(encoded)
+	}
+	return values, nil
+}
+
+// ApplyClusterSecretValues updates this node's secrets file from a decrypted
+// cluster snapshot while preserving unrelated YAML nodes and comments.
+func (c *Config) ApplyClusterSecretValues(values map[string]string, previousKeys []string) error {
+	if c == nil || c.secretsWriteBlocked || c.SecretsUnavailable() {
+		return fmt.Errorf("config: cluster secrets file is unavailable")
+	}
+	secrets := make([]storedSecret, 0, len(values))
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if key == "server.security.encryption_key" || key == "security.encryption_key" {
+			continue
+		}
+		parts := strings.Split(key, ".")
+		if !validClusterSecretPath(parts) {
+			return fmt.Errorf("config: invalid cluster secret key %q", key)
+		}
+		var document yaml.Node
+		if err := yaml.Unmarshal([]byte(values[key]), &document); err != nil || len(document.Content) == 0 {
+			return fmt.Errorf("config: invalid cluster secret value for %s", key)
+		}
+		var value any
+		if err := document.Content[0].Decode(&value); err != nil {
+			return fmt.Errorf("config: decode cluster secret value for %s", key)
+		}
+		value = normalizeClusterSecretValue(key, value)
+		secrets = append(secrets, storedSecret{path: parts, value: value})
+	}
+	for _, protect := range []func(*Config, []storedSecret) error{
+		protectDNSCredentialValues,
+		protectBackupPasswordValue,
+		protectSAMLPrivateKeyValues,
+		protectAgentSigningKey,
+	} {
+		if err := protect(c, secrets); err != nil {
+			return err
+		}
+	}
+	remove := make([][]string, 0, len(previousKeys))
+	for _, key := range previousKeys {
+		if _, exists := values[key]; exists || key == "server.security.encryption_key" || key == "security.encryption_key" {
+			continue
+		}
+		parts := strings.Split(key, ".")
+		if validClusterSecretPath(parts) {
+			remove = append(remove, parts)
+		}
+	}
+	if len(secrets) == 0 && len(remove) == 0 {
+		return nil
+	}
+	return saveSecretValues(c.SecretsFile(), secrets, remove...)
+}
+
+func normalizeClusterSecretValue(key string, value any) any {
+	if strings.HasSuffix(key, ".dns_credentials") || strings.Contains(key, ".webhooks") {
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return value
+		}
+		result := make(map[string]string, len(fields))
+		for name, item := range fields {
+			if text, ok := item.(string); ok {
+				result[name] = text
+			}
+		}
+		return result
+	}
+	if strings.Contains(key, ".providers") {
+		items, ok := value.([]any)
+		if !ok {
+			return value
+		}
+		providers := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			if provider, ok := item.(map[string]any); ok {
+				providers = append(providers, provider)
+			}
+		}
+		return providers
+	}
+	return value
+}
+
 func serverConfigWithoutSecrets(cfg *Config) Config {
 	copy := *cfg
+	copy.ConfigPath.Dir = ""
 	copy.Server.Contact.Admin.Webhooks = nil
 	copy.Server.Contact.Security.Webhooks = nil
 	copy.Server.Contact.Abuse.Webhooks = nil
@@ -415,6 +533,7 @@ func serverConfigWithoutSecrets(cfg *Config) Config {
 	copy.Server.Security.EncryptionKey = ""
 	copy.Server.Security.EncryptionKeyVersion = 0
 	copy.Server.Token = ""
+	copy.Server.Agents.SigningKey = ""
 	copy.Server.Notifications.Email.SMTP.Password = ""
 	copy.Server.Cache.Password = ""
 	if urlHasCredential(copy.Server.Cache.URL) {
@@ -436,11 +555,15 @@ func serverConfigWithoutSecrets(cfg *Config) Config {
 	copy.Server.Metrics.Auth.Tokens = MetricsTokens{}
 	copy.Server.Auth.OIDC.Providers = cloneProviderList(cfg.Server.Auth.OIDC.Providers)
 	copy.Server.Auth.LDAP.Providers = cloneProviderList(cfg.Server.Auth.LDAP.Providers)
+	copy.Server.Auth.SAML.Providers = cloneProviderList(cfg.Server.Auth.SAML.Providers)
 	for _, provider := range copy.Server.Auth.OIDC.Providers {
 		delete(provider, "client_secret")
 	}
 	for _, provider := range copy.Server.Auth.LDAP.Providers {
 		delete(provider, "bind_password")
+	}
+	for _, provider := range copy.Server.Auth.SAML.Providers {
+		delete(provider, "sp_private_key_pem")
 	}
 	for _, role := range contactRoles(&copy.Server.Contact) {
 		role.role.WebhookSecrets = nil
@@ -448,13 +571,16 @@ func serverConfigWithoutSecrets(cfg *Config) Config {
 	return copy
 }
 
-func loadSecrets(cfg *Config) {
+func loadSecrets(cfg *Config, readOnly ...bool) {
 	path := cfg.secretsPath
-	if err := ensureConfigMode(path); err != nil {
-		cfg.markSecretsUnavailable(0)
-		cfg.warnf("ignoring secrets file %s: cannot secure private file: %v", path, err)
-		cfg.secretsWriteBlocked = true
-		return
+	noWrites := len(readOnly) > 0 && readOnly[0]
+	if !noWrites {
+		if err := ensureConfigMode(path); err != nil {
+			cfg.markSecretsUnavailable(0)
+			cfg.warnf("ignoring secrets file %s: cannot secure private file: %v", path, err)
+			cfg.secretsWriteBlocked = true
+			return
+		}
 	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -503,12 +629,19 @@ func loadSecrets(cfg *Config) {
 				continue
 			}
 			selectedValue := cloneYAMLNode(matches[0])
-			if secretPath == "server.auth.oidc.providers" || secretPath == "server.auth.ldap.providers" {
+			if secretPath == "server.auth.oidc.providers" || secretPath == "server.auth.ldap.providers" || secretPath == "server.auth.saml.providers" {
 				secretField := "client_secret"
-				if secretPath == "server.auth.ldap.providers" {
+				switch secretPath {
+				case "server.auth.ldap.providers":
 					secretField = "bind_password"
+				case "server.auth.saml.providers":
+					secretField = "sp_private_key_pem"
 				}
-				filterProviderSecretNode(selectedValue, secretField, path, &warnings)
+				if secretPath == "server.auth.saml.providers" {
+					filterSAMLPrivateKeyNode(selectedValue, cfg.Server.Auth.SAML.Providers, path, &warnings)
+				} else {
+					filterProviderSecretNode(selectedValue, secretField, path, &warnings)
+				}
 				if selectedValue.Kind == yaml.SequenceNode && len(selectedValue.Content) == 0 {
 					continue
 				}
@@ -520,6 +653,7 @@ func loadSecrets(cfg *Config) {
 		}
 	}
 	applyConfigNode(selected, reflect.ValueOf(cfg).Elem(), reflect.ValueOf(*DefaultConfig()), "", path, &warnings)
+	registerConfigSources(cfg, selected, path, warnings)
 	for _, warning := range warnings {
 		cfg.warnf("%s", warning)
 	}
@@ -562,6 +696,7 @@ func configuredSecretPaths() []configSecretPath {
 		{source: []string{"server", "token"}, target: []string{"server", "token"}},
 		{source: []string{"server", "security", "encryption_key"}, target: []string{"server", "security", "encryption_key"}},
 		{source: []string{"server", "security", "encryption_key_version"}, target: []string{"server", "security", "encryption_key_version"}},
+		{source: []string{"server", "agents", "signing_key"}, target: []string{"server", "agents", "signing_key"}},
 		{source: []string{"server", "notifications", "email", "smtp", "password"}, target: []string{"server", "notifications", "email", "smtp", "password"}},
 		{source: []string{"server", "cache", "password"}, target: []string{"server", "cache", "password"}},
 		{source: []string{"server", "cache", "url"}, target: []string{"server", "cache", "url"}},
@@ -577,6 +712,7 @@ func configuredSecretPaths() []configSecretPath {
 		{source: []string{"server", "metrics", "auth", "tokens", "loki"}, target: []string{"server", "metrics", "auth", "tokens", "loki"}},
 		{source: []string{"server", "auth", "oidc", "providers"}, target: []string{"server", "auth", "oidc", "providers"}},
 		{source: []string{"server", "auth", "ldap", "providers"}, target: []string{"server", "auth", "ldap", "providers"}},
+		{source: []string{"server", "auth", "saml", "providers"}, target: []string{"server", "auth", "saml", "providers"}},
 	}
 	return paths
 }
@@ -587,6 +723,70 @@ func cloneStringMap(values map[string]string) map[string]string {
 		copy[key] = value
 	}
 	return copy
+}
+
+func decryptAgentSigningKey(cfg *Config) bool {
+	key := &cfg.Server.Agents.SigningKey
+	if *key == "" || !strings.HasPrefix(*key, "enc:") {
+		return *key != ""
+	}
+	version := cfg.Server.Security.EncryptionKeyVersion
+	if version < 1 {
+		version = 1
+	}
+	cipher, err := security.NewCipher(cfg.Server.Security.EncryptionKey, version)
+	if err == nil {
+		var plaintext string
+		plaintext, err = cipher.DecryptString(strings.TrimPrefix(*key, "enc:"))
+		if err == nil {
+			*key = plaintext
+			return false
+		}
+	}
+	cfg.warnf("ignoring unreadable agent signing key")
+	*key = ""
+	return false
+}
+
+func protectAgentSigningKey(cfg *Config, values []storedSecret) error {
+	for i := range values {
+		if strings.Join(values[i].path, ".") != "server.agents.signing_key" {
+			continue
+		}
+		key, ok := values[i].value.(string)
+		if !ok || key == "" {
+			return nil
+		}
+		if strings.HasPrefix(key, "enc:") {
+			version := cfg.Server.Security.EncryptionKeyVersion
+			if version < 1 {
+				version = 1
+			}
+			cipher, err := security.NewCipher(cfg.Server.Security.EncryptionKey, version)
+			if err != nil {
+				return fmt.Errorf("config: cannot validate encrypted agent signing key")
+			}
+			if _, err := cipher.DecryptString(strings.TrimPrefix(key, "enc:")); err != nil {
+				return fmt.Errorf("config: encrypted agent signing key is unreadable")
+			}
+			return nil
+		}
+		version := cfg.Server.Security.EncryptionKeyVersion
+		if version < 1 {
+			version = 1
+		}
+		cipher, err := security.NewCipher(cfg.Server.Security.EncryptionKey, version)
+		if err != nil {
+			return fmt.Errorf("config: cannot encrypt agent signing key without a valid server encryption key")
+		}
+		sealed, err := cipher.EncryptString(key)
+		if err != nil {
+			return fmt.Errorf("config: cannot encrypt agent signing key")
+		}
+		values[i].value = "enc:" + sealed
+		return nil
+	}
+	return nil
 }
 
 func decryptDNSCredentials(cfg *Config) bool {
@@ -605,7 +805,7 @@ func decryptDNSCredentials(cfg *Config) bool {
 			needsEncryption = true
 			continue
 		}
-		if !strings.HasPrefix(value, "enc:v1:") || cipherErr != nil {
+		if cipherErr != nil {
 			cfg.warnf("ignoring unreadable DNS credential for %s", name)
 			delete(credentials, name)
 			continue
@@ -649,12 +849,12 @@ func protectDNSCredentialValues(cfg *Config, values []storedSecret) error {
 	}
 	encrypted := make(map[string]string, len(credentials))
 	for name, value := range credentials {
-		if strings.HasPrefix(value, "enc:v1:") {
+		if strings.HasPrefix(value, "enc:") {
+			if _, err := cipher.DecryptString(strings.TrimPrefix(value, "enc:")); err != nil {
+				return fmt.Errorf("config: encrypted DNS credential is unreadable for %s", name)
+			}
 			encrypted[name] = value
 			continue
-		}
-		if strings.HasPrefix(value, "enc:") {
-			return fmt.Errorf("config: unsupported encrypted DNS credential format for %s", name)
 		}
 		sealed, err := cipher.EncryptString(value)
 		if err != nil {
@@ -673,11 +873,6 @@ func decryptBackupPassword(cfg *Config) bool {
 	}
 	if !strings.HasPrefix(*password, "enc:") {
 		return true
-	}
-	if !strings.HasPrefix(*password, "enc:v1:") {
-		cfg.warnf("ignoring backup encryption password with unsupported encrypted format")
-		*password = ""
-		return false
 	}
 	version := cfg.Server.Security.EncryptionKeyVersion
 	if version < 1 {
@@ -701,7 +896,7 @@ func decryptBackupPassword(cfg *Config) bool {
 
 func backupPasswordNeedsEncryption(cfg *Config) bool {
 	password := cfg.Server.Backup.Encryption.Password
-	return password != "" && !strings.HasPrefix(password, "enc:v1:")
+	return password != "" && !strings.HasPrefix(password, "enc:")
 }
 
 func protectBackupPasswordValue(cfg *Config, values []storedSecret) error {
@@ -710,11 +905,22 @@ func protectBackupPasswordValue(cfg *Config, values []storedSecret) error {
 			continue
 		}
 		password, ok := values[i].value.(string)
-		if !ok || password == "" || strings.HasPrefix(password, "enc:v1:") {
+		if !ok || password == "" {
 			return nil
 		}
 		if strings.HasPrefix(password, "enc:") {
-			return fmt.Errorf("config: unsupported encrypted backup password format")
+			version := cfg.Server.Security.EncryptionKeyVersion
+			if version < 1 {
+				version = 1
+			}
+			cipher, err := security.NewCipher(cfg.Server.Security.EncryptionKey, version)
+			if err != nil {
+				return fmt.Errorf("config: cannot validate encrypted backup password")
+			}
+			if _, err := cipher.DecryptString(strings.TrimPrefix(password, "enc:")); err != nil {
+				return fmt.Errorf("config: encrypted backup password is unreadable")
+			}
+			return nil
 		}
 		if strings.TrimSpace(cfg.Server.Security.EncryptionKey) == "" {
 			return fmt.Errorf("config: backup encryption password requires server.security.encryption_key")
@@ -733,6 +939,87 @@ func protectBackupPasswordValue(cfg *Config, values []storedSecret) error {
 		}
 		values[i].value = "enc:" + sealed
 		return nil
+	}
+	return nil
+}
+
+func decryptSAMLPrivateKeys(cfg *Config) bool {
+	version := cfg.Server.Security.EncryptionKeyVersion
+	if version < 1 {
+		version = 1
+	}
+	cipher, cipherErr := security.NewCipher(cfg.Server.Security.EncryptionKey, version)
+	needsEncryption := false
+	for _, provider := range cfg.Server.Auth.SAML.Providers {
+		if !samlProviderAutoGeneratesCert(cfg.Server.Auth.SAML.Providers, providerName(provider)) {
+			continue
+		}
+		value, _ := provider["sp_private_key_pem"].(string)
+		if value == "" {
+			continue
+		}
+		if !strings.HasPrefix(value, "enc:") {
+			needsEncryption = true
+			continue
+		}
+		if cipherErr != nil {
+			cfg.warnf("ignoring unreadable SAML SP private key for provider %s", providerName(provider))
+			delete(provider, "sp_private_key_pem")
+			continue
+		}
+		plaintext, err := cipher.DecryptString(strings.TrimPrefix(value, "enc:"))
+		if err != nil {
+			cfg.warnf("ignoring unreadable SAML SP private key for provider %s", providerName(provider))
+			delete(provider, "sp_private_key_pem")
+			continue
+		}
+		provider["sp_private_key_pem"] = plaintext
+	}
+	return needsEncryption
+}
+
+func protectSAMLPrivateKeyValues(cfg *Config, values []storedSecret) error {
+	var providerSecret *storedSecret
+	for i := range values {
+		if strings.Join(values[i].path, ".") == "server.auth.saml.providers" {
+			providerSecret = &values[i]
+			break
+		}
+	}
+	if providerSecret == nil {
+		return nil
+	}
+	providers, ok := providerSecret.value.([]map[string]any)
+	if !ok {
+		return nil
+	}
+	if strings.TrimSpace(cfg.Server.Security.EncryptionKey) == "" {
+		return fmt.Errorf("config: SAML SP private keys require server.security.encryption_key")
+	}
+	version := cfg.Server.Security.EncryptionKeyVersion
+	if version < 1 {
+		version = 1
+	}
+	cipher, err := security.NewCipher(cfg.Server.Security.EncryptionKey, version)
+	if err != nil {
+		return fmt.Errorf("config: cannot encrypt SAML SP private keys without a valid server encryption key")
+	}
+	for _, provider := range providers {
+		value, _ := provider["sp_private_key_pem"].(string)
+		if value == "" {
+			continue
+		}
+		if strings.HasPrefix(value, "enc:") {
+			if _, err := cipher.DecryptString(strings.TrimPrefix(value, "enc:")); err != nil {
+				return fmt.Errorf("config: encrypted SAML SP private key is unreadable for provider %s", providerName(provider))
+			}
+			continue
+		}
+		sealed, err := cipher.EncryptString(value)
+		if err != nil {
+			return fmt.Errorf("config: cannot encrypt SAML SP private key for provider %s", providerName(provider))
+		}
+		provider["sp_private_key_pem"] = "enc:" + sealed
 	}
 	return nil
 }
@@ -804,6 +1091,24 @@ func providerSecretEntries(providers []map[string]any, secretField string) []map
 	return values
 }
 
+func generatedSAMLPrivateKeyEntries(providers []map[string]any) []map[string]any {
+	var values []map[string]any
+	for _, provider := range providers {
+		if configured, ok := provider["auto_generate_cert"]; ok {
+			enabled, ok := configured.(bool)
+			if !ok || !enabled {
+				continue
+			}
+		}
+		name := providerName(provider)
+		privateKey, _ := provider["sp_private_key_pem"].(string)
+		if name != "" && privateKey != "" {
+			values = append(values, map[string]any{"name": name, "sp_private_key_pem": privateKey})
+		}
+	}
+	return values
+}
+
 func cloneProviderList(providers []map[string]any) []map[string]any {
 	copy := make([]map[string]any, len(providers))
 	for i, provider := range providers {
@@ -850,6 +1155,212 @@ func saveSecretValues(path string, values []storedSecret, remove ...[]string) er
 		return fmt.Errorf("config: marshal secrets file %s: %w", path, err)
 	}
 	return writePrivateAtomic(path, encoded, ".secrets.yml-*")
+}
+
+// StageEncryptionKey writes the next encryption key generation beside the
+// active secrets file without making it active. The staged file contains the
+// full existing secrets document so the later rename cannot discard settings.
+func (c *Config) StageEncryptionKey(key string, version int) error {
+	if c == nil || strings.TrimSpace(c.SecretsFile()) == "" {
+		return fmt.Errorf("config: secrets file path is unavailable")
+	}
+	if c.SecretsUnavailable() || c.secretsWriteBlocked {
+		return fmt.Errorf("config: secrets file is unavailable for key rotation")
+	}
+	if c.SourceReadOnly("server.security.encryption_key") || c.SourceReadOnly("server.security.encryption_key_version") {
+		return fmt.Errorf("config: encryption key is supplied by a read-only source")
+	}
+	oldCipher, err := security.NewCipher(c.Server.Security.EncryptionKey, c.Server.Security.EncryptionKeyVersion)
+	if err != nil {
+		return fmt.Errorf("config: active encryption key is invalid")
+	}
+	if version != c.Server.Security.EncryptionKeyVersion+1 {
+		return fmt.Errorf("config: staged encryption key version must be the next generation")
+	}
+	newCipher, err := security.NewCipher(key, version)
+	if err != nil {
+		return fmt.Errorf("config: invalid staged encryption key")
+	}
+	if strings.TrimSpace(key) == strings.TrimSpace(c.Server.Security.EncryptionKey) {
+		return fmt.Errorf("config: staged encryption key must differ from the active key")
+	}
+	activePath := c.SecretsFile()
+	stagedPath := activePath + ".new"
+	if _, err := os.Lstat(stagedPath); err == nil {
+		return fmt.Errorf("config: staged secrets file already exists")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("config: inspect staged secrets file: %w", err)
+	}
+	if err := ensureConfigMode(activePath); err != nil {
+		return fmt.Errorf("config: secure secrets file %s: %w", activePath, err)
+	}
+	data, err := os.ReadFile(activePath)
+	if err != nil {
+		return fmt.Errorf("config: read active secrets file: %w", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("config: cannot stage encryption key from unparseable secrets file")
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("config: cannot stage encryption key: secrets root must be a mapping")
+	}
+	root := document.Content[0]
+	if err := rekeySecretValues(root, oldCipher, newCipher); err != nil {
+		return err
+	}
+	setYAMLPath(root, []string{"server", "security", "encryption_key"}, yamlStringNode(key))
+	setYAMLPath(root, []string{"server", "security", "encryption_key_version"}, yamlIntNode(version))
+	encoded, err := yaml.Marshal(root)
+	if err != nil {
+		return fmt.Errorf("config: encode staged secrets file: %w", err)
+	}
+	if err := writePrivateAtomic(stagedPath, encoded, ".secrets.yml-stage-*"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func rekeySecretValues(node *yaml.Node, oldCipher, newCipher *security.Cipher) error {
+	switch node.Kind {
+	case yaml.MappingNode:
+		for i := 1; i < len(node.Content); i += 2 {
+			if err := rekeySecretValues(node.Content[i], oldCipher, newCipher); err != nil {
+				return err
+			}
+		}
+	case yaml.SequenceNode, yaml.DocumentNode:
+		for _, child := range node.Content {
+			if err := rekeySecretValues(child, oldCipher, newCipher); err != nil {
+				return err
+			}
+		}
+	case yaml.ScalarNode:
+		sealed, ok := strings.CutPrefix(node.Value, "enc:")
+		if !ok {
+			return nil
+		}
+		plaintext, err := oldCipher.DecryptString(sealed)
+		if err != nil {
+			return fmt.Errorf("config: cannot rotate an encrypted secrets-file value")
+		}
+		replacement, err := newCipher.EncryptString(plaintext)
+		if err != nil {
+			return fmt.Errorf("config: cannot re-encrypt a secrets-file value")
+		}
+		node.Value = "enc:" + replacement
+	}
+	return nil
+}
+
+// StagedEncryptionKey returns the key generation in secrets.yml.new when a
+// staged rotation is available for startup recovery.
+func (c *Config) StagedEncryptionKey() (key string, version int, exists bool, err error) {
+	if c == nil || strings.TrimSpace(c.SecretsFile()) == "" {
+		return "", 0, false, fmt.Errorf("config: secrets file path is unavailable")
+	}
+	path := c.SecretsFile() + ".new"
+	if err := ensureConfigMode(path); err != nil {
+		return "", 0, false, fmt.Errorf("config: secure staged secrets file: %w", err)
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("config: read staged secrets file: %w", err)
+	}
+	var staged struct {
+		Server struct {
+			Security struct {
+				EncryptionKey        string `yaml:"encryption_key"`
+				EncryptionKeyVersion int    `yaml:"encryption_key_version"`
+			} `yaml:"security"`
+		} `yaml:"server"`
+	}
+	if err := yaml.Unmarshal(data, &staged); err != nil {
+		return "", 0, false, fmt.Errorf("config: parse staged secrets file")
+	}
+	if _, err := security.NewCipher(staged.Server.Security.EncryptionKey, staged.Server.Security.EncryptionKeyVersion); err != nil {
+		return "", 0, false, fmt.Errorf("config: staged secrets file has an invalid encryption key")
+	}
+	return staged.Server.Security.EncryptionKey, staged.Server.Security.EncryptionKeyVersion, true, nil
+}
+
+// DiscardStagedEncryptionKey removes a staged key only when it matches the
+// value created by the caller. Callers must use it only before committing the
+// wrapped previous key to the database.
+func (c *Config) DiscardStagedEncryptionKey(key string, version int) error {
+	stagedKey, stagedVersion, exists, err := c.StagedEncryptionKey()
+	if err != nil || !exists {
+		return err
+	}
+	if stagedVersion != version || subtle.ConstantTimeCompare([]byte(stagedKey), []byte(key)) != 1 {
+		return fmt.Errorf("config: staged encryption key does not match the requested cleanup")
+	}
+	path := c.SecretsFile() + ".new"
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("config: remove staged secrets file: %w", err)
+	}
+	if err := syncPrivateDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("config: sync staged secrets removal: %w", err)
+	}
+	return nil
+}
+
+// ActivateStagedEncryptionKey atomically replaces secrets.yml with the staged
+// file after the caller has durably stored the wrapped previous key.
+func (c *Config) ActivateStagedEncryptionKey() error {
+	key, version, exists, err := c.StagedEncryptionKey()
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("config: staged secrets file is unavailable")
+	}
+	if version != c.Server.Security.EncryptionKeyVersion+1 {
+		return fmt.Errorf("config: staged encryption key version is not the next generation")
+	}
+	oldKey := c.Server.Security.EncryptionKey
+	oldVersion := c.Server.Security.EncryptionKeyVersion
+	c.Server.Security.EncryptionKey = key
+	c.Server.Security.EncryptionKeyVersion = version
+	snapshot, err := cloneConfigSnapshot(c)
+	if err != nil {
+		c.Server.Security.EncryptionKey = oldKey
+		c.Server.Security.EncryptionKeyVersion = oldVersion
+		return fmt.Errorf("config: snapshot staged encryption key: %w", err)
+	}
+	if err := os.Rename(c.SecretsFile()+".new", c.SecretsFile()); err != nil {
+		c.Server.Security.EncryptionKey = oldKey
+		c.Server.Security.EncryptionKeyVersion = oldVersion
+		return fmt.Errorf("config: activate staged secrets file: %w", err)
+	}
+	c.snapshot = snapshot
+	if err := syncPrivateDirectory(filepath.Dir(c.SecretsFile())); err != nil {
+		return fmt.Errorf("config: sync activated secrets file: %w", err)
+	}
+	return nil
+}
+
+func yamlStringNode(value string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+}
+
+func yamlIntNode(value int) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(value)}
+}
+
+func syncPrivateDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Sync()
 }
 
 // RemoveBackupPasswordSecret deletes the scheduled-backup password from secrets.yml.
@@ -968,6 +1479,7 @@ func stripMigratableSecrets(root *yaml.Node) bool {
 	changed = removeYAMLPath(root, []string{"server", "backup", "encryption", "password"}) || changed
 	changed = stripProviderSecretFields(root, []string{"server", "auth", "oidc", "providers"}, "client_secret") || changed
 	changed = stripProviderSecretFields(root, []string{"server", "auth", "ldap", "providers"}, "bind_password") || changed
+	changed = stripProviderSecretFields(root, []string{"server", "auth", "saml", "providers"}, "sp_private_key_pem") || changed
 	for _, role := range []string{"admin", "security", "abuse", "support"} {
 		changed = stripWebhookURLs(root, []string{"server", "contact", role, "webhooks"}) || changed
 	}
@@ -1058,6 +1570,10 @@ func writePrivateAtomic(path string, data []byte, pattern string) error {
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("config: secure temporary file for %s: %w", path, err)
+	}
+	if err := paths.EnforcePrivateFileACL(tmpPath); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("config: secure private ACL for %s: %w", path, err)
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
@@ -1194,10 +1710,13 @@ func warnNonSecretValues(node *yaml.Node, prefix, source string, warnings *[]str
 		if path == "server.ssl.letsencrypt.dns_credentials" {
 			continue
 		}
-		if path == "server.auth.oidc.providers" || path == "server.auth.ldap.providers" {
+		if path == "server.auth.oidc.providers" || path == "server.auth.ldap.providers" || path == "server.auth.saml.providers" {
 			secretField := "client_secret"
-			if path == "server.auth.ldap.providers" {
+			switch path {
+			case "server.auth.ldap.providers":
 				secretField = "bind_password"
+			case "server.auth.saml.providers":
+				secretField = "sp_private_key_pem"
 			}
 			filterProviderSecretNode(value, secretField, source, warnings)
 			continue
@@ -1241,6 +1760,48 @@ func filterProviderSecretNode(node *yaml.Node, secretField, source string, warni
 	}
 }
 
+func filterSAMLPrivateKeyNode(node *yaml.Node, configured []map[string]any, source string, warnings *[]string) {
+	filterProviderSecretNode(node, "sp_private_key_pem", source, warnings)
+	if node.Kind != yaml.SequenceNode {
+		return
+	}
+	for _, provider := range node.Content {
+		if provider.Kind != yaml.MappingNode {
+			continue
+		}
+		name := ""
+		keyIndex := -1
+		for i := 0; i+1 < len(provider.Content); i += 2 {
+			switch provider.Content[i].Value {
+			case "name":
+				name = nodeString(provider.Content[i+1])
+			case "sp_private_key_pem":
+				keyIndex = i
+			}
+		}
+		if keyIndex < 0 || samlProviderAutoGeneratesCert(configured, name) {
+			continue
+		}
+		provider.Content = append(provider.Content[:keyIndex], provider.Content[keyIndex+2:]...)
+		*warnings = append(*warnings, fmt.Sprintf("SAML private-key secret for provider %q in %s ignored because auto_generate_cert is false", name, source))
+	}
+}
+
+func samlProviderAutoGeneratesCert(providers []map[string]any, name string) bool {
+	for _, provider := range providers {
+		if providerName(provider) != name {
+			continue
+		}
+		value, exists := provider["auto_generate_cert"]
+		if !exists {
+			return true
+		}
+		enabled, ok := value.(bool)
+		return ok && enabled
+	}
+	return true
+}
+
 func secretPathAllowed(path string) bool {
 	for _, secret := range configuredSecretPaths() {
 		if path == strings.Join(secret.source, ".") {
@@ -1253,7 +1814,7 @@ func secretPathAllowed(path string) bool {
 	if strings.HasPrefix(path, "server.contact.") && strings.Contains(path, ".webhooks") {
 		return true
 	}
-	if strings.HasPrefix(path, "server.auth.ldap.providers") || strings.HasPrefix(path, "server.auth.oidc.providers") {
+	if strings.HasPrefix(path, "server.auth.ldap.providers") || strings.HasPrefix(path, "server.auth.oidc.providers") || strings.HasPrefix(path, "server.auth.saml.providers") {
 		return true
 	}
 	return strings.HasPrefix(path, "server.metrics.auth.tokens.")

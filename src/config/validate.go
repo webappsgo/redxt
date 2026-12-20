@@ -1,18 +1,28 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"math/rand"
+	"mime"
 	"net"
+	"net/netip"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/paths"
+	tftpservice "github.com/webappsgo/redxt/src/tftp"
+	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -34,6 +44,8 @@ var (
 	validAccountModes    = AccountModes
 	validVisibilities    = ProfileVisibilities
 	validBlocklistID     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	validMetaName        = regexp.MustCompile(`^[a-z0-9:_.-]+$`)
+	validAccentColor     = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 	validOrgRoles        = OrgRoles
 	reservedAdminPaths   = map[string]struct{}{
 		"about": {}, "api": {}, "assets": {}, "auth": {}, "contact": {},
@@ -57,9 +69,15 @@ const MinPasswordLength = 8
 func (c *Config) Validate() bool {
 	before := len(c.warnings)
 	def := DefaultConfig()
+	c.prepareLimitSettings(def)
 
+	c.validateDirectories()
 	c.validateServer(def)
+	c.validateExternalAuth()
 	c.validateDNS(def)
+	c.validateDHCP("dhcpv4", &c.DHCPv4, def.DHCPv4)
+	c.validateDHCP("dhcpv6", &c.DHCPv6, def.DHCPv6)
+	c.validateTFTP(def)
 	c.validateLimits(def)
 	c.validateCompression(def)
 	c.validateSession(def)
@@ -75,46 +93,109 @@ func (c *Config) Validate() bool {
 	c.validateUsers(def)
 	c.validateOrgs(def)
 	c.validateCustomDomains(def)
+	c.validateDDNSProvider(def)
 	c.validateNotifications(def)
 	c.validateScheduler(def)
 	c.validateGeoIP(def)
 	c.validateMetrics(def)
 	c.validateBackup(def)
 	c.validateRestore(def)
-	c.validateImport(def)
 	c.validateUpdate(def)
 	c.validateMaintenance(def)
 	c.validateTor(def)
 	c.validateI2P(def)
 	c.validateTracking(def)
 	c.validatePages(def)
-	c.validateBranding()
+	c.validateBranding(def)
 
 	return len(c.warnings) != before
 }
 
-func (c *Config) validateImport(def *Config) {
-	v := &c.Server.Import
-	d := def.Server.Import
-	if v.MaxArchiveSize <= 0 {
-		c.warnf("invalid import.max_archive_size %s, using %s", v.MaxArchiveSize, d.MaxArchiveSize)
-		v.MaxArchiveSize = d.MaxArchiveSize
+func (c *Config) validateDHCP(name string, listener *DHCP, def DHCP) {
+	address := unbracketAddress(strings.TrimSpace(listener.Address))
+	ip := net.ParseIP(address)
+	wrongFamily := ip != nil && (name == "dhcpv4" && ip.To4() == nil || name == "dhcpv6" && ip.To4() != nil)
+	if address != "" && (ip == nil && address != "localhost" || wrongFamily) {
+		c.warnf("invalid %s.address %q, using the server listen address", name, listener.Address)
+		listener.Address = def.Address
+	} else {
+		listener.Address = address
 	}
-	if v.MaxExpandedSize <= 0 {
-		c.warnf("invalid import.max_expanded_size %s, using %s", v.MaxExpandedSize, d.MaxExpandedSize)
-		v.MaxExpandedSize = d.MaxExpandedSize
+	advertise := unbracketAddress(strings.TrimSpace(listener.AdvertiseAddress))
+	advertiseIP := net.ParseIP(advertise)
+	wrongAdvertiseFamily := advertiseIP != nil &&
+		(name == "dhcpv4" && advertiseIP.To4() == nil || name == "dhcpv6" && advertiseIP.To4() != nil)
+	if advertise != "" && (advertiseIP == nil || wrongAdvertiseFamily ||
+		advertiseIP.IsUnspecified() || advertiseIP.IsMulticast() || advertiseIP.IsLoopback()) {
+		c.warnf("invalid %s.advertise_address %q, using no advertised address", name, listener.AdvertiseAddress)
+		listener.AdvertiseAddress = def.AdvertiseAddress
+	} else {
+		listener.AdvertiseAddress = advertise
 	}
-	if v.MaxFiles <= 0 {
-		c.warnf("invalid import.max_files %d, using %d", v.MaxFiles, d.MaxFiles)
-		v.MaxFiles = d.MaxFiles
+	if listener.Port < 1 || listener.Port > 65535 {
+		if listener.Port != 0 {
+			c.warnf("invalid %s.port %d, using %d", name, listener.Port, def.Port)
+		}
+		listener.Port = def.Port
 	}
-	if v.MaxFileSize <= 0 {
-		c.warnf("invalid import.max_file_size %s, using %s", v.MaxFileSize, d.MaxFileSize)
-		v.MaxFileSize = d.MaxFileSize
+	if name == "dhcpv6" && listener.ServerDUID != "" {
+		duid, err := hex.DecodeString(listener.ServerDUID)
+		if err != nil || len(duid) < 3 || len(duid) > 128 {
+			c.warnf("invalid dhcpv6.server_duid, using a node-derived DUID")
+			listener.ServerDUID = ""
+		} else {
+			listener.ServerDUID = hex.EncodeToString(duid)
+		}
 	}
-	if v.MaxRatio <= 0 {
-		c.warnf("invalid import.max_ratio %d, using %d", v.MaxRatio, d.MaxRatio)
-		v.MaxRatio = d.MaxRatio
+}
+
+func (c *Config) validateExternalAuth() {
+	for _, family := range []struct {
+		name   string
+		config *AuthProviderFamily
+	}{
+		{name: "oidc", config: &c.Server.Auth.OIDC},
+		{name: "ldap", config: &c.Server.Auth.LDAP},
+		{name: "saml", config: &c.Server.Auth.SAML},
+	} {
+		for i, provider := range family.config.Providers {
+			if provider == nil {
+				continue
+			}
+			value, exists := provider["enabled"]
+			if !exists {
+				provider["enabled"] = true
+				continue
+			}
+			if _, ok := value.(bool); !ok {
+				name, _ := provider["name"].(string)
+				c.warnf("invalid server.auth.%s.providers[%d].enabled for %q, using true", family.name, i, name)
+				provider["enabled"] = true
+			}
+		}
+	}
+}
+
+func (c *Config) validateDirectories() {
+	for _, setting := range []struct {
+		name  string
+		value *string
+	}{
+		{name: "data.dir", value: &c.Data.Dir},
+		{name: "cache.dir", value: &c.CachePath.Dir},
+		{name: "log.dir", value: &c.LogPath.Dir},
+		{name: "backup.dir", value: &c.BackupPath.Dir},
+	} {
+		if *setting.value == "" {
+			continue
+		}
+		clean, err := paths.SafeDirPath(*setting.value)
+		if err != nil {
+			c.warnf("invalid %s %q, using the platform default", setting.name, *setting.value)
+			*setting.value = ""
+			continue
+		}
+		*setting.value = filepath.Clean(clean)
 	}
 }
 
@@ -188,7 +269,85 @@ func validTrackingDomain(value string) bool {
 	return true
 }
 
-func (c *Config) validateBranding() {
+func (c *Config) validateBranding(def *Config) {
+	b := &c.Server.Branding
+	if c.sources["server.branding.title"] == "" && b.Title == def.Server.Branding.Title && c.Server.ApplicationName != DefaultApplicationName {
+		b.Title = c.Server.ApplicationName
+	}
+	if c.sources["server.branding.tagline"] == "" && b.Tagline.Text == "" && !b.Tagline.IsMap && c.Server.ApplicationTagline != DefaultApplicationTagline {
+		b.Tagline.Text = c.Server.ApplicationTagline
+	}
+	b.Title = strings.TrimSpace(b.Title)
+	if b.Title == "" || len(b.Title) > 120 {
+		c.warnf("invalid server.branding.title, using the built-in title")
+		b.Title = def.Server.Branding.Title
+	}
+	for name, value := range map[string]*LocalizedText{"tagline": &b.Tagline, "description": &b.Description} {
+		if value.Invalid || len(value.Text) > 4096 {
+			c.warnf("invalid server.branding.%s, using the built-in value", name)
+			*value = LocalizedText{}
+			continue
+		}
+		for language, text := range value.Translations {
+			if len(text) > 4096 || (language != "default" && !i18n.IsSupported(language)) {
+				c.warnf("invalid server.branding.%s language %q, ignoring it", name, language)
+				delete(value.Translations, language)
+			}
+		}
+		if value.IsMap && len(value.Translations) == 0 {
+			*value = LocalizedText{}
+		}
+	}
+	for key, value := range map[string]string{"favicon": b.Favicon, "logo": b.Logo, "seo.og_image": c.Server.SEO.OGImage} {
+		if !validBrandingImageValue(value) {
+			c.warnf("invalid server.%s, using the embedded default", key)
+			switch key {
+			case "favicon":
+				b.Favicon = ""
+			case "logo":
+				b.Logo = ""
+			case "seo.og_image":
+				c.Server.SEO.OGImage = ""
+			}
+		}
+	}
+	s := &c.Server.SEO
+	if len(s.TitleSeparator) > 8 {
+		c.warnf("invalid server.seo.title_separator, using %q", def.Server.SEO.TitleSeparator)
+		s.TitleSeparator = def.Server.SEO.TitleSeparator
+	}
+	if s.OpenGraph.Type == "" {
+		s.OpenGraph.Type = def.Server.SEO.OpenGraph.Type
+	}
+	if s.OpenGraph.Type != "website" && s.OpenGraph.Type != "article" {
+		c.warnf("invalid server.seo.opengraph.type, using %q", def.Server.SEO.OpenGraph.Type)
+		s.OpenGraph.Type = def.Server.SEO.OpenGraph.Type
+	}
+	if s.Twitter.Card != "summary" && s.Twitter.Card != "summary_large_image" {
+		c.warnf("invalid server.seo.twitter.card, using %q", def.Server.SEO.Twitter.Card)
+		s.Twitter.Card = def.Server.SEO.Twitter.Card
+	}
+	if len(s.MetaTags) > 20 {
+		c.warnf("server.seo.meta_tags has more than 20 entries; keeping the first 20")
+		trimmed := make(map[string]string, 20)
+		for name, value := range s.MetaTags {
+			if len(trimmed) == 20 {
+				break
+			}
+			trimmed[name] = value
+		}
+		s.MetaTags = trimmed
+	}
+	for name, value := range s.MetaTags {
+		if !validMetaName.MatchString(name) || len(value) > 4096 || isGeneratedMetaName(name) {
+			c.warnf("invalid server.seo.meta_tags entry %q, ignoring it", name)
+			delete(s.MetaTags, name)
+		}
+	}
+	if s.Canonical != "" && !validHTTPSOrigin(s.Canonical) {
+		c.warnf("invalid server.seo.canonical, using the request origin")
+		s.Canonical = ""
+	}
 	for name, entry := range c.Server.Branding.Content {
 		validName := name == "header" || name == "about" || name == "privacy" || name == "footer" || name == "terms"
 		format := entry.Format
@@ -214,6 +373,214 @@ func (c *Config) validateBranding() {
 		}
 		entry.Format = format
 		c.Server.Branding.Content[name] = entry
+	}
+}
+
+func validBrandingImageValue(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(value), "https://") {
+		u, err := url.Parse(value)
+		return err == nil && strings.EqualFold(u.Scheme, "https") && u.Hostname() != "" && u.User == nil
+	}
+	if strings.HasPrefix(value, "data:") {
+		return validBrandingDataURI(value)
+	}
+	extension := strings.ToLower(path.Ext(value))
+	return path.Base(value) == value && value != "." && value != ".." && !strings.ContainsAny(value, `/\\`) &&
+		(extension == ".svg" || extension == ".png" || extension == ".ico" || extension == ".webp" || extension == ".jpg")
+}
+
+// IsValidBrandingImageValue reports whether a branding image URL, data URI,
+// or asset file name meets the configured image format and size contract.
+func IsValidBrandingImageValue(value string) bool {
+	return validBrandingImageValue(value)
+}
+
+func validBrandingDataURI(value string) bool {
+	meta, encoded, ok := strings.Cut(strings.TrimPrefix(value, "data:"), ",")
+	if !ok {
+		return false
+	}
+	base64Encoded := strings.HasSuffix(strings.ToLower(meta), ";base64")
+	if base64Encoded {
+		meta = meta[:len(meta)-len(";base64")]
+	}
+	mediaType, params, err := mime.ParseMediaType(meta)
+	if err != nil || !allowedBrandingImageType(mediaType) || len(params) != 0 {
+		return false
+	}
+	var data []byte
+	if base64Encoded {
+		if base64.StdEncoding.DecodedLen(len(encoded)) > 256*1024+2 {
+			return false
+		}
+		data, err = base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return false
+		}
+	} else {
+		if len(encoded) > 3*(256*1024) {
+			return false
+		}
+		decoded, decodeErr := url.PathUnescape(encoded)
+		if decodeErr != nil {
+			return false
+		}
+		data = []byte(decoded)
+	}
+	return len(data) > 0 && len(data) <= 256*1024 && brandingImagePayloadMatches(mediaType, data)
+}
+
+func allowedBrandingImageType(mediaType string) bool {
+	switch strings.ToLower(mediaType) {
+	case "image/png", "image/jpeg", "image/webp", "image/x-icon", "image/svg+xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func brandingImagePayloadMatches(mediaType string, data []byte) bool {
+	switch strings.ToLower(mediaType) {
+	case "image/png":
+		return len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n"
+	case "image/jpeg":
+		return len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff
+	case "image/webp":
+		return len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP"
+	case "image/x-icon":
+		return len(data) >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0
+	case "image/svg+xml":
+		text := strings.ToLower(string(data))
+		return strings.Contains(text, "<svg") && !strings.Contains(text, "<script") && !strings.Contains(text, "javascript:") && !strings.Contains(text, "onload=")
+	default:
+		return false
+	}
+}
+
+func validHTTPSOrigin(value string) bool {
+	u, err := url.Parse(strings.TrimSpace(value))
+	return err == nil && strings.EqualFold(u.Scheme, "https") && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
+// ValidPublicOrigin reports whether value is an allowed absolute public origin.
+func ValidPublicOrigin(value string) bool {
+	return validPublicOrigin(value, publicOriginInterfaceIPs())
+}
+
+func validPublicOrigin(value string, ownIPs []net.IP) bool {
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if !validPublicOriginHost(host) {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		value, err := strconv.Atoi(port)
+		if err != nil || value < 1 || value > 65535 {
+			return false
+		}
+	}
+
+	ip := net.ParseIP(host)
+	local := strings.EqualFold(host, "localhost") || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") || strings.HasSuffix(host, ".exit")
+	if ip != nil {
+		local = ip.IsLoopback() || ip.IsPrivate()
+		if !local && !containsIP(ownIPs, ip) {
+			return false
+		}
+	} else if !local {
+		if !validPublicOriginDNSName(host) {
+			return false
+		}
+	}
+	return scheme == "https" || local
+}
+
+func publicOriginInterfaceIPs() []net.IP {
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	ips := make([]net.IP, 0, len(addresses))
+	for _, address := range addresses {
+		ip, _, err := net.ParseCIDR(address.String())
+		if err == nil && ip != nil {
+			ips = append(ips, ip)
+		}
+		if parsed, ok := address.(*net.IPAddr); ok && parsed.IP != nil {
+			ips = append(ips, parsed.IP)
+		}
+	}
+	return ips
+}
+
+func containsIP(addresses []net.IP, target net.IP) bool {
+	for _, address := range addresses {
+		if address.Equal(target) {
+			return true
+		}
+	}
+	return false
+}
+
+func validPublicOriginHost(host string) bool {
+	if host == "" || strings.ContainsAny(host, " /\\\t\r\n") {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") || strings.HasSuffix(host, ".exit") {
+		return validPublicOriginDNSName(host)
+	}
+	return validPublicOriginDNSName(host)
+}
+
+func validPublicOriginDNSName(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	if len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+				return false
+			}
+		}
+	}
+	if strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") || strings.HasSuffix(host, ".exit") {
+		return true
+	}
+	_, err := publicsuffix.EffectiveTLDPlusOne(host)
+	return err == nil
+}
+
+func isGeneratedMetaName(name string) bool {
+	switch name {
+	case "description", "keywords", "author", "robots", "viewport":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -288,6 +655,27 @@ func (c *Config) validatePages(def *Config) {
 // deliberately inherits server.listen at runtime.
 func (c *Config) validateDNS(def *Config) {
 	d := &c.DNS
+	if d.QueryLogRetentionDays < 1 || d.QueryLogRetentionDays > 3650 {
+		c.warnf("invalid dns.query_log_retention_days %d, using %d", d.QueryLogRetentionDays, def.DNS.QueryLogRetentionDays)
+		d.QueryLogRetentionDays = def.DNS.QueryLogRetentionDays
+	}
+	if forwarders, err := validateDNSForwarderPair(d.Forwarders, def.DNS.Forwarders); err != nil {
+		c.warnf("invalid dns.forwarders pair (%v), using built-in defaults", err)
+		d.Forwarders = forwarders
+	}
+	if err := ValidateDNSRecursionCIDRs(d.Recursion.AllowedCIDRs); err != nil {
+		c.warnf("invalid dns.recursion.allowed_cidrs, using built-in private-network defaults")
+		d.Recursion.AllowedCIDRs = append([]string(nil), def.DNS.Recursion.AllowedCIDRs...)
+	}
+	if anchors, err := ValidateDNSNegativeTrustAnchors(d.Recursion.NegativeTrustAnchors, time.Now().UTC()); err != nil {
+		c.warnf("invalid dns.recursion.negative_trust_anchors, disabling configured DNSSEC exceptions")
+		d.Recursion.NegativeTrustAnchors = append([]DNSNegativeTrustAnchor(nil), def.DNS.Recursion.NegativeTrustAnchors...)
+	} else {
+		d.Recursion.NegativeTrustAnchors = anchors
+	}
+	if d.Recursion.AllowAny {
+		c.warnf("dns.recursion.allow_any is enabled; recursive DNS is available to public clients")
+	}
 	address := unbracketAddress(strings.TrimSpace(d.Address))
 	if address != "" && net.ParseIP(address) == nil && address != "localhost" {
 		c.warnf("invalid dns.address %q, using the server listen address", d.Address)
@@ -331,6 +719,44 @@ func (c *Config) validateDNS(def *Config) {
 	}
 }
 
+// ValidateDNSRecursionCIDRs accepts canonical network prefixes only. The
+// operator-controlled allow_any setting is kept separate from this list.
+func ValidateDNSRecursionCIDRs(values []string) error {
+	seen := make(map[netip.Prefix]struct{}, len(values))
+	for _, value := range values {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(value))
+		if err != nil || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+			return fmt.Errorf("invalid DNS recursion CIDR")
+		}
+		if _, exists := seen[prefix]; exists {
+			return fmt.Errorf("duplicate DNS recursion CIDR")
+		}
+		seen[prefix] = struct{}{}
+	}
+	return nil
+}
+
+func (c *Config) validateTFTP(def *Config) {
+	t := &c.TFTP
+	address := unbracketAddress(strings.TrimSpace(t.Address))
+	if address != "" && net.ParseIP(address) == nil && address != "localhost" {
+		c.warnf("invalid tftp.address %q, using the server listen address", t.Address)
+		t.Address = def.TFTP.Address
+	} else {
+		t.Address = address
+	}
+	if t.Port < 1 || t.Port > 65535 {
+		if t.Port != 0 {
+			c.warnf("invalid tftp.port %d, using %d", t.Port, def.TFTP.Port)
+		}
+		t.Port = def.TFTP.Port
+	}
+	if _, err := tftpservice.ParseSourcePolicy(t.AccessCIDRs); err != nil {
+		c.warnf("invalid tftp.access_cidrs, using the private-range default")
+		t.AccessCIDRs = append([]string(nil), def.TFTP.AccessCIDRs...)
+	}
+}
+
 // validateScheduler checks server.scheduler.* per AI.md PART 19. The
 // scheduler itself has no on/off switch, so this only normalizes the
 // timezone, catch-up window, and task schedules.
@@ -362,6 +788,12 @@ func (c *Config) validateScheduler(def *Config) {
 		}
 		if task.Schedule == "" {
 			task.Schedule = defTask.Schedule
+		}
+		if task.Timeout <= 0 {
+			if task.Timeout < 0 {
+				c.warnf("invalid server.scheduler.tasks.%s.timeout %v, using %v", name, task.Timeout, defTask.Timeout)
+			}
+			task.Timeout = defTask.Timeout
 		}
 		s.Tasks[name] = task
 	}
@@ -477,6 +909,9 @@ func validGeoIPContentID(value string) bool {
 	if !ok || resourceType == "" || canonicalID == "" || strings.Contains(canonicalID, ":") {
 		return false
 	}
+	if !GeoIPContentResourceTypeRegistered(resourceType) {
+		return false
+	}
 	firstType := resourceType[0]
 	if firstType < 'a' || firstType > 'z' {
 		return false
@@ -493,6 +928,18 @@ func validGeoIPContentID(value string) bool {
 		}
 	}
 	return true
+}
+
+var geoIPContentResourceTypes = map[string]struct{}{
+	"cve":     {},
+	"dataset": {},
+}
+
+// GeoIPContentResourceTypeRegistered reports whether a public content type
+// has a registered immutable-ID route eligible for content restrictions.
+func GeoIPContentResourceTypeRegistered(resourceType string) bool {
+	_, registered := geoIPContentResourceTypes[resourceType]
+	return registered
 }
 
 // normalizeCountryList upper-cases and de-duplicates a country list,
@@ -673,7 +1120,7 @@ func (c *Config) normalizeBandwidth(value, fallback string, pattern *regexp.Rege
 		return fallback
 	}
 	if !pattern.MatchString(trimmed) {
-		c.warnf("invalid %s %q, using %q", value, name, fallback)
+		c.warnf("invalid %s %q, using %q", name, value, fallback)
 		return fallback
 	}
 	return trimmed
@@ -722,6 +1169,22 @@ func (c *Config) validateNotifications(def *Config) {
 		c.warnf("invalid notifications.retention_days %d, using %d", n.RetentionDays, def.Server.Notifications.RetentionDays)
 		n.RetentionDays = def.Server.Notifications.RetentionDays
 	}
+	if n.DatabaseError.Failures < 1 {
+		c.warnf("invalid notifications.database_error.failures %d, using %d", n.DatabaseError.Failures, def.Server.Notifications.DatabaseError.Failures)
+		n.DatabaseError.Failures = def.Server.Notifications.DatabaseError.Failures
+	}
+	if n.DatabaseError.Repeat <= 0 {
+		c.warnf("invalid notifications.database_error.repeat %v, using %v", n.DatabaseError.Repeat, def.Server.Notifications.DatabaseError.Repeat)
+		n.DatabaseError.Repeat = def.Server.Notifications.DatabaseError.Repeat
+	}
+	if n.DiskLow.ThresholdPercent < 1 || n.DiskLow.ThresholdPercent > 100 {
+		c.warnf("invalid notifications.disk_low.threshold_percent %d, using %d", n.DiskLow.ThresholdPercent, def.Server.Notifications.DiskLow.ThresholdPercent)
+		n.DiskLow.ThresholdPercent = def.Server.Notifications.DiskLow.ThresholdPercent
+	}
+	if n.DiskLow.Repeat <= 0 {
+		c.warnf("invalid notifications.disk_low.repeat %v, using %v", n.DiskLow.Repeat, def.Server.Notifications.DiskLow.Repeat)
+		n.DiskLow.Repeat = def.Server.Notifications.DiskLow.Repeat
+	}
 
 	validPositions := []string{"top-right", "top-left", "bottom-right", "bottom-left"}
 	if !contains(validPositions, strings.ToLower(n.WebUI.Position)) {
@@ -760,6 +1223,10 @@ func (c *Config) validateNotifications(def *Config) {
 // identity strings.
 func (c *Config) validateServer(def *Config) {
 	s := &c.Server
+	if s.PXE.MaxUploadBytes <= 0 {
+		c.warnf("invalid server.pxe.max_upload_bytes %d, using %s", s.PXE.MaxUploadBytes, def.Server.PXE.MaxUploadBytes)
+		s.PXE.MaxUploadBytes = def.Server.PXE.MaxUploadBytes
+	}
 	pruneAfter := s.Cluster.PruneAfter.Duration()
 	if pruneAfter < 0 || pruneAfter > 0 && pruneAfter < time.Minute {
 		c.warnf("invalid server.cluster.prune_after %s, using %s", pruneAfter, def.Server.Cluster.PruneAfter.Duration())
@@ -768,7 +1235,7 @@ func (c *Config) validateServer(def *Config) {
 	colorPreference := strings.ToLower(strings.TrimSpace(s.Output.Color))
 	if colorPreference == "" || colorPreference == "auto" {
 		s.Output.Color = colorPreference
-	} else if _, ok := ParseBool(colorPreference); !ok {
+	} else if _, err := ParseBool(colorPreference, false); err != nil {
 		c.warnf("invalid server.output.color %q, using auto", s.Output.Color)
 		s.Output.Color = "auto"
 	} else {
@@ -805,6 +1272,19 @@ func (c *Config) validateServer(def *Config) {
 	}
 
 	s.BaseURL = NormalizeBaseURL(s.BaseURL)
+	s.PublicOrigin = strings.TrimSpace(s.PublicOrigin)
+	if s.PublicOrigin != "" && !ValidPublicOrigin(s.PublicOrigin) {
+		c.warnf("invalid server.public_origin, treating it as unset")
+		s.PublicOrigin = def.Server.PublicOrigin
+	}
+	if s.URLDetection.MinSamples < 1 {
+		c.warnf("invalid server.url_detection.min_samples %d, using %d", s.URLDetection.MinSamples, def.Server.URLDetection.MinSamples)
+		s.URLDetection.MinSamples = def.Server.URLDetection.MinSamples
+	}
+	if s.URLDetection.SampleWindow.Duration() <= 0 {
+		c.warnf("invalid server.url_detection.sample_window %s, using %s", s.URLDetection.SampleWindow.Duration(), def.Server.URLDetection.SampleWindow.Duration())
+		s.URLDetection.SampleWindow = def.Server.URLDetection.SampleWindow
+	}
 
 	if strings.TrimSpace(s.ApplicationName) == "" {
 		s.ApplicationName = def.Server.ApplicationName
@@ -817,10 +1297,13 @@ func (c *Config) validateServer(def *Config) {
 		s.Security.EncryptionKeyVersion = 1
 	}
 	c.validateBlocklists(def)
+	c.validateSecurityAllowlist()
+	c.validateSecurityIPBlock(def)
 	c.requirePositiveDuration(&s.Auth.PartialSessionTTL, def.Server.Auth.PartialSessionTTL, "server.auth.partial_session_ttl")
 	c.validateSecurityTokens(def)
 	c.validateAccountLockout(def)
 	c.validatePasswordPolicy(def)
+	c.validateMFAPolicy(def)
 
 	if !IsAdminPath(s.AdminPath) {
 		if strings.TrimSpace(s.AdminPath) != "" {
@@ -844,6 +1327,68 @@ func (c *Config) validateServer(def *Config) {
 		s.SEO.Feed.MaxItems = def.Server.SEO.Feed.MaxItems
 	}
 	s.SEO.Feed.Title = strings.TrimSpace(s.SEO.Feed.Title)
+}
+
+func (c *Config) validateSecurityAllowlist() {
+	entries := c.Server.Security.Allowlist
+	if entries == nil {
+		c.Server.Security.Allowlist = []AllowlistEntry{}
+		return
+	}
+	seen := make(map[string]struct{}, len(entries))
+	valid := make([]AllowlistEntry, 0, len(entries))
+	for _, entry := range entries {
+		prefix, err := normalizeAllowlistPrefix(entry.CIDR)
+		if err != nil {
+			c.warnf("invalid server.security.allowlist CIDR %q, omitting entry", entry.CIDR)
+			continue
+		}
+		bits := prefix.Bits()
+		if prefix.Addr().Is4() && bits <= 7 || prefix.Addr().Is6() && bits <= 15 {
+			c.warnf("overly broad server.security.allowlist CIDR %q, omitting entry", entry.CIDR)
+			continue
+		}
+		cidr := prefix.String()
+		if _, duplicate := seen[cidr]; duplicate {
+			c.warnf("duplicate server.security.allowlist CIDR %q, omitting duplicate", cidr)
+			continue
+		}
+		entry.CIDR = cidr
+		entry.Description = strings.TrimSpace(entry.Description)
+		if entry.Description == "" {
+			entry.Description = "(no description)"
+		}
+		entry.AddedBy = "config"
+		seen[cidr] = struct{}{}
+		valid = append(valid, entry)
+	}
+	c.Server.Security.Allowlist = valid
+}
+
+func normalizeAllowlistPrefix(value string) (netip.Prefix, error) {
+	value = strings.TrimSpace(value)
+	if prefix, err := netip.ParsePrefix(value); err == nil {
+		addr := prefix.Addr()
+		if addr.Is4In6() && prefix.Bits() >= 96 {
+			return netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96).Masked(), nil
+		}
+		return prefix.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// NormalizeAllowlistCIDR returns the canonical CIDR for an IP or IP prefix.
+func NormalizeAllowlistCIDR(value string) (string, error) {
+	prefix, err := normalizeAllowlistPrefix(value)
+	if err != nil {
+		return "", err
+	}
+	return prefix.String(), nil
 }
 
 func (c *Config) validateBlocklists(def *Config) {
@@ -929,6 +1474,28 @@ func (c *Config) validatePasswordPolicy(def *Config) {
 	}
 }
 
+func (c *Config) validateMFAPolicy(def *Config) {
+	policy := &c.Server.Security.MFA
+	seen := make(map[string]struct{}, len(policy.Methods))
+	for _, method := range policy.Methods {
+		if method != "totp" && method != "passkey" {
+			c.warnf("invalid server.security.mfa.methods, using documented defaults")
+			policy.Methods = append([]string(nil), def.Server.Security.MFA.Methods...)
+			return
+		}
+		if _, ok := seen[method]; ok {
+			c.warnf("duplicate server.security.mfa.methods, using documented defaults")
+			policy.Methods = append([]string(nil), def.Server.Security.MFA.Methods...)
+			return
+		}
+		seen[method] = struct{}{}
+	}
+	if len(policy.Methods) == 0 {
+		c.warnf("empty server.security.mfa.methods, using documented defaults")
+		policy.Methods = append([]string(nil), def.Server.Security.MFA.Methods...)
+	}
+}
+
 func (c *Config) validateAccountLockout(def *Config) {
 	lockout := &c.Server.Security.AccountLockout
 	d := def.Server.Security.AccountLockout
@@ -956,6 +1523,23 @@ func (c *Config) validateAccountLockout(def *Config) {
 	if lockout.PermanentLockWindow <= 0 {
 		c.warnf("invalid server.security.account_lockout.permanent_lock_window %s, using %s", lockout.PermanentLockWindow, d.PermanentLockWindow)
 		lockout.PermanentLockWindow = d.PermanentLockWindow
+	}
+}
+
+func (c *Config) validateSecurityIPBlock(def *Config) {
+	settings := &c.Server.Security.IPBlock
+	defaults := def.Server.Security.IPBlock
+	if settings.FirstDuration <= 0 || settings.FirstDuration > Duration(365*24*time.Hour) {
+		c.warnf("invalid server.security.ip_block.first_duration %s, using %s", settings.FirstDuration, defaults.FirstDuration)
+		settings.FirstDuration = defaults.FirstDuration
+	}
+	if settings.MaxDuration < settings.FirstDuration || settings.MaxDuration > Duration(365*24*time.Hour) {
+		c.warnf("invalid server.security.ip_block.max_duration %s, using %s", settings.MaxDuration, defaults.MaxDuration)
+		settings.MaxDuration = defaults.MaxDuration
+	}
+	if settings.HistoryRetentionDays < 1 || settings.HistoryRetentionDays > 3650 {
+		c.warnf("invalid server.security.ip_block.history_retention_days %d, using %d", settings.HistoryRetentionDays, defaults.HistoryRetentionDays)
+		settings.HistoryRetentionDays = defaults.HistoryRetentionDays
 	}
 }
 
@@ -1067,8 +1651,45 @@ func (c *Config) validateSSL(def *Config) {
 func (c *Config) validateWeb(def *Config) {
 	w := &c.Web
 	d := def.Web
+	w.UI.Theme = strings.ToLower(strings.TrimSpace(w.UI.Theme))
+	if w.UI.Theme == "" {
+		w.UI.Theme = d.UI.Theme
+	} else if w.UI.Theme != "dark" && w.UI.Theme != "light" && w.UI.Theme != "auto" {
+		c.warnf("invalid web.ui.theme, using %q", d.UI.Theme)
+		w.UI.Theme = d.UI.Theme
+	}
+	w.UI.Accent = strings.TrimSpace(w.UI.Accent)
+	if w.UI.Accent != "" && !validAccentColor.MatchString(w.UI.Accent) {
+		c.warnf("invalid web.ui.accent, using the built-in color")
+		w.UI.Accent = ""
+	}
 
 	w.CORS = strings.TrimSpace(w.CORS)
+	if err := ValidateCORS(w.CORS); err != nil {
+		c.warnf("invalid web.cors, using %q: %v", d.CORS, err)
+		w.CORS = d.CORS
+	}
+	sections := make([]LLMSSection, 0, min(len(w.LLMS.CustomSections), 10))
+	for i, section := range w.LLMS.CustomSections {
+		section.Title = strings.TrimSpace(section.Title)
+		name := section.Title
+		if name == "" {
+			name = fmt.Sprintf("custom_sections[%d]", i)
+		}
+		if i >= 10 || utf8.RuneCountInString(section.Title) < 1 || utf8.RuneCountInString(section.Title) > 80 || utf8.RuneCountInString(section.Content) > 4096 {
+			c.warnf("invalid web.llms.custom_sections item %q, dropping it", name)
+			continue
+		}
+		sections = append(sections, section)
+	}
+	w.LLMS.CustomSections = sections
+	if w.Announcements.Messages == nil {
+		w.Announcements.Messages = []Announcement{}
+	}
+	if err := ValidateAnnouncements(w.Announcements); err != nil {
+		c.warnf("invalid web.announcements, using defaults: %v", err)
+		w.Announcements = d.Announcements
+	}
 	w.Robots.Allow = normalizeRobotsPaths(w.Robots.Allow, d.Robots.Allow, "web.robots.allow", c.warnf)
 	w.Robots.Deny = normalizeRobotsPaths(w.Robots.Deny, d.Robots.Deny, "web.robots.deny", c.warnf)
 	w.Security.ReportURL = strings.TrimSpace(w.Security.ReportURL)
@@ -1097,6 +1718,48 @@ func (c *Config) validateWeb(def *Config) {
 		c.warnf("web.hsts.preload requires include_subdomains and a max_age of at least 31536000, dropping preload")
 		w.HSTS.Preload = false
 	}
+}
+
+// ValidateCORS accepts the documented wildcard, disable value, resolution
+// keywords, and comma-separated HTTP origins.
+func ValidateCORS(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "*" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	for _, raw := range parts {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			return fmt.Errorf("empty origin")
+		}
+		switch strings.ToLower(part) {
+		case "fqdn", "remote":
+			continue
+		case "*":
+			return fmt.Errorf("wildcard cannot be combined with an origin list")
+		}
+		origin, err := url.Parse(part)
+		if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" || origin.User != nil || (origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" {
+			return fmt.Errorf("%q is not an HTTP origin", part)
+		}
+		host := origin.Hostname()
+		if host == "" {
+			return fmt.Errorf("%q has no hostname", part)
+		}
+		if net.ParseIP(host) == nil {
+			if _, err := idna.Lookup.ToASCII(host); err != nil {
+				return fmt.Errorf("%q has an invalid hostname", part)
+			}
+		}
+		if port := origin.Port(); port != "" {
+			value, err := strconv.Atoi(port)
+			if err != nil || value < 1 || value > 65535 {
+				return fmt.Errorf("%q has an invalid port", part)
+			}
+		}
+	}
+	return nil
 }
 
 func normalizeRobotsPaths(values, defaults []string, key string, warn func(string, ...any)) []string {
@@ -1262,17 +1925,11 @@ func (c *Config) validateOrgs(def *Config) {
 	}
 }
 
-// validateCustomDomains checks the custom domain settings from AI.md
-// PART 36. Custom domains are org-scoped, so the section is forced off
-// when organizations are disabled.
+// validateCustomDomains checks the policy settings for the PART 36 feature
+// activated by SPEC.md. These values never enable or disable the feature.
 func (c *Config) validateCustomDomains(def *Config) {
 	cd := &c.Server.Features.CustomDomains
 	d := def.Server.Features.CustomDomains
-
-	if cd.Enabled && !c.Server.Orgs.Enabled {
-		c.warnf("server.features.custom_domains.enabled requires server.orgs.enabled, disabling custom domains")
-		cd.Enabled = false
-	}
 
 	if cd.MaxDomainsPerUser < 0 {
 		c.warnf("invalid server.features.custom_domains.max_domains_per_user %d, using %d", cd.MaxDomainsPerUser, d.MaxDomainsPerUser)
@@ -1292,11 +1949,6 @@ func (c *Config) validateCustomDomains(def *Config) {
 
 	c.requirePositiveDuration(&cd.VerificationTTL, d.VerificationTTL, "server.features.custom_domains.verification_ttl")
 
-	if cd.SSLRenewalDays <= 0 {
-		c.warnf("invalid server.features.custom_domains.ssl_renewal_days %d, using %d", cd.SSLRenewalDays, d.SSLRenewalDays)
-		cd.SSLRenewalDays = d.SSLRenewalDays
-	}
-
 	cd.Reserved = normalizeDomainList(cd.Reserved)
 
 	// A pattern that does not compile would silently accept every domain
@@ -1314,6 +1966,44 @@ func (c *Config) validateCustomDomains(def *Config) {
 		patterns = append(patterns, p)
 	}
 	cd.BlockedPatterns = patterns
+}
+
+// validateDDNSProvider normalizes the operator-designated DDNS parent zones.
+func (c *Config) validateDDNSProvider(def *Config) {
+	provider := &c.Server.Features.DDNS
+	d := def.Server.Features.DDNS
+	if provider.MaxHostsPerUser < 0 {
+		c.warnf("invalid server.features.ddns.max_hosts_per_user %d, using %d", provider.MaxHostsPerUser, d.MaxHostsPerUser)
+		provider.MaxHostsPerUser = d.MaxHostsPerUser
+	}
+	zones := make([]string, 0, len(provider.ParentZones))
+	seen := make(map[string]struct{}, len(provider.ParentZones))
+	for _, raw := range provider.ParentZones {
+		zone, err := idna.Lookup.ToASCII(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		zone = strings.ToLower(zone)
+		if err != nil || !validDDNSParentZone(zone) {
+			c.warnf("invalid server.features.ddns.parent_zones entry %q, dropping it", raw)
+			continue
+		}
+		if _, ok := seen[zone]; ok {
+			continue
+		}
+		seen[zone] = struct{}{}
+		zones = append(zones, zone)
+	}
+	provider.ParentZones = zones
+}
+
+func validDDNSParentZone(zone string) bool {
+	if !isPlausibleHostname(zone) || net.ParseIP(zone) != nil {
+		return false
+	}
+	for _, label := range strings.Split(zone, ".") {
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	return true
 }
 
 // normalizeDomainList lowercases, trims, and drops empty entries from a
@@ -1343,16 +2033,18 @@ func normalizeUsernameBlocklist(list []string) []string {
 
 // validateLimits checks the request size and timeout limits.
 func (c *Config) validateLimits(def *Config) {
-	l := &c.Server.Limits
-	d := def.Server.Limits
-
-	if l.MaxBodySize <= 0 {
-		c.warnf("invalid server.limits.max_body_size %d, using %s", l.MaxBodySize, d.MaxBodySize)
-		l.MaxBodySize = d.MaxBodySize
+	if c.Limit.MaxActiveRequests != nil && (*c.Limit.MaxActiveRequests < 1 || *c.Limit.MaxActiveRequests > 65536) {
+		c.warnf("invalid limit.max_active_requests %d, using the CPU-scaled default", *c.Limit.MaxActiveRequests)
+		c.Limit.MaxActiveRequests = nil
 	}
-	c.requirePositiveDuration(&l.ReadTimeout, d.ReadTimeout, "server.limits.read_timeout")
-	c.requirePositiveDuration(&l.WriteTimeout, d.WriteTimeout, "server.limits.write_timeout")
-	c.requirePositiveDuration(&l.IdleTimeout, d.IdleTimeout, "server.limits.idle_timeout")
+	if c.Limit.MaxBodySize <= 0 {
+		c.warnf("invalid limit.max_body_size %d, using %s", c.Limit.MaxBodySize, def.Limit.MaxBodySize)
+		c.Limit.MaxBodySize = def.Limit.MaxBodySize
+	}
+	c.requirePositiveDuration(&c.Limit.ReadTimeout, def.Limit.ReadTimeout, "limit.read_timeout")
+	c.requirePositiveDuration(&c.Limit.WriteTimeout, def.Limit.WriteTimeout, "limit.write_timeout")
+	c.requirePositiveDuration(&c.Limit.IdleTimeout, def.Limit.IdleTimeout, "limit.idle_timeout")
+	c.ApplyLimitSettings()
 }
 
 // validateCompression checks the compression level and MIME list.
@@ -1411,26 +2103,75 @@ func (c *Config) validateRateLimit(def *Config) {
 	r := &c.Server.RateLimit
 	d := def.Server.RateLimit
 
-	c.validateBucket(&r.Read, d.Read, "server.rate_limit.read")
-	c.validateBucket(&r.Write, d.Write, "server.rate_limit.write")
-	c.validateBucket(&r.Health, d.Health, "server.rate_limit.health")
-	c.validateBucket(&r.Auth.Login, d.Auth.Login, "server.rate_limit.auth.login")
-	c.validateBucket(&r.Auth.PasswordReset, d.Auth.PasswordReset, "server.rate_limit.auth.password_reset")
-	c.validateBucket(&r.Auth.Registration, d.Auth.Registration, "server.rate_limit.auth.registration")
+	c.validateBucket(&r.Read, d.Read, "limit.read")
+	c.validateBucket(&r.Write, d.Write, "limit.write")
+	c.validateBucket(&r.Health, d.Health, "limit.health")
+	c.validateLimitBucket(&c.Limit.Strict, def.Limit.Strict, "limit.strict")
+	c.validateLimitBucket(&c.Limit.FileUpload, def.Limit.FileUpload, "limit.file_upload")
+	c.validateBucket(&r.Auth.Login, d.Auth.Login, "limit.auth_failures")
+	for _, setting := range []struct {
+		key      string
+		value    *int
+		fallback int
+	}{
+		{"limit.auth_failures.prefix_requests", &c.Limit.AuthFailures.PrefixRequests, 20},
+		{"limit.auth_failures.global_requests", &c.Limit.AuthFailures.GlobalRequests, 1000},
+	} {
+		if *setting.value < 1 || *setting.value > 1_000_000 {
+			c.warnf("invalid %s %d, using %d", setting.key, *setting.value, setting.fallback)
+			*setting.value = setting.fallback
+		}
+	}
 
-	if r.GlobalBurst < 1 {
-		c.warnf("invalid server.rate_limit.global_burst %d, using %d", r.GlobalBurst, d.GlobalBurst)
+	if r.GlobalBurst < 1 || r.GlobalBurst > 1_000_000 {
+		c.warnf("invalid limit.global_burst %d, using %d", r.GlobalBurst, d.GlobalBurst)
 		r.GlobalBurst = d.GlobalBurst
 	}
+	c.SetRateLimit(*r)
+}
+
+func (c *Config) validateLimitBucket(bucket *LimitBucket, fallback LimitBucket, name string) {
+	if bucket.Requests < 1 || bucket.Requests > 1_000_000 {
+		c.warnf("invalid %s.requests %d, using %d", name, bucket.Requests, fallback.Requests)
+		bucket.Requests = fallback.Requests
+	}
+	if bucket.Window < 1 || bucket.Window > 86400 {
+		c.warnf("invalid %s.window %d, using %d", name, bucket.Window, fallback.Window)
+		bucket.Window = fallback.Window
+	}
+}
+
+func (c *Config) prepareLimitSettings(def *Config) {
+	canonical := false
+	for key := range c.sources {
+		if strings.HasPrefix(key, "limit.") {
+			canonical = true
+			break
+		}
+	}
+	rootChanged := c.Limit != def.Limit
+	legacyChanged := c.Server.RateLimit.Read != def.Server.RateLimit.Read || c.Server.RateLimit.Write != def.Server.RateLimit.Write || c.Server.RateLimit.Health != def.Server.RateLimit.Health || c.Server.RateLimit.GlobalBurst != def.Server.RateLimit.GlobalBurst || c.Server.RateLimit.Auth.Login != def.Server.RateLimit.Auth.Login || c.Server.Limits != def.Server.Limits
+	if canonical || rootChanged || !legacyChanged {
+		c.ApplyLimitSettings()
+		return
+	}
+	c.SetRateLimit(c.Server.RateLimit)
+	c.Limit.MaxBodySize = c.Server.Limits.MaxBodySize
+	c.Limit.ReadTimeout = c.Server.Limits.ReadTimeout
+	c.Limit.WriteTimeout = c.Server.Limits.WriteTimeout
+	c.Limit.IdleTimeout = c.Server.Limits.IdleTimeout
 }
 
 // validateBucket checks one sliding-window rule.
 func (c *Config) validateBucket(b *RateBucket, d RateBucket, name string) {
-	if b.Requests < 1 {
+	if b.Requests < 1 || b.Requests > 1_000_000 {
 		c.warnf("invalid %s.requests %d, using %d", name, b.Requests, d.Requests)
 		b.Requests = d.Requests
 	}
-	c.requirePositiveDuration(&b.Window, d.Window, name+".window")
+	if b.Window <= 0 || b.Window > Duration(86400*time.Second) {
+		c.warnf("invalid %s.window %s, using %s", name, b.Window, d.Window)
+		b.Window = d.Window
+	}
 }
 
 // validateI18n checks the language settings, guaranteeing the default
@@ -1578,6 +2319,7 @@ func (c *Config) validateLogs(def *Config) {
 	c.validateLogFile(&l.Access.LogFile, d.Access.LogFile, validAccessFormats, "server.logs.access")
 	c.validateLogFile(&l.Server, d.Server, validTextFormats, "server.logs.server")
 	c.validateLogFile(&l.Error, d.Error, validTextFormats, "server.logs.error")
+	l.Audit.Group = strings.TrimSpace(l.Audit.Group)
 	c.validateLogFile(&l.Security, d.Security, validSecurityFormats, "server.logs.security")
 	c.validateLogFile(&l.Debug.LogFile, d.Debug.LogFile, validTextFormats, "server.logs.debug")
 
@@ -1592,7 +2334,7 @@ func (c *Config) validateLogFile(f *LogFile, d LogFile, formats []string, name s
 	if strings.TrimSpace(f.Filename) == "" {
 		f.Filename = d.Filename
 	}
-	if strings.ContainsAny(f.Filename, `/\`) {
+	if strings.ContainsAny(f.Filename, `/\`) || (name == "server.logs.audit" && !validAuditFilename(f.Filename)) {
 		c.warnf("invalid %s.filename %q (path separators are not allowed), using %q", name, f.Filename, d.Filename)
 		f.Filename = d.Filename
 	}
@@ -1868,6 +2610,20 @@ func EnsureEncryptionKey(c *Config, generate func() (string, error)) (bool, erro
 	if c.Server.Security.EncryptionKeyVersion < 1 {
 		c.Server.Security.EncryptionKeyVersion = 1
 	}
+	return true, nil
+}
+
+// EnsureAgentSigningKey creates the Ed25519 key used for server-to-agent
+// instruction signatures when no key has been configured or stored.
+func EnsureAgentSigningKey(c *Config, generate func() (string, error)) (bool, error) {
+	if strings.TrimSpace(c.Server.Agents.SigningKey) != "" {
+		return false, nil
+	}
+	key, err := generate()
+	if err != nil {
+		return false, fmt.Errorf("config: generate agent signing key: %w", err)
+	}
+	c.Server.Agents.SigningKey = key
 	return true, nil
 }
 

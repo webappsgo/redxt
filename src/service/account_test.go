@@ -27,6 +27,13 @@ func TestTwoFactorEnrollmentRequiresPasswordVerificationAndRecoveryAcknowledgmen
 	if err != nil {
 		t.Fatalf("StartTwoFactor: %v", err)
 	}
+	retry, err := svc.StartTwoFactor(ctx, account.ID, testPassword)
+	if err != nil {
+		t.Fatalf("StartTwoFactor retry: %v", err)
+	}
+	if retry.Secret != enrollment.Secret || retry.URI != enrollment.URI {
+		t.Fatal("TOTP setup retry returned a different pending enrollment")
+	}
 	stored, err := svc.store.TOTPForUser(ctx, account.ID)
 	if err != nil {
 		t.Fatalf("TOTPForUser: %v", err)
@@ -105,6 +112,40 @@ func TestTwoFactorEnrollmentExpiresBeforeAcknowledgment(t *testing.T) {
 	}
 	if enabled {
 		t.Fatal("expired pending enrollment became active")
+	}
+}
+
+func TestTwoFactorTransitionEmailsIncludeRequestIP(t *testing.T) {
+	svc := newTestService(t)
+	account := newUser(t, svc, "mfa-notification-ip")
+	now := time.Now().UTC().Truncate(time.Second)
+	svc.clock = func() time.Time { return now }
+	var receivedIPs []string
+	svc.userNotificationEmail = func(_ context.Context, _, _ string, vars map[string]string) error {
+		receivedIPs = append(receivedIPs, vars["ip"])
+		return nil
+	}
+
+	enrollment, err := svc.StartTwoFactor(context.Background(), account.ID, testPassword)
+	if err != nil {
+		t.Fatalf("StartTwoFactor: %v", err)
+	}
+	code, err := security.TOTPCode(enrollment.Secret, now)
+	if err != nil {
+		t.Fatalf("TOTPCode: %v", err)
+	}
+	confirmation, err := svc.ConfirmTwoFactor(context.Background(), account.ID, code)
+	if err != nil {
+		t.Fatalf("ConfirmTwoFactor: %v", err)
+	}
+	if err := svc.AcknowledgeTwoFactorFromIP(context.Background(), account.ID, confirmation.AcknowledgementID, "198.51.100.26"); err != nil {
+		t.Fatalf("AcknowledgeTwoFactorFromIP: %v", err)
+	}
+	if err := svc.DisableTwoFactorFromIP(context.Background(), account.ID, testPassword, "203.0.113.8"); err != nil {
+		t.Fatalf("DisableTwoFactorFromIP: %v", err)
+	}
+	if len(receivedIPs) != 2 || receivedIPs[0] != "198.51.100.26" || receivedIPs[1] != "203.0.113.8" {
+		t.Fatalf("2FA transition email IPs = %#v", receivedIPs)
 	}
 }
 

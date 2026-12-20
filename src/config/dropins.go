@@ -3,11 +3,16 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
-func loadAreaDropIns(cfg *Config, configDir string) {
-	dir, err := resolveDropInDirectory(cfg, configDir)
+func loadAreaDropIns(cfg *Config, configDir string, shadowed ...map[string]struct{}) {
+	var layerShadows map[string]struct{}
+	if len(shadowed) > 0 {
+		layerShadows = shadowed[0]
+	}
+	dir, err := resolveDropInDirectory(cfg, configDir, cfg.readOnlyLoad)
 	if err != nil || dir == "" {
 		return
 	}
@@ -20,7 +25,7 @@ func loadAreaDropIns(cfg *Config, configDir string) {
 		cfg.warnf("ignoring config drop-in path %s: not a directory", dir)
 		return
 	}
-	if info.Mode().Perm() != 0o700 {
+	if !cfg.readOnlyLoad && info.Mode().Perm() != 0o700 {
 		if err := os.Chmod(dir, 0o700); err != nil {
 			cfg.warnf("ignoring config drop-in directory %s: cannot set mode 0700: %v", dir, err)
 			return
@@ -68,7 +73,7 @@ func loadAreaDropIns(cfg *Config, configDir string) {
 		if !fileInfo.Mode().IsRegular() {
 			continue
 		}
-		if fileInfo.Mode().Perm() != 0o600 {
+		if !cfg.readOnlyLoad && fileInfo.Mode().Perm() != 0o600 {
 			if err := os.Chmod(resolved, 0o600); err != nil {
 				cfg.warnf("ignoring config drop-in %s: cannot set mode 0600: %v", path, err)
 				continue
@@ -79,14 +84,29 @@ func loadAreaDropIns(cfg *Config, configDir string) {
 			cfg.warnf("ignoring config drop-in %s: %v", path, err)
 			continue
 		}
-		if migrated, _, migrationErr := migrateLegacyConfigYAML(data); migrationErr == nil {
-			data = migrated
+		original := append([]byte(nil), data...)
+		var conflicts []legacyAliasConflict
+		if migrated, runtime, changed, found, migrationErr := migrateLegacyConfigYAMLForLoad(data); migrationErr == nil {
+			data = runtime
+			conflicts = found
+			if changed {
+				if !cfg.readOnlyLoad {
+					cfg.persistLegacyKeyMigration(resolved, original, migrated)
+				}
+			}
 		}
+		lowerLayer := cloneConfigForLayer(cfg)
 		candidate := *cfg
-		if err := unmarshalConfigYAML(data, &candidate, *DefaultConfig(), resolved); err != nil {
+		if err := unmarshalConfigYAML(data, &candidate, *lowerLayer, resolved); err != nil {
 			cfg.warnf("ignoring unparseable config drop-in %s: %v", path, err)
 			continue
 		}
+		defaults := DefaultConfig()
+		for _, conflict := range conflicts {
+			resetConfigPath(reflect.ValueOf(&candidate).Elem(), reflect.ValueOf(defaults).Elem(), conflict.Target)
+		}
+		candidate.recordLegacyAliasConflicts(resolved, conflicts)
+		validateConfigLayer(&candidate, lowerLayer, resolved, data, layerShadows)
 		if yamlContainsMigratableSecret(data) {
 			candidate.dropInPaths = append(candidate.dropInPaths, resolved)
 		}
@@ -94,7 +114,8 @@ func loadAreaDropIns(cfg *Config, configDir string) {
 	}
 }
 
-func resolveDropInDirectory(cfg *Config, configDir string) (string, error) {
+func resolveDropInDirectory(cfg *Config, configDir string, readOnly ...bool) (string, error) {
+	noWrites := len(readOnly) > 0 && readOnly[0]
 	serverDir := filepath.Join(configDir, "server.d")
 	legacyDir := filepath.Join(configDir, "yaml.d")
 	_, serverErr := os.Lstat(serverDir)
@@ -115,6 +136,9 @@ func resolveDropInDirectory(cfg *Config, configDir string) (string, error) {
 	}
 	if !legacyExists {
 		return "", nil
+	}
+	if noWrites {
+		return legacyDir, nil
 	}
 	if err := os.Rename(legacyDir, serverDir); err == nil {
 		return serverDir, nil

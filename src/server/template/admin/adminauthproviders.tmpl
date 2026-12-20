@@ -1,0 +1,18 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.KindLabel}} providers</h1></header>
+<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/auth">{{t "admin_security.auth_settings"}}</a> · <a href="{{.Data.Base}}" aria-current="page">{{.Data.KindLabel}}</a></nav>
+{{if .Data.Error}}<p class="form-error" role="alert">{{.Data.Error}}</p>{{end}}
+{{if .Data.Saved}}<p role="status">{{t "admin_security.settings_saved"}}</p>{{end}}
+<section class="admin-card"><h2>{{.Data.KindLabel}}</h2>
+<form method="post" action="{{.Data.Base}}/enabled" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
+<label><input type="hidden" name="enabled" value="0"><input type="checkbox" name="enabled" value="1" {{if .Data.Enabled}}checked{{end}}> {{.Data.KindLabel}} login enabled</label>
+<button type="submit">{{t "common.save"}}</button></form>
+<p><a href="{{.Data.Base}}/new">{{.Data.KindLabel}} provider</a></p>
+{{if .Data.Providers}}
+<div class="table-wrapper"><table><thead><tr><th>Name</th><th>Display name</th><th>Status</th><th>Action</th></tr></thead><tbody>
+{{range .Data.Providers}}{{$name := index . "name"}}<tr><td>{{index . "name"}}</td><td>{{index . "display_name"}}</td><td>{{if index . "enabled"}}Enabled{{else}}Disabled{{end}}</td><td><a href="{{$.Data.Base}}/{{urlquery $name}}">{{t "common.edit"}}</a></td></tr>{{end}}
+</tbody></table></div>
+{{else}}<p>No providers are configured.</p>{{end}}
+</section>
+{{end}}

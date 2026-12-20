@@ -25,13 +25,13 @@ func isProcessRunningPlatform(pid int) bool {
 }
 
 // isOurProcessPlatform verifies the process is actually our binary (Windows).
-func isOurProcessPlatform(pid int) bool {
+func isOurProcessPlatform(pid int, binaryName string) bool {
 	image, ok := tasklistImageName(pid)
 	if !ok {
 		return false
 	}
 	// Exact match (case-insensitive) - substring matching would also match redxt-cli.exe
-	return strings.EqualFold(image, BinaryName+".exe") || strings.EqualFold(image, BinaryName)
+	return strings.EqualFold(image, binaryName+".exe") || strings.EqualFold(image, binaryName)
 }
 
 // tasklistImageName runs tasklist filtered to the given PID and returns the

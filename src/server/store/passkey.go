@@ -33,17 +33,19 @@ type Passkey struct {
 }
 
 // PasskeyChallenge binds a browser ceremony to one user, origin, and RP ID.
-// ChallengeIDHash is the only stored form of the opaque ID returned to the
-// browser; the challenge itself is public WebAuthn ceremony data.
+// Its opaque browser ID is hashed and separately encrypted for enrollment
+// retries; WebAuthn options are public ceremony data.
 type PasskeyChallenge struct {
-	UserID          int64
-	ChallengeIDHash string
-	Challenge       string
-	Origin          string
-	RPID            string
-	Name            string
-	CreatedAt       time.Time
-	ExpiresAt       time.Time
+	UserID               int64
+	ChallengeIDHash      string
+	ChallengeIDEncrypted string
+	OptionsJSON          string
+	Challenge            string
+	Origin               string
+	RPID                 string
+	Name                 string
+	CreatedAt            time.Time
+	ExpiresAt            time.Time
 }
 
 // PasskeyLoginChallenge binds a WebAuthn assertion to one user and one
@@ -127,32 +129,55 @@ func (s *Store) UpdateUserPasskeyUsage(ctx context.Context, userID, passkeyID in
 	return affected(result, err)
 }
 
-// SavePasskeyChallenge replaces the user's prior ceremony. A user can have
-// only one pending registration, and a later start invalidates the earlier
-// challenge.
-func (s *Store) SavePasskeyChallenge(ctx context.Context, c PasskeyChallenge) error {
-	if c.UserID < 1 || c.ChallengeIDHash == "" || c.Challenge == "" || c.Origin == "" || c.RPID == "" || c.ExpiresAt.IsZero() || !c.ExpiresAt.After(c.CreatedAt) {
-		return errors.New("store: invalid passkey challenge")
+// SavePasskeyChallenge preserves an unexpired ceremony for the same origin.
+func (s *Store) SavePasskeyChallenge(ctx context.Context, c PasskeyChallenge) (PasskeyChallenge, error) {
+	if c.UserID < 1 || c.ChallengeIDHash == "" || c.ChallengeIDEncrypted == "" || c.OptionsJSON == "" || c.Challenge == "" || c.Origin == "" || c.RPID == "" || c.ExpiresAt.IsZero() || !c.ExpiresAt.After(c.CreatedAt) {
+		return PasskeyChallenge{}, errors.New("store: invalid passkey challenge")
 	}
 	c.CreatedAt = c.CreatedAt.UTC().Truncate(time.Second)
 	c.ExpiresAt = c.ExpiresAt.UTC().Truncate(time.Second)
-	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE user_id = ? AND confirmed = 0`, c.UserID); err != nil {
+	var saved PasskeyChallenge
+	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO passkey_challenges
+			(user_id, challenge_id_hash, challenge_id_encrypted, options_json, challenge, origin, rp_id, name, created_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(user_id) DO UPDATE SET challenge_id_hash = excluded.challenge_id_hash,
+			challenge_id_encrypted = excluded.challenge_id_encrypted, options_json = excluded.options_json,
+			challenge = excluded.challenge, origin = excluded.origin, rp_id = excluded.rp_id, name = excluded.name,
+			created_at = excluded.created_at, expires_at = excluded.expires_at
+			WHERE passkey_challenges.expires_at <= ?
+			OR passkey_challenges.origin != excluded.origin
+			OR passkey_challenges.rp_id != excluded.rp_id
+			OR passkey_challenges.challenge_id_encrypted = ''
+			OR passkey_challenges.options_json = ''`, c.UserID, c.ChallengeIDHash,
+			c.ChallengeIDEncrypted, c.OptionsJSON, c.Challenge, c.Origin, c.RPID, c.Name,
+			database.FormatTime(c.CreatedAt), database.FormatTime(c.ExpiresAt), database.FormatTime(c.CreatedAt))
+		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_id = ? AND confirmed = 0`, c.UserID); err != nil {
+		affected, err := result.RowsAffected()
+		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_challenges WHERE user_id = ?`, c.UserID); err != nil {
+		if affected > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE user_id = ? AND confirmed = 0`, c.UserID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_type = 'user' AND user_id = ? AND state = 'pending_setup'`, c.UserID); err != nil {
+				return err
+			}
+		}
+		var created, expires any
+		if err := tx.QueryRowContext(ctx, `SELECT user_id, challenge_id_hash, challenge_id_encrypted, options_json,
+			challenge, origin, rp_id, name, created_at, expires_at FROM passkey_challenges WHERE user_id = ?`, c.UserID).Scan(
+			&saved.UserID, &saved.ChallengeIDHash, &saved.ChallengeIDEncrypted, &saved.OptionsJSON,
+			&saved.Challenge, &saved.Origin, &saved.RPID, &saved.Name, &created, &expires); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO passkey_challenges (user_id, challenge_id_hash, challenge, origin, rp_id, name, created_at, expires_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			c.UserID, c.ChallengeIDHash, c.Challenge, c.Origin, c.RPID, c.Name,
-			database.FormatTime(c.CreatedAt), database.FormatTime(c.ExpiresAt))
-		return err
+		saved.CreatedAt, saved.ExpiresAt = database.ScanTime(created), database.ScanTime(expires)
+		return nil
 	})
+	return saved, err
 }
 
 // ConsumePasskeyChallenge returns and deletes a challenge only while it is
@@ -248,7 +273,7 @@ func (s *Store) SavePendingPasskey(ctx context.Context, key Passkey) error {
 			`DELETE FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND used_at IS NULL`,
 			`DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ? AND state = 'pending_ack'`,
 			`DELETE FROM passkeys WHERE user_id = ? AND confirmed = 0`,
-			`DELETE FROM totp_secrets WHERE user_id = ? AND confirmed = 0`,
+			`DELETE FROM totp_secrets WHERE user_type = 'user' AND user_id = ? AND state = 'pending_setup'`,
 		} {
 			if _, err := tx.ExecContext(ctx, query, key.UserID); err != nil {
 				return err
@@ -346,9 +371,6 @@ func (s *Store) AcknowledgeUserPasskey(ctx context.Context, userID int64, acknow
 			return err
 		}
 		if err := activateRecoveryKeySetTx(ctx, tx, "user", userID, setID, at); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE totp_secrets SET recovery_codes = '[]' WHERE user_id = ?`, userID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE passkeys SET recovery_codes = '[]', recovery_digest = ''

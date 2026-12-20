@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/common/i18n"
 )
 
 func TestCLIVersionComparisonByChannel(t *testing.T) {
@@ -115,6 +117,31 @@ func TestCLIUpdateAutoConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCLIUpdateOutputUsesRequestedLanguage(t *testing.T) {
+	oldVersion := Version
+	Version = "1.0.0"
+	t.Cleanup(func() { Version = oldVersion })
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ok":true,"data":{"api":{"current_version":"v1"},"cli_versions":{"%s":{"version":"1.2.0","sha256":"%s"}},"cli_min_version":"1.0.0"}}`, platform, strings.Repeat("a", 64))
+	}))
+	defer server.Close()
+
+	cfg := DefaultConfig()
+	cfg.Lang = "es"
+	options := &Options{Lang: "ja", Update: "check"}
+	var stdout, stderr bytes.Buffer
+	proceed, code := maybeUpdateCLI(NewHTTPClient(server.URL, ""), cfg, options, strings.NewReader(""), &stdout, &stderr, false)
+	if proceed || code != 0 {
+		t.Fatalf("check result proceed=%v code=%d stderr=%s", proceed, code, stderr.String())
+	}
+	want := i18n.TranslateFormat("ja", "update.cli.available", map[string]string{"version": "1.2.0", "current": "1.0.0"})
+	if !strings.Contains(stdout.String(), want) {
+		t.Fatalf("stdout = %q, want localized message %q", stdout.String(), want)
+	}
+}
+
 func TestPromptForCLIUpdateLeavesFollowingInputAvailable(t *testing.T) {
 	reader := strings.NewReader("yes\nhealth\n")
 	if !promptForCLIUpdate(reader) {
@@ -171,8 +198,32 @@ func TestCLIMalformedMinimumStopsNormalRequests(t *testing.T) {
 	if proceed || code == 0 {
 		t.Fatalf("malformed minimum allowed a request: proceed=%v code=%d", proceed, code)
 	}
-	if !strings.Contains(stderr.String(), "invalid server CLI minimum version") {
+	if !strings.Contains(stderr.String(), i18n.Translate("en", "common.error")+": "+i18n.TranslateFormat("en", "update.cli.invalid_minimum", map[string]string{"error": ""})) {
 		t.Fatalf("malformed minimum output = %q", stderr.String())
+	}
+}
+
+func TestCLIRequiredMinimumWritesFailureToStderr(t *testing.T) {
+	oldVersion := Version
+	Version = "1.0.0"
+	t.Cleanup(func() { Version = oldVersion })
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ok":true,"data":{"api":{"current_version":"v1"},"cli_versions":{"%s":{"version":"1.0.0","sha256":"%s"}},"cli_min_version":"1.1.0"}}`, platform, strings.Repeat("a", 64))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	proceed, code := maybeUpdateCLI(NewHTTPClient(server.URL, ""), DefaultConfig(), &Options{}, strings.NewReader(""), &stdout, &stderr, false)
+	if proceed || code != 1 {
+		t.Fatalf("minimum-version result proceed=%v code=%d, want false and 1", proceed, code)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.HasPrefix(stderr.String(), "Error: CLI version 1.0.0 is below the required minimum 1.1.0") {
+		t.Fatalf("stderr = %q, want a prefixed failure reason", stderr.String())
 	}
 }
 
@@ -186,11 +237,13 @@ func TestInstallCLIReleaseVerifiesBeforeReplacement(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		filename += ".exe"
 	}
+	var gotLanguage string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/cli/binaries/"+filename {
 			http.NotFound(w, r)
 			return
 		}
+		gotLanguage = r.Header.Get("Accept-Language")
 		_, _ = w.Write(updated)
 	}))
 	defer server.Close()
@@ -200,9 +253,13 @@ func TestInstallCLIReleaseVerifiesBeforeReplacement(t *testing.T) {
 		t.Fatalf("write existing binary: %v", err)
 	}
 	client := NewHTTPClient(server.URL, "")
+	client.Language = "ja"
 	release := cliRelease{Version: "1.2.3", SHA256: expected}
 	if err := installCLIRelease(client, "v1", platform, release, currentPath); err != nil {
 		t.Fatalf("install verified release: %v", err)
+	}
+	if gotLanguage != "ja" {
+		t.Fatalf("binary download Accept-Language = %q, want ja", gotLanguage)
 	}
 	got, err := os.ReadFile(currentPath)
 	if err != nil {

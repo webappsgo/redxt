@@ -1,5 +1,7 @@
 {{define "content"}}
-<header class="page-header"><h1 class="page-title">{{if .Data.Reauth}}{{t "admin_panel.restore_reauth_title"}}{{else}}{{t "admin_panel.setup_title"}}{{end}}</h1></header>
+<header class="page-header">
+  <h1 class="page-title">{{if .Data.Reauth}}{{t "admin_panel.restore_reauth_title"}}{{else}}{{t "admin_panel.setup_title"}}{{end}}</h1>
+</header>
 {{if .Data.Reauth}}
 <p>{{t "admin_panel.restore_reauth_lead"}}</p>
 <form method="post" action="{{.Base}}/setup" class="admin-form">
@@ -11,22 +13,226 @@
   <button type="submit">{{t "admin_panel.restore_reauth_action"}}</button>
 </form>
 {{else}}
+<nav class="setup-progress" aria-label="{{t "admin_panel.setup_progress_label"}}">
+  <ol>
+    <li{{if eq .Data.StepNumber 1}} aria-current="step"{{end}}>{{t "admin_panel.setup_step_account"}}</li>
+    <li{{if eq .Data.StepNumber 2}} aria-current="step"{{end}}>{{t "admin_panel.setup_step_token"}}</li>
+    <li{{if eq .Data.StepNumber 3}} aria-current="step"{{end}}>{{t "admin_panel.setup_step_config"}}</li>
+    <li{{if eq .Data.StepNumber 4}} aria-current="step"{{end}}>{{t "admin_panel.setup_step_security"}}</li>
+    <li{{if eq .Data.StepNumber 5}} aria-current="step"{{end}}>{{t "admin_panel.setup_step_services"}}</li>
+    <li{{if eq .Data.StepNumber 6}} aria-current="step"{{end}}>{{t "admin_panel.setup_step_complete"}}</li>
+  </ol>
+</nav>
+{{if eq .Data.Step "token"}}
+{{if not .Data.SetupToken}}
 <p>{{t "admin_panel.setup_lead"}}</p>
 <form method="post" action="{{.Base}}/setup" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-  <label>{{t "admin_panel.setup_token"}}
-    <input type="text" name="token" value="{{.Data.Token}}" autocomplete="one-time-code" required>
+  <label for="setup-token">{{t "admin_panel.setup_token"}}
+    <input id="setup-token" type="password" name="setup_token" autocomplete="one-time-code" required>
   </label>
-  <label>{{t "admin_panel.username"}}
-    <input type="text" name="username" value="{{.Data.Username}}" autocomplete="username" required>
-  </label>
-  <label>{{t "admin_panel.email"}}
-    <input type="email" name="email" autocomplete="email" required>
-  </label>
-  <label>{{t "admin_panel.password"}}
-    <input type="password" name="password" autocomplete="new-password" required>
-  </label>
-  <button type="submit">{{t "admin_panel.create_primary"}}</button>
+  <button type="submit">{{t "admin_panel.setup_verify_action"}}</button>
 </form>
+{{else if .Data.APISecret}}
+<section class="admin-panel" aria-labelledby="setup-api-token-heading">
+  <h2 id="setup-api-token-heading">{{t "admin_panel.setup_api_token_title"}}</h2>
+  <p>{{t "admin_panel.setup_api_token_instructions"}}</p>
+  <div class="admin-code-block">
+    <code class="api-token long-string">{{.Data.APISecret}}</code>
+    <button class="copy-btn" type="button" data-js-copy data-copied-label="{{t "common.copied"}}" data-copy-error-label="{{t "tokens.copy_error"}}" aria-label="{{t "tokens.copy_button"}}" hidden>
+      <span class="copy-text" aria-live="polite">{{t "tokens.copy_button"}}</span>
+    </button>
+  </div>
+</section>
+<form method="post" action="{{.Base}}/setup/config" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+  <label class="admin-check"><input type="checkbox" name="token_ack" value="1" required> {{t "admin_panel.setup_token_ack"}}</label>
+  <label for="setup-app-name">{{t "admin_panel.setup_app_name"}}
+    <input id="setup-app-name" type="text" name="application_name" value="{{.Data.AppName}}" maxlength="120" required>
+  </label>
+  <label for="setup-fqdn">{{t "admin_panel.setup_fqdn"}}
+    <input id="setup-fqdn" type="text" name="fqdn" value="{{.Data.FQDN}}" autocomplete="url" spellcheck="false">
+  </label>
+  <label for="setup-mode">{{t "admin_panel.setup_mode"}}
+    <select id="setup-mode" name="mode" required>
+      <option value="production"{{if eq .Data.Mode "production"}} selected{{end}}>{{t "admin_panel.setup_mode_production"}}</option>
+      <option value="development"{{if eq .Data.Mode "development"}} selected{{end}}>{{t "admin_panel.setup_mode_development"}}</option>
+    </select>
+  </label>
+  <label for="setup-primary-forwarder">{{t "admin_panel.setup_forwarder_primary"}}
+    <select id="setup-primary-forwarder" name="dns_forwarder_primary" required>
+      {{range .Data.ForwarderChoices}}<option value="{{.Value}}"{{if eq $.Data.PrimaryForwarder .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  <label for="setup-primary-forwarder-endpoint">{{t "admin_panel.setup_forwarder_primary_endpoint"}}
+    <input id="setup-primary-forwarder-endpoint" type="text" inputmode="url" name="dns_forwarder_primary_endpoint" value="{{.Data.PrimaryEndpoint}}" autocomplete="url">
+  </label>
+  <label for="setup-secondary-forwarder">{{t "admin_panel.setup_forwarder_secondary"}}
+    <select id="setup-secondary-forwarder" name="dns_forwarder_secondary" required>
+      {{range .Data.ForwarderChoices}}<option value="{{.Value}}"{{if eq $.Data.SecondaryForwarder .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  <label for="setup-secondary-forwarder-endpoint">{{t "admin_panel.setup_forwarder_secondary_endpoint"}}
+    <input id="setup-secondary-forwarder-endpoint" type="text" inputmode="url" name="dns_forwarder_secondary_endpoint" value="{{.Data.SecondaryEndpoint}}" autocomplete="url">
+  </label>
+  <p class="admin-muted">{{t "admin_panel.setup_forwarder_note"}}</p>
+  <label for="setup-timezone">{{t "admin_panel.setup_timezone"}}
+    <input id="setup-timezone" type="text" value="{{.Data.Timezone}}" readonly aria-describedby="setup-timezone-note">
+  </label>
+  <p id="setup-timezone-note" class="admin-muted">{{t "admin_panel.setup_timezone_note"}}</p>
+  <button type="submit">{{t "admin_panel.setup_continue"}}</button>
+</form>
+{{else}}
+<section class="admin-panel">
+  <h2>{{t "admin_panel.setup_api_token_title"}}</h2>
+  <p>{{t "admin_panel.setup_api_token_generate_note"}}</p>
+  <form method="post" action="{{.Base}}/setup/token" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+    <button type="submit">{{t "admin_panel.setup_generate_token"}}</button>
+  </form>
+</section>
+{{end}}
+{{else if eq .Data.Step "account"}}
+<p>{{t "admin_panel.setup_lead"}}</p>
+<form method="post" action="{{.Base}}/setup/account" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+  <p>{{t "admin_panel.setup_generated_password_note"}}</p>
+  <label for="setup-username">{{t "admin_panel.username"}}
+    <input id="setup-username" type="text" name="username" value="{{.Data.Username}}" autocomplete="username" required>
+  </label>
+  <label for="setup-email">{{t "admin_panel.email"}}
+    <input id="setup-email" type="email" name="email" value="{{.Data.Email}}" autocomplete="email" required>
+  </label>
+  <label for="setup-password">{{t "admin_panel.password"}}
+    <input id="setup-password" class="api-token long-string" type="text" name="password" value="{{.Data.GeneratedPassword}}" autocomplete="new-password" required>
+  </label>
+  <label for="setup-confirm-password">{{t "admin_panel.confirm_password"}}
+    <input id="setup-confirm-password" class="api-token long-string" type="text" name="confirm_password" value="{{.Data.GeneratedPassword}}" autocomplete="new-password" required>
+  </label>
+  <button type="submit">{{t "admin_panel.setup_create_admin"}}</button>
+</form>
+{{else if eq .Data.Step "config"}}
+<form method="post" action="{{.Base}}/setup/config" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+  <label for="setup-app-name">{{t "admin_panel.setup_app_name"}}
+    <input id="setup-app-name" type="text" name="application_name" value="{{.Data.AppName}}" maxlength="120" required>
+  </label>
+  <label for="setup-fqdn">{{t "admin_panel.setup_fqdn"}}
+    <input id="setup-fqdn" type="text" name="fqdn" value="{{.Data.FQDN}}" spellcheck="false">
+  </label>
+  <label for="setup-mode">{{t "admin_panel.setup_mode"}}
+    <select id="setup-mode" name="mode" required>
+      <option value="production"{{if eq .Data.Mode "production"}} selected{{end}}>{{t "admin_panel.setup_mode_production"}}</option>
+      <option value="development"{{if eq .Data.Mode "development"}} selected{{end}}>{{t "admin_panel.setup_mode_development"}}</option>
+    </select>
+  </label>
+  <label for="setup-primary-forwarder">{{t "admin_panel.setup_forwarder_primary"}}
+    <select id="setup-primary-forwarder" name="dns_forwarder_primary" required>
+      {{range .Data.ForwarderChoices}}<option value="{{.Value}}"{{if eq $.Data.PrimaryForwarder .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  <label for="setup-primary-forwarder-endpoint">{{t "admin_panel.setup_forwarder_primary_endpoint"}}
+    <input id="setup-primary-forwarder-endpoint" type="text" inputmode="url" name="dns_forwarder_primary_endpoint" value="{{.Data.PrimaryEndpoint}}" autocomplete="url">
+  </label>
+  <label for="setup-secondary-forwarder">{{t "admin_panel.setup_forwarder_secondary"}}
+    <select id="setup-secondary-forwarder" name="dns_forwarder_secondary" required>
+      {{range .Data.ForwarderChoices}}<option value="{{.Value}}"{{if eq $.Data.SecondaryForwarder .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  <label for="setup-secondary-forwarder-endpoint">{{t "admin_panel.setup_forwarder_secondary_endpoint"}}
+    <input id="setup-secondary-forwarder-endpoint" type="text" inputmode="url" name="dns_forwarder_secondary_endpoint" value="{{.Data.SecondaryEndpoint}}" autocomplete="url">
+  </label>
+  <p class="admin-muted">{{t "admin_panel.setup_forwarder_note"}}</p>
+  <label for="setup-timezone">{{t "admin_panel.setup_timezone"}}
+    <input id="setup-timezone" type="text" value="{{.Data.Timezone}}" readonly>
+  </label>
+  <label class="admin-check"><input type="checkbox" name="token_ack" value="1" required> {{t "admin_panel.setup_token_ack"}}</label>
+  <button type="submit">{{t "admin_panel.setup_continue"}}</button>
+</form>
+{{else if eq .Data.Step "security"}}
+<p>{{t "admin_panel.setup_security_lead"}}</p>
+<form method="post" action="{{.Base}}/setup/security" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+  <label for="setup-backup-password">{{t "admin_panel.setup_backup_password"}}
+    <input id="setup-backup-password" type="password" name="backup_password" autocomplete="new-password">
+  </label>
+  <label for="setup-backup-confirm">{{t "admin_panel.confirm_password"}}
+    <input id="setup-backup-confirm" type="password" name="confirm_password" autocomplete="new-password">
+  </label>
+  <label for="setup-two-factor">{{t "admin_panel.setup_two_factor"}}
+    <select id="setup-two-factor" name="two_factor" required>
+      <option value="no">{{t "admin_panel.setup_two_factor_no"}}</option>
+      <option value="yes">{{t "admin_panel.setup_two_factor_yes"}}</option>
+    </select>
+  </label>
+  <button type="submit">{{t "admin_panel.setup_continue"}}</button>
+</form>
+{{else if eq .Data.Step "totp_setup"}}
+<section class="admin-panel">
+  <h2>{{t "admin_panel.setup_totp_title"}}</h2>
+  <p>{{t "admin_panel.setup_totp_lead"}}</p>
+  <form method="post" action="{{.Base}}/setup/totp/setup" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+    <button type="submit">{{t "admin_panel.setup_totp_start"}}</button>
+  </form>
+</section>
+{{else if eq .Data.Step "totp_verify"}}
+<section class="admin-panel">
+  <h2>{{t "admin_panel.setup_totp_title"}}</h2>
+  <p>{{t "admin_panel.setup_totp_scan_note"}}</p>
+  {{if .Data.TOTPQRCode}}<img src="{{.Data.TOTPQRCode}}" width="240" height="240" alt="{{t "admin_panel.setup_totp_qr_alt"}}">{{end}}
+  <div class="admin-code-block"><code class="api-token long-string">{{.Data.TOTPSecret}}</code></div>
+  <p>{{t "admin_panel.setup_totp_manual_note"}}</p>
+  <div class="admin-code-block"><code class="long-string">{{.Data.TOTPURI}}</code></div>
+</section>
+<form method="post" action="{{.Base}}/setup/totp/verify" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+  <label for="setup-totp-code">{{t "admin_panel.setup_totp_code"}}
+    <input id="setup-totp-code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>
+  </label>
+  <button type="submit">{{t "admin_panel.setup_totp_verify"}}</button>
+</form>
+{{else if eq .Data.Step "totp_ack"}}
+<section class="admin-panel" aria-labelledby="setup-recovery-heading">
+  <h2 id="setup-recovery-heading">{{t "admin_panel.setup_recovery_title"}}</h2>
+  <p>{{t "admin_panel.setup_recovery_lead"}}</p>
+  <ul class="recovery-key-list">
+    {{range .Data.RecoveryKeys}}<li><code class="api-token long-string">{{.}}</code></li>{{end}}
+  </ul>
+</section>
+<form method="post" action="{{.Base}}/setup/totp/recovery-keys/ack" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+  <input type="hidden" name="acknowledgement_id" value="{{.Data.AcknowledgementID}}">
+  <label class="admin-check"><input type="checkbox" name="recovery_acknowledged" value="1" required> {{t "admin_panel.setup_recovery_ack"}}</label>
+  <button type="submit">{{t "admin_panel.setup_continue"}}</button>
+</form>
+{{else if eq .Data.Step "services"}}
+<p>{{t "admin_panel.setup_services_lead"}}</p>
+<form method="post" action="{{.Base}}/setup/services" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+  <label class="admin-check"><input type="checkbox" name="https_enabled" value="1"{{if .Data.HTTPSEnabled}} checked{{end}}> {{t "admin_panel.setup_https"}}</label>
+  <p class="admin-muted">{{t "admin_panel.setup_https_note"}}</p>
+  <label class="admin-check"><input type="checkbox" name="enable_multi_user" value="1"{{if .Data.MultiUserEnabled}} checked{{end}}> {{t "admin_panel.setup_multi_user"}}</label>
+  <button type="submit">{{t "admin_panel.setup_continue"}}</button>
+</form>
+{{else if eq .Data.Step "complete"}}
+<section class="admin-panel">
+  <h2>{{t "admin_panel.setup_complete_title"}}</h2>
+  <p>{{t "admin_panel.setup_complete_lead"}}</p>
+  <form method="post" action="{{.Base}}/setup/complete" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
+    <button type="submit">{{t "admin_panel.setup_finish"}}</button>
+  </form>
+</section>
+{{end}}
 {{end}}
 {{end}}

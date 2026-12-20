@@ -201,8 +201,9 @@ type doqResponseWriter struct {
 	stream *quic.Stream
 }
 
-func (w *doqResponseWriter) LocalAddr() net.Addr  { return w.conn.LocalAddr() }
-func (w *doqResponseWriter) RemoteAddr() net.Addr { return w.conn.RemoteAddr() }
+func (w *doqResponseWriter) LocalAddr() net.Addr     { return w.conn.LocalAddr() }
+func (w *doqResponseWriter) RemoteAddr() net.Addr    { return w.conn.RemoteAddr() }
+func (*doqResponseWriter) DNSAuditTransport() string { return "doq" }
 func (w *doqResponseWriter) ConnectionState() *tls.ConnectionState {
 	state := w.conn.ConnectionState().TLS
 	return &state

@@ -1,11 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"github.com/webappsgo/redxt/src/common/credfile"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/paths"
 	"gopkg.in/yaml.v3"
 )
@@ -22,6 +23,7 @@ type Config struct {
 	Auth   AuthConfig   `yaml:"auth"`
 	Update UpdateConfig `yaml:"update"`
 	Output OutputConfig `yaml:"output"`
+	TUI    TUIConfig    `yaml:"tui"`
 	Debug  bool         `yaml:"debug"`
 
 	Defaults DefaultsConfig `yaml:"defaults"`
@@ -48,6 +50,14 @@ type OutputConfig struct {
 	Emoji  *bool  `yaml:"emoji,omitempty"`
 }
 
+// TUIConfig holds the interactive terminal preferences from PART 33.
+type TUIConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Theme   string `yaml:"theme"`
+	Mouse   bool   `yaml:"mouse"`
+	Unicode bool   `yaml:"unicode"`
+}
+
 // AuthConfig holds the redxt-cli authentication settings.
 type AuthConfig struct {
 	// Token is the API token, stored only when the user did not
@@ -69,6 +79,7 @@ func DefaultConfig() *Config {
 		Lang:     "auto",
 		Defaults: DefaultsConfig{Color: "auto"},
 		Output:   OutputConfig{Format: "table", Color: "auto"},
+		TUI:      TUIConfig{Enabled: true, Theme: "dark", Mouse: true, Unicode: true},
 	}
 }
 
@@ -103,8 +114,20 @@ func LoadConfig(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
+	if err := validateClientConfig(cfg); err != nil {
+		return nil, err
+	}
 	applyClientEnvironment(cfg)
 	return cfg, nil
+}
+
+func validateClientConfig(cfg *Config) error {
+	switch cfg.TUI.Theme {
+	case "dark", "light", "system":
+		return nil
+	default:
+		return fmt.Errorf("invalid cli.yml tui.theme %q (want dark, light, or system)", cfg.TUI.Theme)
+	}
 }
 
 func applyClientEnvironment(cfg *Config) {
@@ -121,14 +144,16 @@ func applyClientEnvironment(cfg *Config) {
 		cfg.Output.Color = value
 	}
 	if value, ok := os.LookupEnv("REDXT_OUTPUT_EMOJI"); ok {
-		if parsed, err := strconv.ParseBool(value); err == nil {
+		fallback := cfg.Output.Emoji != nil && *cfg.Output.Emoji
+		if _, err := config.ParseBool(value, fallback); err != nil {
+			config.ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
+		} else {
+			parsed := config.ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
 			cfg.Output.Emoji = &parsed
 		}
 	}
 	if value, ok := os.LookupEnv("REDXT_DEBUG"); ok {
-		if parsed, err := strconv.ParseBool(value); err == nil {
-			cfg.Debug = parsed
-		}
+		cfg.Debug = config.ParseBoolOrDefault("REDXT_DEBUG", value, cfg.Debug)
 	}
 }
 

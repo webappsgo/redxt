@@ -79,7 +79,7 @@ func Resolve() Paths {
 	case IsApplicationContainer():
 		p = dockerPaths()
 	case runtime.GOOS == "windows":
-		p = windowsPaths(IsPrivileged())
+		p = windowsPaths(StartedSystemMode())
 	case runtime.GOOS == "darwin":
 		p = darwinPaths(IsPrivileged())
 	case isBSD():
@@ -106,18 +106,22 @@ func isBSD() bool {
 // DATABASE_DIR and BACKUP_DIR) documented in AI.md PART 5. They are
 // applied on every startup and overridden by explicit path flags.
 func applyEveryStartOverrides(p *Paths) {
-	if v := os.Getenv("CONFIG_DIR"); v != "" {
+	if v, ok := resolvedDirectory(os.Getenv("CONFIG_DIR")); ok {
 		p.Config = v
 		p.ConfigFile = filepath.Join(v, "server.yml")
 	}
-	if v := os.Getenv("DATA_DIR"); v != "" {
+	if v, ok := resolvedDirectory(os.Getenv("DATA_DIR")); ok {
 		p.Data = v
+		p.Security = filepath.Join(v, "security")
+		if os.Getenv("DATABASE_DIR") == "" {
+			p.DB = filepath.Join(v, "db")
+		}
 	}
-	if v := os.Getenv("LOG_DIR"); v != "" {
+	if v, ok := resolvedDirectory(os.Getenv("LOG_DIR")); ok {
 		p.Logs = v
 		p.LogFile = filepath.Join(v, "server.log")
 	}
-	if v := os.Getenv("CACHE_DIR"); v != "" {
+	if v, ok := resolvedDirectory(os.Getenv("CACHE_DIR")); ok {
 		p.Cache = v
 	}
 	if v := os.Getenv("PID_FILE"); v != "" {
@@ -126,7 +130,7 @@ func applyEveryStartOverrides(p *Paths) {
 	if v := os.Getenv("DATABASE_DIR"); v != "" {
 		p.DB = v
 	}
-	if v := os.Getenv("BACKUP_DIR"); v != "" {
+	if v, ok := resolvedDirectory(os.Getenv("BACKUP_DIR")); ok {
 		p.Backup = v
 	}
 }

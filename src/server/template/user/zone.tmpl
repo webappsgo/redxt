@@ -13,6 +13,20 @@
 {{if and (eq .Data.Zone.Status "pending") .Data.CanAdmin}}
 {{if not .Data.Verification.Value}}<p class="muted">{{t "public.pages.zone.no_challenge"}}</p>{{end}}
 {{end}}
+{{if .Data.Zone.DNSSECEnabled}}
+<section aria-labelledby="zone-dnssec-title">
+  <h2 id="zone-dnssec-title">{{t "public.pages.zone.dnssec"}}</h2>
+  <p>{{t "public.pages.zone.ds_help"}}</p>
+  {{if .Data.DSRecords}}
+  <p><a href="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/dnssec/export">{{t "public.pages.zone.ds_export"}}</a></p>
+  <ul>
+    {{range .Data.DSRecords}}<li><code class="long-string">{{.}}</code></li>{{end}}
+  </ul>
+  {{else}}
+  <p role="status">{{t "public.pages.zone.no_ds_records"}}</p>
+  {{end}}
+</section>
+{{end}}
 {{if .Data.CanAdmin}}
 <h2>{{t "public.pages.zone.settings"}}</h2>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}">
@@ -25,6 +39,14 @@
       <option value="stub" {{if eq .Data.Zone.Kind "stub"}}selected{{end}}>{{t "public.pages.zone.kinds.stub"}}</option>
     </select>
   </label>
+  <label>{{t "public.pages.zone.primaries"}}
+    <textarea name="primaries" maxlength="8192" rows="3" spellcheck="false">{{.Data.Primaries}}</textarea>
+  </label>
+  <p class="muted">{{t "public.pages.zone.primaries_help"}}</p>
+  <label>{{t "public.pages.zone.also_notify"}}
+    <textarea name="also_notify" maxlength="8192" rows="3" spellcheck="false">{{.Data.AlsoNotify}}</textarea>
+  </label>
+  <p class="muted">{{t "public.pages.zone.also_notify_help"}}</p>
   <label>{{t "public.pages.zone.view"}} <input type="text" name="view" value="{{.Data.Zone.View}}" required></label>
   <label>{{t "public.pages.zone.serial_policy"}}
     <select name="serial_policy">
@@ -39,6 +61,7 @@
   <label>{{t "public.pages.zone.retry"}} <input type="number" name="retry" min="1" value="{{.Data.Zone.Retry}}"></label>
   <label>{{t "public.pages.zone.expire"}} <input type="number" name="expire" min="1" value="{{.Data.Zone.Expire}}"></label>
   <label>{{t "public.pages.zone.minimum_ttl"}} <input type="number" name="minimum_ttl" min="1" value="{{.Data.Zone.MinimumTTL}}"></label>
+  <label>{{t "public.pages.zone.soa_ttl"}} <input type="number" name="soa_ttl" min="1" value="{{.Data.Zone.SOATTL}}"></label>
   <label>{{t "public.pages.zone.default_ttl"}} <input type="number" name="default_ttl" min="1" value="{{.Data.Zone.DefaultTTL}}"></label>
   <button type="submit">{{t "public.pages.zone.save_settings"}}</button>
 </form>

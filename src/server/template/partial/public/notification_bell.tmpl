@@ -1,10 +1,10 @@
-{{define "public/notification_bell"}}<details class="notification-bell">
+{{define "public/notification_bell"}}<details class="notification-bell" data-notification-ws="{{.NotificationCenter.WSURL}}" data-notification-history="{{.NotificationCenter.ListURL}}" data-unread-template="{{tf "notifications.unread_count" "count" "{count}"}}">
   <summary class="bell-button" aria-label="{{t "notifications.title"}}" aria-haspopup="true">
     <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
     </svg>
     {{if gt .NotificationCenter.UnreadCount 0}}
-    <span class="badge" aria-label="{{tf "notifications.unread_count" "count" (printf "%d" .NotificationCenter.UnreadCount)}}">{{if gt .NotificationCenter.UnreadCount 9}}9+{{else}}{{.NotificationCenter.UnreadCount}}{{end}}</span>
+    <span class="badge" data-notification-count="{{.NotificationCenter.UnreadCount}}" aria-label="{{tf "notifications.unread_count" "count" (printf "%d" .NotificationCenter.UnreadCount)}}">{{if gt .NotificationCenter.UnreadCount 9}}9+{{else}}{{.NotificationCenter.UnreadCount}}{{end}}</span>
     {{end}}
   </summary>
   <section class="notification-dropdown" aria-label="{{t "notifications.title"}}">

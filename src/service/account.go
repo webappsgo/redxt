@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -33,6 +34,52 @@ func (s *Service) PasswordChangeRequired(ctx context.Context, userID int64) (boo
 	return account.MustChangePassword, nil
 }
 
+// CompleteRequiredPasswordChange applies the current password policy to an
+// account that is already restricted by must_change_pw. Browser sessions get
+// a fresh session identifier after every other session is revoked. API token
+// callers keep their existing token; the account flag is cleared in users.db.
+func (s *Service) CompleteRequiredPasswordChange(ctx context.Context, userID int64, next string, rotateSession bool, ip, agent string) (string, error) {
+	account, err := s.store.UserByID(ctx, userID)
+	if err != nil {
+		return "", mapStoreErr(err)
+	}
+	if !account.MustChangePassword {
+		return "", ErrForbidden
+	}
+	if err := s.passwordPolicy().ValidatePassword(next); err != nil {
+		return "", validationError(err.Error())
+	}
+	used, err := s.passwordRecentlyUsed(ctx, userID, next, account.PasswordHash)
+	if err != nil {
+		return "", err
+	}
+	if used {
+		return "", validationError("Password was used recently")
+	}
+	hash, err := security.HashPassword(next)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.UpdatePasswordWithHistory(ctx, userID, hash, s.config.Server.Security.Password.HistoryCount); err != nil {
+		return "", mapStoreErr(err)
+	}
+	if err := s.store.DeleteUserPasswordResets(ctx, userID); err != nil {
+		return "", err
+	}
+	if !rotateSession {
+		return "", nil
+	}
+	if err := s.store.DeleteUserSessions(ctx, userID); err != nil {
+		return "", err
+	}
+	token, _, err := s.openSession(ctx, userID, ip, agent, true)
+	if err != nil {
+		return "", err
+	}
+	s.notifyUserEvent(ctx, userID, "password_changed", "Password changed", "Your account password was changed.", "/users/security", "password_changed", map[string]string{"method": "forced change", "ip": ip})
+	return token, nil
+}
+
 func (s *Service) passwordExpired(account model.User) bool {
 	days := s.config.Server.Security.Password.MaxAgeDays
 	if days <= 0 {
@@ -40,9 +87,9 @@ func (s *Service) passwordExpired(account model.User) bool {
 	}
 	changedAt := account.PasswordChangedAt
 	if changedAt.IsZero() {
-		changedAt = account.CreatedAt
+		return true
 	}
-	return !changedAt.IsZero() && !s.now().Before(changedAt.Add(time.Duration(days)*24*time.Hour))
+	return !s.now().Before(changedAt.Add(time.Duration(days) * 24 * time.Hour))
 }
 
 func (s *Service) passwordRecentlyUsed(ctx context.Context, userID int64, next, currentHash string) (bool, error) {
@@ -95,6 +142,7 @@ func (s *Service) UpdateProfile(ctx context.Context, userID int64, in ProfileInp
 	if err != nil {
 		return model.User{}, mapStoreErr(err)
 	}
+	before := account
 
 	profile := s.users().Profile
 
@@ -138,6 +186,9 @@ func (s *Service) UpdateProfile(ctx context.Context, userID int64, in ProfileInp
 	if err = s.store.UpdateProfile(ctx, account); err != nil {
 		return model.User{}, mapStoreErr(err)
 	}
+	if account.DisplayName != before.DisplayName || account.Bio != before.Bio || account.Location != before.Location || account.Website != before.Website || account.Timezone != before.Timezone || account.NotificationEmail != before.NotificationEmail || account.Visibility != before.Visibility || account.OrgVisibility != before.OrgVisibility {
+		s.notifyUserEvent(ctx, userID, "profile_updated", "Profile updated", "Your profile information was changed.", "/users/settings", "", nil)
+	}
 	return account, nil
 }
 
@@ -153,13 +204,24 @@ func (s *Service) SavePreferences(ctx context.Context, prefs model.Preferences) 
 	return mapStoreErr(s.store.SavePreferences(ctx, prefs))
 }
 
+// UserNotificationPreferences reads the caller's event and delivery choices.
+func (s *Service) UserNotificationPreferences(ctx context.Context, userID int64) (model.UserNotificationPreferences, error) {
+	prefs, err := s.store.UserNotificationPreferences(ctx, userID)
+	return prefs, mapStoreErr(err)
+}
+
+// SaveUserNotificationPreferences persists the caller's optional event choices.
+func (s *Service) SaveUserNotificationPreferences(ctx context.Context, userID int64, prefs model.UserNotificationPreferences) error {
+	return mapStoreErr(s.store.SaveUserNotificationPreferences(ctx, userID, prefs))
+}
+
 // ChangePassword replaces a password after verifying the current one.
 //
 // Every session other than the one making the change is ended, because a
 // password change is the response to a suspected compromise and leaving
 // the attacker's session open would defeat it. The caller re-opens its
 // own session afterwards.
-func (s *Service) ChangePassword(ctx context.Context, userID int64, current, next string) error {
+func (s *Service) ChangePassword(ctx context.Context, userID int64, current, next string, requestIP ...string) error {
 	account, err := s.store.UserByID(ctx, userID)
 	if err != nil {
 		return mapStoreErr(err)
@@ -189,6 +251,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID int64, current, nex
 	if err = s.store.UpdatePasswordWithHistory(ctx, userID, hash, historyCount); err != nil {
 		return mapStoreErr(err)
 	}
+	ip := ""
+	if len(requestIP) > 0 {
+		ip = requestIP[0]
+	}
+	s.notifyUserEvent(ctx, userID, "password_changed", "Password changed", "Your account password was changed.", "/users/security", "password_changed", map[string]string{"method": "direct", "ip": ip})
 	if wasLocked(account, s.now()) {
 		s.recordPasswordResetUnlock(ctx, userID)
 	}
@@ -223,7 +290,7 @@ func (s *Service) StartPasswordReset(ctx context.Context, identifier string) (st
 }
 
 // CompletePasswordReset redeems a reset token and sets a new password.
-func (s *Service) CompletePasswordReset(ctx context.Context, token, password string) error {
+func (s *Service) CompletePasswordReset(ctx context.Context, token, password string, requestIP ...string) error {
 	challenge, err := s.store.PasswordReset(ctx, security.HashToken(token))
 	if err != nil {
 		return ErrInvalidCredentials
@@ -260,6 +327,11 @@ func (s *Service) CompletePasswordReset(ctx context.Context, token, password str
 	if err = s.store.UpdatePasswordWithHistory(ctx, challenge.UserID, hash, s.config.Server.Security.Password.HistoryCount); err != nil {
 		return mapStoreErr(err)
 	}
+	ip := ""
+	if len(requestIP) > 0 {
+		ip = requestIP[0]
+	}
+	s.notifyUserEvent(ctx, challenge.UserID, "password_changed", "Password changed", "Your account password was changed.", "/users/security", "password_changed", map[string]string{"method": "reset link", "ip": ip})
 	if wasLocked(account, s.now()) {
 		s.recordPasswordResetUnlock(ctx, challenge.UserID)
 	}
@@ -302,7 +374,7 @@ func (s *Service) StartEmailVerification(ctx context.Context, userID int64, emai
 // redeemed without consuming it, so scanners can open the confirmation page.
 func (s *Service) ValidateEmailVerification(ctx context.Context, token string) error {
 	challenge, err := s.store.EmailVerification(ctx, security.HashToken(token))
-	if err != nil || !challenge.Usable(s.now()) {
+	if err != nil || challenge.UserType != "user" || challenge.Purpose != "account" || !challenge.Usable(s.now()) {
 		return ErrInvalidCredentials
 	}
 	return nil
@@ -315,7 +387,7 @@ func (s *Service) CompleteEmailVerification(ctx context.Context, token string) (
 	if err != nil {
 		return model.User{}, ErrInvalidCredentials
 	}
-	if !challenge.Usable(s.now()) {
+	if challenge.UserType != "user" || challenge.Purpose != "account" || !challenge.Usable(s.now()) {
 		return model.User{}, ErrInvalidCredentials
 	}
 	if err = s.store.ConsumeEmailVerification(ctx, challenge.ID); err != nil {
@@ -411,7 +483,23 @@ func (s *Service) StartTwoFactor(ctx context.Context, userID int64, currentPassw
 	if enabled {
 		return Enrollment{}, ErrForbidden
 	}
+	issuer := s.config.Server.ApplicationName
+	if issuer == "" {
+		issuer = "redxt"
+	}
 
+	now := s.now().UTC()
+	if pending, pendingErr := s.store.TOTPForUser(ctx, userID); pendingErr == nil {
+		if !pending.Confirmed && !pending.SetupVerified && now.Before(pending.PendingExpiresAt) {
+			secret, decryptErr := s.cipher.DecryptString(pending.SecretEncrypted)
+			if decryptErr != nil {
+				return Enrollment{}, decryptErr
+			}
+			return Enrollment{Secret: secret, URI: security.TOTPProvisioningURI(issuer, account.Username, secret)}, nil
+		}
+	} else if !errors.Is(pendingErr, store.ErrNotFound) {
+		return Enrollment{}, mapStoreErr(pendingErr)
+	}
 	secret, err := security.GenerateTOTPSecret()
 	if err != nil {
 		return Enrollment{}, err
@@ -424,15 +512,18 @@ func (s *Service) StartTwoFactor(ctx context.Context, userID int64, currentPassw
 	if err = s.store.SaveTOTP(ctx, store.TOTP{
 		UserID:           userID,
 		SecretEncrypted:  encrypted,
-		KeyVersion:       s.cipher.Version(),
-		PendingExpiresAt: s.now().Add(15 * time.Minute),
+		KeyVersion:       s.cipher.Current().Version(),
+		PendingExpiresAt: now.Add(15 * time.Minute),
 	}); err != nil {
 		return Enrollment{}, err
 	}
-
-	issuer := s.config.Server.ApplicationName
-	if issuer == "" {
-		issuer = "redxt"
+	pending, err := s.store.TOTPForUser(ctx, userID)
+	if err != nil {
+		return Enrollment{}, err
+	}
+	secret, err = s.cipher.DecryptString(pending.SecretEncrypted)
+	if err != nil {
+		return Enrollment{}, err
 	}
 
 	return Enrollment{
@@ -474,18 +565,30 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, userID int64, code strin
 // AcknowledgeTwoFactor activates a verified enrollment after the user confirms
 // that the one-time recovery keys were saved.
 func (s *Service) AcknowledgeTwoFactor(ctx context.Context, userID int64, acknowledgementID string) error {
+	return s.AcknowledgeTwoFactorFromIP(ctx, userID, acknowledgementID, "")
+}
+
+// AcknowledgeTwoFactorFromIP activates a verified enrollment after the user
+// confirms that the one-time recovery keys were saved and includes the
+// trusted request address in the security notification.
+func (s *Service) AcknowledgeTwoFactorFromIP(ctx context.Context, userID int64, acknowledgementID, ip string) error {
 	if acknowledgementID == "" {
 		return ErrNotFound
 	}
 	hash := security.HashToken(acknowledgementID)
 	err := s.store.AcknowledgeTOTP(ctx, userID, hash, s.now())
 	if err == nil {
+		s.notifyUserEvent(ctx, userID, "two_factor_changed", "Two-factor authentication enabled", "Two-factor authentication was enabled on your account.", "/users/security/2fa", "2fa_enabled", map[string]string{"method": "TOTP", "ip": ip})
 		return nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return mapStoreErr(err)
 	}
-	return mapStoreErr(s.store.AcknowledgeUserPasskey(ctx, userID, hash, s.now()))
+	err = mapStoreErr(s.store.AcknowledgeUserPasskey(ctx, userID, hash, s.now()))
+	if err == nil {
+		s.notifyUserEvent(ctx, userID, "two_factor_changed", "Two-factor authentication enabled", "Two-factor authentication was enabled on your account.", "/users/security/2fa", "2fa_enabled", map[string]string{"method": "passkey", "ip": ip})
+	}
+	return err
 }
 
 // RegenerateRecoveryKeys verifies both account factors before invalidating
@@ -532,13 +635,14 @@ func (s *Service) VerifyTwoFactor(ctx context.Context, userID int64, sessionToke
 	}
 
 	if !security.VerifyTOTP(secret, code, s.now()) {
-		used, recoveryErr := s.consumeRecoveryCode(ctx, userID, code)
+		used, remaining, recoveryErr := s.consumeRecoveryCode(ctx, userID, code)
 		if recoveryErr != nil {
 			return recoveryErr
 		}
 		if !used {
 			return ErrInvalidCredentials
 		}
+		s.notifyRecoveryKeyUsed(ctx, userID, remaining, "")
 	}
 	return mapStoreErr(s.store.MarkSessionTwoFactor(ctx, security.HashToken(sessionToken)))
 }
@@ -598,6 +702,7 @@ func (s *Service) CompletePartialRecovery(ctx context.Context, token, key string
 		return store.PartialSession{}, model.User{}, 0, err
 	}
 	s.recordPartialSessionConsumed(ctx, account.ID, "recovery_key")
+	s.notifyRecoveryKeyUsed(ctx, account.ID, remaining, partial.IP)
 	return claimed, account, remaining, nil
 }
 
@@ -620,7 +725,10 @@ func (s *Service) OpenSessionAfterPartialTwoFactor(ctx context.Context, partial 
 	if err != nil || !account.Active() {
 		return "", ErrInvalidCredentials
 	}
-	token, _, err := s.openSession(ctx, account.ID, partial.IP, partial.UserAgent, true)
+	token, session, err := s.openSessionWithIdentity(ctx, account.ID, partial.IP, partial.UserAgent, true, partial.Source, partial.IDPSID, partial.IDPSub)
+	if err == nil {
+		s.notifyUserLoginIfNew(ctx, account.ID, session.ID, partial.IP, partial.UserAgent)
+	}
 	return token, err
 }
 
@@ -628,6 +736,12 @@ func (s *Service) OpenSessionAfterPartialTwoFactor(ctx context.Context, partial 
 // password, so a borrowed session cannot strip the protection on its
 // own.
 func (s *Service) DisableTwoFactor(ctx context.Context, userID int64, password string) error {
+	return s.DisableTwoFactorFromIP(ctx, userID, password, "")
+}
+
+// DisableTwoFactorFromIP removes a second factor after re-checking the
+// password and reports the trusted request address in the security email.
+func (s *Service) DisableTwoFactorFromIP(ctx context.Context, userID int64, password, ip string) error {
 	account, err := s.store.UserByID(ctx, userID)
 	if err != nil {
 		return mapStoreErr(err)
@@ -639,7 +753,11 @@ func (s *Service) DisableTwoFactor(ctx context.Context, userID int64, password s
 	if s.users().Auth.Require2FA {
 		return ErrForbidden
 	}
-	return mapStoreErr(s.store.DeleteTOTP(ctx, userID))
+	if err = s.store.DeleteTOTP(ctx, userID); err != nil {
+		return mapStoreErr(err)
+	}
+	s.notifyUserEvent(ctx, userID, "two_factor_changed", "Two-factor authentication disabled", "Two-factor authentication was removed from your account.", "/users/security/2fa", "2fa_disabled", map[string]string{"method": "password", "ip": ip})
+	return nil
 }
 
 // totpSecret decrypts a user's stored seed.
@@ -676,12 +794,20 @@ type storedTOTP struct {
 
 // consumeRecoveryCode spends a single-use recovery code, reporting
 // whether one matched.
-func (s *Service) consumeRecoveryCode(ctx context.Context, userID int64, submitted string) (bool, error) {
-	matched, _, err := s.store.ConsumeUserRecoveryKey(ctx, userID, submitted, s.now())
+func (s *Service) consumeRecoveryCode(ctx context.Context, userID int64, submitted string) (bool, int, error) {
+	matched, remaining, err := s.store.ConsumeUserRecoveryKey(ctx, userID, submitted, s.now())
 	if err != nil {
-		return false, mapStoreErr(err)
+		return false, 0, mapStoreErr(err)
 	}
-	return matched, nil
+	return matched, remaining, nil
+}
+
+func (s *Service) notifyRecoveryKeyUsed(ctx context.Context, userID int64, remaining int, ip string) {
+	vars := map[string]string{"keys_remaining": fmt.Sprint(remaining), "ip": ip}
+	s.notifyUserEvent(ctx, userID, "recovery_key_used", "Recovery key used", recoveryNotificationText(remaining), "/users/security/recovery", "recovery_key_used", vars)
+	if remaining <= 3 {
+		s.notifyUserEvent(ctx, userID, "recovery_keys_low", "Recovery keys running low", recoveryNotificationText(remaining), "/users/security/recovery", "recovery_keys_low", map[string]string{"keys_remaining": fmt.Sprint(remaining)})
+	}
 }
 
 // generateRecoveryCodes returns plaintext codes and their hashes. Only

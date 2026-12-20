@@ -41,10 +41,10 @@ func TestDispatchInstallStartStopRestartReload(t *testing.T) {
 		arg  string
 		want []string
 	}{
-		{"start", []string{"systemctl", "start", "redxt"}},
-		{"stop", []string{"systemctl", "stop", "redxt"}},
-		{"restart", []string{"systemctl", "restart", "redxt"}},
-		{"reload", []string{"systemctl", "reload", "redxt"}},
+		{"start", []string{"systemctl", "--user", "start", "redxt"}},
+		{"stop", []string{"systemctl", "--user", "stop", "redxt"}},
+		{"restart", []string{"systemctl", "--user", "restart", "redxt"}},
+		{"reload", []string{"systemctl", "--user", "reload", "redxt"}},
 	}
 	for _, tc := range cases {
 		runner.calls = nil
@@ -77,8 +77,8 @@ func TestDispatchDisable(t *testing.T) {
 		t.Fatalf("Dispatch(--disable): %v", err)
 	}
 	wantCalls := [][]string{
-		{"systemctl", "stop", "redxt"},
-		{"systemctl", "disable", "redxt"},
+		{"systemctl", "--user", "stop", "redxt"},
+		{"systemctl", "--user", "disable", "redxt"},
 	}
 	assertCommandsEqual(t, runner.calls, wantCalls)
 }

@@ -17,14 +17,15 @@ import (
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/swagger"
+	"github.com/webappsgo/redxt/src/urlvars"
 )
 
 const mcpProtocolVersion = "2026-07-28"
 
 type mcpRequest struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      any    `json:"id"`
-	Method  string `json:"method"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
 	Params  struct {
 		Name      string                     `json:"name"`
 		URI       string                     `json:"uri"`
@@ -148,7 +149,7 @@ func (h *Handler) serveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, ok := NewVerifier(h.svc, h.sessionCookie()).VerifyToken(r.Context(), parts[1], "mcp")
-	if !ok || info.TokenOwnerType != "user" || info.TokenScope == "agent" {
+	if !ok || !mcpTokenAllowed(info) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		writeMCPAuthError(w, body)
 		return
@@ -164,6 +165,10 @@ func (h *Handler) serveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Method == "initialize" || (r.Header.Get("MCP-Protocol-Version") != "" && r.Header.Get("MCP-Protocol-Version") != mcpProtocolVersion) {
 		writeMCPError(w, http.StatusBadRequest, req.ID, -32000, "Unsupported protocol version; supported version: "+mcpProtocolVersion)
+		return
+	}
+	if len(req.ID) == 0 {
+		writeMCPError(w, http.StatusBadRequest, nil, -32600, "Invalid Request")
 		return
 	}
 	if r.Header.Get("MCP-Protocol-Version") != mcpProtocolVersion || r.Header.Get("Mcp-Method") != req.Method {
@@ -213,6 +218,18 @@ func (h *Handler) serveMCP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(response)
 }
 
+func mcpTokenAllowed(info middleware.AuthInfo) bool {
+	if !info.IsToken() || info.TokenScope == "agent" {
+		return false
+	}
+	switch info.TokenOwnerType {
+	case "admin", "org", "user":
+		return true
+	default:
+		return false
+	}
+}
+
 func writeMCPAuthError(w http.ResponseWriter, body []byte) {
 	var req mcpRequest
 	if err := json.Unmarshal(body, &req); err == nil && req.JSONRPC == "2.0" && req.Method != "" {
@@ -223,23 +240,35 @@ func writeMCPAuthError(w http.ResponseWriter, body []byte) {
 }
 
 func (h *Handler) mcpOriginAllowed(r *http.Request, origin string) bool {
-	if parsed, err := url.Parse(origin); err == nil && parsed.Scheme != "" && parsed.Host != "" && parsed.Path == "" && parsed.RawQuery == "" && parsed.Fragment == "" {
-		if h.resolveOrigin != nil {
-			_, resolved := h.resolveOrigin(r)
-			if resolved != "" && strings.EqualFold(origin, resolved) {
-				return true
-			}
-		} else {
-			scheme := "http"
-			if h.requestHTTPS(r) {
-				scheme = "https"
-			}
-			if strings.EqualFold(origin, scheme+"://"+r.Host) {
-				return true
-			}
+	if !urlvars.IsValidOrigin(origin) {
+		return false
+	}
+	if h.publicURLs != nil {
+		var overlays []string
+		if h.overlayAddresses != nil {
+			onion, i2p := h.overlayAddresses()
+			overlays = append(overlays, onion, i2p)
+		}
+		if h.publicURLs.IsOwnOrigin(origin, r, overlays...) {
+			return true
 		}
 	}
-	decision := middleware.ResolveCORS(middleware.CORSOptions{Configured: h.config.Web.CORS, Domains: middleware.SplitDomains(config.Domain())}, r)
+	corsOptions := middleware.CORSOptions{
+		Configured: h.config.Web.CORS,
+		Domains:    middleware.SplitDomains(config.Domain()),
+	}
+	if h.publicURLs != nil {
+		corsOptions.IsTrustedProxy = h.publicURLs.IsTrustedProxy
+		corsOptions.LearnedOrigins = func() []string {
+			hosts := h.publicURLs.LearnedHosts()
+			origins := make([]string, 0, len(hosts))
+			for _, host := range hosts {
+				origins = append(origins, "https://"+host)
+			}
+			return origins
+		}
+	}
+	decision := middleware.ResolveCORS(corsOptions, r)
 	if !decision.Explicit {
 		return false
 	}
@@ -265,7 +294,7 @@ func decodeMCPName(value string) (string, error) {
 }
 
 func (h *Handler) mcpTools(info middleware.AuthInfo) []mcpTool {
-	routes := apiRoutes()
+	routes := h.mcpRoutes()
 	tools := make([]mcpTool, 0, len(routes))
 	for _, route := range routes {
 		if !mcpOperationAllowed(route.op, info) {
@@ -273,30 +302,97 @@ func (h *Handler) mcpTools(info middleware.AuthInfo) []mcpTool {
 		}
 		tools = append(tools, mcpTool{
 			Name: route.op.ID, Description: route.op.Description,
-			InputSchema: mcpInputSchema(route.op), Annotations: mcpAnnotations(route.op.Method),
+			InputSchema: h.mcpInputSchema(route.op), Annotations: mcpAnnotations(route.op.Method),
 		})
 	}
 	return tools
 }
 
+func (h *Handler) mcpRoutes() []apiRoute {
+	routes := apiRoutes()
+	if h.mcpRegistry == nil {
+		return routes
+	}
+	seen := make(map[string]struct{}, len(routes))
+	for _, route := range routes {
+		seen[route.op.ID] = struct{}{}
+	}
+	for _, operation := range h.mcpRegistry.Operations() {
+		var target http.Handler
+		switch {
+		case operation.Tag == "admin":
+			target = h.mcpAdminAPI
+		case h.mcpServerAPIs != nil:
+			target = h.mcpServerAPIs[operation.ID]
+		}
+		if target == nil {
+			continue
+		}
+		if _, exists := seen[operation.ID]; exists {
+			continue
+		}
+		op := operation
+		routes = append(routes, apiRoute{
+			op:     op,
+			direct: target,
+		})
+		seen[op.ID] = struct{}{}
+	}
+	return routes
+}
+
 func mcpOperationAllowed(op swagger.Operation, info middleware.AuthInfo) bool {
-	return mcpOperationEligible(op) && tokenScopeAllows(op, info)
+	if !mcpOperationEligible(op) {
+		return false
+	}
+	if op.RequiredTokenScope != "" && info.TokenScope != op.RequiredTokenScope {
+		return false
+	}
+	if !mcpOwnerRouteAllows(op, info) {
+		return false
+	}
+	return tokenScopeAllows(op, info)
+}
+
+func mcpOwnerRouteAllows(op swagger.Operation, info middleware.AuthInfo) bool {
+	if op.Auth == swagger.AuthNone {
+		return true
+	}
+	if op.Path == "/server/auth/check" {
+		return true
+	}
+	switch info.TokenOwnerType {
+	case "admin":
+		return op.Tag == "admin"
+	case "user":
+		if strings.HasPrefix(info.TokenCapability, "ddns:update:") {
+			return op.ID == "ddns.update" && op.Method == http.MethodPost
+		}
+		return strings.HasPrefix(op.Path, "/users/") || op.Path == "/users" ||
+			strings.HasPrefix(op.Path, "/orgs/") || op.Path == "/orgs"
+	case "org":
+		return op.Path == "/orgs/{slug}" || strings.HasPrefix(op.Path, "/orgs/{slug}/")
+	default:
+		return false
+	}
 }
 
 func mcpOperationEligible(op swagger.Operation) bool {
-	if op.Scope != swagger.ScopeAPI || op.Auth == swagger.AuthSession || op.Auth == swagger.AuthNone && op.Method != http.MethodGet {
+	if op.Scope != swagger.ScopeAPI || op.Internal || op.Binary != "" || op.Auth == swagger.AuthSession || op.Auth == swagger.AuthNone && op.Method != http.MethodGet {
 		return false
 	}
 	if strings.HasPrefix(op.Path, "/server/preferences/") || op.Path == "/server/preferences" ||
 		strings.Contains(op.ID, "token") || strings.Contains(op.ID, "password") || strings.Contains(op.ID, "2fa") ||
+		strings.Contains(op.ID, "totp") || strings.Contains(op.ID, "passkey") || strings.Contains(op.ID, "recovery") ||
 		strings.Contains(op.ID, "oauth") || strings.Contains(op.ID, "login") || strings.Contains(op.ID, "logout") ||
-		strings.Contains(op.ID, "register") || strings.Contains(op.ID, "reset") {
+		strings.Contains(op.ID, "register") || op.ID == "cluster.identity.get" ||
+		op.ID == "admin.users.create" {
 		return false
 	}
 	return true
 }
 
-func mcpInputSchema(op swagger.Operation) map[string]any {
+func (h *Handler) mcpInputSchema(op swagger.Operation) map[string]any {
 	properties := make(map[string]any)
 	required := make([]string, 0)
 	for _, param := range op.Params {
@@ -306,12 +402,9 @@ func mcpInputSchema(op swagger.Operation) map[string]any {
 		}
 	}
 	if op.RequestType != "" {
-		for _, typ := range apiTypes {
-			if typ.Name != op.RequestType {
-				continue
-			}
+		if typ, ok := h.mcpObjectType(op.RequestType); ok {
 			for _, field := range typ.Fields {
-				properties[field.Name] = mcpFieldSchema(field)
+				properties[field.Name] = h.mcpFieldSchema(field)
 				if field.Required {
 					required = append(required, field.Name)
 				}
@@ -321,7 +414,24 @@ func mcpInputSchema(op swagger.Operation) map[string]any {
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 }
 
-func mcpFieldSchema(field swagger.Field) map[string]any {
+func (h *Handler) mcpFieldSchema(field swagger.Field) map[string]any {
+	if field.AdditionalProperties {
+		value := map[string]any{"type": mcpJSONType(field.ValueKind)}
+		if field.ValueKind == swagger.KindObject && field.ValueRef != "" {
+			if object, ok := h.mcpObjectType(field.ValueRef); ok {
+				value["properties"], value["required"] = h.mcpObjectProperties(object)
+				value["additionalProperties"] = false
+			}
+		}
+		if field.ValueList {
+			value = map[string]any{"type": "array", "items": value}
+		}
+		schema := map[string]any{"type": "object", "additionalProperties": value}
+		if field.Description != "" {
+			schema["description"] = field.Description
+		}
+		return schema
+	}
 	schema := map[string]any{"type": mcpJSONType(field.Kind)}
 	if field.Description != "" {
 		schema["description"] = field.Description
@@ -332,16 +442,16 @@ func mcpFieldSchema(field swagger.Field) map[string]any {
 	case swagger.KindObject:
 		if field.Ref == "" {
 			schema["additionalProperties"] = true
-		} else if object, ok := mcpObjectType(field.Ref); ok {
-			schema["properties"], schema["required"] = mcpObjectProperties(object)
+		} else if object, ok := h.mcpObjectType(field.Ref); ok {
+			schema["properties"], schema["required"] = h.mcpObjectProperties(object)
 			schema["additionalProperties"] = false
 		}
 	}
 	if field.List {
 		item := map[string]any{"type": mcpJSONType(field.Kind)}
 		if field.Kind == swagger.KindObject && field.Ref != "" {
-			if object, ok := mcpObjectType(field.Ref); ok {
-				item["properties"], item["required"] = mcpObjectProperties(object)
+			if object, ok := h.mcpObjectType(field.Ref); ok {
+				item["properties"], item["required"] = h.mcpObjectProperties(object)
 				item["additionalProperties"] = false
 			}
 		}
@@ -353,7 +463,12 @@ func mcpFieldSchema(field swagger.Field) map[string]any {
 	return schema
 }
 
-func mcpObjectType(name string) (swagger.ObjectType, bool) {
+func (h *Handler) mcpObjectType(name string) (swagger.ObjectType, bool) {
+	if h.mcpRegistry != nil {
+		if object, ok := h.mcpRegistry.Type(name); ok {
+			return object, true
+		}
+	}
 	for _, object := range apiTypes {
 		if object.Name == name {
 			return object, true
@@ -362,11 +477,11 @@ func mcpObjectType(name string) (swagger.ObjectType, bool) {
 	return swagger.ObjectType{}, false
 }
 
-func mcpObjectProperties(object swagger.ObjectType) (map[string]any, []string) {
+func (h *Handler) mcpObjectProperties(object swagger.ObjectType) (map[string]any, []string) {
 	properties := make(map[string]any, len(object.Fields))
 	required := make([]string, 0, len(object.Fields))
 	for _, field := range object.Fields {
-		properties[field.Name] = mcpFieldSchema(field)
+		properties[field.Name] = h.mcpFieldSchema(field)
 		if field.Required {
 			required = append(required, field.Name)
 		}
@@ -396,7 +511,7 @@ func mcpAnnotations(method string) map[string]any {
 }
 
 func (h *Handler) mcpRoute(info middleware.AuthInfo, name string) (mcpTool, *apiRoute) {
-	routes := apiRoutes()
+	routes := h.mcpRoutes()
 	for index := range routes {
 		route := &routes[index]
 		if route.op.ID == name && mcpOperationAllowed(route.op, info) {
@@ -446,6 +561,7 @@ func (h *Handler) callMCPTool(parent *http.Request, info middleware.AuthInfo, to
 		encoded, _ := json.Marshal(body)
 		requestBody = bytes.NewReader(encoded)
 	}
+	info.Source = "mcp"
 	req := parent.Clone(middleware.WithAuthInfo(parent, info).Context())
 	req.Method = route.op.Method
 	req.URL, _ = url.Parse(path)
@@ -456,12 +572,20 @@ func (h *Handler) callMCPTool(parent *http.Request, info middleware.AuthInfo, to
 		req.Body = http.NoBody
 	}
 	req.Header = parent.Header.Clone()
+	req.Header.Del("Cookie")
 	req.Header.Set("Authorization", "Bearer "+token)
 	if route.op.RequestType != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	recorder := &mcpResponseWriter{header: make(http.Header)}
-	h.apiMux().ServeHTTP(recorder, req)
+	dispatch := route.direct
+	if dispatch == nil {
+		dispatch = h.apiMux()
+	}
+	if h.mcpDispatch != nil {
+		dispatch = h.mcpDispatch(dispatch)
+	}
+	dispatch.ServeHTTP(recorder, req)
 	return strings.TrimSpace(recorder.body.String()), recorder.status
 }
 

@@ -38,6 +38,9 @@ type State struct {
 	Maintenance bool
 	// PendingRestart reports a config change awaiting a restart.
 	PendingRestart bool
+	// DegradedReasons reports non-component startup conditions that degrade
+	// service health.
+	DegradedReasons []string
 }
 
 // criticalChecks returns the checks whose failure makes the whole
@@ -97,6 +100,9 @@ func Overall(s State, c ChecksInfo) string {
 			return StatusDegraded
 		}
 	}
+	if len(s.DegradedReasons) > 0 {
+		return StatusDegraded
+	}
 	if s.PendingRestart {
 		return StatusRestartRequired
 	}
@@ -115,7 +121,28 @@ func (r *Response) Apply(s State, reasons []string) {
 	} else {
 		r.RestartReason = nil
 	}
+	r.DegradedReasons = nil
+	if r.Status == StatusDegraded && !hasDegradedComponent(r.Checks) && len(s.DegradedReasons) > 0 {
+		r.DegradedReasons = append([]string(nil), s.DegradedReasons...)
+	}
 	if r.Status != StatusMaintenance {
 		r.Maintenance = nil
 	}
+}
+
+func hasDegradedComponent(checks ChecksInfo) bool {
+	for _, value := range optionalChecks(checks) {
+		if value == CheckError || value == CheckDegraded {
+			return true
+		}
+	}
+	for _, check := range checks.Registered {
+		if check.Key == "server_token_invalid" || check.Key == "secrets_unreadable" {
+			continue
+		}
+		if check.Value == CheckError || check.Value == CheckDegraded {
+			return true
+		}
+	}
+	return false
 }

@@ -2,8 +2,44 @@ package startup
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/paths"
 )
+
+func TestMaskedServerToken(t *testing.T) {
+	secret := "adm_0123456789abcdefghijklmnopqrstuv"
+	got, err := maskedServerToken(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "adm_"+strings.Repeat("•", 24)+"stuv" {
+		t.Fatalf("maskedServerToken() = %q", got)
+	}
+	if strings.Contains(got, secret) || strings.Contains(got, "012345") {
+		t.Fatalf("maskedServerToken() exposed secret material: %q", got)
+	}
+	for _, invalid := range []string{"", "usr_0123456789abcdefghijklmnopqrstuv", "adm_not-a-valid-token"} {
+		if got, err := maskedServerToken(invalid); err == nil || got != "" {
+			t.Fatalf("maskedServerToken(%q) = (%q, %v), want empty value and error", invalid, got, err)
+		}
+	}
+}
+
+func TestMaintenanceTokenDoesNotCreateMissingConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	streams := IO{Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}
+	code := maintenanceToken(paths.Paths{Config: dir, ConfigFile: filepath.Join(dir, "server.yml")}, streams)
+	if code != ExitFailure {
+		t.Fatalf("maintenanceToken() = %d, want failure without existing configuration", code)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "server.yml")); !os.IsNotExist(err) {
+		t.Fatalf("read-only token command created server.yml: stat error = %v", err)
+	}
+}
 
 func TestSplitMaintenanceBackupArgs(t *testing.T) {
 	tests := []struct {

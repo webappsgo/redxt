@@ -1,0 +1,37 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{if .Data.Profile.ID}}{{.Data.Profile.Name}}{{else}}Add boot profile{{end}}</h1><p><a href="/orgs/{{.Data.Slug}}/boot-profiles">Back to boot profiles</a></p></header>
+{{if .Data.Profile.ID}}
+<section class="admin-panel"><h2>Published asset</h2><dl><dt>Name</dt><dd>{{.Data.Asset.Asset.Name}}</dd><dt>File</dt><dd>{{.Data.Asset.Asset.OriginalFilename}}</dd><dt>Size</dt><dd>{{.Data.Asset.Asset.SizeBytes}}</dd><dt>SHA-256</dt><dd class="long-string"><code>{{.Data.Asset.Asset.SHA256}}</code></dd><dt>Source</dt><dd>{{.Data.Asset.Asset.SourceKind}} {{.Data.Asset.Asset.SourceHost}}</dd></dl></section>
+{{end}}
+{{if .Data.Editable}}
+<form method="post" action="{{if .Data.Profile.ID}}/orgs/{{.Data.Slug}}/boot-profiles/{{.Data.Profile.ID}}{{else}}/orgs/{{.Data.Slug}}/boot-profiles/add{{end}}" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label for="boot-profile-name">Name</label><input id="boot-profile-name" name="name" maxlength="100" value="{{.Data.Profile.Name}}" required>
+  <label for="boot-profile-asset">Published boot asset</label>
+  <select id="boot-profile-asset" name="asset_id" required>
+    {{range .Data.Assets}}<option value="{{.ID}}" {{if eq .ID $.Data.Profile.AssetID}}selected{{end}}>{{.Name}} — {{.Filename}} ({{.Size}})</option>{{end}}
+  </select>
+  <label for="boot-profile-architecture">Architecture</label>
+  <select id="boot-profile-architecture" name="architecture" required>
+    <option value="x86" {{if eq .Data.Profile.Architecture "x86"}}selected{{end}}>x86 / AMD</option>
+    <option value="amd64" {{if eq .Data.Profile.Architecture "amd64"}}selected{{end}}>x86_64 / AMD64</option>
+    <option value="arm" {{if eq .Data.Profile.Architecture "arm"}}selected{{end}}>ARM</option>
+    <option value="arm64" {{if eq .Data.Profile.Architecture "arm64"}}selected{{end}}>ARM64 / AArch64</option>
+  </select>
+  <label for="boot-profile-firmware">Firmware</label>
+  <select id="boot-profile-firmware" name="firmware" required>
+    <option value="bios" {{if eq .Data.Profile.Firmware "bios"}}selected{{end}}>BIOS</option>
+    <option value="uefi" {{if eq .Data.Profile.Firmware "uefi"}}selected{{end}}>UEFI</option>
+  </select>
+  <label for="boot-profile-windows-iso">{{t "boot_profiles.windows_iso_label"}}</label>
+  <select id="boot-profile-windows-iso" name="windows_iso_asset_id">
+    <option value="">{{t "boot_profiles.windows_iso_none"}}</option>
+    {{range .Data.WindowsISOs}}<option value="{{.ID}}" {{if eq .ID $.Data.WindowsISOID}}selected{{end}}>{{.Name}} — {{.Filename}} ({{.Size}})</option>{{end}}
+  </select>
+  <p>{{t "boot_profiles.windows_iso_help"}}</p>
+  <label for="boot-profile-selection">Boot selection (JSON object)</label><textarea id="boot-profile-selection" name="boot_selection" rows="6" required>{{.Data.Profile.BootSelection}}</textarea>
+  <label for="boot-profile-policy">HTTP(S) access policy (JSON object)</label><textarea id="boot-profile-policy" name="access_policy" rows="6" required>{{.Data.Profile.AccessPolicy}}</textarea>
+  <button class="btn btn-primary" type="submit">{{if .Data.Profile.ID}}Save profile{{else}}Create profile{{end}}</button>
+</form>
+{{end}}
+{{end}}

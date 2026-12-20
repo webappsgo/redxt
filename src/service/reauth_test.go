@@ -13,8 +13,10 @@ func TestReauthenticateWithoutMFAStoresCredentialBoundProof(t *testing.T) {
 	svc := newTestService(t)
 	account := newUser(t, svc, "reauth-password-only")
 	binding := "session:1234"
+	startedAt := svc.now()
 	expires, err := svc.Reauthenticate(context.Background(), account.ID, binding, testPassword, "", "", "")
-	if err != nil || !expires.Equal(svc.now().Add(15*time.Minute)) {
+	completedAt := svc.now()
+	if err != nil || expires.Before(startedAt.Add(15*time.Minute)) || expires.After(completedAt.Add(15*time.Minute)) {
 		t.Fatalf("Reauthenticate expiry = %s, error = %v", expires, err)
 	}
 	if consumed, err := svc.store.ConsumeReauthProof(context.Background(), account.ID, "session:another", svc.now()); err != nil || consumed {

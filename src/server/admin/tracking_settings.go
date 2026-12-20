@@ -23,7 +23,11 @@ func (h *Handler) trackingSettingsPage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
-	h.renderTrackingSettings(w, r, http.StatusOK, h.config.Server.Tracking, "", "")
+	notice := ""
+	if r.URL.Query().Get("saved") == "1" {
+		notice = h.translate(w, r, "admin_tracking.saved")
+	}
+	h.renderTrackingSettings(w, r, http.StatusOK, h.config.Server.Tracking, notice, "")
 }
 
 func (h *Handler) saveTrackingSettings(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +63,7 @@ func (h *Handler) saveTrackingSettings(w http.ResponseWriter, r *http.Request) {
 	if h.audit != nil {
 		h.audit("admin.tracking.updated", admin.Username, map[string]any{"type": candidate.Type}, true)
 	}
-	h.renderTrackingSettings(w, r, http.StatusOK, candidate, h.translate(w, r, "admin_tracking.saved"), "")
+	redirect(w, r, h.config.AdminBasePath()+"/tracking?saved=1")
 }
 
 func (h *Handler) testTrackingConnection(w http.ResponseWriter, r *http.Request) {

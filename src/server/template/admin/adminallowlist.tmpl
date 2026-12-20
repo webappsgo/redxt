@@ -1,0 +1,59 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin.allowlist.title"}}</h1><p class="admin-muted">{{t "admin.allowlist.lead"}}</p></header>
+<section class="admin-panel" aria-label="{{t "admin.allowlist.notice_title"}}">
+  <p>{{t "admin.allowlist.bypass_notice"}}</p>
+  <p><strong>{{t "admin.allowlist.auth_notice"}}</strong></p>
+</section>
+{{if .Data.Error}}<section class="admin-panel"><p role="alert" aria-live="assertive">{{.Data.Error}}</p></section>{{end}}
+{{if .Notice}}<section class="admin-panel"><p role="status" aria-live="polite">{{.Notice}}</p></section>{{end}}
+<section class="admin-panel" aria-labelledby="allowlist-entries-title">
+  <h2 id="allowlist-entries-title">{{t "admin.allowlist.entries"}}</h2>
+  {{if .Data.Entries}}
+  <div class="allowlist-entry-list">
+    {{range .Data.Entries}}
+    <article class="allowlist-entry">
+      <dl>
+        <div><dt>{{t "admin.allowlist.cidr"}}</dt><dd><code class="blocklist-value">{{.CIDR}}</code></dd></div>
+        <div><dt>{{t "admin.allowlist.description"}}</dt><dd class="blocklist-value">{{.Description}}</dd></div>
+        <div><dt>{{t "admin.allowlist.added_by"}}</dt><dd>{{.AddedBy}}</dd></div>
+        {{if .AddedAtDisplay}}<div><dt>{{t "admin.allowlist.added_at"}}</dt><dd><time datetime="{{.AddedAtRFC3339}}">{{.AddedAtDisplay}}</time></dd></div>{{end}}
+      </dl>
+      <form method="post" action="{{$.Base}}/security/allowlist/{{.ID}}/remove">
+        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        <button type="submit">{{t "admin.allowlist.remove"}}</button>
+      </form>
+    </article>
+    {{end}}
+  </div>
+  {{else}}
+  <p>{{t "admin.allowlist.empty"}}</p>
+  {{end}}
+</section>
+<section class="admin-panel" aria-labelledby="allowlist-add-title">
+  <h2 id="allowlist-add-title">{{t "admin.allowlist.add_entry"}}</h2>
+  <form method="post" action="{{.Base}}/security/allowlist/add" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>{{t "admin.allowlist.cidr"}}<input name="cidr" maxlength="128" autocomplete="off" inputmode="text" required></label>
+    <label>{{t "admin.allowlist.description"}}<input name="description" maxlength="256" autocomplete="off"></label>
+    <button type="submit">{{t "admin.allowlist.add"}}</button>
+  </form>
+</section>
+<section class="admin-panel" aria-labelledby="allowlist-check-title">
+  <h2 id="allowlist-check-title">{{t "admin.allowlist.check_ip"}}</h2>
+  <form method="post" action="{{.Base}}/security/allowlist/check" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>{{t "admin.allowlist.ip"}}<input name="ip" value="{{.Data.CheckIP}}" inputmode="text" autocomplete="off" required></label>
+    <button type="submit">{{t "admin.allowlist.check"}}</button>
+  </form>
+  {{if .Data.CheckIP}}
+  <div role="status" aria-live="polite">
+    {{if .Data.Match}}
+    <p><strong>{{t "admin.allowlist.match_yes"}}</strong></p>
+    <p>{{t "admin.allowlist.matched_entry"}}: <code class="blocklist-value">{{.Data.Match.CIDR}}</code> — {{.Data.Match.Description}}</p>
+    {{else}}
+    <p><strong>{{t "admin.allowlist.match_no"}}</strong></p>
+    {{end}}
+  </div>
+  {{end}}
+</section>
+{{end}}

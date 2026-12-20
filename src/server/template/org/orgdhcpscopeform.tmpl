@@ -1,0 +1,21 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">Add a DHCP scope</h1></header>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/dhcp/scopes/add">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>Address family
+    <select name="family" required>
+      <option value="ipv4" {{if eq .Data.Family "ipv4"}}selected{{end}}>IPv4</option>
+      <option value="ipv6" {{if eq .Data.Family "ipv6"}}selected{{end}}>IPv6</option>
+    </select>
+  </label>
+  <label>Subnet in CIDR notation<input name="subnet" value="{{.Data.Subnet}}" autocomplete="off" required></label>
+  <label>Pool start address<input name="pool_start" value="{{.Data.PoolStart}}" autocomplete="off" required></label>
+  <label>Pool end address<input name="pool_end" value="{{.Data.PoolEnd}}" autocomplete="off" required></label>
+  <label>Direct server assignments (JSON array)<textarea name="server_assignments" rows="5" spellcheck="false">{{if .Data.ServerAssignments}}{{.Data.ServerAssignments}}{{else}}[]{{end}}</textarea></label>
+  <label>Relay configuration (JSON object)<textarea name="relay" rows="5" spellcheck="false">{{.Data.Relay}}</textarea></label>
+  <label>Client options (JSON object)<textarea name="client_options" rows="5" spellcheck="false">{{.Data.Options}}</textarea></label>
+  <label>DNS update policy (JSON object)<textarea name="dns_update_policy" rows="5" spellcheck="false">{{.Data.DNSPolicy}}</textarea></label>
+  <button type="submit">Create scope</button>
+</form>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/dhcp">Back to DHCP scopes</a></p>
+{{end}}

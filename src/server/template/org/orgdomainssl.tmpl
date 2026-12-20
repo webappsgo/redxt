@@ -1,0 +1,18 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Title}}</h1></header>
+<p>{{t "domain_pages.status_label"}}: {{.Data.Domain.SSLStatusDisplay}} · {{t "domain_pages.challenge_label"}}: {{.Data.Domain.SSLChallengeDisplay}}</p>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}/ssl">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "domain_pages.challenge_label"}}<select name="challenge"><option value="auto" {{if or (eq .Data.Domain.SSLChallenge "auto") (eq .Data.Domain.SSLChallenge "")}}selected{{end}}>{{t "domain_pages.challenge_auto"}}</option><option value="http-01" {{if eq .Data.Domain.SSLChallenge "http-01"}}selected{{end}}>{{t "domain_pages.challenge_http_01"}}</option><option value="tls-alpn-01" {{if eq .Data.Domain.SSLChallenge "tls-alpn-01"}}selected{{end}}>{{t "domain_pages.challenge_tls_alpn_01"}}</option><option value="dns-01" {{if eq .Data.Domain.SSLChallenge "dns-01"}}selected{{end}}>{{t "domain_pages.challenge_dns_01"}}</option></select></label>
+  <label>{{t "domain_pages.dns_provider"}}<input name="provider" autocomplete="off"></label>
+  <label>{{t "domain_pages.dns_credentials"}}<textarea name="credentials" rows="6" spellcheck="false" autocomplete="off">{}</textarea></label>
+  <button type="submit">{{t "domain_pages.save_issue_certificate"}}</button>
+</form>
+{{if .Data.Domain.SSLEnabled}}
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}/ssl/renew">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "domain_pages.renew_certificate"}}</button>
+</form>
+{{end}}
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain.Domain}}">{{t "domain_pages.back_to_domain"}}</a></p>
+{{end}}

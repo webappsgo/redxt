@@ -1,0 +1,16 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Domain.Domain}}</h1></header>
+<p>{{t "domain_pages.verification_label"}}: {{.Data.Domain.VerificationStatusDisplay}} · {{t "domain_pages.ssl_label"}}: {{.Data.Domain.SSLStatusDisplay}}</p>
+{{if .Data.Record.Value}}
+<h2>{{t "domain_pages.ownership_title"}}</h2>
+<p>{{t "domain_pages.ownership_instruction"}}</p>
+<dl><dt>{{t "domain_pages.record_name"}}</dt><dd>{{.Data.Record.Name}}</dd><dt>{{t "domain_pages.record_type"}}</dt><dd>{{.Data.Record.Type}}</dd><dt>{{t "domain_pages.record_value"}}</dt><dd>{{.Data.Record.Value}}</dd></dl>
+<form method="post" action="{{.Base}}/users/domains/{{.Data.Domain.Domain}}/verify">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <button type="submit">{{t "domain_pages.verify_domain"}}</button>
+</form>
+{{end}}
+<p><a href="{{.Base}}/users/domains/{{.Data.Domain.Domain}}/ssl">{{t "domain_pages.configure_ssl"}}</a></p>
+<p><a href="{{.Base}}/users/domains/{{.Data.Domain.Domain}}/delete">{{t "domain_pages.delete_domain"}}</a></p>
+<p><a href="{{.Base}}/users/domains">{{t "domain_pages.back_to_domains"}}</a></p>
+{{end}}

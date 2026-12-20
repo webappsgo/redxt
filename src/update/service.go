@@ -5,16 +5,14 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"time"
 
 	"github.com/webappsgo/redxt/src/paths"
 )
 
 // restartService restarts serviceName via the platform's service
 // manager, per AI.md PART 23 "Service-Aware Update". When no service
-// manager is present, or the restart command fails, it falls back to
-// re-executing this process directly (restartSelf) — the same outcome
-// a non-service invocation of --update yes produces.
+// manager is present, it falls back to re-executing this process unless
+// an elevated Windows service updater must retain control for recovery.
 func restartService(serviceName string) error {
 	var err error
 	switch runtime.GOOS {
@@ -30,6 +28,11 @@ func restartService(serviceName string) error {
 		err = fmt.Errorf("update: unsupported platform: %s", runtime.GOOS)
 	}
 	if err != nil {
+		if runtime.GOOS == "windows" && paths.IsPrivileged() {
+			if executable, executableErr := os.Executable(); executableErr == nil && isWindowsServiceInstall(executable) {
+				return err
+			}
+		}
 		return restartSelf()
 	}
 	return nil
@@ -89,7 +92,7 @@ func stopService(serviceName string) error {
 	case "freebsd", "openbsd", "netbsd":
 		return exec.Command("service", serviceName, "stop").Run()
 	case "windows":
-		return exec.Command("sc", "stop", serviceName).Run()
+		return stopWindowsServiceAndWait(serviceName)
 	default:
 		return fmt.Errorf("update: unsupported platform: %s", runtime.GOOS)
 	}
@@ -102,7 +105,15 @@ func restartWindowsService(serviceName string) error {
 	if !paths.IsPrivileged() {
 		return restartSelf()
 	}
-	_ = exec.Command("sc", "stop", serviceName).Run()
-	time.Sleep(2 * time.Second)
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if !isWindowsServiceInstall(executable) {
+		return restartSelf()
+	}
+	if err := stopWindowsServiceAndWait(serviceName); err != nil {
+		return err
+	}
 	return exec.Command("sc", "start", serviceName).Run()
 }

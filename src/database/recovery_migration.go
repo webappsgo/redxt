@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -85,7 +86,7 @@ func migrateLegacyRecoveryKeys(ctx context.Context, db *DB) error {
 
 func collectLegacyAdminRecoveryKeys(ctx context.Context, db *DB, owners map[string]bool, entries map[string]legacyRecoveryKey) error {
 	rows, err := db.QueryContext(ctx, `SELECT c.admin_id, c.code_hash, c.used_at, c.created_at,
-		CASE WHEN EXISTS (SELECT 1 FROM admin_totp_secrets t WHERE t.admin_id = c.admin_id AND t.confirmed = 1)
+		CASE WHEN EXISTS (SELECT 1 FROM totp_secrets t WHERE t.user_type = 'admin' AND t.user_id = c.admin_id AND t.state = 'active')
 			OR EXISTS (SELECT 1 FROM admin_passkeys p WHERE p.admin_id = c.admin_id AND p.confirmed = 1)
 			THEN 'active' ELSE 'pending_ack' END
 		FROM admin_recovery_codes c`)
@@ -164,8 +165,23 @@ func collectLegacyUserRecoveryKeys(ctx context.Context, db *DB, owners map[strin
 		table string
 		query string
 	}{
-		{table: "totp_secrets", query: `SELECT user_id, recovery_codes, confirmed, created_at FROM totp_secrets WHERE recovery_codes <> '[]'`},
 		{table: "passkeys", query: `SELECT user_id, recovery_codes, confirmed, created_at FROM passkeys WHERE recovery_codes <> '[]'`},
+	}
+	legacyTOTPColumns, err := legacyTOTPColumns(ctx, db, legacyUserTOTPSchemaTable)
+	if err != nil {
+		return err
+	}
+	if len(legacyTOTPColumns) > 0 {
+		available := make(map[string]bool, len(legacyTOTPColumns))
+		for _, column := range legacyTOTPColumns {
+			available[strings.ToLower(column.name)] = true
+		}
+		if available["recovery_codes"] && available["confirmed"] && available["user_id"] && available["created_at"] {
+			queries = append(queries, struct {
+				table string
+				query string
+			}{table: legacyUserTOTPSchemaTable, query: `SELECT user_id, recovery_codes, confirmed, created_at FROM ` + quoteSQLIdentifier(legacyUserTOTPSchemaTable) + ` WHERE recovery_codes <> '[]'`})
+		}
 	}
 	for _, source := range queries {
 		rows, err := db.QueryContext(ctx, source.query)

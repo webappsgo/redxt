@@ -2,6 +2,20 @@ package mode
 
 import "testing"
 
+func TestResolveDebugEnvironmentUsesSharedBooleanAndLowerMode(t *testing.T) {
+	t.Setenv("DEBUG", "affirmative")
+	if state := Resolve("production", nil); !state.Debug {
+		t.Fatal("extended truthy DEBUG value was ignored")
+	}
+	t.Setenv("DEBUG", "invalid")
+	if state := Resolve("debug", nil); !state.Debug {
+		t.Fatal("invalid DEBUG value did not fall through to the debug-mode default")
+	}
+	if state := Resolve("production", nil); state.Debug {
+		t.Fatal("invalid DEBUG value enabled debugging outside debug mode")
+	}
+}
+
 func TestGetAppModeString(t *testing.T) {
 	tests := []struct {
 		name  string

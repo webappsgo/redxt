@@ -34,7 +34,7 @@ const (
 // CORS response values from the PART 16 "CORS Headers" table.
 const (
 	// CORSAllowMethods is the method list redxt advertises.
-	CORSAllowMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+	CORSAllowMethods = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
 	// CORSMaxAge is the preflight cache lifetime in seconds, 24 hours.
 	CORSMaxAge = "86400"
 	// CORSWildcard is the any-origin value. Credentials are never sent
@@ -54,19 +54,11 @@ var corsAllowHeaders = []string{
 	"Accept",
 	"X-Requested-With",
 	urlvars.HeaderAuthorization,
-	urlvars.HeaderXAPIKey,
-	"X-Api-Key",
-	urlvars.HeaderAPIKey,
-	urlvars.HeaderAPIKeyCompact,
-	urlvars.HeaderAuthToken,
-	urlvars.HeaderAccessToken,
-	urlvars.HeaderXToken,
-	urlvars.HeaderToken,
 	urlvars.HeaderCSRFToken,
 	urlvars.HeaderXSRFToken,
-	urlvars.HeaderSessionID,
-	urlvars.HeaderServiceToken,
-	urlvars.HeaderInternalToken,
+	"MCP-Protocol-Version",
+	"Mcp-Method",
+	"Mcp-Name",
 }
 
 // CORSAllowHeaders returns the explicit Access-Control-Allow-Headers
@@ -95,26 +87,25 @@ const (
 	// CORSTierLearned means the list came from X-Forwarded-Host observed
 	// through a trusted proxy.
 	CORSTierLearned CORSTier = "learned"
-	// CORSTierWildcard means no source produced a list and the fallback
-	// "*" applies. Credentials are never allowed on this tier.
+	// CORSTierWildcard means web.cors is "*" and every origin is allowed.
+	// Credentials are never allowed on this tier.
 	CORSTierWildcard CORSTier = "wildcard"
 )
 
 // CORSOptions configures the PART 16 CORS stage.
 type CORSOptions struct {
-	// Configured is the raw web.cors value. "" disables CORS and
-	// stops resolution; "*" is the shipped default and means "unset", so
-	// resolution continues past it; anything else is a comma-separated
-	// explicit origin list.
+	// Configured is the raw web.cors value. "" disables CORS, "*" allows
+	// every origin, and other values are a comma-separated origin/keyword list.
 	Configured string
+	// CurrentConfigured returns the live web.cors policy after config reload.
+	CurrentConfigured func() string
+	// FQDNOrigin resolves the current request's effective server origin.
+	FQDNOrigin func(*http.Request) string
 
-	// Domains holds the hostnames from the DOMAIN environment variable.
-	// Each becomes an https:// origin at resolution tier 2.
+	// Domains holds hostnames from DOMAIN; each becomes an https:// origin.
 	Domains []string
 
-	// LearnedOrigins returns origins the server has already learned from
-	// reverse proxies during earlier requests. Nil means the only
-	// learning source is the current request's own X-Forwarded-Host.
+	// LearnedOrigins returns origins learned from trusted reverse proxies.
 	LearnedOrigins func() []string
 
 	// IsTrustedProxy gates tier 3: an X-Forwarded-Host is honored only
@@ -154,49 +145,60 @@ func (d CORSDecision) Allows(origin string) (string, bool) {
 	return "", false
 }
 
-// ResolveCORS applies the PART 16 allow-list resolution order to a
-// request and returns the effective policy.
-//
-// The order is fixed: an explicit web.cors value wins outright, an empty
-// value disables CORS and stops resolution, then DOMAIN entries, then
-// reverse-proxy-learned hosts from trusted peers only, then the "*"
-// fallback. Credentials ride only on an explicit list.
+// ResolveCORS applies the PART 16 allow-list rules to a request.
 func ResolveCORS(opts CORSOptions, req *http.Request) CORSDecision {
 	configured := strings.TrimSpace(opts.Configured)
 	if configured == "" {
 		return CORSDecision{Enabled: false, Tier: CORSTierDisabled}
 	}
-	if configured != CORSWildcard {
-		origins := splitOrigins(configured)
-		if len(origins) > 0 {
-			return CORSDecision{Enabled: true, Tier: CORSTierConfig, Origins: origins, Explicit: true}
+	if configured == CORSWildcard {
+		return CORSDecision{Enabled: true, Tier: CORSTierWildcard, Origins: []string{CORSWildcard}}
+	}
+
+	origins := make([]string, 0, len(opts.Domains)+4)
+	includeFQDN, includeRemote := false, false
+	for _, part := range strings.Split(configured, ",") {
+		part = strings.TrimSpace(part)
+		switch strings.ToLower(part) {
+		case "fqdn":
+			includeFQDN = true
+		case "remote":
+			includeRemote = true
+		case "", CORSWildcard:
+			continue
+		default:
+			origins = appendOrigin(origins, part)
 		}
 	}
 
-	origins := make([]string, 0, len(opts.Domains)+2)
-	for _, domain := range opts.Domains {
-		origins = appendOrigin(origins, "https://"+domain)
+	includeDomains := includeFQDN || (!includeFQDN && !includeRemote)
+	includeLearned := includeRemote || (!includeFQDN && !includeRemote)
+	if includeFQDN && opts.FQDNOrigin != nil {
+		origins = appendOrigin(origins, opts.FQDNOrigin(req))
 	}
-	tier := CORSTierWildcard
-	if len(origins) > 0 {
-		tier = CORSTierDomain
+	tier := CORSTierConfig
+	if includeDomains {
+		before := len(origins)
+		for _, domain := range opts.Domains {
+			origins = appendOrigin(origins, "https://"+domain)
+		}
+		if len(origins) > before {
+			tier = CORSTierDomain
+		}
 	}
-
-	learnedCount := len(origins)
-	if opts.LearnedOrigins != nil {
-		for _, origin := range opts.LearnedOrigins() {
+	if includeLearned {
+		before := len(origins)
+		if opts.LearnedOrigins != nil {
+			for _, origin := range opts.LearnedOrigins() {
+				origins = appendOrigin(origins, origin)
+			}
+		}
+		if origin := forwardedOrigin(opts, req); origin != "" {
 			origins = appendOrigin(origins, origin)
 		}
-	}
-	if origin := forwardedOrigin(opts, req); origin != "" {
-		origins = appendOrigin(origins, origin)
-	}
-	if len(origins) > learnedCount {
-		tier = CORSTierLearned
-	}
-
-	if len(origins) == 0 {
-		return CORSDecision{Enabled: true, Tier: CORSTierWildcard, Origins: []string{CORSWildcard}}
+		if len(origins) > before {
+			tier = CORSTierLearned
+		}
 	}
 	return CORSDecision{Enabled: true, Tier: tier, Origins: origins, Explicit: true}
 }
@@ -219,7 +221,11 @@ func CORS(opts CORSOptions) Middleware {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			decision := ResolveCORS(opts, req)
+			current := opts
+			if opts.CurrentConfigured != nil {
+				current.Configured = opts.CurrentConfigured()
+			}
+			decision := ResolveCORS(current, req)
 			preflight := req.Method == http.MethodOptions && req.Header.Get(HeaderACRequestMethod) != ""
 
 			if !decision.Enabled {
@@ -271,21 +277,6 @@ func forwardedOrigin(opts CORSOptions, req *http.Request) string {
 		scheme = "https"
 	}
 	return scheme + "://" + strings.ToLower(host)
-}
-
-// splitOrigins splits a comma-separated origin list into trimmed
-// entries, dropping empties and the "*" wildcard, which is never mixed
-// into an explicit list.
-func splitOrigins(raw string) []string {
-	out := []string{}
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" || part == CORSWildcard {
-			continue
-		}
-		out = appendOrigin(out, part)
-	}
-	return out
 }
 
 // appendOrigin adds origin to list unless it is empty or already

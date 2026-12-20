@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -479,6 +480,37 @@ func TestADomainIsNotServableUntilActivated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDomain: %v", err)
 	}
+	if domain.OwnerType != "org" || domain.OwnerID != org.ID {
+		t.Fatalf("organization domain owner = %q/%d, want org/%d", domain.OwnerType, domain.OwnerID, org.ID)
+	}
+	ownerDomain, err := s.DomainByOwnerName(ctx, "org", org.ID, "DNS.EXAMPLE.TEST.")
+	if err != nil || ownerDomain.ID != domain.ID {
+		t.Fatalf("DomainByOwnerName = %+v, error %v", ownerDomain, err)
+	}
+	personalOrg, err := s.CreateOrg(ctx, model.Org{
+		Slug: "ada-personal", Name: "ada", OwnerID: owner.ID,
+		Visibility: model.VisibilityPrivate, Personal: true,
+	})
+	if err != nil {
+		t.Fatalf("PersonalOrg: %v", err)
+	}
+	userDomain, err := s.CreateDomain(ctx, model.Domain{
+		OwnerType: "user", OwnerID: owner.ID, OrgID: personalOrg.ID,
+		Name: "personal.example.test", Purpose: model.PurposeUI, VerificationToken: "user-token",
+	})
+	if err != nil {
+		t.Fatalf("CreateDomain user-owned: %v", err)
+	}
+	if userDomain.OwnerType != "user" || userDomain.OwnerID != owner.ID {
+		t.Fatalf("user domain owner = %q/%d, want user/%d", userDomain.OwnerType, userDomain.OwnerID, owner.ID)
+	}
+	if _, err := s.DomainByOwnerName(ctx, "org", org.ID, userDomain.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-owner lookup error = %v, want ErrNotFound", err)
+	}
+	userDomains, err := s.ListDomainsByOwner(ctx, "user", owner.ID)
+	if err != nil || len(userDomains) != 1 || userDomains[0].ID != userDomain.ID {
+		t.Fatalf("ListDomainsByOwner = %+v, error %v", userDomains, err)
+	}
 
 	servable, err := s.ListServableDomains(ctx)
 	if err != nil {
@@ -576,5 +608,55 @@ func TestAnInviteIsSpentOnceItIsRedeemed(t *testing.T) {
 	}
 	if spent.Redeemable(time.Now().UTC()) {
 		t.Error("a spent single-use invite is still usable")
+	}
+}
+
+func TestExternalUserIdentityLookupIsStable(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	created, err := s.CreateUser(ctx, model.User{Username: "chosen-user", Email: "changed@example.test", PasswordHash: "hash", DisplayName: "Chosen", Role: string(user.RoleViewer), Visibility: model.VisibilityPrivate, Status: model.StatusActive, Source: "saml:corp", ExternalID: "persistent-subject", Groups: `["users"]`, LastSyncAt: time.Now().UTC().Truncate(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.UserByExternalIdentity(ctx, "saml:corp", "persistent-subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.ID != created.ID || found.Username != "chosen-user" || found.Groups != `["users"]` || found.Source != "saml:corp" {
+		t.Fatalf("external user lookup = %#v", found)
+	}
+	if _, err := s.UserByExternalIdentity(ctx, "saml:corp", "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing external identity error = %v", err)
+	}
+}
+
+func TestUserNotificationPreferencesSynthesizeAndPersistOwnerChoices(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	account := makeUser(t, s, "notification-pref-user", "notification-pref@example.test")
+	defaults, err := s.UserNotificationPreferences(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("read default notification preferences: %v", err)
+	}
+	if !defaults.WebUI["password_changed"] || !defaults.Email["password_changed"] || !defaults.WebUI["profile_updated"] {
+		t.Fatalf("notification defaults = %+v", defaults)
+	}
+	defaults.WebUI["profile_updated"] = false
+	if err := s.SaveUserNotificationPreferences(ctx, account.ID, defaults); err != nil {
+		t.Fatalf("save notification preferences: %v", err)
+	}
+	loaded, err := s.UserNotificationPreferences(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("read saved notification preferences: %v", err)
+	}
+	if loaded.WebUI["profile_updated"] || !loaded.WebUI["password_changed"] || !loaded.Email["password_changed"] {
+		t.Fatalf("loaded preferences = %+v", loaded)
+	}
+	var stored string
+	if err := s.DB().QueryRowContext(ctx, `SELECT notifications FROM user_preferences WHERE user_id = ?`, account.ID).Scan(&stored); err != nil {
+		t.Fatalf("read persisted notification JSON: %v", err)
+	}
+	if strings.Contains(stored, "password_changed") || strings.Contains(stored, "recovery_keys_low") {
+		t.Fatalf("persisted required or unsupported choices: %s", stored)
 	}
 }

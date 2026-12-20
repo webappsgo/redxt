@@ -60,6 +60,8 @@ const (
 	// CapabilityMetricsRead lets a token read org-scoped metrics and
 	// nothing else.
 	CapabilityMetricsRead = "metrics:read"
+	// CapabilityDHCPLeasesRead lets a token read organization DHCP leases.
+	CapabilityDHCPLeasesRead = "dhcp:leases:read"
 )
 
 // Audit events for credential lifecycle changes.
@@ -140,7 +142,7 @@ func (s *Service) IssueToken(ctx context.Context, userID int64, in IssueTokenInp
 
 	capability := strings.TrimSpace(in.Capability)
 	if capability != "" && capability != CapabilityACMEChallenge &&
-		capability != CapabilityMetricsRead && !role.Can(user.Permission(capability)) {
+		capability != CapabilityMetricsRead && capability != CapabilityDHCPLeasesRead && !role.Can(user.Permission(capability)) {
 		return IssuedToken{}, validationError("unknown token capability")
 	}
 
@@ -193,6 +195,7 @@ func (s *Service) IssueToken(ctx context.Context, userID int64, in IssueTokenInp
 			"name": name, "role": string(role), "scope": string(scope),
 			"zone_id": in.ZoneID, "capability": capability,
 		})
+	s.notifyUserEvent(ctx, userID, "api_token_created", "API token created", "A new API token was added to your account.", "/users/tokens", "", nil)
 
 	return IssuedToken{Token: token, Secret: secret}, nil
 }
@@ -269,6 +272,7 @@ func (s *Service) RevokeToken(ctx context.Context, userID, tokenID int64) error 
 	if err = s.store.RevokeToken(ctx, tokenID); err != nil {
 		return mapStoreErr(err)
 	}
+	s.notifyUserEvent(ctx, userID, "api_token_revoked", "API token revoked", "An API token was revoked from your account.", "/users/tokens", "", nil)
 
 	if token.OrgID != 0 {
 		s.audit(ctx, token.OrgID, EventTokenRevoked, model.ActorUser, userID, 0,
@@ -355,7 +359,7 @@ func (a TokenAuth) AllowsCapability(name string) bool {
 	if !a.Token.AllowsCapability(name) {
 		return false
 	}
-	if name == CapabilityACMEChallenge || name == CapabilityMetricsRead {
+	if name == CapabilityACMEChallenge || name == CapabilityMetricsRead || name == CapabilityDHCPLeasesRead {
 		return a.Token.Capability == name || a.Role.Can(user.PermRecordsWrite)
 	}
 	return a.Role.Can(user.Permission(name))
@@ -373,6 +377,16 @@ func (a TokenAuth) AllowsZone(zoneID int64) bool {
 // as an unknown one: a caller must not be able to tell a revoked
 // credential from one that never existed.
 func (s *Service) AuthenticateToken(ctx context.Context, presented string) (TokenAuth, error) {
+	return s.authenticateToken(ctx, presented, true)
+}
+
+// AuthenticateTokenReadOnly verifies a credential without changing its
+// last-used timestamp.
+func (s *Service) AuthenticateTokenReadOnly(ctx context.Context, presented string) (TokenAuth, error) {
+	return s.authenticateToken(ctx, presented, false)
+}
+
+func (s *Service) authenticateToken(ctx context.Context, presented string, touch bool) (TokenAuth, error) {
 	presented = strings.TrimSpace(presented)
 	if presented == "" {
 		return TokenAuth{}, ErrInvalidCredentials
@@ -412,7 +426,9 @@ func (s *Service) AuthenticateToken(ctx context.Context, presented string) (Toke
 	// A successful authentication records last_used_at. A failure to
 	// write it does not fail the request: the credential is valid and the
 	// timestamp is bookkeeping.
-	_ = s.store.TouchToken(ctx, token.ID)
+	if touch {
+		_ = s.store.TouchToken(ctx, token.ID)
+	}
 
 	return TokenAuth{Token: token, Role: role, Scope: scope}, nil
 }

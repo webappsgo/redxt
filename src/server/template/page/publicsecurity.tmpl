@@ -1,9 +1,13 @@
 {{define "content"}}
-
-  <h1 id="security-title">{{t "public.security.title"}}</h1>
-  <p>{{t "public.security.intro"}}</p>
+<header class="page-header">
+  <h1 class="page-title">{{t "public.security.title"}}</h1>
+  <p class="page-lead">{{t "public.security.intro"}}</p>
+</header>
+<section class="section-card" aria-labelledby="security-resources-title">
+  <h2 id="security-resources-title">{{t "public.security.resources"}}</h2>
   <ul>{{range .Data.Contacts}}<li><a href="{{.Value}}">{{.Type}}: {{.Value}}</a></li>{{end}}</ul>
   <p>{{t "public.security.expires"}}: <time>{{.Data.Expires}}</time></p>
-  {{if .Data.ContactEnabled}}<h2>{{t "public.security.other_reports"}}</h2><p>{{t "public.security.other_reports_intro"}} <a href="{{.Base}}/server/contact">{{t "public.security.contact_form"}}</a>.</p>{{end}}
+  {{if .Data.ContactEnabled}}<h3>{{t "public.security.other_reports"}}</h3><p>{{t "public.security.other_reports_intro"}} <a href="{{.Base}}/server/contact">{{t "public.security.contact_form"}}</a>.</p>{{end}}
   <nav aria-label="{{t "public.security.resources"}}"><a href="{{.Base}}/server/security/policy">{{t "public.security.disclosure_policy"}}</a> · <a href="{{.Base}}/server/security/thanks">{{t "public.security.acknowledgments"}}</a> · <a href="{{.Base}}/.well-known/security.txt">{{t "public.security.security_txt"}}</a>{{if .Data.PGPAvailable}} · <a href="{{.Data.PGPURL}}">{{t "public.security.pgp_key"}}</a>{{end}}</nav>
+</section>
 {{end}}

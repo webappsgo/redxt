@@ -8,7 +8,7 @@ import (
 )
 
 func TestHelpMentionsBinaryName(t *testing.T) {
-	out := Help("myagent")
+	out := Help("myagent", "en")
 	if !strings.Contains(out, "myagent") {
 		t.Error("Help() does not mention the renamed binary name")
 	}
@@ -20,20 +20,18 @@ func TestHelpMentionsBinaryName(t *testing.T) {
 	}
 }
 
-func TestHelpExcludesUnimplementedFlags(t *testing.T) {
-	out := Help("redxt-agent")
-	for _, flag := range []string{"--service"} {
-		if strings.Contains(out, flag) {
-			t.Errorf("Help() should not document unimplemented flag %q", flag)
-		}
+func TestHelpIncludesServiceManagement(t *testing.T) {
+	out := Help("redxt-agent", "en")
+	if !strings.Contains(out, "--service CMD") {
+		t.Error("Help() missing service management flag")
 	}
-	if !strings.Contains(out, "--update {check|yes}") {
-		t.Error("Help() missing implemented --update actions")
+	if !strings.Contains(out, "--update [CMD]") || !strings.Contains(out, "Check/perform self-update") {
+		t.Error("Help() missing documented update command")
 	}
 }
 
 func TestShellHelpMentionsShells(t *testing.T) {
-	out := ShellHelp("redxt-agent")
+	out := ShellHelp("redxt-agent", "en")
 	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
 		if !strings.Contains(out, shell) {
 			t.Errorf("ShellHelp() missing shell %q", shell)
@@ -63,5 +61,23 @@ func TestUserAgentIgnoresBinaryRename(t *testing.T) {
 	ua := UserAgent()
 	if ua != "redxt-agent/1.2.3" {
 		t.Errorf("UserAgent() = %q, want redxt-agent/1.2.3", ua)
+	}
+}
+
+func TestHelpUsesLocaleAndPreservesProgramName(t *testing.T) {
+	out := Help("renamed-agent", "ja")
+	for _, want := range []string{"renamed-agent", "使用法:", "コマンド:", "--token-file PATH", "--status"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Japanese help missing %q", want)
+		}
+	}
+}
+
+func TestShellHelpUsesLocale(t *testing.T) {
+	out := ShellHelp("renamed-agent", "ja")
+	for _, want := range []string{"renamed-agent", "使用法:", "シェル:", "例:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Japanese shell help missing %q", want)
+		}
 	}
 }

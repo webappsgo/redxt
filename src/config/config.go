@@ -16,9 +16,13 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -27,11 +31,19 @@ import (
 
 // Config is the full in-memory server.yml document.
 type Config struct {
-	Server Server `yaml:"server"`
-	DNS    DNS    `yaml:"dns"`
-	Data   Data   `yaml:"data,omitempty"`
-	Web    Web    `yaml:"web,omitempty"`
-	CLI    CLI    `yaml:"cli,omitempty"`
+	Server     Server          `yaml:"server"`
+	DNS        DNS             `yaml:"dns"`
+	DHCPv4     DHCP            `yaml:"dhcpv4"`
+	DHCPv6     DHCP            `yaml:"dhcpv6"`
+	TFTP       TFTP            `yaml:"tftp"`
+	ConfigPath ConfigDirectory `yaml:"config,omitempty"`
+	Data       Data            `yaml:"data,omitempty"`
+	CachePath  ConfigDirectory `yaml:"cache,omitempty"`
+	LogPath    ConfigDirectory `yaml:"log,omitempty"`
+	BackupPath ConfigDirectory `yaml:"backup,omitempty"`
+	Web        Web             `yaml:"web,omitempty"`
+	Limit      LimitSettings   `yaml:"limit,omitempty"`
+	CLI        CLI             `yaml:"cli,omitempty"`
 
 	// path is the resolved location server.yml was loaded from and
 	// will be saved to.
@@ -40,22 +52,44 @@ type Config struct {
 	secretsWriteBlocked            bool
 	secretsUnavailable             bool
 	secretsErrorLine               int
+	configConflict                 bool
 	dnsSecretsMigrationDeferred    bool
 	backupSecretsMigrationDeferred bool
+	samlSecretsMigrationDeferred   bool
 	dropInPaths                    []string
 	sources                        map[string]string
 	snapshot                       *Config
 	firstRun                       bool
+	readOnlyLoad                   bool
 	portFallback                   int
 	clusterAPIKey                  string
 	clusterAPIServer               string
 	startupErrors                  []string
 	databaseEnvMissingDriver       bool
+	smtpRuntimeMu                  *sync.RWMutex
+	smtpRuntimeHost                string
+	smtpRuntimePort                int
+	smtpRuntimeAvailable           bool
 
 	// warnings collects every value that failed validation and was
 	// replaced with its default. Startup logs these; they never abort
 	// the process.
-	warnings []string
+	warnings            []string
+	clusterConfigWriter ClusterConfigWriter
+	clusterSecretWriter ClusterSecretWriter
+	clusterRevisions    map[string]int64
+	clusterWriteMu      *sync.Mutex
+	pendingRestartMu    *sync.RWMutex
+	pendingRestart      []string
+	restartDeferral     bool
+}
+
+var smtpRuntimeInitMu sync.Mutex
+
+// ConfigDirectory describes the resolved configuration directory for display.
+// It is informational and never participates in locating server.yml.
+type ConfigDirectory struct {
+	Dir string `yaml:"dir,omitempty"`
 }
 
 // CLI contains the server-side binary distribution settings from PART 33.
@@ -79,10 +113,52 @@ type DNS struct {
 	Address string `yaml:"address,omitempty"`
 	// Port is the standard DNS port unless an operator explicitly overrides it.
 	Port int `yaml:"port"`
+	// QueryLogRetentionDays bounds local DNS query-audit retention.
+	QueryLogRetentionDays int `yaml:"query_log_retention_days"`
 	// DoT configures the independent DNS-over-TLS listener.
 	DoT DoT `yaml:"dot"`
 	// DoQ configures the independent DNS-over-QUIC listener.
 	DoQ DoQ `yaml:"doq"`
+	// Recursion controls which client networks may use recursive DNS.
+	Recursion DNSRecursion `yaml:"recursion"`
+	// Forwarders selects the upstream pair used before iterative fallback.
+	Forwarders DNSForwarderPair `yaml:"forwarders"`
+	// Migration controls whether live migration may connect to private BIND sources.
+	Migration DNSMigration `yaml:"migration"`
+}
+
+// DNSForwarderPair selects distinct primary and secondary upstreams.
+type DNSForwarderPair struct {
+	Primary   DNSForwarder `yaml:"primary"`
+	Secondary DNSForwarder `yaml:"secondary"`
+}
+
+// DNSForwarder identifies a catalog profile or a custom endpoint.
+type DNSForwarder struct {
+	Profile   string `yaml:"profile"`
+	Transport string `yaml:"transport"`
+	Endpoint  string `yaml:"endpoint,omitempty"`
+}
+
+// DNSRecursion contains the client ACL and explicit public-resolver opt-in.
+type DNSRecursion struct {
+	AllowedCIDRs         []string                 `yaml:"allowed_cidrs"`
+	AllowAny             bool                     `yaml:"allow_any"`
+	NegativeTrustAnchors []DNSNegativeTrustAnchor `yaml:"negative_trust_anchors,omitempty"`
+}
+
+// DNSNegativeTrustAnchor is an explicit, temporary DNSSEC exception.
+type DNSNegativeTrustAnchor struct {
+	Zone      string `yaml:"zone"`
+	Reason    string `yaml:"reason"`
+	CreatedAt string `yaml:"created_at"`
+	ExpiresAt string `yaml:"expires_at"`
+}
+
+// DNSMigration contains operator-controlled network policy for DNS imports.
+type DNSMigration struct {
+	// AllowPrivateTargets opts in to AXFR from RFC 1918 and IPv6 unique-local addresses.
+	AllowPrivateTargets bool `yaml:"allow_private_targets"`
 }
 
 // DoT holds the DNS-over-TLS listener settings for RFC 7858.
@@ -99,8 +175,33 @@ type DoQ struct {
 	Port    int    `yaml:"port"`
 }
 
+// TFTP holds the read-only network-boot listener settings.
+type TFTP struct {
+	Enabled     bool     `yaml:"enabled"`
+	Address     string   `yaml:"address,omitempty"`
+	Port        int      `yaml:"port"`
+	AccessCIDRs []string `yaml:"access_cidrs,omitempty"`
+}
+
+// DHCP holds one raw DHCP family listener's startup settings.
+type DHCP struct {
+	Enabled          bool   `yaml:"enabled"`
+	Address          string `yaml:"address,omitempty"`
+	AdvertiseAddress string `yaml:"advertise_address,omitempty"`
+	Port             int    `yaml:"port"`
+	ServerDUID       string `yaml:"server_duid,omitempty"`
+}
+
 // ClusterConfig holds server.cluster.* cluster membership settings.
 type ClusterConfig struct {
+	// Enabled indicates whether this node has joined a shared cluster.
+	Enabled bool `yaml:"enabled,omitempty"`
+	// NodeID is this node's stable, node-local cluster identity.
+	NodeID string `yaml:"node_id,omitempty"`
+	// DisplayName is the operator-facing node name.
+	DisplayName string `yaml:"display_name,omitempty"`
+	// PublicURL is the externally reachable HTTPS origin advertised by this node.
+	PublicURL string `yaml:"public_url,omitempty"`
 	// PruneAfter removes nodes after this much heartbeat silence; zero disables pruning.
 	PruneAfter ClusterPruneDuration `yaml:"prune_after"`
 }
@@ -125,6 +226,13 @@ type Server struct {
 	// Port is the HTTP admin/API port, persisted after the first-run
 	// random selection described in PART 5.
 	Port int `yaml:"port"`
+	// FQDN is the operator's primary domain reference. Request URL
+	// resolution remains governed by DOMAIN and the request host.
+	FQDN string `yaml:"fqdn,omitempty"`
+	// PublicOrigin is the fixed origin used to build links without a request.
+	PublicOrigin string `yaml:"public_origin"`
+	// URLDetection controls trusted-proxy FQDN learning.
+	URLDetection URLDetection `yaml:"url_detection"`
 	// BaseURL is the URL path prefix for all routes. Reverse-proxy
 	// headers take priority over this value at request time.
 	BaseURL string `yaml:"baseurl"`
@@ -153,7 +261,7 @@ type Server struct {
 	Compression    Compression    `yaml:"compression"`
 	TrustedProxies TrustedProxies `yaml:"trusted_proxies"`
 	Session        Session        `yaml:"session"`
-	RateLimit      RateLimit      `yaml:"rate_limit"`
+	RateLimit      RateLimit      `yaml:"-"`
 	I18n           I18n           `yaml:"i18n"`
 	Cache          Cache          `yaml:"cache"`
 	Cluster        ClusterConfig  `yaml:"cluster"`
@@ -173,13 +281,24 @@ type Server struct {
 	Metrics        Metrics        `yaml:"metrics"`
 	Backup         Backup         `yaml:"backup"`
 	Restore        Restore        `yaml:"restore"`
-	Import         Import         `yaml:"import"`
 	Update         Update         `yaml:"update"`
 	Maintenance    Maintenance    `yaml:"maintenance"`
 	Tor            Tor            `yaml:"tor"`
 	Tracking       Tracking       `yaml:"tracking"`
 	Privacy        Privacy        `yaml:"privacy"`
 	Pages          Pages          `yaml:"pages"`
+	Agents         Agents         `yaml:"agents,omitempty"`
+	PXE            PXEConfig      `yaml:"pxe"`
+}
+
+// PXEConfig defines operator-controlled boot asset limits.
+type PXEConfig struct {
+	MaxUploadBytes ByteSize `yaml:"max_upload_bytes"`
+}
+
+// Agents contains server-side settings for managed agents.
+type Agents struct {
+	SigningKey string `yaml:"signing_key,omitempty"`
 }
 
 // Output contains explicit terminal output preferences. Empty or nil values
@@ -189,9 +308,70 @@ type Output struct {
 	Emoji *bool  `yaml:"emoji,omitempty"`
 }
 
-// Branding contains optional operator-authored public page fragments.
+// Branding contains the operator-facing brand identity and public page fragments.
 type Branding struct {
-	Content map[string]BrandingContent `yaml:"content"`
+	Title       string                     `yaml:"title"`
+	Tagline     LocalizedText              `yaml:"tagline"`
+	Description LocalizedText              `yaml:"description"`
+	Favicon     string                     `yaml:"favicon"`
+	Logo        string                     `yaml:"logo"`
+	Content     map[string]BrandingContent `yaml:"content"`
+}
+
+// LocalizedText accepts a single string or a language-to-string map.
+type LocalizedText struct {
+	Text         string
+	Translations map[string]string
+	IsMap        bool
+	Invalid      bool
+}
+
+func (t *LocalizedText) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
+		t.Text = node.Value
+		return nil
+	}
+	if node.Kind != yaml.MappingNode {
+		t.Invalid = true
+		return nil
+	}
+	t.IsMap = true
+	t.Translations = make(map[string]string, len(node.Content)/2)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i].Value, node.Content[i+1]
+		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
+			t.Invalid = true
+			continue
+		}
+		t.Translations[key] = value.Value
+	}
+	if len(t.Translations) == 0 {
+		t.Invalid = true
+	}
+	return nil
+}
+
+func (t LocalizedText) MarshalYAML() (any, error) {
+	if t.IsMap {
+		return t.Translations, nil
+	}
+	return t.Text, nil
+}
+
+// Resolve selects a localized value using the requested and configured fallback languages.
+func (t LocalizedText) Resolve(language, defaultLanguage string) string {
+	if !t.IsMap {
+		return t.Text
+	}
+	for _, key := range []string{language, defaultLanguage, "en"} {
+		if value, ok := t.Translations[key]; ok {
+			return value
+		}
+	}
+	for _, value := range t.Translations {
+		return value
+	}
+	return ""
 }
 
 // BrandingContent is one localized operator-authored page fragment.
@@ -249,10 +429,61 @@ func (b LocalizedBody) Resolve(language string) (string, bool) {
 	return value, ok
 }
 
-// SEO contains sitemap and feed generation limits from AI.md PART 16.
+// SEO contains metadata, verification, sitemap, and feed settings from AI.md PART 16.
 type SEO struct {
-	Sitemap Sitemap `yaml:"sitemap"`
-	Feed    Feed    `yaml:"feed"`
+	Keywords       []string          `yaml:"keywords"`
+	Author         string            `yaml:"author"`
+	OGImage        string            `yaml:"og_image"`
+	TwitterHandle  string            `yaml:"twitter_handle"`
+	TitleSeparator string            `yaml:"title_separator"`
+	MetaTags       map[string]string `yaml:"meta_tags"`
+	Canonical      string            `yaml:"canonical"`
+	Noindex        bool              `yaml:"noindex"`
+	OpenGraph      OpenGraph         `yaml:"opengraph"`
+	Twitter        TwitterCard       `yaml:"twitter"`
+	Verification   Verification      `yaml:"verification"`
+	Sitemap        Sitemap           `yaml:"sitemap"`
+	Feed           Feed              `yaml:"feed"`
+}
+
+// URLDetection controls URL variable learning from trusted proxies.
+type URLDetection struct {
+	Learning     bool     `yaml:"learning"`
+	MinSamples   int      `yaml:"min_samples"`
+	SampleWindow Duration `yaml:"sample_window"`
+	LogChanges   bool     `yaml:"log_changes"`
+	LiveReload   bool     `yaml:"live_reload"`
+}
+
+// OpenGraph controls generated OpenGraph metadata.
+type OpenGraph struct {
+	Enabled  bool   `yaml:"enabled"`
+	Type     string `yaml:"type"`
+	SiteName string `yaml:"site_name"`
+}
+
+// TwitterCard controls generated Twitter card metadata.
+type TwitterCard struct {
+	Enabled bool   `yaml:"enabled"`
+	Card    string `yaml:"card"`
+	Creator string `yaml:"creator"`
+}
+
+// Verification contains validated search and service ownership tokens.
+type Verification struct {
+	Google    string    `yaml:"google"`
+	Bing      string    `yaml:"bing"`
+	Yandex    string    `yaml:"yandex"`
+	Baidu     string    `yaml:"baidu"`
+	Pinterest string    `yaml:"pinterest"`
+	Facebook  string    `yaml:"facebook"`
+	Custom    []MetaTag `yaml:"custom"`
+}
+
+// MetaTag is an operator-defined verified metadata entry.
+type MetaTag struct {
+	Name    string `yaml:"name"`
+	Content string `yaml:"content"`
 }
 
 // Sitemap controls the maximum public URLs emitted by sitemap files.
@@ -346,41 +577,21 @@ type PrivacyRetention struct {
 }
 
 type PrivacyConsent struct {
-	ShowUntilAcknowledged bool           `yaml:"show_until_acknowledged"`
-	Message               string         `yaml:"message"`
-	MessageIfSold         string         `yaml:"message_if_sold"`
-	Policy                PrivacyPolicy  `yaml:"policy"`
-	Buttons               PrivacyButtons `yaml:"buttons"`
-	ShowPreferences       bool           `yaml:"show_preferences"`
-	PreferencesText       string         `yaml:"preferences_text"`
-}
-
-type PrivacyPolicy struct {
-	Text    string `yaml:"text"`
-	URL     string `yaml:"url"`
-	Version string `yaml:"version"`
-}
-
-type PrivacyButtons struct {
-	Decline string `yaml:"decline"`
-	Accept  string `yaml:"accept"`
+	ShowUntilAcknowledged bool   `yaml:"show_until_acknowledged"`
+	Message               string `yaml:"message"`
+	MessageIfSold         string `yaml:"message_if_sold"`
+	PolicyText            string `yaml:"policy_text"`
+	PolicyURL             string `yaml:"policy_url"`
+	PolicyVersion         string `yaml:"policy_version"`
+	ButtonsDecline        string `yaml:"buttons_decline"`
+	ButtonsAccept         string `yaml:"buttons_accept"`
+	ShowPreferences       bool   `yaml:"show_preferences"`
+	PreferencesText       string `yaml:"preferences_text"`
 }
 
 type PrivacyCookies struct {
-	Essential   PrivacyCookieCategory  `yaml:"essential"`
-	Preferences PrivacyCookieCategory  `yaml:"preferences"`
-	Analytics   PrivacyAnalyticsCookie `yaml:"analytics"`
-}
-
-type PrivacyCookieCategory struct {
-	Enabled     bool   `yaml:"enabled"`
-	Description string `yaml:"description"`
-}
-
-type PrivacyAnalyticsCookie struct {
-	PrivacyCookieCategory    `yaml:",inline"`
-	DescriptionSuffixNotSold string `yaml:"description_suffix_not_sold"`
-	DescriptionSuffixSold    string `yaml:"description_suffix_sold"`
+	PreferencesEnabled bool `yaml:"preferences_enabled"`
+	AnalyticsEnabled   bool `yaml:"analytics_enabled"`
 }
 
 type PrivacyThirdParty struct {
@@ -396,12 +607,21 @@ type ThirdPartyService struct {
 
 // Data holds data.* settings whose credentials are managed by the server.
 type Data struct {
-	CVE CVEData `yaml:"cve"`
+	Dir   string    `yaml:"dir,omitempty"`
+	CVE   CVEData   `yaml:"cve"`
+	Trivy TrivyData `yaml:"trivy"`
 }
 
 // CVEData configures the NVD API integration.
 type CVEData struct {
+	Source string `yaml:"source,omitempty"`
 	APIKey string `yaml:"api_key,omitempty"`
+}
+
+// TrivyData configures the optional OCI vulnerability database.
+type TrivyData struct {
+	Enabled bool   `yaml:"enabled"`
+	Source  string `yaml:"source,omitempty"`
 }
 
 // Pages groups page-specific settings.
@@ -579,12 +799,19 @@ type OrgMembers struct {
 // switched on per deployment rather than per request.
 type Features struct {
 	CustomDomains CustomDomains `yaml:"custom_domains"`
+	DDNS          DDNSProvider  `yaml:"ddns"`
+}
+
+// DDNSProvider holds operator-selected dynamic DNS provider settings.
+type DDNSProvider struct {
+	// ParentZones are authoritative zones where users may register hostnames.
+	ParentZones []string `yaml:"parent_zones"`
+	// MaxHostsPerUser limits a user's live DDNS hosts. Zero means unlimited.
+	MaxHostsPerUser int `yaml:"max_hosts_per_user"`
 }
 
 // CustomDomains holds server.features.custom_domains.* per AI.md PART 36.
 type CustomDomains struct {
-	// Enabled turns custom domain support on.
-	Enabled bool `yaml:"enabled"`
 	// MaxDomainsPerUser caps how many domains one user may hold in their
 	// personal organization. Zero means unlimited.
 	MaxDomainsPerUser int `yaml:"max_domains_per_user"`
@@ -603,8 +830,6 @@ type CustomDomains struct {
 	// VerificationTTL is how long an issued verification token stays
 	// valid before it must be reissued.
 	VerificationTTL Duration `yaml:"verification_ttl"`
-	// SSLRenewalDays renews a certificate this many days before expiry.
-	SSLRenewalDays int `yaml:"ssl_renewal_days"`
 	// Reserved lists domains that can never be claimed.
 	Reserved []string `yaml:"reserved"`
 	// BlockedPatterns lists regular expressions a domain must not match.
@@ -616,9 +841,25 @@ type CustomDomains struct {
 // and the SMTP-backed email settings, including the per-event send
 // toggles.
 type Notifications struct {
-	WebUI         NotificationsWebUI `yaml:"webui"`
-	RetentionDays int                `yaml:"retention_days"`
-	Email         NotificationsEmail `yaml:"email"`
+	WebUI         NotificationsWebUI        `yaml:"webui"`
+	RetentionDays int                       `yaml:"retention_days"`
+	Email         NotificationsEmail        `yaml:"email"`
+	DatabaseError DatabaseErrorNotification `yaml:"database_error"`
+	DiskLow       DiskLowNotification       `yaml:"disk_low"`
+}
+
+// DatabaseErrorNotification controls database probe alerts.
+type DatabaseErrorNotification struct {
+	Enabled  bool     `yaml:"enabled"`
+	Failures int      `yaml:"failures"`
+	Repeat   Duration `yaml:"repeat"`
+}
+
+// DiskLowNotification controls filesystem capacity alerts.
+type DiskLowNotification struct {
+	Enabled          bool     `yaml:"enabled"`
+	ThresholdPercent int      `yaml:"threshold_percent"`
+	Repeat           Duration `yaml:"repeat"`
 }
 
 // NotificationsWebUI holds server.notifications.webui.*.
@@ -652,6 +893,59 @@ type SMTPConfig struct {
 	Password string `yaml:"password,omitempty"`
 	// TLS is one of config.SMTPTLSModes: auto, starttls, tls, none.
 	TLS string `yaml:"tls"`
+}
+
+// SetSMTPRuntime records the endpoint that passed the startup handshake.
+// Discovered endpoints remain process-local and are never persisted.
+func (c *Config) SetSMTPRuntime(host string, port int, available bool) {
+	if c == nil {
+		return
+	}
+	smtpRuntimeInitMu.Lock()
+	if c.smtpRuntimeMu == nil {
+		c.smtpRuntimeMu = &sync.RWMutex{}
+	}
+	mu := c.smtpRuntimeMu
+	smtpRuntimeInitMu.Unlock()
+	mu.Lock()
+	c.smtpRuntimeHost, c.smtpRuntimePort, c.smtpRuntimeAvailable = host, port, available
+	mu.Unlock()
+}
+
+// SMTPRuntime returns the active endpoint and whether startup verified it.
+func (c *Config) SMTPRuntime() (string, int, bool) {
+	if c == nil {
+		return "", 0, false
+	}
+	smtpRuntimeInitMu.Lock()
+	mu := c.smtpRuntimeMu
+	smtpRuntimeInitMu.Unlock()
+	if mu == nil {
+		return "", 0, false
+	}
+	mu.RLock()
+	defer mu.RUnlock()
+	return c.smtpRuntimeHost, c.smtpRuntimePort, c.smtpRuntimeAvailable
+}
+
+// SMTPTransport overlays the verified runtime endpoint on the configured
+// credentials and reports whether email delivery is available.
+func (c *Config) SMTPTransport() (SMTPConfig, bool) {
+	if c == nil {
+		return SMTPConfig{}, false
+	}
+	settings := c.Server.Notifications.Email.SMTP
+	host, port, available := c.SMTPRuntime()
+	if host != "" {
+		settings.Host, settings.Port = host, port
+	}
+	return settings, available
+}
+
+// SMTPAvailable reports whether the startup handshake verified delivery.
+func (c *Config) SMTPAvailable() bool {
+	_, available := c.SMTPTransport()
+	return available
 }
 
 // EmailFrom holds server.notifications.email.from.*. An empty Name
@@ -702,15 +996,59 @@ type LetsEncrypt struct {
 
 // Web holds the root web.* policy knobs defined in AI.md PART 15 and 16.
 type Web struct {
-	// CORS is the allow-list for Access-Control-Allow-Origin. "*"
-	// leaves the policy unset and lets the resolution order pick an
-	// origin; "" disables CORS entirely.
-	CORS    string     `yaml:"cors"`
-	Headers WebHeaders `yaml:"headers"`
-	Robots  Robots     `yaml:"robots"`
+	// CORS is the Access-Control-Allow-Origin policy. "*" allows all
+	// origins; "" disables CORS; other values name origins or keywords.
+	CORS          string            `yaml:"cors"`
+	Headers       WebHeaders        `yaml:"headers"`
+	Robots        Robots            `yaml:"robots"`
+	LLMS          LLMS              `yaml:"llms"`
+	Announcements SiteAnnouncements `yaml:"announcements" json:"announcements"`
 
 	HSTS     HSTS        `yaml:"hsts"`
+	CSP      CSP         `yaml:"csp"`
 	Security WebSecurity `yaml:"security"`
+	UI       WebUI       `yaml:"ui"`
+}
+
+// CSP controls whether the generated Content-Security-Policy is enforced.
+type CSP struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+// LLMS configures optional generated llms.txt details.
+type LLMS struct {
+	IncludeEndpoints bool          `yaml:"include_endpoints"`
+	IncludeSchemas   bool          `yaml:"include_schemas"`
+	CustomSections   []LLMSSection `yaml:"custom_sections"`
+}
+
+// LLMSSection is one operator-authored section appended to llms.txt.
+type LLMSSection struct {
+	Title   string `yaml:"title"`
+	Content string `yaml:"content"`
+}
+
+// SiteAnnouncements holds operator-authored public maintenance notices.
+type SiteAnnouncements struct {
+	Enabled  bool           `yaml:"enabled" json:"enabled"`
+	Messages []Announcement `yaml:"messages" json:"messages"`
+}
+
+// Announcement is one scheduled public notice.
+type Announcement struct {
+	ID          string `yaml:"id" json:"id"`
+	Type        string `yaml:"type" json:"type"`
+	Title       string `yaml:"title" json:"title"`
+	Message     string `yaml:"message" json:"message"`
+	Start       string `yaml:"start" json:"start"`
+	End         string `yaml:"end" json:"end"`
+	Dismissible bool   `yaml:"dismissible" json:"dismissible"`
+}
+
+// WebUI holds global visual presentation defaults.
+type WebUI struct {
+	Theme  string `yaml:"theme"`
+	Accent string `yaml:"accent"`
 }
 
 // WebHeaders controls opt-in handling of legacy browser privacy signals.
@@ -727,6 +1065,7 @@ type Robots struct {
 // WebSecurity configures the RFC 9116 security.txt contact and publication
 // metadata. Expiration is recalculated for each generated document.
 type WebSecurity struct {
+	Policy     string   `yaml:"policy,omitempty"`
 	ReportURL  string   `yaml:"report_url"`
 	Keyservers []string `yaml:"keyservers"`
 	Expires    string   `yaml:"expires,omitempty"`
@@ -846,6 +1185,91 @@ type RateBucket struct {
 	Requests int `yaml:"requests"`
 	// Window is the sliding window length.
 	Window Duration `yaml:"window"`
+}
+
+// LimitSettings is the canonical root limit.* request policy. Windows are
+// stored as integer seconds as required by AI.md PART 12.
+type LimitSettings struct {
+	Read              LimitBucket       `yaml:"read"`
+	Write             LimitBucket       `yaml:"write"`
+	Health            LimitBucket       `yaml:"health"`
+	Strict            LimitBucket       `yaml:"strict"`
+	AuthFailures      LimitAuthFailures `yaml:"auth_failures"`
+	FileUpload        LimitBucket       `yaml:"file_upload"`
+	GlobalBurst       int               `yaml:"global_burst"`
+	MaxBodySize       ByteSize          `yaml:"max_body_size"`
+	MaxActiveRequests *int              `yaml:"max_active_requests,omitempty"`
+	ReadTimeout       Duration          `yaml:"read_timeout"`
+	WriteTimeout      Duration          `yaml:"write_timeout"`
+	IdleTimeout       Duration          `yaml:"idle_timeout"`
+}
+
+// LimitBucket is one request class in the canonical limit.* tree.
+type LimitBucket struct {
+	Requests int `yaml:"requests"`
+	Window   int `yaml:"window"`
+}
+
+// LimitAuthFailures contains the documented shared failed-authentication budget.
+type LimitAuthFailures struct {
+	Requests       int `yaml:"requests"`
+	Window         int `yaml:"window"`
+	PrefixRequests int `yaml:"prefix_requests"`
+	GlobalRequests int `yaml:"global_requests"`
+}
+
+// ActiveRequestLimit resolves the optional override or the CPU-scaled default.
+func (c *Config) ActiveRequestLimit() int {
+	if c != nil && c.Limit.MaxActiveRequests != nil {
+		return *c.Limit.MaxActiveRequests
+	}
+	return DefaultMaxActiveRequests()
+}
+
+// DefaultMaxActiveRequests returns the PART 12 CPU-scaled concurrency limit.
+func DefaultMaxActiveRequests() int {
+	return defaultActiveRequestLimit(runtime.NumCPU())
+}
+
+func defaultActiveRequestLimit(logicalCPUs int) int {
+	limit := logicalCPUs * 64
+	if limit < 32 {
+		return 32
+	}
+	if limit > 4096 {
+		return 4096
+	}
+	return limit
+}
+
+// SetRateLimit updates the runtime compatibility view and canonical config.
+func (c *Config) SetRateLimit(value RateLimit) {
+	c.Server.RateLimit = value
+	c.Limit.Read = LimitBucket{Requests: value.Read.Requests, Window: int(time.Duration(value.Read.Window).Seconds())}
+	c.Limit.Write = LimitBucket{Requests: value.Write.Requests, Window: int(time.Duration(value.Write.Window).Seconds())}
+	c.Limit.Health = LimitBucket{Requests: value.Health.Requests, Window: int(time.Duration(value.Health.Window).Seconds())}
+	c.Limit.AuthFailures.Requests = value.Auth.Login.Requests
+	c.Limit.AuthFailures.Window = int(time.Duration(value.Auth.Login.Window).Seconds())
+	c.Limit.GlobalBurst = value.GlobalBurst
+	if c.Limit.AuthFailures.PrefixRequests == 0 {
+		c.Limit.AuthFailures.PrefixRequests = 20
+	}
+	if c.Limit.AuthFailures.GlobalRequests == 0 {
+		c.Limit.AuthFailures.GlobalRequests = 1000
+	}
+}
+
+// ApplyLimitSettings projects canonical YAML settings into the runtime view.
+func (c *Config) ApplyLimitSettings() {
+	c.Server.RateLimit.Read = RateBucket{Requests: c.Limit.Read.Requests, Window: Duration(time.Duration(c.Limit.Read.Window) * time.Second)}
+	c.Server.RateLimit.Write = RateBucket{Requests: c.Limit.Write.Requests, Window: Duration(time.Duration(c.Limit.Write.Window) * time.Second)}
+	c.Server.RateLimit.Health = RateBucket{Requests: c.Limit.Health.Requests, Window: Duration(time.Duration(c.Limit.Health.Window) * time.Second)}
+	c.Server.RateLimit.GlobalBurst = c.Limit.GlobalBurst
+	c.Server.RateLimit.Auth.Login = RateBucket{Requests: c.Limit.AuthFailures.Requests, Window: Duration(time.Duration(c.Limit.AuthFailures.Window) * time.Second)}
+	c.Server.Limits.MaxBodySize = c.Limit.MaxBodySize
+	c.Server.Limits.ReadTimeout = c.Limit.ReadTimeout
+	c.Server.Limits.WriteTimeout = c.Limit.WriteTimeout
+	c.Server.Limits.IdleTimeout = c.Limit.IdleTimeout
 }
 
 // I18n holds server.i18n.* per PART 12 "Internationalization" and
@@ -970,6 +1394,8 @@ type AuditLog struct {
 	// Enabled turns the audit log on.
 	Enabled bool `yaml:"enabled"`
 	LogFile `yaml:",inline"`
+	// Group grants the configured system group read access to the audit log.
+	Group string `yaml:"group"`
 	// Compress gzips rotated audit logs, which is only useful when
 	// Keep retains them.
 	Compress bool `yaml:"compress"`
@@ -1026,8 +1452,6 @@ type Database struct {
 // Security holds server.security.* per PART 11 "Cryptographic Keys".
 // The encryption key is persisted in secrets.yml, never server.yml.
 type Security struct {
-	// Policy is the operator-authored Markdown disclosure policy. Empty uses the built-in text.
-	Policy string `yaml:"policy,omitempty"`
 	// EncryptionKey is the base64-encoded 32-byte AES-256-GCM key
 	// used for every at-rest encryption in the product, including
 	// DNSSEC private keys and TOTP secrets. It is generated on first
@@ -1037,15 +1461,43 @@ type Security struct {
 	// a given ciphertext, so a rotation can decrypt old data during
 	// the grace window.
 	EncryptionKeyVersion int `yaml:"encryption_key_version,omitempty"`
+	// Allowlist contains trusted IP addresses and CIDRs. It never bypasses authentication.
+	Allowlist []AllowlistEntry `yaml:"allowlist"`
 	// Blocklists configures the public request filter and its downloaded
 	// sources. The built-in FireHOL source is not part of ExtraSources.
 	Blocklists SecurityBlocklists `yaml:"blocklists"`
+	// IPBlock controls automatic and manual IP block lifecycle.
+	IPBlock SecurityIPBlock `yaml:"ip_block"`
 	// Tokens configures default lifetime, maximum lifetime, and rotation
 	// reminders for bearer API tokens.
 	Tokens         SecurityTokens  `yaml:"tokens"`
 	Reports        SecurityReports `yaml:"reports"`
 	AccountLockout AccountLockout  `yaml:"account_lockout"`
 	Password       PasswordPolicy  `yaml:"password"`
+	MFA            MFAPolicy       `yaml:"mfa"`
+}
+
+// MFAPolicy configures the second factors accepted for Server Admin access.
+type MFAPolicy struct {
+	Enabled bool     `yaml:"enabled"`
+	Methods []string `yaml:"methods"`
+}
+
+// SecurityIPBlock holds server.security.ip_block.* settings.
+type SecurityIPBlock struct {
+	Enabled              bool     `yaml:"enabled"`
+	Escalation           bool     `yaml:"escalation"`
+	FirstDuration        Duration `yaml:"first_duration"`
+	MaxDuration          Duration `yaml:"max_duration"`
+	HistoryRetentionDays int      `yaml:"history_retention_days"`
+}
+
+// AllowlistEntry is an IP address or network trusted by the operator.
+type AllowlistEntry struct {
+	CIDR        string    `yaml:"cidr" json:"cidr"`
+	Description string    `yaml:"description,omitempty" json:"description,omitempty"`
+	AddedAt     time.Time `yaml:"-" json:"added_at"`
+	AddedBy     string    `yaml:"-" json:"added_by"`
 }
 
 // SecurityBlocklists holds the shared IP/domain source settings from AI.md
@@ -1148,6 +1600,8 @@ type Scheduler struct {
 
 // SchedulerTask holds one server.scheduler.tasks.{name}.* entry.
 type SchedulerTask struct {
+	// Description is the localized scheduler-page label for this task.
+	Description string `yaml:"description"`
 	// Schedule is a cron expression or an "@every"/"@hourly"-style
 	// shorthand.
 	Schedule string `yaml:"schedule"`
@@ -1158,6 +1612,8 @@ type SchedulerTask struct {
 	RetryOnFail bool `yaml:"retry_on_fail"`
 	// RetryDelay is how long to wait before a retried run.
 	RetryDelay Duration `yaml:"retry_delay"`
+	// Timeout bounds one complete task run, including its retries.
+	Timeout Duration `yaml:"timeout"`
 }
 
 // GeoIP holds the operator-authored country and content rules from
@@ -1256,15 +1712,6 @@ type Restore struct {
 	MaxExpandedSize ByteSize `yaml:"max_expanded_size"`
 	MaxFiles        int      `yaml:"max_files"`
 	MaxPathLength   int      `yaml:"max_path_length"`
-}
-
-// Import bounds user supplied archive extraction per AI.md's archive safety rules.
-type Import struct {
-	MaxArchiveSize  ByteSize `yaml:"max_archive_size"`
-	MaxExpandedSize ByteSize `yaml:"max_expanded_size"`
-	MaxFiles        int      `yaml:"max_files"`
-	MaxFileSize     ByteSize `yaml:"max_file_size"`
-	MaxRatio        int      `yaml:"max_ratio"`
 }
 
 // BackupEncryption holds server.backup.encryption.* per PART 22.
@@ -1458,54 +1905,112 @@ func Load(p paths.Paths) (*Config, error) {
 // LoadWithPortFallback applies a port selected by the startup-only peek when
 // full validation finds server.port missing or invalid.
 func LoadWithPortFallback(p paths.Paths, portFallback int) (*Config, error) {
+	return loadWithStartupSettings(p, portFallback, nil)
+}
+
+func firstRunPersistedPort() int {
+	if paths.IsApplicationContainer() {
+		return 80
+	}
+	return RandomUnusedPort()
+}
+
+// LoadWithStartupSettings preserves every-start listener overrides while
+// validating file layers, then applies the same settings to the loaded config.
+func LoadWithStartupSettings(p paths.Paths, settings StartupSettings) (*Config, error) {
+	return loadWithStartupSettings(p, settings.HTTPPort, &settings)
+}
+
+// LoadReadOnly loads and validates the existing configuration without creating,
+// migrating, repairing permissions, or persisting any configuration files.
+func LoadReadOnly(p paths.Paths, settings StartupSettings) (*Config, error) {
+	return loadWithStartupSettingsMode(p, settings.HTTPPort, &settings, true)
+}
+
+func loadWithStartupSettings(p paths.Paths, portFallback int, startupSettings *StartupSettings) (*Config, error) {
+	return loadWithStartupSettingsMode(p, portFallback, startupSettings, false)
+}
+
+func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSettings *StartupSettings, readOnly bool) (*Config, error) {
 	cfg := DefaultConfig()
+	cfg.ConfigPath.Dir = p.Config
+	defaults := DefaultConfig()
+	defaults.ConfigPath.Dir = p.Config
 	cfg.portFallback = portFallback
 	cfg.path = p.ConfigFile
+	cfg.readOnlyLoad = readOnly
 	cfg.secretsPath = filepath.Join(filepath.Dir(p.ConfigFile), "secrets.yml")
 	cfg.sources = make(map[string]string)
-
-	if err := os.MkdirAll(filepath.Dir(p.ConfigFile), 0o750); err != nil {
-		return nil, fmt.Errorf("config: create config dir: %w", err)
+	var assetWarnings []string
+	var err error
+	if !readOnly {
+		assetWarnings, err = migrateLegacyBrandingAssets(p.Config, p.Data)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, warning := range assetWarnings {
+		cfg.warnf("%s", warning)
 	}
 
-	migrateLegacyYAML(p.ConfigFile)
-	if err := ensureConfigMode(p.ConfigFile); err != nil {
-		return nil, fmt.Errorf("config: secure %s: %w", p.ConfigFile, err)
+	if !readOnly {
+		if err := os.MkdirAll(filepath.Dir(p.ConfigFile), 0o750); err != nil {
+			return nil, fmt.Errorf("config: create config dir: %w", err)
+		}
+	}
+
+	if !readOnly {
+		migrateLegacyYAML(p.ConfigFile)
+	}
+	if !readOnly {
+		if err := ensureConfigMode(p.ConfigFile); err != nil {
+			return nil, fmt.Errorf("config: secure %s: %w", p.ConfigFile, err)
+		}
 	}
 
 	existed := false
 	cfg.firstRun = true
-	migratedTor := false
-	migratedCSRF := false
 	parseFailed := false
 	data, err := os.ReadFile(p.ConfigFile)
 	switch {
 	case err == nil:
+		originalConfigBytes := append([]byte(nil), data...)
 		existed = true
 		cfg.firstRun = false
-		migrated, changed, migrateErr := migrateLegacyConfigYAML(data)
+		persistedConfig := append([]byte(nil), data...)
+		migrated, runtimeConfig, changed, conflicts, migrateErr := migrateLegacyConfigYAMLForLoad(data)
 		if migrateErr == nil {
-			data = migrated
-			migratedCSRF = changed
+			persistedConfig = migrated
+			data = runtimeConfig
 		}
+		legacyKeysChanged := migrateErr == nil && changed
 		var torChanged bool
 		data, torChanged, err = migrateLegacyTorYAML(data)
 		if err != nil {
 			return nil, fmt.Errorf("config: migrate tor settings in %s: %w", p.ConfigFile, err)
 		}
-		migratedTor = torChanged
-		if migratedCSRF || migratedTor {
-			if err := writePrivateAtomic(p.ConfigFile, data, ".server-migrate-*"); err != nil {
-				return nil, fmt.Errorf("config: migrate legacy settings in %s: %w", p.ConfigFile, err)
+		persistedConfig, _, err = migrateLegacyTorYAML(persistedConfig)
+		if err != nil {
+			return nil, fmt.Errorf("config: migrate tor settings in %s: %w", p.ConfigFile, err)
+		}
+		if legacyKeysChanged || torChanged {
+			if !readOnly {
+				cfg.persistLegacyKeyMigration(p.ConfigFile, originalConfigBytes, persistedConfig)
 			}
 		}
-		if err := unmarshalConfigYAML(data, cfg, *DefaultConfig(), p.ConfigFile); err != nil {
+		lowerLayer := cloneConfigForLayer(cfg)
+		if err := unmarshalConfigYAML(data, cfg, *defaults, p.ConfigFile); err != nil {
 			parseFailed = true
 			cfg = DefaultConfig()
+			cfg.ConfigPath.Dir = p.Config
 			cfg.portFallback = portFallback
 			cfg.path = p.ConfigFile
 			cfg.secretsPath = filepath.Join(filepath.Dir(p.ConfigFile), "secrets.yml")
 			cfg.warnf("ignoring unparseable config %s: %v", p.ConfigFile, err)
+		}
+		cfg.recordLegacyAliasConflicts(p.ConfigFile, conflicts)
+		if !parseFailed {
+			validateConfigLayer(cfg, lowerLayer, p.ConfigFile, data, startupConfigShadows(startupSettings))
 		}
 	case os.IsNotExist(err):
 		// First run: the defaults stand as loaded.
@@ -1513,16 +2018,21 @@ func LoadWithPortFallback(p paths.Paths, portFallback int) (*Config, error) {
 		return nil, fmt.Errorf("config: read %s: %w", p.ConfigFile, err)
 	}
 
-	loadAreaDropIns(cfg, filepath.Dir(p.ConfigFile))
+	loadAreaDropIns(cfg, filepath.Dir(p.ConfigFile), startupConfigShadows(startupSettings))
 	migrateSecrets := hasPersistableSecrets(cfg)
-	loadSecrets(cfg)
-	cfg.applyInitEnv(!existed)
+	loadSecrets(cfg, readOnly)
+	if !readOnly {
+		cfg.applyInitEnv(!existed)
+	}
 	cfg.applyClusterEnv()
 	cfg.applyOutputEnv()
+	if startupSettings != nil {
+		startupSettings.Apply(cfg)
+	}
 	if normalizeLibSQLURL(cfg) {
 		migrateSecrets = true
 	}
-	migrateSecrets = migrateSecrets || decryptDNSCredentials(cfg) || backupPasswordNeedsEncryption(cfg)
+	migrateSecrets = migrateSecrets || decryptDNSCredentials(cfg) || backupPasswordNeedsEncryption(cfg) || decryptSAMLPrivateKeys(cfg) || decryptAgentSigningKey(cfg)
 	cfg.Validate()
 	dnsCredentialsNeedKey := len(cfg.Server.SSL.LetsEncrypt.DNSCredentials) > 0 && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
 	if dnsCredentialsNeedKey {
@@ -1532,17 +2042,21 @@ func LoadWithPortFallback(p paths.Paths, portFallback int) (*Config, error) {
 	if backupPasswordNeedsKey {
 		cfg.backupSecretsMigrationDeferred = true
 	}
+	samlPrivateKeysNeedKey := len(generatedSAMLPrivateKeyEntries(cfg.Server.Auth.SAML.Providers)) > 0 && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
+	if samlPrivateKeysNeedKey {
+		cfg.samlSecretsMigrationDeferred = true
+	}
 	cfg.snapshot, err = cloneConfigSnapshot(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("config: snapshot loaded configuration: %w", err)
 	}
-	saveRequired := !parseFailed && (!existed || migratedTor || migratedCSRF || migrateSecrets)
-	if saveRequired && (!migrateSecrets || !cfg.secretsWriteBlocked) && !dnsCredentialsNeedKey && !backupPasswordNeedsKey {
+	saveRequired := !readOnly && !parseFailed && (!existed || migrateSecrets)
+	if saveRequired && (!migrateSecrets || !cfg.secretsWriteBlocked) && !dnsCredentialsNeedKey && !backupPasswordNeedsKey && !samlPrivateKeysNeedKey {
 		if err := cfg.Save(); err != nil {
 			return nil, fmt.Errorf("config: save %s: %w", p.ConfigFile, err)
 		}
 	}
-	if migrateSecrets && !cfg.secretsWriteBlocked && !dnsCredentialsNeedKey {
+	if !readOnly && migrateSecrets && !cfg.secretsWriteBlocked && !dnsCredentialsNeedKey {
 		for _, path := range cfg.dropInPaths {
 			if _, err := migrateDropInSecrets(path); err != nil {
 				cfg.warnf("could not migrate secrets from config drop-in %s: %v", path, err)
@@ -1551,6 +2065,18 @@ func LoadWithPortFallback(p paths.Paths, portFallback int) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func (c *Config) persistLegacyKeyMigration(path string, original, migrated []byte) bool {
+	if err := writePrivateAtomic(path+".bak", original, ".config-migration-backup-*"); err != nil {
+		c.warnf("could not back up legacy configuration %s; using migrated values for this run: %v", path, err)
+		return false
+	}
+	if err := writePrivateAtomic(path, migrated, ".config-migration-*"); err != nil {
+		c.warnf("could not rewrite legacy configuration %s; using migrated values for this run: %v", path, err)
+		return false
+	}
+	return true
 }
 
 // migrateLegacyTorYAML moves the former top-level tor block in place and
@@ -1630,6 +2156,18 @@ func (c *Config) Warnings() []string {
 	out := make([]string, len(c.warnings))
 	copy(out, c.warnings)
 	return out
+}
+
+// ConfigConflict reports whether conflicting legacy aliases were skipped.
+func (c *Config) ConfigConflict() bool {
+	return c != nil && c.configConflict
+}
+
+func (c *Config) recordLegacyAliasConflicts(source string, conflicts []legacyAliasConflict) {
+	for _, conflict := range conflicts {
+		c.configConflict = true
+		c.warnf("conflicting legacy keys %s and %s in %s; using built-in defaults", conflict.LeftKey, conflict.RightKey, source)
+	}
 }
 
 // StartupErrors returns startup errors recorded for security-sensitive
@@ -1748,6 +2286,36 @@ func (c *Config) DoQAddress() string {
 	return c.DNSAddress()
 }
 
+// TFTPAddress returns the dedicated TFTP address or the server listen address.
+func (c *Config) TFTPAddress() string {
+	if address := strings.TrimSpace(c.TFTP.Address); address != "" {
+		return unbracketAddress(address)
+	}
+	return c.Server.Listen
+}
+
+// DHCPv4Address returns the family listener address or the server listen address.
+func (c *Config) DHCPv4Address() string {
+	if address := strings.TrimSpace(c.DHCPv4.Address); address != "" {
+		return unbracketAddress(address)
+	}
+	if strings.Contains(c.Server.Listen, ":") {
+		return "0.0.0.0"
+	}
+	return c.Server.Listen
+}
+
+// DHCPv6Address returns the family listener address or the server listen address.
+func (c *Config) DHCPv6Address() string {
+	if address := strings.TrimSpace(c.DHCPv6.Address); address != "" {
+		return unbracketAddress(address)
+	}
+	if net.ParseIP(unbracketAddress(c.Server.Listen)) != nil && !strings.Contains(unbracketAddress(c.Server.Listen), ":") {
+		return "::"
+	}
+	return c.Server.Listen
+}
+
 func unbracketAddress(address string) string {
 	if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
 		return address[1 : len(address)-1]
@@ -1793,6 +2361,13 @@ func (c *Config) HTTPPort() int {
 
 // Save atomically writes the current configuration to its private path.
 func (c *Config) Save() error {
+	if c.clusterWriteMu != nil {
+		c.clusterWriteMu.Lock()
+		defer c.clusterWriteMu.Unlock()
+	}
+	if err := c.validateConfigChangesWritable(); err != nil {
+		return err
+	}
 	if c.secretsPath == "" {
 		c.secretsPath = filepath.Join(filepath.Dir(c.path), "secrets.yml")
 	}
@@ -1802,6 +2377,21 @@ func (c *Config) Save() error {
 	}
 	if err := protectBackupPasswordValue(c, secrets); err != nil {
 		return err
+	}
+	if err := protectSAMLPrivateKeyValues(c, secrets); err != nil {
+		return err
+	}
+	if err := protectAgentSigningKey(c, secrets); err != nil {
+		return err
+	}
+	if c.clusterSecretWriter != nil {
+		values, err := c.ClusterSecretValues()
+		if err != nil {
+			return err
+		}
+		if err := c.clusterSecretWriter(values); err != nil {
+			return fmt.Errorf("config: publish cluster secrets: %w", err)
+		}
 	}
 	var remove [][]string
 	if !databaseStringHasCredential(c.Server.Database.URL) {
@@ -1824,7 +2414,7 @@ func (c *Config) Save() error {
 	if err := c.saveConfigChanges(); err != nil {
 		return err
 	}
-	if c.dnsSecretsMigrationDeferred || c.backupSecretsMigrationDeferred {
+	if c.dnsSecretsMigrationDeferred || c.backupSecretsMigrationDeferred || c.samlSecretsMigrationDeferred {
 		for _, path := range c.dropInPaths {
 			if _, err := migrateDropInSecrets(path); err != nil {
 				c.warnf("could not migrate secrets from config drop-in %s: %v", path, err)
@@ -1832,6 +2422,7 @@ func (c *Config) Save() error {
 		}
 		c.dnsSecretsMigrationDeferred = false
 		c.backupSecretsMigrationDeferred = false
+		c.samlSecretsMigrationDeferred = false
 	}
 	for _, path := range append([]string{c.path}, c.dropInPaths...) {
 		if _, err := migrateDropInSecrets(path); err != nil {

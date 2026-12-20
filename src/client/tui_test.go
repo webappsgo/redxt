@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestRunTUIQuitImmediately(t *testing.T) {
@@ -42,8 +44,24 @@ func TestRunTUIUnknownChoice(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("RunTUI() = %d, want 0", code)
 	}
-	if !strings.Contains(errOut.String(), "unknown choice") {
+	if !strings.Contains(strings.ToLower(errOut.String()), "unknown choice") {
 		t.Error("RunTUI() should report unknown choices")
+	}
+}
+
+func TestRunTUIFallbackUsesRequestedLanguage(t *testing.T) {
+	client := NewHTTPClient("", "")
+	client.Language = "ja"
+	var out, errOut bytes.Buffer
+	code := RunTUI(client, strings.NewReader("bogus\nquit\n"), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("RunTUI() = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "対話モード") || strings.Contains(out.String(), "Interactive mode") {
+		t.Fatalf("stdout = %q, want Japanese TUI menu", out.String())
+	}
+	if !strings.Contains(errOut.String(), "エラー:") || !strings.Contains(errOut.String(), "選択が不明です") || strings.Contains(errOut.String(), "unknown choice") {
+		t.Fatalf("stderr = %q, want Japanese choice error", errOut.String())
 	}
 }
 
@@ -61,7 +79,78 @@ func TestRunTUIHealthUsesOutputPreferences(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("RunTUIWithOutputPolicy() = %d, stderr: %s", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "Status:   ") || !strings.Contains(out.String(), "healthy") {
+	if !strings.Contains(out.String(), "Status:   ") || !strings.Contains(out.String(), "Healthy") {
 		t.Fatalf("TUI health choice did not render server status: %q", out.String())
+	}
+}
+
+func TestTUIModelNavigationAndHelp(t *testing.T) {
+	model := newTUIModel(NewHTTPClient("https://server.example.test", ""), nil, nil, nil, DefaultConfig().TUI)
+	updated, _ := model.updateKey("down")
+	model = updated.(tuiModel)
+	if model.selected != 1 {
+		t.Fatalf("selected action = %d, want 1 after down", model.selected)
+	}
+	updated, _ = model.updateKey("?")
+	model = updated.(tuiModel)
+	if model.view != tuiViewHelp || !strings.Contains(model.render(), "Keyboard help") {
+		t.Fatalf("help view = %d, rendered %q", model.view, model.render())
+	}
+}
+
+func TestTUIModelRendersRequestedLanguage(t *testing.T) {
+	client := NewHTTPClient("https://server.example.test", "")
+	client.Language = "ja"
+	model := newTUIModel(client, nil, nil, nil, DefaultConfig().TUI)
+	model.width, model.height = 100, 30
+	if rendered := model.render(); !strings.Contains(rendered, "操作") || !strings.Contains(rendered, "サーバーの状態を確認") || strings.Contains(rendered, "Actions") {
+		t.Fatalf("rendered TUI = %q, want Japanese actions", rendered)
+	}
+	model.view = tuiViewHelp
+	if rendered := model.render(); !strings.Contains(rendered, "キーボード操作") || strings.Contains(rendered, "Keyboard help") {
+		t.Fatalf("rendered help = %q, want Japanese keyboard help", rendered)
+	}
+}
+
+func TestTUIModelUsesCompactAndExpandedLayouts(t *testing.T) {
+	model := newTUIModel(NewHTTPClient("https://server.example.test", ""), nil, nil, nil, DefaultConfig().TUI)
+	model.width, model.height = 38, 9
+	compact := model.render()
+	if strings.Contains(compact, "Review service status") || strings.Contains(compact, "navigate") {
+		t.Fatalf("compact layout includes expanded details: %q", compact)
+	}
+	model.width, model.height = 100, 30
+	expanded := model.render()
+	if !strings.Contains(expanded, "Review service status") || !strings.Contains(expanded, "up/down navigate |") {
+		t.Fatalf("expanded layout omits details or keyboard help: %q", expanded)
+	}
+	if strings.ContainsAny(expanded, "↑↓·─…") {
+		t.Fatalf("plain output contains Unicode decoration: %q", expanded)
+	}
+	model.useUnicode = true
+	if unicodeView := model.render(); !strings.Contains(unicodeView, "navigate ·") || !strings.Contains(unicodeView, "─") {
+		t.Fatalf("Unicode terminal output omits Unicode decorations: %q", unicodeView)
+	}
+}
+
+func TestTUIHealthActionStartsAsyncProgress(t *testing.T) {
+	model := newTUIModel(NewHTTPClient("https://server.example.test", ""), nil, nil, nil, DefaultConfig().TUI)
+	updated, command := model.updateKey("1")
+	model = updated.(tuiModel)
+	if !model.loading || model.view != tuiViewHealth || command == nil {
+		t.Fatalf("health action state = loading %t, view %d, command nil %t", model.loading, model.view, command == nil)
+	}
+}
+
+func TestTUIMouseClickSelectsHealthAndViewEnablesMouseMode(t *testing.T) {
+	model := newTUIModel(NewHTTPClient("https://server.example.test", ""), nil, nil, nil, DefaultConfig().TUI)
+	model.useMouse = true
+	if model.View().MouseMode != tea.MouseModeCellMotion {
+		t.Fatal("enabled TUI mouse mode did not enable Bubble Tea cell motion")
+	}
+	updated, command := model.Update(tea.MouseClickMsg{X: 5, Y: 5, Button: tea.MouseLeft})
+	result := updated.(tuiModel)
+	if !result.loading || result.view != tuiViewHealth || command == nil {
+		t.Fatalf("mouse health action state = loading %t, view %d, command nil %t", result.loading, result.view, command == nil)
 	}
 }

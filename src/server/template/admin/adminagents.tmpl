@@ -1,6 +1,43 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "admin_agents.title"}}</h1><p>{{t "admin_agents.lead"}}</p><a class="button" href="{{.Base}}/agents/add">{{t "admin_agents.add"}}</a></header>
 <div class="table-wrap"><table><thead><tr><th>{{t "admin_agents.name"}}</th><th>{{t "admin_agents.status"}}</th><th>{{t "admin_agents.connected"}}</th><th>{{t "admin_agents.last_seen"}}</th><th>{{t "admin_agents.health"}}</th></tr></thead><tbody>
-{{range .Data}}<tr><td><a href="{{$.Base}}/agents/{{.Name}}">{{.Name}}</a></td><td>{{if eq .Status "pending"}}{{t "admin_agents.pending"}}{{else if eq .Status "online"}}{{t "admin_agents.online"}}{{else}}{{t "admin_agents.offline"}}{{end}}</td><td>{{if .ConnectedAt.IsZero}}—{{else}}{{.ConnectedAt.Format "2006-01-02 15:04:05 UTC"}}{{end}}</td><td>{{if .LastSeenAt.IsZero}}—{{else}}{{.LastSeenAt.Format "2006-01-02 15:04:05 UTC"}}{{end}}</td><td>{{if eq .Health "good"}}{{t "admin_agents.good"}}{{else if eq .Health "warn"}}{{t "admin_agents.warn"}}{{else}}{{t "admin_agents.error"}}{{end}}</td></tr>{{else}}<tr><td colspan="5">{{t "admin_agents.empty"}}</td></tr>{{end}}
+{{range .Data.Agents}}<tr><td><a href="{{$.Base}}/agents/{{.Agent.Name}}">{{.Agent.Name}}</a></td><td>{{if eq .Agent.Status "pending"}}{{t "admin_agents.pending"}}{{else if eq .Agent.Status "online"}}{{t "admin_agents.online"}}{{else}}{{t "admin_agents.offline"}}{{end}}</td><td>{{if .Connected.Display}}<time datetime="{{.Connected.RFC3339}}">{{.Connected.Display}}</time>{{else}}—{{end}}</td><td>{{if .LastSeen.Display}}<time datetime="{{.LastSeen.RFC3339}}">{{.LastSeen.Display}}</time>{{else}}—{{end}}</td><td>{{if eq .Agent.Health "good"}}{{t "admin_agents.good"}}{{else if eq .Agent.Health "warn"}}{{t "admin_agents.warn"}}{{else}}{{t "admin_agents.error"}}{{end}}</td></tr>{{else}}<tr><td colspan="5">{{t "admin_agents.empty"}}</td></tr>{{end}}
 </tbody></table></div>
+{{if eq .Data.Result "rotated"}}<p role="status" class="notice notice-success">{{t "admin_agents.signing_key_rotated_notice"}} <code>{{.Data.RotationKID}}</code> · {{t "admin_agents.signing_key_previous_label"}} <code>{{.Data.PreviousSigningKID}}</code> · {{.Data.QueuedInstructions}} {{t "admin_agents.signing_key_queued_label"}}</p>{{else if eq .Data.Result "revoked"}}<p role="status" class="notice notice-success">{{t "admin_agents.signing_key_revoked_notice"}} <code>{{.Data.RotationKID}}</code> · {{.Data.QueuedInstructions}} {{t "admin_agents.signing_key_queued_label"}}</p>{{else if eq .Data.Result "reauthentication_failed"}}<p role="alert" class="notice notice-error">{{t "admin_agents.signing_key_reauthentication_failed"}}</p>{{else if eq .Data.Result "invalid_key"}}<p role="alert" class="notice notice-error">{{t "admin_agents.signing_key_invalid"}}</p>{{else if or (eq .Data.Result "operation_failed") (eq .Data.Result "invalid_request")}}<p role="alert" class="notice notice-error">{{t "admin_agents.signing_key_operation_failed"}}</p>{{end}}
+{{if .Data.SigningKeyActions}}
+<section class="admin-card" aria-labelledby="agent-signing-key-title">
+  <h2 id="agent-signing-key-title">{{t "admin_agents.signing_key_title"}}</h2>
+  <p>{{t "admin_agents.signing_key_description"}}</p>
+  <form id="agent-signing-key-rotate" method="post" action="{{.Base}}/agents/signing-key/rotate" data-admin-passkey-reauth="{{.Data.PasskeyReauth}}" data-challenge="{{.Base}}/{{.AdminName}}/profile/security/passkey/reauth/challenge" data-passkey-unsupported="{{t "admin_profile.mfa.passkey_unsupported"}}" data-verification-failed="{{t "admin_profile.mfa.verification_failed"}}" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <input type="hidden" name="challenge_id">
+    <input type="hidden" name="credential">
+    <h3>{{t "admin_agents.signing_key_rotate_title"}}</h3>
+    <p>{{t "admin_agents.signing_key_rotate_description"}}</p>
+    <label for="agent-signing-key-rotate-password">{{t "admin_profile.current_password"}}</label>
+    <input id="agent-signing-key-rotate-password" type="password" name="current_password" autocomplete="current-password" required>
+    <label for="agent-signing-key-rotate-totp">{{t "admin_profile.token.second_factor"}}</label>
+    <input id="agent-signing-key-rotate-totp" type="password" name="totp_code" autocomplete="one-time-code">
+    <button type="submit">{{t "admin_agents.signing_key_rotate"}}</button>
+  </form>
+</section>
+<section class="admin-card" aria-labelledby="agent-signing-key-revoke-title">
+  <h2 id="agent-signing-key-revoke-title">{{t "admin_agents.signing_key_revoke_title"}}</h2>
+  <p>{{t "admin_agents.signing_key_revoke_description"}}</p>
+  <form id="agent-signing-key-revoke" method="post" action="{{.Base}}/agents/signing-key/revoke" data-admin-passkey-reauth="{{.Data.PasskeyReauth}}" data-challenge="{{.Base}}/{{.AdminName}}/profile/security/passkey/reauth/challenge" data-passkey-unsupported="{{t "admin_profile.mfa.passkey_unsupported"}}" data-verification-failed="{{t "admin_profile.mfa.verification_failed"}}" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <input type="hidden" name="challenge_id">
+    <input type="hidden" name="credential">
+    <label for="agent-signing-key-revoke-kid">{{t "admin_agents.signing_key_kid"}}</label>
+    <input id="agent-signing-key-revoke-kid" name="kid" autocomplete="off" inputmode="text" pattern="[a-f0-9]{16}" minlength="16" maxlength="16" required>
+    <label for="agent-signing-key-revoke-password">{{t "admin_profile.current_password"}}</label>
+    <input id="agent-signing-key-revoke-password" type="password" name="current_password" autocomplete="current-password" required>
+    <label for="agent-signing-key-revoke-totp">{{t "admin_profile.token.second_factor"}}</label>
+    <input id="agent-signing-key-revoke-totp" type="password" name="totp_code" autocomplete="one-time-code">
+    <button type="submit">{{t "admin_agents.signing_key_revoke"}}</button>
+  </form>
+</section>
+<noscript><p>{{t "admin_agents.signing_key_passkey_nojs"}}</p></noscript>
+<script src="{{.Base}}/{{.AdminName}}/profile/security/passkey.js" defer></script>
+{{end}}
 {{end}}

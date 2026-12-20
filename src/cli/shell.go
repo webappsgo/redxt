@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/common/shellcomp"
 )
 
 // completionFlags is the flag list offered by every generated
@@ -16,7 +19,7 @@ var completionFlags = []string{
 	"--help", "--version", "--status", "--shell", "--mode", "--config",
 	"--data", "--cache", "--log", "--backup", "--pid", "--address",
 	"--port", "--baseurl", "--daemon", "--debug", "--i2p", "--color", "--lang",
-	"--service", "--maintenance", "--update",
+	"--service", "--maintenance", "--update", "--confirm", "--reason", "--token-file", "--override-identity",
 }
 
 // dirFlags take a directory argument and complete against directories.
@@ -33,7 +36,7 @@ var enumFlags = map[string][]string{
 	// The dash-prefixed service values are spelled exactly as PART 24
 	// documents them, so completion offers the real command form.
 	"--service":     {"start", "stop", "restart", "reload", "--install", "--disable", "--uninstall", "help"},
-	"--maintenance": {"backup", "restore", "update", "mode", "setup", "help"},
+	"--maintenance": {"backup", "restore", "update", "mode", "setup", "setup-token", "pgp", "security", "secret", "token", "help"},
 	"--update":      {"check", "yes", "branch", "help"},
 }
 
@@ -73,11 +76,11 @@ func Completions(shell, name string) (string, error) {
 	case "fish":
 		return fishCompletions(name), nil
 	case "sh", "dash", "ksh":
-		return posixCompletions(name), nil
+		return "", fmt.Errorf("shell %q does not support programmable completions", shell)
 	case "powershell", "pwsh":
 		return powershellCompletions(name), nil
 	default:
-		return "", fmt.Errorf("unsupported shell %q (supported: %s)", shell, strings.Join(shells, ", "))
+		return "", fmt.Errorf("unsupported shell %q", shell)
 	}
 }
 
@@ -91,44 +94,59 @@ func Init(shell, name string) (string, error) {
 	case "fish":
 		return fmt.Sprintf("%s --shell completions fish | source\n", name), nil
 	case "sh", "dash", "ksh":
-		return fmt.Sprintf("eval \"$(%s --shell completions %s)\"\n", name, lower), nil
+		return fmt.Sprintf("# %s has no programmable completions.\n", lower), nil
 	case "powershell", "pwsh":
 		return fmt.Sprintf("Invoke-Expression (& %s --shell completions powershell)\n", name), nil
 	default:
-		return "", fmt.Errorf("unsupported shell %q (supported: %s)", shell, strings.Join(shells, ", "))
+		return "", fmt.Errorf("unsupported shell %q", shell)
 	}
 }
 
 // RunShell executes the --shell subcommand and returns the process exit
 // code. shellName may be empty, in which case the shell is detected.
-func RunShell(subcommand, shellName, name string, out, errOut io.Writer) int {
+func RunShell(subcommand, shellName, name string, out, errOut io.Writer, requestedLanguage ...string) int {
+	lang := ""
+	if len(requestedLanguage) > 0 {
+		lang = requestedLanguage[0]
+	}
+	lang = i18n.ResolveOutputLanguage(lang, "")
 	if shellName == "" {
 		shellName = DetectShell()
 	}
 
 	switch subcommand {
 	case "help", "--help", "-h":
-		_, _ = fmt.Fprint(out, ShellHelp(name))
+		_, _ = fmt.Fprint(out, ShellHelp(name, lang))
 		return 0
 	case "completions":
 		script, err := Completions(shellName, name)
 		if err != nil {
-			_, _ = fmt.Fprintf(errOut, "%s\n", err)
-			return 1
+			messageKey := "cli.shell_unsupported"
+			if shellcomp.IsPOSIXShell(shellName) {
+				messageKey = "cli.shell_completion_unavailable"
+			}
+			message := i18n.TranslateFormat(lang, messageKey, map[string]string{"shell": shellName})
+			usage := i18n.TranslateFormat(lang, "cli.shell_usage_completions", map[string]string{"program": name})
+			_, _ = fmt.Fprintf(errOut, "%s: %s\n%s\n", name, message, usage)
+			return 2
 		}
 		_, _ = fmt.Fprint(out, script)
 		return 0
 	case "init":
 		line, err := Init(shellName, name)
 		if err != nil {
-			_, _ = fmt.Fprintf(errOut, "%s\n", err)
-			return 1
+			message := i18n.TranslateFormat(lang, "cli.shell_unsupported", map[string]string{"shell": shellName})
+			usage := i18n.TranslateFormat(lang, "cli.shell_usage_init", map[string]string{"program": name})
+			_, _ = fmt.Fprintf(errOut, "%s: %s\n%s\n", name, message, usage)
+			return 2
 		}
 		_, _ = fmt.Fprint(out, line)
 		return 0
 	default:
-		_, _ = fmt.Fprintf(errOut, "unknown --shell command %q (use completions, init, or help)\n", subcommand)
-		return 1
+		message := i18n.TranslateFormat(lang, "cli.shell_unknown_command", map[string]string{"command": subcommand})
+		usage := i18n.TranslateFormat(lang, "cli.shell_usage_command", map[string]string{"program": name})
+		_, _ = fmt.Fprintf(errOut, "%s: %s\n%s\n", name, message, usage)
+		return 2
 	}
 }
 
@@ -231,20 +249,6 @@ func fishCompletions(name string) string {
 	fmt.Fprintf(&b, "complete -c %s -l debug -d 'Enable debug mode'\n", name)
 	fmt.Fprintf(&b, "complete -c %s -l color -x -a 'auto on off' -d 'Color output'\n", name)
 	fmt.Fprintf(&b, "complete -c %s -l lang -x -d 'Language for output'\n", name)
-	return b.String()
-}
-
-// posixCompletions generates the basic completion supported by POSIX
-// shells, which offer word lists but no per-flag context.
-func posixCompletions(name string) string {
-	fn := "_" + functionName(name) + "_completions"
-	var b strings.Builder
-
-	fmt.Fprintf(&b, "# POSIX completions for %s\n", name)
-	fmt.Fprintf(&b, "%s() {\n", fn)
-	fmt.Fprintf(&b, "  echo \"%s\"\n", strings.Join(completionFlags, " "))
-	b.WriteString("}\n")
-	fmt.Fprintf(&b, "%s_FLAGS=\"%s\"\n", strings.ToUpper(functionName(name)), strings.Join(completionFlags, " "))
 	return b.String()
 }
 

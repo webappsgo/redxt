@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/markdown"
-	privacycontent "github.com/webappsgo/redxt/src/common/privacy"
 	"github.com/webappsgo/redxt/src/common/tracking"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
@@ -62,15 +62,20 @@ type privacyBuiltInContent struct {
 	DataSecurity   htmltemplate.HTML
 }
 
-func builtInPrivacyContent(sold bool) privacyBuiltInContent {
-	usage := privacycontent.DataUsage
-	if sold {
-		usage = privacycontent.DataUsageIfSold
-	}
-	collectionHTML, _ := markdown.RenderOperator("md", privacycontent.DataCollection, false)
+func builtInPrivacyContent(lang string, sold bool) privacyBuiltInContent {
+	collection, usage, security := builtInPrivacyText(lang, sold)
+	collectionHTML, _ := markdown.RenderOperator("md", collection, false)
 	usageHTML, _ := markdown.RenderOperator("md", usage, false)
-	securityHTML, _ := markdown.RenderOperator("md", privacycontent.DataSecurity, false)
+	securityHTML, _ := markdown.RenderOperator("md", security, false)
 	return privacyBuiltInContent{DataCollection: collectionHTML, DataUsage: usageHTML, DataSecurity: securityHTML}
+}
+
+func builtInPrivacyText(lang string, sold bool) (string, string, string) {
+	usageKey := "public.privacy.content_usage"
+	if sold {
+		usageKey = "public.privacy.content_usage_sold"
+	}
+	return i18n.Translate(lang, "public.privacy.content_collection"), i18n.Translate(lang, usageKey), i18n.Translate(lang, "public.privacy.content_security")
 }
 
 type privacySignalContextKey struct{}
@@ -146,10 +151,11 @@ func (h *Handler) webPrivacy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lang := h.requestLanguage(w, r)
+	zone := h.requestDisplayZone(w, r)
 	consent := readPrivacyConsent(r)
 	buildDateTime := "unknown"
 	if epoch := version.BuildEpoch(); epoch != 0 {
-		buildDateTime = time.Unix(epoch, 0).UTC().Format("January 02, 2006")
+		buildDateTime = commonformat.FormatDateWithPreferences(time.Unix(epoch, 0).In(zone), lang, "auto")
 	}
 	dpoName, dpoEmail := h.dpoContact()
 	privacy := h.config.Server.Privacy
@@ -160,13 +166,13 @@ func (h *Handler) webPrivacy(w http.ResponseWriter, r *http.Request) {
 		BuildDateTime:      buildDateTime,
 		DPOName:            dpoName,
 		DPOEmail:           dpoEmail,
-		ConsentPreferences: h.config.Server.Privacy.Cookies.Preferences.Enabled && consent.Preferences,
-		ConsentAnalytics:   h.config.Server.Privacy.Cookies.Analytics.Enabled && consent.Analytics,
+		ConsentPreferences: h.config.Server.Privacy.Cookies.PreferencesEnabled && consent.Preferences,
+		ConsentAnalytics:   h.config.Server.Privacy.Cookies.AnalyticsEnabled && consent.Analytics,
 		CCPAOptedOut:       privacyOptedOut(r),
 		GPCReceived:        strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1",
 		PrivacySignal:      h.privacySignal(r),
 		HTTPS:              h.requestHTTPS(r),
-		Content:            builtInPrivacyContent(h.config.Server.Privacy.Data.Sold),
+		Content:            builtInPrivacyContent(lang, h.config.Server.Privacy.Data.Sold),
 		TrackingEnabled:    trackingEnabled,
 		TrackingName:       trackingSnippet.Name,
 		Overlay:            h.trackingOverlayRequest(r),
@@ -184,32 +190,32 @@ func (h *Handler) webSaveConsent(w http.ResponseWriter, r *http.Request) {
 	state.Timestamp = time.Now().Unix()
 	switch r.FormValue("choice") {
 	case "accept":
-		if h.config.Server.Privacy.Cookies.Preferences.Enabled {
+		if h.config.Server.Privacy.Cookies.PreferencesEnabled {
 			state.Preferences = true
 		}
-		if h.config.Server.Privacy.Cookies.Analytics.Enabled {
+		if h.config.Server.Privacy.Cookies.AnalyticsEnabled {
 			state.Analytics = true
 		}
 	case "save":
-		if h.config.Server.Privacy.Cookies.Preferences.Enabled {
-			state.Preferences = r.FormValue("preferences") == "on"
+		if h.config.Server.Privacy.Cookies.PreferencesEnabled {
+			state.Preferences = r.FormValue("consent_preferences") == "on"
 		}
-		if h.config.Server.Privacy.Cookies.Analytics.Enabled {
-			state.Analytics = r.FormValue("analytics") == "on"
+		if h.config.Server.Privacy.Cookies.AnalyticsEnabled {
+			state.Analytics = r.FormValue("consent_analytics") == "on"
 		}
 	}
 	if h.privacyOptOutSignal(r) {
-		if h.config.Server.Privacy.Cookies.Preferences.Enabled {
+		if h.config.Server.Privacy.Cookies.PreferencesEnabled {
 			state.Preferences = false
 		}
-		if h.config.Server.Privacy.Cookies.Analytics.Enabled {
+		if h.config.Server.Privacy.Cookies.AnalyticsEnabled {
 			state.Analytics = false
 		}
 	}
 	if err := h.recordPrivacyAudit(r, "compliance.consent_updated", map[string]any{
 		"consent_type": "cookies", "essential": state.Essential,
 		"preferences": state.Preferences, "analytics": state.Analytics,
-		"policy_version": h.config.Server.Privacy.Consent.Policy.Version,
+		"policy_version": h.config.Server.Privacy.Consent.PolicyVersion,
 	}); err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -404,16 +410,18 @@ type privacyResponse struct {
 	ThirdParty privacyThirdPartyView        `json:"third_party"`
 	CCPA       *privacyCCPAView             `json:"ccpa,omitempty"`
 	Content    privacyContentView           `json:"content"`
+	Extension  string                       `json:"extension"`
 }
 
 func (h *Handler) apiPrivacy(w http.ResponseWriter, r *http.Request) {
 	p := h.config.Server.Privacy
+	lang := h.requestLanguage(w, r)
 	trackingSnippet, trackingEnabled := tracking.Build(h.config.Server.Tracking)
-	analyticsDescription := p.Cookies.Analytics.Description
+	analyticsDescription := i18n.Translate(lang, "public.privacy.cookies.analytics")
 	if p.Data.Sold {
-		analyticsDescription += " " + p.Cookies.Analytics.DescriptionSuffixSold
+		analyticsDescription += " " + i18n.Translate(lang, "public.privacy.cookies.analytics_suffix_sold")
 	} else {
-		analyticsDescription += " " + p.Cookies.Analytics.DescriptionSuffixNotSold
+		analyticsDescription += " " + i18n.Translate(lang, "public.privacy.cookies.analytics_suffix_not_sold")
 	}
 	sharing := make([]privacySharingView, 0, len(p.Data.Sharing))
 	for _, item := range p.Data.Sharing {
@@ -425,24 +433,27 @@ func (h *Handler) apiPrivacy(w http.ResponseWriter, r *http.Request) {
 			Name: item.Name, Purpose: item.Purpose, DataSent: item.DataSent, PolicyURL: item.PolicyURL,
 		})
 	}
-	dataUsage := privacycontent.DataUsage
+	essentialDescription := i18n.Translate(lang, "public.privacy.cookies.essential")
+	preferencesDescription := i18n.Translate(lang, "public.privacy.cookies.preferences")
+	_, dataUsage, _ := builtInPrivacyText(lang, p.Data.Sold)
+	extension, _ := h.renderOperatorHTML(r, "privacy")
 	consentMessage := p.Consent.Message
 	if p.Data.Sold {
-		dataUsage = privacycontent.DataUsageIfSold
 		consentMessage = p.Consent.MessageIfSold
 	}
 	response := privacyResponse{
 		Summary: privacySummary{DataStoredOnServer: p.Data.StoredOnServer, DataSold: p.Data.Sold, UserControl: true},
 		Cookies: map[string]privacyCookieView{
-			"essential":   {Enabled: true, Description: p.Cookies.Essential.Description},
-			"preferences": {Enabled: p.Cookies.Preferences.Enabled, Description: p.Cookies.Preferences.Description},
-			"analytics":   {Enabled: p.Cookies.Analytics.Enabled, Description: analyticsDescription},
+			"essential":   {Enabled: true, Description: essentialDescription},
+			"preferences": {Enabled: p.Cookies.PreferencesEnabled, Description: preferencesDescription},
+			"analytics":   {Enabled: p.Cookies.AnalyticsEnabled, Description: analyticsDescription},
 		},
 		Data:       privacyDataView{Sold: p.Data.Sold, StoredOnServer: p.Data.StoredOnServer, Sharing: sharing},
 		Tracking:   privacyTrackingView{Enabled: trackingEnabled, Type: h.config.Server.Tracking.Type, TypeName: trackingSnippet.Name},
 		Retention:  privacyRetentionView{Period: p.Retention.Period, ExportAvailable: p.Retention.ExportAvailable, DeletionAvailable: p.Retention.DeletionAvailable},
 		ThirdParty: privacyThirdPartyView{Services: services},
 		Content:    privacyContentView{ConsentMessage: consentMessage, DataUsage: dataUsage},
+		Extension:  string(extension),
 	}
 	if p.Data.Sold {
 		response.CCPA = &privacyCCPAView{Applicable: true, OptOutURL: "/server/privacy#ccpa-opt-out", UserOptedOut: privacyOptedOut(r)}

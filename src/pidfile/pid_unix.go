@@ -30,24 +30,24 @@ func isProcessRunningPlatform(pid int) bool {
 }
 
 // isOurProcessPlatform verifies the process is actually our binary (Unix).
-func isOurProcessPlatform(pid int) bool {
+func isOurProcessPlatform(pid int, binaryName string) bool {
 	// Read /proc/{pid}/exe symlink (Linux)
 	exePath, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	if err != nil {
 		// On macOS/BSD, use ps command
-		return isOurProcessBSD(pid)
+		return isOurProcessBSD(pid, binaryName)
 	}
 	// Exact match - substring matching would also match redxt-cli
-	return filepath.Base(exePath) == BinaryName
+	return filepath.Base(exePath) == binaryName
 }
 
 // isOurProcessBSD checks process identity on macOS/BSD via ps.
-func isOurProcessBSD(pid int) bool {
+func isOurProcessBSD(pid int, binaryName string) bool {
 	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	output, err := cmd.Output()
 	if err != nil {
 		return false
 	}
 	// Exact match - substring matching would also match redxt-cli
-	return strings.TrimSpace(string(output)) == BinaryName
+	return strings.TrimSpace(string(output)) == binaryName
 }

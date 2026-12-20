@@ -19,14 +19,14 @@
     {{range .Languages}}<option value="{{.Code}}" {{if and $.LanguageExplicit (eq $.Language .Code)}}selected{{end}}>{{.NativeName}}</option>{{end}}
   </select>
   <section aria-labelledby="cookie-preferences">
-    <h2 id="cookie-preferences">Cookie preferences</h2>
+    <h2 id="cookie-preferences">{{t "public.pages.cookie_preferences_heading"}}</h2>
     <p>{{t "public.pages.essential_cookies"}}</p>
-    <label><input type="checkbox" name="consent_preferences" {{if .Data.ConsentPreferences}}checked{{end}}> {{t "public.pages.preferences_cookies"}}</label>
-    <label><input type="checkbox" name="consent_analytics" {{if .Data.ConsentAnalytics}}checked{{end}}> {{t "public.pages.analytics_cookies"}}</label>
+    <label class="check"><input type="checkbox" name="consent_preferences" {{if .Data.ConsentPreferences}}checked{{end}}> {{t "public.pages.preferences_cookies"}}</label>
+    <label class="check"><input type="checkbox" name="consent_analytics" {{if .Data.ConsentAnalytics}}checked{{end}}> {{t "public.pages.analytics_cookies"}}</label>
   </section>
   {{if .Data.Privacy.Data.Sold}}<section aria-labelledby="ccpa-opt-out">
     <h2 id="ccpa-opt-out">{{t "public.pages.ccpa_title"}}</h2>
-    <label><input type="checkbox" name="ccpa_opt_out" {{if .Data.CCPAOptedOut}}checked{{end}}> {{t "public.pages.ccpa_toggle"}}</label>
+    <label class="check"><input type="checkbox" name="ccpa_opt_out" {{if .Data.CCPAOptedOut}}checked{{end}}> {{t "public.pages.ccpa_toggle"}}</label>
   </section>{{end}}
   <div class="preferences-actions">
     <button type="submit" class="btn-primary">{{t "common.save"}}</button>

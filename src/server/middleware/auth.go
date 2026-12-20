@@ -20,6 +20,8 @@ const (
 	SubjectUser = "user"
 	// SubjectService is a machine caller using a service token.
 	SubjectService = "service"
+	// SubjectOrganization is a token owned by an organization.
+	SubjectOrganization = "organization"
 )
 
 // AuthInfo describes the identity behind a request.
@@ -31,7 +33,7 @@ const (
 type AuthInfo struct {
 	// Subject is the account identifier.
 	Subject string
-	// Kind is SubjectAdmin, SubjectUser or SubjectService.
+	// Kind is SubjectAdmin, SubjectUser, SubjectService or SubjectOrganization.
 	Kind string
 	// Source names where the credential came from, as reported by
 	// urlvars.AuthToken — a header name, "Authorization Bearer", or
@@ -43,9 +45,19 @@ type AuthInfo struct {
 	// transports such as MCP that expose a filtered view of REST routes.
 	TokenScope     string
 	TokenOwnerType string
+	// TokenRole is the role granted to a user token after it is capped to
+	// the owner's current organization membership.
+	TokenRole string
+	// TokenID is the non-secret database identifier of an authenticated token.
+	TokenID int64
+	// TokenCapability narrows a bearer token to one additional operation.
+	TokenCapability string
 	// SessionID identifies the browser session when the credential was a
 	// session cookie, and is "" otherwise.
 	SessionID string
+	// MustChangePassword keeps an expired or otherwise restricted account
+	// from reaching routes outside the forced password-change flow.
+	MustChangePassword bool
 	// CredentialBinding is a non-secret fingerprint unique to this session
 	// or API token. Sensitive identity proofs bind to this exact credential.
 	CredentialBinding string
@@ -79,11 +91,18 @@ func (a AuthInfo) IsToken() bool {
 // Argon2id and tokens are SHA-256, per PART 11.
 type TokenVerifier interface {
 	VerifyToken(ctx context.Context, token, source string) (AuthInfo, bool)
+	VerifyTokenReadOnly(ctx context.Context, token, source string) (AuthInfo, bool)
 	VerifySession(ctx context.Context, cookieName, value string) (AuthInfo, bool)
+	VerifySessionReadOnly(ctx context.Context, cookieName, value string) (AuthInfo, bool)
 }
 
 // AuthOptions configures the PART 12 authentication stage.
 type AuthOptions struct {
+	// AllowContextIdentity trusts an identity attached by an in-process
+	// authenticated transport before this chain. It must not be enabled for
+	// handlers that accept identities from untrusted callers.
+	AllowContextIdentity bool
+
 	// Verifier resolves credentials. Nil leaves every request
 	// unauthenticated, which is the correct state before the account
 	// store is wired up: handlers still guard themselves.
@@ -115,7 +134,21 @@ type AuthOptions struct {
 func Auth(opts AuthOptions) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if opts.AllowContextIdentity {
+				if _, ok := AuthFromContext(req.Context()); ok {
+					next.ServeHTTP(w, req)
+					return
+				}
+			}
 			if info, ok := resolveIdentity(opts, req); ok {
+				if info.MustChangePassword && !requiredPasswordChangePath(req.URL.Path, req.Method) {
+					if strings.Contains(req.URL.Path, "/api/") {
+						_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+					} else {
+						http.Redirect(w, req, "/server/auth/password/change-required", http.StatusSeeOther)
+					}
+					return
+				}
 				next.ServeHTTP(w, withValue(req, authKey, info))
 				return
 			}
@@ -126,6 +159,14 @@ func Auth(opts AuthOptions) Middleware {
 			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
 		})
 	}
+}
+
+func requiredPasswordChangePath(path, method string) bool {
+	path = strings.TrimSuffix(path, "/")
+	if method == http.MethodPost && (strings.HasSuffix(path, "/server/auth/logout") || strings.HasSuffix(path, "/server/auth/password/change-required")) {
+		return true
+	}
+	return method == http.MethodGet && path == "/server/auth/password/change-required"
 }
 
 // resolveIdentity tries the session cookies and then the PART 8 token
@@ -145,7 +186,11 @@ func resolveIdentity(opts AuthOptions, req *http.Request) (AuthInfo, bool) {
 		if err != nil || cookie.Value == "" {
 			continue
 		}
-		if info, ok := opts.Verifier.VerifySession(ctx, name, cookie.Value); ok {
+		if req.Method != http.MethodGet {
+			if info, ok := opts.Verifier.VerifySessionReadOnly(ctx, name, cookie.Value); ok {
+				return info, true
+			}
+		} else if info, ok := opts.Verifier.VerifySession(ctx, name, cookie.Value); ok {
 			return info, true
 		}
 	}
@@ -154,7 +199,39 @@ func resolveIdentity(opts AuthOptions, req *http.Request) (AuthInfo, bool) {
 	if token == "" {
 		return AuthInfo{}, false
 	}
+	if req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions {
+		return opts.Verifier.VerifyTokenReadOnly(ctx, token, source)
+	}
 	return opts.Verifier.VerifyToken(ctx, token, source)
+}
+
+func resolveIdentityReadOnly(opts AuthOptions, req *http.Request) (AuthInfo, bool) {
+	if opts.AllowContextIdentity {
+		if info, ok := AuthFromContext(req.Context()); ok {
+			return info, true
+		}
+	}
+	if opts.Verifier == nil {
+		return AuthInfo{}, false
+	}
+	for _, name := range opts.SessionCookieNames {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		cookie, err := req.Cookie(name)
+		if err != nil || cookie.Value == "" {
+			continue
+		}
+		if info, ok := opts.Verifier.VerifySessionReadOnly(req.Context(), name, cookie.Value); ok {
+			return info, true
+		}
+	}
+	token, source := urlvars.AuthToken(req)
+	if token == "" {
+		return AuthInfo{}, false
+	}
+	return opts.Verifier.VerifyTokenReadOnly(req.Context(), token, source)
 }
 
 // AuthFromContext returns the identity the Auth stage resolved, and

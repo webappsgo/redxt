@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,14 @@ import (
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/security"
+	"github.com/webappsgo/redxt/src/urlvars"
 )
+
+const maxAgentReportSamples = 1000
+const maxAgentNetworkAddresses = 8192
+
+// AgentOfflineAfter is the heartbeat grace period used to derive online state.
+const AgentOfflineAfter = 90 * time.Second
 
 var (
 	ErrAgentNotFound = errors.New("admin: agent not found")
@@ -26,24 +34,27 @@ var (
 )
 
 type Agent struct {
-	ID              string    `json:"agent_id"`
-	Name            string    `json:"name"`
-	Hostname        string    `json:"hostname"`
-	OS              string    `json:"os"`
-	Arch            string    `json:"arch"`
-	Version         string    `json:"version"`
-	Tags            []string  `json:"tags"`
-	Status          string    `json:"status"`
-	Health          string    `json:"health"`
-	UptimeSeconds   int64     `json:"uptime_seconds"`
-	IntervalSeconds int       `json:"interval_seconds"`
-	UpdateAvailable string    `json:"update_available"`
-	UpdateRequired  bool      `json:"update_required"`
-	IPAddress       string    `json:"ip_address"`
-	ConnectedAt     time.Time `json:"connected_at"`
-	LastSeenAt      time.Time `json:"last_seen_at"`
-	CreatedAt       time.Time `json:"created_at"`
-	TokenID         int64     `json:"-"`
+	ID               string    `json:"agent_id"`
+	Name             string    `json:"name"`
+	Hostname         string    `json:"hostname"`
+	OS               string    `json:"os"`
+	Arch             string    `json:"arch"`
+	Version          string    `json:"version"`
+	Tags             []string  `json:"tags"`
+	Status           string    `json:"status"`
+	Health           string    `json:"health"`
+	UptimeSeconds    int64     `json:"uptime_seconds"`
+	IntervalSeconds  int       `json:"interval_seconds"`
+	UpdateAvailable  string    `json:"update_available"`
+	UpdateRequired   string    `json:"update_required"`
+	PolicyState      string    `json:"-"`
+	IPAddress        string    `json:"ip_address"`
+	NetworkAddresses []string  `json:"network_addresses"`
+	PublicAddresses  []string  `json:"public_addresses"`
+	ConnectedAt      time.Time `json:"connected_at"`
+	LastSeenAt       time.Time `json:"last_seen_at"`
+	CreatedAt        time.Time `json:"created_at"`
+	TokenID          int64     `json:"-"`
 }
 
 type AgentToken struct {
@@ -70,6 +81,16 @@ func AgentPowerShellConnectionCommand(serverURL, token string) string {
 		" --server " + quoteAgentPowerShell(serverURL) + " --token-file -"
 }
 
+// OrgAgentConnectionCommand adds the organization slug to a safe enrollment command.
+func OrgAgentConnectionCommand(serverURL, token, orgSlug string) string {
+	return AgentConnectionCommand(serverURL, token) + " --org " + quoteAgentShell(orgSlug)
+}
+
+// OrgAgentPowerShellConnectionCommand adds the organization slug to a PowerShell enrollment command.
+func OrgAgentPowerShellConnectionCommand(serverURL, token, orgSlug string) string {
+	return AgentPowerShellConnectionCommand(serverURL, token) + " --org " + quoteAgentPowerShell(orgSlug)
+}
+
 func quoteAgentShell(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
@@ -79,21 +100,119 @@ func quoteAgentPowerShell(value string) string {
 }
 
 type AgentRegistration struct {
-	Hostname        string   `json:"hostname"`
-	OS              string   `json:"os"`
-	Arch            string   `json:"arch"`
-	Version         string   `json:"version"`
-	IntervalSeconds int      `json:"interval_seconds"`
-	Tags            []string `json:"tags"`
-	DisplayName     string   `json:"display_name"`
+	Hostname             string   `json:"hostname"`
+	OS                   string   `json:"os"`
+	Arch                 string   `json:"arch"`
+	Version              string   `json:"version"`
+	IntervalSeconds      int      `json:"interval_seconds"`
+	Tags                 []string `json:"tags"`
+	DisplayName          string   `json:"display_name"`
+	InstructionPublicKey string   `json:"instruction_public_key,omitempty"`
 }
 
 type AgentHeartbeat struct {
-	UptimeSeconds   int64  `json:"uptime_seconds"`
-	IntervalSeconds int    `json:"interval_seconds"`
-	Version         string `json:"version"`
-	UpdateAvailable string `json:"update_available"`
-	UpdateRequired  bool   `json:"update_required"`
+	UptimeSeconds        int64    `json:"uptime_seconds"`
+	IntervalSeconds      int      `json:"interval_seconds"`
+	Version              string   `json:"version"`
+	UpdateAvailable      string   `json:"update_available"`
+	UpdateRequired       string   `json:"update_required"`
+	PolicyState          string   `json:"policy_state"`
+	NetworkAddresses     []string `json:"network_addresses,omitempty"`
+	PublicAddresses      []string `json:"public_addresses,omitempty"`
+	InstructionPublicKey string   `json:"instruction_public_key,omitempty"`
+}
+
+func canonicalAgentInstructionPublicKey(value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	key, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(key) != 32 || base64.RawURLEncoding.EncodeToString(key) != value || security.ValidateAgentEncryptionPublicKey(key) != nil {
+		return "", ErrAgentInvalid
+	}
+	return value, nil
+}
+
+func encodeAgentPublicAddresses(values []string) (any, error) {
+	if values == nil {
+		return nil, nil
+	}
+	if len(values) > 2 {
+		return nil, ErrAgentInvalid
+	}
+	unique := make(map[string]struct{}, len(values))
+	familyAddress := make(map[int]string, len(values))
+	for _, value := range values {
+		ip := net.ParseIP(strings.TrimSpace(value))
+		if !urlvars.IsPublicIP(ip) {
+			return nil, ErrAgentInvalid
+		}
+		address := ip.String()
+		family := 6
+		if ip.To4() != nil {
+			family = 4
+		}
+		if previous, exists := familyAddress[family]; exists && previous != address {
+			return nil, ErrAgentInvalid
+		}
+		familyAddress[family] = address
+		unique[address] = struct{}{}
+	}
+	addresses := make([]string, 0, len(unique))
+	for address := range unique {
+		addresses = append(addresses, address)
+	}
+	slices.Sort(addresses)
+	encoded, err := json.Marshal(addresses)
+	if err != nil {
+		return nil, err
+	}
+	return string(encoded), nil
+}
+
+func normalizeAgentNetworkAddresses(values []string) ([]string, error) {
+	if len(values) > maxAgentNetworkAddresses {
+		return nil, ErrAgentInvalid
+	}
+	unique := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		ip := net.ParseIP(strings.TrimSpace(value))
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+			return nil, ErrAgentInvalid
+		}
+		unique[ip.String()] = struct{}{}
+	}
+	addresses := make([]string, 0, len(unique))
+	for address := range unique {
+		addresses = append(addresses, address)
+	}
+	slices.Sort(addresses)
+	return addresses, nil
+}
+
+func encodeAgentNetworkAddresses(values []string) (any, error) {
+	if values == nil {
+		return nil, nil
+	}
+	addresses, err := normalizeAgentNetworkAddresses(values)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(addresses)
+	if err != nil {
+		return nil, ErrAgentInvalid
+	}
+	return string(encoded), nil
+}
+
+func normalizeAgentPolicyState(value string) (string, error) {
+	if value == "" {
+		return "ok", nil
+	}
+	if value != "ok" && value != "key_unknown" {
+		return "", ErrAgentInvalid
+	}
+	return value, nil
 }
 
 type AgentMetric struct {
@@ -247,6 +366,10 @@ func (s *Service) AdminAgentMetrics(ctx context.Context, id string, limit int) (
 	if _, err := s.AgentByID(ctx, id); err != nil {
 		return nil, err
 	}
+	return s.agentMetrics(ctx, id, limit)
+}
+
+func (s *Service) agentMetrics(ctx context.Context, id string, limit int) ([]AgentMetricRecord, error) {
 	rows, cancel, err := database.QueryContext(ctx, s.serverDB, database.TimeoutSimple,
 		`SELECT id, recorded_at, cpu_percent, memory_percent, memory_used_bytes, memory_total_bytes,
 		 disk_percent, disk_used_bytes, disk_total_bytes, network_rx_bytes, network_tx_bytes,
@@ -413,10 +536,10 @@ func (s *Service) RegisterAdminAgent(ctx context.Context, tokenID int64, in Agen
 		}
 	}
 	result, err := database.ExecContext(ctx, s.serverDB, database.TimeoutWrite,
-		`UPDATE agents SET name = ?, hostname = ?, os = ?, arch = ?, version = ?, tags = ?, interval_seconds = ?,
+		`UPDATE agents SET name = ?, hostname = ?, os = ?, arch = ?, version = ?, tags = ?, interval_seconds = ?, instruction_public_key = ?,
 		 status = 'online', ip_address = ?, connected_at = ?, last_seen_at = ?, updated_at = ?
 		 WHERE id = ? AND token_id = ? AND scope = 'admin' AND connected_at IS NULL AND status = 'pending'`,
-		name, in.Hostname, in.OS, in.Arch, in.Version, string(tags), in.IntervalSeconds, normalizeIP(ip),
+		name, in.Hostname, in.OS, in.Arch, in.Version, string(tags), in.IntervalSeconds, in.InstructionPublicKey, normalizeIP(ip),
 		database.FormatTime(now), database.FormatTime(now), database.FormatTime(now), agentID.String, tokenID)
 	if err != nil {
 		return Agent{}, err
@@ -456,14 +579,14 @@ func (s *Service) uniqueAgentName(ctx context.Context, displayName, hostname, ex
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		var exists int
+		var exists bool
 		err := database.QueryRowContext(ctx, s.serverDB, database.TimeoutSimple,
 			func(row *sql.Row) error { return row.Scan(&exists) },
 			`SELECT EXISTS(SELECT 1 FROM agents WHERE scope = 'admin' AND owner_id IS NULL AND name = ? AND id <> ?)`, candidate, excludeID)
 		if err != nil {
 			return "", err
 		}
-		if exists == 0 {
+		if !exists {
 			return candidate, nil
 		}
 	}
@@ -473,7 +596,11 @@ func (s *Service) uniqueAgentName(ctx context.Context, displayName, hostname, ex
 // HeartbeatAdminAgent stores the timestamp and uptime for the agent bound to
 // tokenID. Agent identity is resolved from the token row, never from a body ID.
 func (s *Service) HeartbeatAdminAgent(ctx context.Context, tokenID int64, in AgentHeartbeat, ip string) (Agent, error) {
-	if tokenID < 1 || in.UptimeSeconds < 0 || !validAgentInterval(in.IntervalSeconds) || len(in.Version) > 100 || len(in.UpdateAvailable) > 100 {
+	policyState, policyErr := normalizeAgentPolicyState(in.PolicyState)
+	encodedAddresses, addressErr := encodeAgentNetworkAddresses(in.NetworkAddresses)
+	encodedPublicAddresses, publicAddressErr := encodeAgentPublicAddresses(in.PublicAddresses)
+	instructionPublicKey, instructionKeyErr := canonicalAgentInstructionPublicKey(in.InstructionPublicKey)
+	if policyErr != nil || addressErr != nil || publicAddressErr != nil || instructionKeyErr != nil || tokenID < 1 || in.UptimeSeconds < 0 || !validAgentInterval(in.IntervalSeconds) || len(in.Version) > 100 || len(in.UpdateAvailable) > 100 {
 		return Agent{}, ErrAgentInvalid
 	}
 	var id string
@@ -488,10 +615,12 @@ func (s *Service) HeartbeatAdminAgent(ctx context.Context, tokenID int64, in Age
 	now := time.Now().UTC().Truncate(time.Second)
 	result, err := database.ExecContext(ctx, s.serverDB, database.TimeoutWrite,
 		`UPDATE agents SET uptime_seconds = ?, interval_seconds = ?, version = CASE WHEN ? = '' THEN version ELSE ? END,
-		 update_available = ?, update_required = ?,
+		 update_available = ?, update_required_version = ?, policy_state = ?, network_addresses = COALESCE(?, network_addresses), public_addresses = COALESCE(?, public_addresses),
+		 instruction_public_key = CASE WHEN instruction_public_key = '' AND ? <> '' THEN ? ELSE instruction_public_key END,
 		 ip_address = ?, status = 'online', last_seen_at = ?, updated_at = ?
 		 WHERE id = ? AND scope = 'admin' AND token_id = ? AND connected_at IS NOT NULL`,
-		in.UptimeSeconds, in.IntervalSeconds, in.Version, in.Version, in.UpdateAvailable, in.UpdateRequired, normalizeIP(ip), database.FormatTime(now),
+		in.UptimeSeconds, in.IntervalSeconds, in.Version, in.Version, in.UpdateAvailable, in.UpdateRequired, policyState, encodedAddresses, encodedPublicAddresses,
+		instructionPublicKey, instructionPublicKey, normalizeIP(ip), database.FormatTime(now),
 		database.FormatTime(now), id, tokenID)
 	if err != nil {
 		return Agent{}, err
@@ -505,7 +634,7 @@ func (s *Service) HeartbeatAdminAgent(ctx context.Context, tokenID int64, in Age
 
 // ReportAdminAgent inserts one bounded batch of samples and refreshes liveness.
 func (s *Service) ReportAdminAgent(ctx context.Context, tokenID int64, samples []AgentMetric, ip string) error {
-	if tokenID < 1 || len(samples) == 0 || len(samples) > 100 {
+	if tokenID < 1 || len(samples) == 0 || len(samples) > maxAgentReportSamples {
 		return ErrAgentInvalid
 	}
 	if !slices.IsSortedFunc(samples, func(a, b AgentMetric) int {
@@ -574,8 +703,8 @@ func (s *Service) ReportAdminAgent(ctx context.Context, tokenID int64, samples [
 // ListAdminAgents returns registered agents owned by Server Admins.
 func (s *Service) ListAdminAgents(ctx context.Context) ([]Agent, error) {
 	rows, cancel, err := database.QueryContext(ctx, s.serverDB, database.TimeoutSimple,
-		`SELECT id, name, hostname, os, arch, version, tags, status, uptime_seconds, interval_seconds, update_available, update_required,
-		 ip_address, connected_at, last_seen_at, created_at, token_id
+		`SELECT id, name, hostname, os, arch, version, tags, status, uptime_seconds, interval_seconds, update_available, update_required_version, policy_state,
+		 ip_address, network_addresses, public_addresses, connected_at, last_seen_at, created_at, token_id
 		 FROM agents WHERE scope = 'admin' ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -586,14 +715,20 @@ func (s *Service) ListAdminAgents(ctx context.Context) ([]Agent, error) {
 	for rows.Next() {
 		var a Agent
 		var hostname, osName, arch, version, ip sql.NullString
-		var tags string
+		var tags, networkAddresses, publicAddresses string
 		var connected, seen, created any
 		if err := rows.Scan(&a.ID, &a.Name, &hostname, &osName, &arch, &version,
-			&tags, &a.Status, &a.UptimeSeconds, &a.IntervalSeconds, &a.UpdateAvailable, &a.UpdateRequired, &ip, &connected, &seen,
+			&tags, &a.Status, &a.UptimeSeconds, &a.IntervalSeconds, &a.UpdateAvailable, &a.UpdateRequired, &a.PolicyState, &ip, &networkAddresses, &publicAddresses, &connected, &seen,
 			&created, &a.TokenID); err != nil {
 			return nil, err
 		}
 		a.Hostname, a.OS, a.Arch, a.Version, a.IPAddress = hostname.String, osName.String, arch.String, version.String, ip.String
+		if err := json.Unmarshal([]byte(networkAddresses), &a.NetworkAddresses); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(publicAddresses), &a.PublicAddresses); err != nil {
+			return nil, err
+		}
 		if tags != "" {
 			if err := json.Unmarshal([]byte(tags), &a.Tags); err != nil {
 				return nil, err
@@ -614,17 +749,17 @@ func (s *Service) ListAdminAgents(ctx context.Context) ([]Agent, error) {
 func (s *Service) AgentByID(ctx context.Context, id string) (Agent, error) {
 	var a Agent
 	var hostname, osName, arch, version, ip sql.NullString
-	var tags string
+	var tags, networkAddresses, publicAddresses string
 	var connected, seen, created any
 	err := database.QueryRowContext(ctx, s.serverDB, database.TimeoutSimple,
 		func(row *sql.Row) error {
 			return row.Scan(&a.ID, &a.Name, &hostname, &osName, &arch, &version,
-				&tags, &a.Status, &a.UptimeSeconds, &a.IntervalSeconds, &a.UpdateAvailable, &a.UpdateRequired, &ip, &connected, &seen,
+				&tags, &a.Status, &a.UptimeSeconds, &a.IntervalSeconds, &a.UpdateAvailable, &a.UpdateRequired, &a.PolicyState, &ip, &networkAddresses, &publicAddresses, &connected, &seen,
 				&created, &a.TokenID)
 		},
-		`SELECT id, name, hostname, os, arch, version, tags, status, uptime_seconds, interval_seconds, update_available, update_required,
-		 ip_address, connected_at, last_seen_at, created_at, token_id
-		 FROM agents WHERE id = ? AND scope = 'admin'`, id)
+		`SELECT id, name, hostname, os, arch, version, tags, status, uptime_seconds, interval_seconds, update_available, update_required_version, policy_state,
+		 ip_address, network_addresses, public_addresses, connected_at, last_seen_at, created_at, token_id
+			 FROM agents WHERE id = ? AND scope = 'admin'`, id)
 	if err != nil {
 		return Agent{}, ErrAgentNotFound
 	}
@@ -634,6 +769,12 @@ func (s *Service) AgentByID(ctx context.Context, id string) (Agent, error) {
 		}
 	}
 	a.Hostname, a.OS, a.Arch, a.Version, a.IPAddress = hostname.String, osName.String, arch.String, version.String, ip.String
+	if err := json.Unmarshal([]byte(networkAddresses), &a.NetworkAddresses); err != nil {
+		return Agent{}, err
+	}
+	if err := json.Unmarshal([]byte(publicAddresses), &a.PublicAddresses); err != nil {
+		return Agent{}, err
+	}
 	a.ConnectedAt, a.LastSeenAt, a.CreatedAt = database.ScanTime(connected), database.ScanTime(seen), database.ScanTime(created)
 	a.Status = derivedAgentStatus(a, time.Now().UTC())
 	a.Health, err = s.agentHealth(ctx, a)
@@ -657,6 +798,9 @@ func (s *Service) AgentByName(ctx context.Context, name string) (Agent, error) {
 func (s *Service) agentHealth(ctx context.Context, agent Agent) (string, error) {
 	if agent.Status == "offline" {
 		return "error", nil
+	}
+	if agent.PolicyState == "key_unknown" {
+		return "warn", nil
 	}
 	var cpu, memory, disk sql.NullFloat64
 	var recorded any
@@ -689,7 +833,7 @@ func derivedAgentStatus(a Agent, now time.Time) string {
 	if a.ConnectedAt.IsZero() {
 		return "pending"
 	}
-	if a.LastSeenAt.IsZero() || now.Sub(a.LastSeenAt) > 90*time.Second {
+	if a.LastSeenAt.IsZero() || now.Sub(a.LastSeenAt) > AgentOfflineAfter {
 		return "offline"
 	}
 	return "online"
@@ -749,6 +893,9 @@ func validateAgentRegistration(in AgentRegistration) error {
 		return ErrAgentInvalid
 	}
 	if validateAgentTags(in.Tags) != nil || len(in.DisplayName) > 100 || strings.ContainsAny(in.DisplayName, "\x00\r\n") {
+		return ErrAgentInvalid
+	}
+	if _, err := canonicalAgentInstructionPublicKey(in.InstructionPublicKey); err != nil {
 		return ErrAgentInvalid
 	}
 	return nil

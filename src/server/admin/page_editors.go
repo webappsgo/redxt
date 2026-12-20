@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/markdown"
-	privacycontent "github.com/webappsgo/redxt/src/common/privacy"
 	"github.com/webappsgo/redxt/src/common/tracking"
 	"github.com/webappsgo/redxt/src/config"
 )
@@ -216,13 +216,16 @@ func (h *Handler) previewPrivacyPage(w http.ResponseWriter, r *http.Request, for
 	if soldPreview == "not_sold" {
 		privacy.Data.Sold = false
 	}
-	dataCollection, _ := markdown.RenderOperator("md", privacycontent.DataCollection, false)
-	dataUsageSource := privacycontent.DataUsage
+	lang := requestLanguage(h.config, w, r)
+	dataCollectionSource := i18n.Translate(lang, "public.privacy.content_collection")
+	dataUsageSource := i18n.Translate(lang, "public.privacy.content_usage")
 	if privacy.Data.Sold {
-		dataUsageSource = privacycontent.DataUsageIfSold
+		dataUsageSource = i18n.Translate(lang, "public.privacy.content_usage_sold")
 	}
+	dataSecuritySource := i18n.Translate(lang, "public.privacy.content_security")
+	dataCollection, _ := markdown.RenderOperator("md", dataCollectionSource, false)
 	dataUsage, _ := markdown.RenderOperator("md", dataUsageSource, false)
-	dataSecurity, _ := markdown.RenderOperator("md", privacycontent.DataSecurity, false)
+	dataSecurity, _ := markdown.RenderOperator("md", dataSecuritySource, false)
 	trackingSnippet, trackingEnabled := tracking.Build(h.config.Server.Tracking)
 	dpoName := strings.TrimSpace(h.config.Server.Contact.DPO.Name)
 	dpoEmail := strings.TrimSpace(h.config.Server.Contact.DPO.Email)
@@ -243,7 +246,7 @@ func (h *Handler) previewPrivacyPage(w http.ResponseWriter, r *http.Request, for
 	if privacy.Data.Sold {
 		page.ConsentMessage = privacy.Consent.MessageIfSold
 	}
-	page.ConsentPolicyURL = privacy.Consent.Policy.URL
+	page.ConsentPolicyURL = privacy.Consent.PolicyURL
 	page.PrivacySignal = ""
 	page.GlobalPrivacyControl = false
 	page.OperatorContent = map[string]template.HTML{"privacy": rendered}

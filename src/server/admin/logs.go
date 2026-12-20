@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 )
 
 const (
@@ -18,17 +20,25 @@ const (
 )
 
 type logPageData struct {
-	Type        string
-	Types       []string
-	Search      string
-	Lines       []string
-	Page        int
-	Pages       int
-	Previous    int
-	Next        int
-	Limit       int
-	CanClear    bool
-	AutoRefresh bool
+	Type         string
+	Types        []string
+	Search       string
+	Lines        []string
+	Page         int
+	PageDisplay  string
+	Pages        int
+	PagesDisplay string
+	Previous     int
+	Next         int
+	Limit        int
+	LimitOptions []logLimitOption
+	CanClear     bool
+	AutoRefresh  bool
+}
+
+type logLimitOption struct {
+	Value   int
+	Display string
 }
 
 func (h *Handler) logTypes() map[string]string {
@@ -80,6 +90,10 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 		kind = "access"
 	}
 	data := logPageData{Type: kind, Search: strings.TrimSpace(r.URL.Query().Get("search")), Page: 1, Limit: 100, CanClear: kind != "audit", AutoRefresh: r.URL.Query().Get("refresh") == "1"}
+	lang := requestLanguage(h.config, w, r)
+	for _, limit := range []int{100, 500, 1000} {
+		data.LimitOptions = append(data.LimitOptions, logLimitOption{Value: limit, Display: commonformat.CountInLanguage(int64(limit), lang)})
+	}
 	if requested, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && (requested == 500 || requested == 1000) {
 		data.Limit = requested
 	}
@@ -123,6 +137,8 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	if data.Page > data.Pages {
 		data.Page = data.Pages
 	}
+	data.PageDisplay = commonformat.CountInLanguage(int64(data.Page), lang)
+	data.PagesDisplay = commonformat.CountInLanguage(int64(data.Pages), lang)
 	data.Previous = data.Page - 1
 	data.Next = data.Page + 1
 	start := (data.Page - 1) * logPageSize
@@ -166,7 +182,11 @@ func (h *Handler) clearLog(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, http.StatusBadRequest, "adminlogs", h.translate(w, r, "admin_logs.title"), logPageData{}, h.translate(w, r, "admin_panel.form_error"))
 		return
 	}
-	kind := formValue(r, "type")
+	kind := r.PathValue("type")
+	if formValue(r, "confirm") != "CLEAR" {
+		h.renderErr(w, r, http.StatusBadRequest, "adminlogs", h.translate(w, r, "admin_logs.title"), logPageData{Type: kind}, h.translate(w, r, "admin_panel.form_error"))
+		return
+	}
 	if kind == "audit" {
 		http.Error(w, h.translate(w, r, "admin_logs.audit_readonly"), http.StatusForbidden)
 		return

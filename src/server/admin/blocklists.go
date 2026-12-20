@@ -21,20 +21,23 @@ import (
 )
 
 type blocklistSourceView struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	URL         string `json:"url"`
-	Format      string `json:"format"`
-	Enabled     bool   `json:"enabled"`
-	RuleCount   int    `json:"rule_count"`
-	LastUpdated string `json:"last_updated,omitempty"`
-	LastError   string `json:"last_error,omitempty"`
-	FileSize    int64  `json:"file_size"`
-	ReadOnly    bool   `json:"read_only,omitempty"`
+	Name               string `json:"id"`
+	Type               string `json:"type"`
+	URL                string `json:"url"`
+	Format             string `json:"format"`
+	Enabled            bool   `json:"enabled"`
+	RuleCount          int    `json:"rule_count"`
+	RuleCountDisplay   string `json:"-"`
+	LastUpdated        string `json:"last_updated"`
+	LastUpdatedDisplay string `json:"-"`
+	LastError          string `json:"last_error"`
+	FileSize           int64  `json:"file_size"`
+	FileSizeDisplay    string `json:"-"`
+	ReadOnly           bool   `json:"read_only,omitempty"`
 }
 
 type blocklistUpdateResult struct {
-	Name      string `json:"name"`
+	Name      string `json:"id"`
 	Status    string `json:"status"`
 	ErrorCode string `json:"error_code,omitempty"`
 }
@@ -94,7 +97,7 @@ func (h *Handler) apiBlocklists(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) blocklistWriteAllowed(w http.ResponseWriter, auth apiTokenAuth) bool {
-	if !auth.operator && auth.scope != string(security.ScopeGlobal) && auth.scope != string(security.ScopeReadWrite) {
+	if !auth.operator && auth.scope != string(security.ScopeGlobal) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
 		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
 		return false
@@ -248,17 +251,16 @@ func (h *Handler) apiPatchBlocklistSettings(w http.ResponseWriter, r *http.Reque
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
-	h.auditBlocklist("blocklist.settings_updated", auth, map[string]any{"enabled": settings.Enabled})
+	h.auditBlocklist(r.Context(), "blocklist.settings_updated", auth, map[string]any{"enabled": settings.Enabled})
 	_ = apierror.SendOK(w, h.blocklistSummary())
 }
 
 type blocklistSourceCreate struct {
-	Name    string  `json:"name"`
-	Type    string  `json:"type"`
-	URL     string  `json:"url"`
-	Format  string  `json:"format"`
-	Enabled *bool   `json:"enabled"`
-	ID      *string `json:"id"`
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	URL     string `json:"url"`
+	Format  string `json:"format"`
+	Enabled *bool  `json:"enabled"`
 }
 
 func (h *Handler) apiAddBlocklistSource(w http.ResponseWriter, r *http.Request, auth apiTokenAuth) {
@@ -270,11 +272,7 @@ func (h *Handler) apiAddBlocklistSource(w http.ResponseWriter, r *http.Request, 
 	if !decodeBlocklistJSON(w, r, &input) {
 		return
 	}
-	if input.ID != nil || input.Name == "" || !validBlocklistSourceID(input.Name) {
-		if input.ID != nil {
-			sendBlocklistUnprocessable(w)
-			return
-		}
+	if input.ID == "" || !validBlocklistSourceID(input.ID) {
 		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 		return
 	}
@@ -286,7 +284,7 @@ func (h *Handler) apiAddBlocklistSource(w http.ResponseWriter, r *http.Request, 
 	if format == "" {
 		format = blocklist.FormatAuto
 	}
-	source := blocklist.Source{ID: input.Name, Type: input.Type, URL: input.URL, Format: format, Enabled: enabled}
+	source := blocklist.Source{ID: input.ID, Type: input.Type, URL: input.URL, Format: format, Enabled: enabled}
 	if err := h.blocklists.ValidateSource(r.Context(), source); err != nil {
 		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 		return
@@ -306,7 +304,7 @@ func (h *Handler) apiAddBlocklistSource(w http.ResponseWriter, r *http.Request, 
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
-	h.auditBlocklist("blocklist.source_added", auth, map[string]any{"name": source.ID})
+	h.auditBlocklist(r.Context(), "blocklist.source_added", auth, map[string]any{"id": source.ID})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = apierror.WriteJSON(w, apierror.Response{OK: true, Data: h.blocklistSource(source.ID)})
@@ -381,11 +379,11 @@ func (h *Handler) apiPatchBlocklistSource(w http.ResponseWriter, r *http.Request
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
-	h.auditBlocklist("blocklist.source_updated", auth, map[string]any{"name": id})
+	h.auditBlocklist(r.Context(), "blocklist.source_updated", auth, map[string]any{"id": id})
 	_ = apierror.SendOK(w, h.blocklistSource(id))
 }
 
-func (h *Handler) apiDeleteBlocklistSource(w http.ResponseWriter, _ *http.Request, auth apiTokenAuth, id string) {
+func (h *Handler) apiDeleteBlocklistSource(w http.ResponseWriter, r *http.Request, auth apiTokenAuth, id string) {
 	if id == blocklist.BuiltinID {
 		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
 		return
@@ -418,7 +416,7 @@ func (h *Handler) apiDeleteBlocklistSource(w http.ResponseWriter, _ *http.Reques
 	} else if h.reloadBlocklists != nil {
 		h.reloadBlocklists()
 	}
-	h.auditBlocklist("blocklist.source_removed", auth, map[string]any{"name": id})
+	h.auditBlocklist(r.Context(), "blocklist.source_removed", auth, map[string]any{"id": id})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -472,9 +470,9 @@ func (h *Handler) apiUpdateBlocklists(w http.ResponseWriter, r *http.Request, au
 		}
 		results = append(results, result)
 		if err != nil {
-			h.auditBlocklist("blocklist.update_failed", auth, map[string]any{"name": source.ID, "error": status.LastError})
+			h.auditBlocklist(r.Context(), "blocklist.update_failed", auth, map[string]any{"id": source.ID, "error": status.LastError})
 		} else {
-			h.auditBlocklist("blocklist.updated", auth, map[string]any{"name": source.ID, "rule_count": status.EntryCount})
+			h.auditBlocklist(r.Context(), "blocklist.updated", auth, map[string]any{"id": source.ID, "rule_count": status.EntryCount})
 		}
 	}
 	health.RefreshRegistered()
@@ -673,8 +671,8 @@ func sendBlocklistTooLarge(w http.ResponseWriter) {
 	_ = apierror.SendError(w, response)
 }
 
-func (h *Handler) auditBlocklist(event string, auth apiTokenAuth, details map[string]any) {
-	if h.audit == nil {
+func (h *Handler) auditBlocklist(ctx context.Context, event string, auth apiTokenAuth, details map[string]any) {
+	if h.audit == nil && h.auditContext == nil {
 		return
 	}
 	actor := "operator"
@@ -685,5 +683,5 @@ func (h *Handler) auditBlocklist(event string, auth apiTokenAuth, details map[st
 			actor = "api"
 		}
 	}
-	h.audit(event, actor, details, true)
+	h.auditAPI(ctx, event, actor, details, true)
 }

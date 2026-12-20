@@ -46,23 +46,39 @@ const (
 	CodeTwoFactorInvalid = "2FA_INVALID"
 	// CodeForbidden reports an authenticated caller lacking permission.
 	CodeForbidden = "FORBIDDEN"
+	// CodeDomainLimit reports that the operator-configured domain cap was reached.
+	CodeDomainLimit = "DOMAIN_LIMIT"
 	// CodeAccountLocked reports an account that has been administratively or automatically locked.
 	CodeAccountLocked = "ACCOUNT_LOCKED"
 	// CodeNotFound reports a missing resource.
 	CodeNotFound = "NOT_FOUND"
+	// CodeInvalidActivation hides missing, expired, used, and invalid activation credentials.
+	CodeInvalidActivation = "INVALID_ACTIVATION"
 	// CodeMethodNotAllowed reports an HTTP method the route does not accept.
 	CodeMethodNotAllowed = "METHOD_NOT_ALLOWED"
 	// CodeConflict reports a uniqueness or state conflict with an existing resource.
 	CodeConflict = "CONFLICT"
+	// CodeClusterNotReady reports that cluster prerequisites are not complete.
+	CodeClusterNotReady = "cluster_not_ready"
+	// CodeSetupStepOrder reports a setup step attempted before its prerequisites.
+	CodeSetupStepOrder = "SETUP_STEP_ORDER"
 	// CodeOrgOwnershipTransferRequired prevents self-deletion from implicitly
 	// transferring or removing an organization the caller owns.
 	CodeOrgOwnershipTransferRequired = "ORG_OWNERSHIP_TRANSFER_REQUIRED"
 	// CodeRateLimited reports that the caller exceeded its request budget.
 	CodeRateLimited = "RATE_LIMITED"
+	// CodePayloadTooLarge reports that a request exceeded a documented size limit.
+	CodePayloadTooLarge = "PAYLOAD_TOO_LARGE"
 	// CodeServerError reports an unexpected server-side failure.
 	CodeServerError = "SERVER_ERROR"
 	// CodeMaintenance reports that the service is temporarily unavailable.
 	CodeMaintenance = "MAINTENANCE"
+	// CodePublicOriginRequired reports that safe absolute links cannot be built.
+	CodePublicOriginRequired = "PUBLIC_ORIGIN_REQUIRED"
+	// CodeRecipientRequired reports that a valid mail recipient could not be resolved.
+	CodeRecipientRequired = "RECIPIENT_REQUIRED"
+	// CodeEmailDeliveryFailed reports a sanitized outbound mail failure.
+	CodeEmailDeliveryFailed = "EMAIL_DELIVERY_FAILED"
 )
 
 // Response is the canonical API envelope used by every endpoint.
@@ -70,11 +86,12 @@ const (
 // A success response sets OK and Data; an error response sets Error, Message
 // and, when the failure carries structured context, Details.
 type Response struct {
-	OK      bool           `json:"ok"`
-	Data    any            `json:"data,omitempty"`
-	Error   string         `json:"error,omitempty"`
-	Message string         `json:"message,omitempty"`
-	Details map[string]any `json:"details,omitempty"`
+	OK         bool           `json:"ok"`
+	Data       any            `json:"data,omitempty"`
+	Pagination any            `json:"pagination,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Message    string         `json:"message,omitempty"`
+	Details    map[string]any `json:"details,omitempty"`
 
 	// Debug carries developer-only diagnostics. The PART 11 output
 	// sanitization pipeline strips every dev_only field whenever the
@@ -87,21 +104,27 @@ type Response struct {
 // http.StatusInternalServerError.
 func HTTPStatus(code string) int {
 	switch code {
-	case CodeBadRequest, CodeValidationFailed, CodeInvalidVerificationToken:
+	case CodeBadRequest, CodeValidationFailed, CodeInvalidVerificationToken, CodeDomainLimit:
 		return http.StatusBadRequest
+	case CodeRecipientRequired:
+		return http.StatusUnprocessableEntity
 	case CodeUnauthorized, CodeTokenExpired, CodeTokenInvalid, CodeTokenRevoked, CodeTwoFactorRequired, CodeTwoFactorInvalid, CodeReauthenticationRequired:
 		return http.StatusUnauthorized
 	case CodeForbidden, CodeAccountLocked:
 		return http.StatusForbidden
-	case CodeNotFound:
+	case CodeNotFound, CodeInvalidActivation:
 		return http.StatusNotFound
 	case CodeMethodNotAllowed:
 		return http.StatusMethodNotAllowed
-	case CodeConflict, CodeOrgOwnershipTransferRequired:
+	case CodeConflict, CodeSetupStepOrder, CodeOrgOwnershipTransferRequired, CodeClusterNotReady:
 		return http.StatusConflict
 	case CodeRateLimited:
 		return http.StatusTooManyRequests
-	case CodeMaintenance:
+	case CodePayloadTooLarge:
+		return http.StatusRequestEntityTooLarge
+	case CodeEmailDeliveryFailed:
+		return http.StatusBadGateway
+	case CodeMaintenance, CodePublicOriginRequired:
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
@@ -135,22 +158,38 @@ func DefaultMessage(code string) string {
 		return "Invalid 2FA code"
 	case CodeForbidden:
 		return "Permission denied"
+	case CodeDomainLimit:
+		return "Max domains limit reached"
 	case CodeAccountLocked:
 		return "Account locked"
+	case CodeInvalidActivation:
+		return "Invalid activation"
 	case CodeNotFound:
 		return "Resource not found"
 	case CodeMethodNotAllowed:
 		return "Method not allowed"
 	case CodeConflict:
 		return "Resource already exists"
+	case CodeClusterNotReady:
+		return "Cluster prerequisites are not complete"
+	case CodeSetupStepOrder:
+		return "Setup steps must be completed in order"
 	case CodeOrgOwnershipTransferRequired:
 		return "Transfer ownership of all organizations before deleting the account"
 	case CodeRateLimited:
 		return "Too many requests"
+	case CodePayloadTooLarge:
+		return "Request body is too large"
 	case CodeServerError:
 		return "Internal server error"
 	case CodeMaintenance:
 		return "Service unavailable"
+	case CodePublicOriginRequired:
+		return "A public origin is required"
+	case CodeRecipientRequired:
+		return "A valid email recipient is required"
+	case CodeEmailDeliveryFailed:
+		return "Email delivery failed"
 	default:
 		return "Internal server error"
 	}
@@ -239,6 +278,12 @@ func From(err error) *Error {
 func SendOK(w http.ResponseWriter, data any) error {
 	w.Header().Set("Content-Type", "application/json")
 	return WriteJSON(w, Response{OK: true, Data: data})
+}
+
+// SendOKWithPagination writes a success envelope with list pagination metadata.
+func SendOKWithPagination(w http.ResponseWriter, data, pagination any) error {
+	w.Header().Set("Content-Type", "application/json")
+	return WriteJSON(w, Response{OK: true, Data: data, Pagination: pagination})
 }
 
 // WriteJSON writes v as the indented JSON document AI.md PART 14

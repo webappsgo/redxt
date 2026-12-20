@@ -23,6 +23,12 @@ func (s *Server) pruneClusterNodes(ctx context.Context, nodeID string) error {
 	}
 	now := time.Now().UTC()
 	primary, ok := database.PrimaryNodeAt(nodes, now)
+	if s.ServerDB.Driver() == database.DriverPostgres {
+		primary, ok, err = database.ElectClusterPrimary(ctx, s.ServerDB, now)
+		if err != nil {
+			return err
+		}
+	}
 	if !ok || primary.ID != nodeID {
 		return nil
 	}

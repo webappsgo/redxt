@@ -12,7 +12,7 @@ import (
 func (s *Store) PrivacyExportsDueForExpiry(ctx context.Context, at time.Time) ([]PrivacyRequest, error) {
 	cutoff := at.UTC().Add(-7 * 24 * time.Hour).Unix()
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
-		`SELECT `+privacyRequestColumns+` FROM privacy_requests WHERE kind = 'export' AND status = 'ready' AND ready_at <= ? ORDER BY ready_at, id`, cutoff)
+		`SELECT `+privacyRequestColumns+` FROM privacy_requests WHERE kind = 'export' AND status = 'ready' AND updated_at <= ? ORDER BY updated_at, id`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -37,8 +37,9 @@ func (s *Store) ExpirePrivacyExport(ctx context.Context, id string, at time.Time
 	at = at.UTC().Truncate(time.Second)
 	cutoff := at.Add(-7 * 24 * time.Hour).Unix()
 	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE privacy_requests SET status = 'expired', export_path = '', export_size = 0, updated_at = ?
-		WHERE id = ? AND kind = 'export' AND status = 'ready' AND ready_at <= ?`, at.Unix(), id, cutoff)
+		`UPDATE privacy_requests SET status = 'expired', file_path = NULL, file_size = NULL, updated_at = ?,
+		finished_at = ?, active_key = subject_ref || ':' || kind || ':' || id
+		WHERE id = ? AND kind = 'export' AND status = 'ready' AND updated_at <= ?`, at.Unix(), at.Unix(), id, cutoff)
 	return affected(result, err)
 }
 
@@ -47,7 +48,7 @@ func (s *Store) ExpirePrivacyExport(ctx context.Context, id string, at time.Time
 func (s *Store) DeleteTerminalPrivacyRequests(ctx context.Context, at time.Time) (int64, error) {
 	cutoff := at.UTC().Add(-30 * 24 * time.Hour).Unix()
 	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`DELETE FROM privacy_requests WHERE status IN ('failed', 'completed', 'cancelled', 'expired') AND terminal_at IS NOT NULL AND terminal_at <= ?`, cutoff)
+		`DELETE FROM privacy_requests WHERE status IN ('failed', 'completed', 'cancelled', 'expired') AND finished_at IS NOT NULL AND finished_at <= ?`, cutoff)
 	if err != nil {
 		return 0, err
 	}

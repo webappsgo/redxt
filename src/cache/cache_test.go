@@ -188,6 +188,50 @@ func TestRedisDriversImplementCacheOperations(t *testing.T) {
 	}
 }
 
+func TestRedisDriversEnforceAtomicSlidingWindows(t *testing.T) {
+	for _, tt := range []struct {
+		typeName string
+		scheme   string
+	}{
+		{typeName: TypeValkey, scheme: "valkey"},
+		{typeName: TypeRedis, scheme: "redis"},
+	} {
+		t.Run(tt.typeName, func(t *testing.T) {
+			server := miniredis.RunT(t)
+			client, err := New(Config{Type: tt.typeName, URL: tt.scheme + "://" + server.Addr(), Prefix: "app:"})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer func() {
+				if err := client.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+			}()
+			counter, ok := client.(WindowCounter)
+			if !ok {
+				t.Fatal("Redis cache does not implement WindowCounter")
+			}
+			now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+			first, err := counter.AllowWindow(context.Background(), "rate:test", 2, time.Minute, now)
+			if err != nil || !first.Allowed || first.Count != 1 {
+				t.Fatalf("first request = %+v, %v", first, err)
+			}
+			second, err := counter.AllowWindow(context.Background(), "rate:test", 2, time.Minute, now.Add(10*time.Second))
+			if err != nil || !second.Allowed || second.Count != 2 {
+				t.Fatalf("second request = %+v, %v", second, err)
+			}
+			blocked, err := counter.AllowWindow(context.Background(), "rate:test", 2, time.Minute, now.Add(20*time.Second))
+			if err != nil || blocked.Allowed || blocked.Count != 2 || blocked.RetryAfter != 40*time.Second {
+				t.Fatalf("blocked request = %+v, %v", blocked, err)
+			}
+			recovered, err := counter.AllowWindow(context.Background(), "rate:test", 2, time.Minute, now.Add(70*time.Second))
+			if err != nil || !recovered.Allowed || recovered.Count != 1 {
+				t.Fatalf("request after expiry = %+v, %v", recovered, err)
+			}
+		})
+	}
+}
+
 func TestNoopDriver(t *testing.T) {
 	ctx := context.Background()
 	c, err := New(Config{Type: TypeNone})

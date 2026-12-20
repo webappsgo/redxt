@@ -55,6 +55,28 @@ func TestAttemptMarkerIsConsumedOnlyOnce(t *testing.T) {
 	}
 }
 
+func TestAttemptMarkerRequiresInstallOwnership(t *testing.T) {
+	dataDir := t.TempDir()
+	const version = "v1.2.4"
+	if err := WriteAttemptMarker(dataDir, version); err != nil {
+		t.Fatalf("WriteAttemptMarker: %v", err)
+	}
+	path, err := UpdateMarkerPath(dataDir, version, "attempt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAttemptMarkerFile(path, info, func(string) bool { return false }); err == nil {
+		t.Fatal("attempt marker owned by another principal was accepted")
+	}
+	if err := validateAttemptMarkerFile(path, info, func(string) bool { return true }); err != nil {
+		t.Fatalf("owned private attempt marker was rejected: %v", err)
+	}
+}
+
 func TestAttemptMarkerRejectsVersionMismatchAndTraversal(t *testing.T) {
 	dataDir := t.TempDir()
 	const version = "v1.2.4"
@@ -118,6 +140,30 @@ func TestProcessPendingUpdateFinalizesReadyCandidate(t *testing.T) {
 	}
 	if _, err := os.Stat(PreviousBinaryPath(current)); !os.IsNotExist(err) {
 		t.Fatalf("previous binary remains after finalization: %v", err)
+	}
+}
+
+func TestProcessPendingUpdateAcceptsOnlyMatchingCandidateEnvironmentMarker(t *testing.T) {
+	root := t.TempDir()
+	current := filepath.Join(root, "redxt")
+	dataDir := filepath.Join(root, "data")
+	if err := os.WriteFile(current, []byte("candidate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePendingUpdate(current, PendingUpdate{PreviousVersion: "v1.2.3", AttemptedVersion: "v1.2.4", Attempt: "v1.2.4"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(AttemptEnvVar, "unrecognized")
+	result, err := ProcessPendingUpdate(current, dataDir, "v1.2.4", false)
+	if err == nil || result.Candidate {
+		t.Fatalf("unrecognized marker result = %+v, %v; want ignored marker", result, err)
+	}
+
+	t.Setenv(AttemptEnvVar, "v1.2.4")
+	result, err = ProcessPendingUpdate(current, dataDir, "v1.2.4", false)
+	if err != nil || !result.Candidate || result.Finalized || result.RolledBack {
+		t.Fatalf("matching marker result = %+v, %v; want update candidate", result, err)
 	}
 }
 
@@ -191,6 +237,45 @@ func TestProcessPendingUpdateRollsBackUnreadyCandidate(t *testing.T) {
 	}
 	if _, err := os.Stat(PendingUpdatePath(current)); !os.IsNotExist(err) {
 		t.Fatalf("pending record remains after rollback: %v", err)
+	}
+}
+
+func TestProcessPendingUpdateRejectsMismatchedConsumedAttemptMarker(t *testing.T) {
+	root := t.TempDir()
+	current := filepath.Join(root, "redxt")
+	dataDir := filepath.Join(root, "data")
+	if err := os.WriteFile(current, []byte("candidate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := PreviousBinaryPath(current)
+	if err := os.WriteFile(previous, []byte("previous"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePendingUpdate(current, PendingUpdate{PreviousVersion: "v1.2.3", AttemptedVersion: "v1.2.4", Attempt: "v1.2.4"}); err != nil {
+		t.Fatal(err)
+	}
+	consumed, err := UpdateMarkerPath(dataDir, "v1.2.4", "attempt.consumed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(consumed), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(consumed, []byte("v1.2.3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProcessPendingUpdate(current, dataDir, "v1.2.4", true); err == nil {
+		t.Fatal("mismatched consumed attempt marker was accepted")
+	}
+	if _, err := os.Stat(PendingUpdatePath(current)); err != nil {
+		t.Fatalf("pending record was removed after invalid marker: %v", err)
+	}
+	if _, err := os.Stat(previous); err != nil {
+		t.Fatalf("previous binary was removed after invalid marker: %v", err)
+	}
+	content, err := os.ReadFile(current)
+	if err != nil || string(content) != "candidate" {
+		t.Fatalf("current binary after invalid marker = %q, %v; want candidate untouched", content, err)
 	}
 }
 

@@ -15,6 +15,7 @@ func TestIsGlobalTaskMatchesSpec(t *testing.T) {
 		"backup_daily",
 		"update_check",
 		"privacy_request_worker",
+		"dns_secondary_sync",
 	}
 	for _, name := range global {
 		if !IsGlobalTask(name) {

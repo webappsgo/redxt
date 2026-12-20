@@ -5,15 +5,23 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/mode"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/swagger"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
@@ -23,17 +31,26 @@ type publicFiles struct {
 	pages          []string
 	includeSwagger bool
 	includeGraphQL bool
+	registry       *swagger.Registry
+	dataPath       string
 }
 
 // newPublicFiles constructs the always-on robots, sitemap and empty public
 // syndication feeds required by AI.md PART 16.
-func newPublicFiles(cfg *config.Config, urls *urlvars.Resolver, pages []string, swagger, graphQL bool) *publicFiles {
+func newPublicFiles(cfg *config.Config, urls *urlvars.Resolver, pages []string, swagger, graphQL bool, registry *swagger.Registry, dataPath string) *publicFiles {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
 	if urls == nil {
 		urls = urlvars.New(urlvars.Options{
 			Listen: cfg.Server.Listen, Port: cfg.Server.Port, BaseURL: cfg.Server.BaseURL,
+			PublicOrigin: cfg.Server.PublicOrigin,
+			HTTPSServing: cfg.HTTPSPort() > 0, HTTPSPort: cfg.HTTPSPort(),
+			Learning: urlvars.LearningOptions{
+				Enabled: urlvars.Bool(cfg.Server.URLDetection.Learning), MinSamples: cfg.Server.URLDetection.MinSamples,
+				SampleWindow: cfg.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(cfg.Server.URLDetection.LogChanges),
+				LiveReload: urlvars.Bool(cfg.Server.URLDetection.LiveReload),
+			},
 			TrustedProxies: cfg.Server.TrustedProxies, OnionAddress: cfg.Server.Tor.OnionAddress,
 			Mode: mode.Mode(cfg.Server.Mode), ProjectName: paths.ProjectName(),
 		})
@@ -41,7 +58,201 @@ func newPublicFiles(cfg *config.Config, urls *urlvars.Resolver, pages []string, 
 	return &publicFiles{
 		config: cfg, urls: urls, pages: append([]string(nil), pages...),
 		includeSwagger: swagger, includeGraphQL: graphQL,
+		registry: registry, dataPath: dataPath,
 	}
+}
+
+var markdownLink = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+
+func (p *publicFiles) llms(w http.ResponseWriter, r *http.Request) {
+	if !publicFileMethod(w, r) {
+		return
+	}
+	var body []byte
+	var err error
+	if p.dataPath != "" {
+		body, err = os.ReadFile(filepath.Join(p.dataPath, "web", ".well-known", "llms.txt"))
+	} else {
+		err = os.ErrNotExist
+	}
+	if err != nil && !os.IsNotExist(err) {
+		http.Error(w, "llms.txt unavailable", http.StatusInternalServerError)
+		return
+	}
+	if os.IsNotExist(err) {
+		body = p.generatedLLMS(r)
+	}
+	w.Header().Add("Vary", "Accept-Language")
+	w.Header().Add("Vary", "Cookie")
+	p.write(w, r, "text/plain; charset=utf-8", body, time.Time{})
+}
+
+func (p *publicFiles) generatedLLMS(r *http.Request) []byte {
+	cfg := p.config
+	lang := i18n.LangFromRequestCookie(r, cfg.Server.I18n.CookieName)
+	name := strings.TrimSpace(cfg.Server.Branding.Title)
+	if name == "" {
+		name = cfg.Server.ApplicationName
+	}
+	description := cfg.Server.Branding.Description.Resolve(lang, cfg.Server.I18n.DefaultLanguage)
+	if description == "" {
+		description = cfg.Server.Branding.Tagline.Resolve(lang, cfg.Server.I18n.DefaultLanguage)
+	}
+	if description == "" {
+		description = cfg.Server.ApplicationTagline
+	}
+	apiBase := cfg.APIBasePath()
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n> %s\n\n", plainMarkdown(name), plainMarkdown(description))
+	fmt.Fprintf(&b, "## API\nBase URL: %s\n", p.urls.BuildURL(r, apiBase))
+	authentication := "none"
+	hasBearer, hasSession := false, false
+	for _, op := range discoveryOperations(p.registry, cfg.AdminBasePath()) {
+		hasBearer = hasBearer || op.Auth == swagger.AuthBearer
+		hasSession = hasSession || op.Auth == swagger.AuthSession
+	}
+	switch {
+	case hasBearer && hasSession:
+		authentication = "Bearer token or session authentication required for authenticated endpoints"
+	case hasBearer:
+		authentication = "Bearer token required for authenticated endpoints"
+	case hasSession:
+		authentication = "Session authentication required for authenticated endpoints"
+	}
+	fmt.Fprintf(&b, "Authentication: %s\n", authentication)
+	limit := cfg.Server.RateLimit.Read
+	perMinute := limit.Requests
+	if window := limit.Window.Duration(); window > 0 {
+		perMinute = int(float64(limit.Requests) * float64(time.Minute) / float64(window))
+	}
+	fmt.Fprintf(&b, "Rate limit: %s requests/minute\n", strconv.Itoa(perMinute))
+	fmt.Fprintf(&b, "MCP: %s (Streamable HTTP; Bearer token required; use a %s token)\n", p.urls.BuildURL(r, apiBase+"/server/mcp"), mcpTokenKind(cfg))
+	if cfg.Web.LLMS.IncludeEndpoints {
+		b.WriteString("\n## Endpoints\n")
+		ops := discoveryOperations(p.registry, cfg.AdminBasePath())
+		for _, op := range ops {
+			path := op.Path
+			if op.Scope == swagger.ScopeAPI {
+				path = apiBase + path
+			}
+			auth := ""
+			if op.Auth != swagger.AuthNone {
+				auth = " (" + string(op.Auth) + " required)"
+			}
+			fmt.Fprintf(&b, "- %s %s - %s%s\n", op.Method, path, plainMarkdown(op.Summary), auth)
+		}
+	}
+	capabilities := discoveryCapabilities(cfg, p.registry)
+	b.WriteString("\n## Capabilities\n")
+	for _, capability := range capabilities {
+		fmt.Fprintf(&b, "- %s\n", plainMarkdown(capability))
+	}
+	if email := strings.TrimSpace(cfg.Server.Contact.General.Email); email != "" {
+		fmt.Fprintf(&b, "\n## Contact\nAPI issues: %s\n", plainMarkdown(email))
+	}
+	if email := strings.TrimSpace(cfg.Server.Contact.Security.Email); email != "" {
+		if strings.Contains(b.String(), "## Contact\n") {
+			fmt.Fprintf(&b, "Security: %s\n", plainMarkdown(email))
+		} else {
+			fmt.Fprintf(&b, "\n## Contact\nSecurity: %s\n", plainMarkdown(email))
+		}
+	}
+	if cfg.Web.LLMS.IncludeSchemas && p.registry != nil {
+		b.WriteString("\n## Schemas\n")
+		for _, typ := range p.registry.Types() {
+			fmt.Fprintf(&b, "### %s\n", plainMarkdown(typ.Name))
+			if typ.Description != "" {
+				fmt.Fprintf(&b, "%s\n", plainMarkdown(typ.Description))
+			}
+			for _, field := range typ.Fields {
+				fmt.Fprintf(&b, "- %s (%s)%s\n", plainMarkdown(field.Name), field.Kind, map[bool]string{true: ", required", false: ""}[field.Required])
+			}
+		}
+	}
+	for _, section := range cfg.Web.LLMS.CustomSections {
+		fmt.Fprintf(&b, "\n## %s\n%s\n", plainMarkdown(section.Title), safeMarkdown(section.Content))
+	}
+	return []byte(b.String())
+}
+
+func discoveryOperations(registry *swagger.Registry, adminPath string) []swagger.Operation {
+	if registry == nil {
+		return nil
+	}
+	var out []swagger.Operation
+	for _, op := range registry.Operations() {
+		path := op.Path
+		adminPathMatches := adminPath != "" && (path == adminPath || strings.HasPrefix(path, strings.TrimSuffix(adminPath, "/")+"/"))
+		if op.Internal || strings.EqualFold(op.Tag, "admin") || strings.EqualFold(op.Tag, "administration") || adminPathMatches {
+			continue
+		}
+		if op.Scope == swagger.ScopeRoot {
+			if path != "/server/healthz" {
+				continue
+			}
+		} else if op.Scope != swagger.ScopeAPI || strings.Contains(path, "/server/administration") || strings.HasPrefix(path, "/internal/") || strings.Contains(path, "/metrics") {
+			continue
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+func discoveryCapabilities(cfg *config.Config, registry *swagger.Registry) []string {
+	values := map[string]bool{}
+	if cfg.Server.Users.Enabled {
+		values["User accounts and API tokens"] = true
+	}
+	if cfg.Server.Orgs.Enabled {
+		values["Organizations"] = true
+	}
+	if cfg.Server.Users.Enabled && cfg.Server.Orgs.Enabled {
+		values["Custom domains"] = true
+	}
+	if len(cfg.Server.Features.DDNS.ParentZones) > 0 {
+		values["Dynamic DNS"] = true
+	}
+	if cfg.DNS.Enabled {
+		values["DNS service"] = true
+	}
+	if cfg.Server.Tor.Expose || cfg.Server.Tor.OnionAddress != "" {
+		values["Tor hidden service"] = true
+	}
+	for _, op := range discoveryOperations(registry, cfg.AdminBasePath()) {
+		if op.Tag != "" && op.Tag != "default" {
+			values[strings.ToUpper(op.Tag[:1])+op.Tag[1:]+" API"] = true
+		}
+	}
+	out := make([]string, 0, len(values))
+	for value := range values {
+		out = append(out, value)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func mcpTokenKind(cfg *config.Config) string {
+	if cfg.Server.Users.Enabled {
+		return "usr_ (or org_)"
+	}
+	return "adm_"
+}
+
+func plainMarkdown(value string) string {
+	return html.EscapeString(strings.ReplaceAll(strings.ReplaceAll(value, "\r", " "), "\n", " "))
+}
+
+func safeMarkdown(value string) string {
+	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r", ""), "<", "&lt;")
+	value = strings.ReplaceAll(value, ">", "&gt;")
+	return markdownLink.ReplaceAllStringFunc(value, func(link string) string {
+		parts := markdownLink.FindStringSubmatch(link)
+		parsed, err := url.Parse(strings.TrimSpace(parts[2]))
+		if err != nil || (strings.ToLower(parsed.Scheme) != "https" && parsed.Scheme != "") || strings.HasPrefix(parts[2], "//") {
+			return parts[1]
+		}
+		return link
+	})
 }
 
 func (p *publicFiles) robots(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +463,7 @@ func uniquePaths(paths []string) []string {
 
 func isPublicFrontendPath(path string) bool {
 	switch path {
-	case "/", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo", "/server/preferences", "/server/preferences/sync", "/server/docs/swagger", "/server/docs/graphql":
+	case "/", "/server/about", "/server/terms", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo", "/server/preferences", "/server/preferences/sync", "/server/docs/swagger", "/server/docs/graphql":
 		return true
 	default:
 		return false

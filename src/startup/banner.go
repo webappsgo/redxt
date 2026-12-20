@@ -16,14 +16,7 @@ import (
 )
 
 func (s *Server) serverBannerInfo(out io.Writer) serverbanner.ServerBannerInfo {
-	proto := "http"
 	urls := s.listenURLs()
-	for _, raw := range urls {
-		if parsed, err := url.Parse(raw); err == nil && parsed.Scheme == "https" {
-			proto = "https"
-			break
-		}
-	}
 	fqdn := ""
 	if s.URLVars != nil {
 		fqdn = s.URLVars.StartupFQDN()
@@ -50,16 +43,8 @@ func (s *Server) serverBannerInfo(out io.Writer) serverbanner.ServerBannerInfo {
 	}
 	onion, eepsite := s.startupOverlayAddresses()
 	setupURL := ""
-	if s.FirstRun && fqdn != "" {
-		origin := proto + "://" + fqdn
-		for _, raw := range resolvedURLs {
-			parsed, err := url.Parse(raw)
-			if err == nil && parsed.Scheme == proto {
-				origin = parsed.Scheme + "://" + parsed.Host
-				break
-			}
-		}
-		setupURL = origin + s.Config.AdminBasePath() + "/setup"
+	if s.FirstRun && len(resolvedURLs) > 0 {
+		setupURL = strings.TrimRight(resolvedURLs[0], "/") + s.Config.AdminBasePath() + "/setup"
 	}
 	started := s.Started
 	if started.IsZero() {

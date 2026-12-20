@@ -14,19 +14,28 @@ import "time"
 
 // Admin is one Server Admin row from the users.db admins table.
 type Admin struct {
-	ID       int64
-	Username string
-	Email    string
+	ID                        int64
+	Username                  string
+	Email                     string
+	EmailVerified             bool
+	NotificationEmail         string
+	NotificationEmailVerified bool
 	// PGPPublicKey is the administrator's validated key for encrypted
 	// coordinated-disclosure notifications.
 	PGPPublicKey string
 	// PasswordHash is the Argon2id PHC string. It never leaves the
 	// server and is never rendered into a response.
 	PasswordHash string
+	// Source and ExternalID bind an external admin to its stable provider identity.
+	Source     string
+	ExternalID string
+	Groups     string
+	LastSyncAt time.Time
 	// MustChangePassword forces a password change on next login, which
 	// the setup wizard never sets since the operator chooses the
 	// password directly.
 	MustChangePassword bool
+	PasswordChangedAt  time.Time
 	Disabled           bool
 	FailedLogins       int
 	LockedUntil        time.Time
@@ -46,6 +55,11 @@ type Session struct {
 	Hash      string
 	IP        string
 	UserAgent string
+	// Source identifies the authentication provider that created this session.
+	Source string
+	// IDPSID and IDPSub bind OIDC back-channel logout to this session.
+	IDPSID string
+	IDPSub string
 	// TwoFactorOK marks a session that has already satisfied the second
 	// factor. A session without it may only reach the 2FA challenge.
 	TwoFactorOK bool

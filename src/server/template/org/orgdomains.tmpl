@@ -1,0 +1,13 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Title}}</h1></header>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/domains/add">{{t "domain_pages.org_add"}}</a></p>
+{{if .Data.Domains}}
+<ul>
+  {{range .Data.Domains}}
+  <li><a href="{{$.Base}}/orgs/{{$.Data.Slug}}/domains/{{.Domain}}">{{.Domain}}</a> — {{t "domain_pages.status_label"}}: {{.Status}}, {{t "domain_pages.ssl_label"}}: {{.SSLStatus}}</li>
+  {{end}}
+</ul>
+{{else}}
+<p>{{t "domain_pages.org_empty"}}</p>
+{{end}}
+{{end}}

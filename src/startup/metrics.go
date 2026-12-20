@@ -37,4 +37,15 @@ func (s *Server) startMetrics() {
 
 	loki := s.Config.Server.Metrics.Loki
 	s.MetricsLoki = metrics.NewLokiBuffer(loki.MaxEntries, loki.MaxAge.Duration())
+	s.recordDNSForwarderMetrics()
+}
+
+func (s *Server) recordDNSForwarderMetrics() {
+	if s == nil || s.Metrics == nil || s.DNSResolver == nil {
+		return
+	}
+	for _, forwarder := range s.DNSResolver.ForwarderHealth() {
+		s.Metrics.SetDNSForwarderHealth(forwarder.Name, forwarder.Transport, forwarder.Healthy,
+			forwarder.Active, forwarder.LatencySeconds, forwarder.LastCheckUnixSeconds)
+	}
 }

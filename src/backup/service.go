@@ -121,6 +121,7 @@ type CreateOptions struct {
 	IncludeSSL  bool
 	IncludeData bool
 	CreatedBy   string
+	AuditSource string
 }
 
 // RunOptions drives the two scheduler-facing entry points, RunDaily and
@@ -136,7 +137,7 @@ type RunOptions struct {
 // one verified, retention-counted backup file.
 func (s *Service) CreateManual(opts CreateOptions) (*Result, error) {
 	if s.Config.Compliance.Enabled && opts.Password == "" {
-		s.audit(EventFailed, LevelError, actorOr(opts.CreatedBy), map[string]any{"error": ErrComplianceNoPassword.Error()})
+		s.auditFromSource(EventFailed, LevelError, actorOr(opts.CreatedBy), map[string]any{"error": ErrComplianceNoPassword.Error()}, opts.AuditSource)
 		return nil, ErrComplianceNoPassword
 	}
 
@@ -149,12 +150,12 @@ func (s *Service) CreateManual(opts CreateOptions) (*Result, error) {
 	res, err := s.createAndVerify(filename, opts.Password, CollectOptions{
 		IncludeSSL:  opts.IncludeSSL,
 		IncludeData: opts.IncludeData,
-	}, actorOr(opts.CreatedBy))
+	}, actorOr(opts.CreatedBy), opts.AuditSource)
 	if err != nil {
 		return nil, err
 	}
 
-	if _, rerr := s.applyRetentionSweep(actorOr(opts.CreatedBy), opts.Password); rerr != nil {
+	if _, rerr := s.applyRetentionSweep(actorOr(opts.CreatedBy), opts.Password, opts.AuditSource); rerr != nil {
 		s.logger().Warnf("backup: retention sweep after manual backup: %v", rerr)
 	}
 	return res, nil
@@ -235,7 +236,7 @@ func (s *Service) RunDaily(opts RunOptions) (*DailyResult, error) {
 	full, fullErr := s.createAndVerifyEntries(fullName, opts.Password, entries, fullManifest, actor, t0)
 	result.Full = full
 	if fullErr == nil && dailyErr == nil {
-		more, rerr := s.applyRetentionSweep(actor, opts.Password)
+		more, rerr := s.applyRetentionSweep(actor, opts.Password, "scheduler")
 		if rerr != nil {
 			s.logger().Warnf("backup: post-backup retention sweep: %v", rerr)
 		}
@@ -344,7 +345,7 @@ func (s *Service) RunHourly(opts RunOptions) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, rerr := s.applyRetentionSweep(actor, opts.Password); rerr != nil {
+	if _, rerr := s.applyRetentionSweep(actor, opts.Password, "scheduler"); rerr != nil {
 		s.logger().Warnf("backup: retention sweep after hourly backup: %v", rerr)
 	}
 	return res, nil
@@ -473,35 +474,35 @@ func (s *Service) createEntries(filename, password string, entries []fileEntry, 
 // createAndVerify runs create, then Verify, deleting the file and auditing
 // backup.verification_failed on any check failure — never leaving a broken
 // file behind and never deleting an existing valid backup as a side effect.
-func (s *Service) createAndVerify(filename, password string, opts CollectOptions, createdBy string) (*Result, error) {
+func (s *Service) createAndVerify(filename, password string, opts CollectOptions, createdBy, source string) (*Result, error) {
 	res, err := s.create(filename, password, opts, createdBy)
-	return s.verifyAndRecord(res, err, password, filename, createdBy)
+	return s.verifyAndRecord(res, err, password, filename, createdBy, source)
 }
 
 func (s *Service) createAndVerifyEntries(filename, password string, entries []fileEntry, manifest Manifest, createdBy string, now time.Time) (*Result, error) {
 	res, err := s.createEntries(filename, password, entries, manifest, createdBy, now)
-	return s.verifyAndRecord(res, err, password, filename, createdBy)
+	return s.verifyAndRecord(res, err, password, filename, createdBy, "")
 }
 
-func (s *Service) verifyAndRecord(res *Result, err error, password, filename, createdBy string) (*Result, error) {
+func (s *Service) verifyAndRecord(res *Result, err error, password, filename, createdBy, source string) (*Result, error) {
 	if err != nil {
-		s.audit(EventFailed, LevelError, createdBy, map[string]any{"error": err.Error(), "filename": filename})
+		s.auditFromSource(EventFailed, LevelError, createdBy, map[string]any{"error": err.Error(), "filename": filename}, source)
 		return nil, err
 	}
 
 	report, verr := s.verify(res.Path, password)
 	if verr != nil {
 		_ = os.Remove(res.Path)
-		s.audit(EventVerificationFailed, LevelError, createdBy, map[string]any{
+		s.auditFromSource(EventVerificationFailed, LevelError, createdBy, map[string]any{
 			"filename": res.Filename,
 			"check":    report.FailedCheck,
-		})
+		}, source)
 		return nil, verr
 	}
 	if res.destPath != "" {
 		if err := os.Rename(res.Path, res.destPath); err != nil {
 			_ = os.Remove(res.Path)
-			s.audit(EventFailed, LevelError, createdBy, map[string]any{"error": err.Error(), "filename": filename})
+			s.auditFromSource(EventFailed, LevelError, createdBy, map[string]any{"error": err.Error(), "filename": filename}, source)
 			return nil, fmt.Errorf("backup: replace %s: %w", filename, err)
 		}
 		res.Path = res.destPath
@@ -521,13 +522,13 @@ func (s *Service) verifyAndRecord(res *Result, err error, password, filename, cr
 		}
 	}
 
-	s.audit(EventCreated, LevelInfo, createdBy, map[string]any{
+	s.auditFromSource(EventCreated, LevelInfo, createdBy, map[string]any{
 		"filename":   res.Filename,
 		"size_bytes": res.SizeBytes,
 		"encrypted":  res.Encrypted,
 		"verified":   true,
 		"created_by": createdBy,
-	})
+	}, source)
 	return res, nil
 }
 
@@ -642,7 +643,7 @@ func (s *Service) checkDiskSpace(mostRecentSize int64) (ok bool, freeBytes uint6
 // applyRetentionSweep scans the backup dir, deletes whatever
 // SelectForDeletion selects, and audits backup.deleted per file plus one
 // backup.retention_cleanup summary if anything was removed.
-func (s *Service) applyRetentionSweep(actor, password string) ([]string, error) {
+func (s *Service) applyRetentionSweep(actor, password, source string) ([]string, error) {
 	s.retentionMu.RLock()
 	retention := s.Retention
 	s.retentionMu.RUnlock()
@@ -675,7 +676,7 @@ func (s *Service) applyRetentionSweep(actor, password string) ([]string, error) 
 			continue
 		}
 		names = append(names, f.Name)
-		s.audit(EventDeleted, LevelInfo, actor, map[string]any{"filename": f.Name})
+		s.auditFromSource(EventDeleted, LevelInfo, actor, map[string]any{"filename": f.Name}, source)
 	}
 
 	remaining := len(files) - len(names)
@@ -683,11 +684,11 @@ func (s *Service) applyRetentionSweep(actor, password string) ([]string, error) 
 	if scanErr == nil {
 		s.warnIfSizeCapCannotBeMet(remainingFiles, capBytes, capEnabled)
 	}
-	s.audit(EventRetentionCleanup, LevelInfo, actor, map[string]any{
+	s.auditFromSource(EventRetentionCleanup, LevelInfo, actor, map[string]any{
 		"deleted":         names,
 		"reason":          "retention_policy",
 		"remaining_count": remaining,
-	})
+	}, source)
 	return names, nil
 }
 

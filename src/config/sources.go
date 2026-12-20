@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -15,6 +16,67 @@ type configValueChange struct {
 	value reflect.Value
 }
 
+// SetSource records the effective source for a setting override.
+func (c *Config) SetSource(path, source string) {
+	if c.sources == nil {
+		c.sources = make(map[string]string)
+	}
+	if source == "" {
+		delete(c.sources, path)
+		return
+	}
+	c.sources[path] = source
+	if !readOnlyConfigSource(source) || c.snapshot == nil {
+		return
+	}
+	current, currentOK := configValueAt(c, path)
+	snapshot, snapshotOK := configValueAt(c.snapshot, path)
+	if currentOK && snapshotOK && snapshot.CanSet() && current.Type() == snapshot.Type() {
+		snapshot.Set(current)
+	}
+}
+
+// Source returns the file path or named override that currently supplies a setting.
+func (c *Config) Source(path string) string {
+	if c == nil {
+		return ""
+	}
+	source := c.sources[path]
+	if filepath.Base(source) == "cluster.yml" && filepath.Base(filepath.Dir(source)) == "server.d" {
+		return "cluster database"
+	}
+	return source
+}
+
+// SourceReadOnly reports whether the effective source of a setting is an
+// every-start environment variable or command-line flag.
+func (c *Config) SourceReadOnly(path string) bool {
+	return c != nil && readOnlyConfigSource(c.Source(path))
+}
+
+func readOnlyConfigSource(source string) bool {
+	return strings.HasPrefix(source, "environment variable ") || strings.HasPrefix(source, "command-line flag ")
+}
+
+func (c *Config) validateConfigChangesWritable() error {
+	before := c.snapshot
+	if c.firstRun || before == nil {
+		before = DefaultConfig()
+	}
+	current, err := cloneConfigSnapshot(c)
+	if err != nil {
+		return fmt.Errorf("config: serialize settings: %w", err)
+	}
+	var changes []configValueChange
+	configValueChanges(reflect.ValueOf(before).Elem(), reflect.ValueOf(current).Elem(), "", &changes)
+	for _, change := range changes {
+		if source := c.sources[change.path]; readOnlyConfigSource(source) && !c.firstRun {
+			return fmt.Errorf("config: %s is read-only because it is supplied by %s", change.path, source)
+		}
+	}
+	return nil
+}
+
 var yamlMarshalerType = reflect.TypeOf((*yaml.Marshaler)(nil)).Elem()
 
 func cloneConfigSnapshot(cfg *Config) (*Config, error) {
@@ -23,6 +85,7 @@ func cloneConfigSnapshot(cfg *Config) (*Config, error) {
 		return nil, err
 	}
 	clone := DefaultConfig()
+	clone.ConfigPath = cfg.ConfigPath
 	if err := yaml.Unmarshal(data, clone); err != nil {
 		return nil, err
 	}
@@ -84,13 +147,41 @@ func sourceWarning(warnings []string, path string) bool {
 	if path == "" {
 		return false
 	}
-	needle := "key " + path + ";"
 	for _, warning := range warnings {
-		if strings.Contains(warning, needle) && (strings.Contains(warning, "invalid") || strings.Contains(warning, "duplicate") || strings.Contains(warning, "unknown")) {
+		if warningNamesConfigPath(warning, path) && (strings.Contains(warning, "invalid") || strings.Contains(warning, "duplicate") || strings.Contains(warning, "unknown")) {
 			return true
 		}
 	}
 	return false
+}
+
+func warningNamesConfigPath(warning, path string) bool {
+	parts := strings.Split(path, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	for start := range parts[:len(parts)-1] {
+		candidate := strings.Join(parts[start:], ".")
+		for offset := 0; offset < len(warning); {
+			index := strings.Index(warning[offset:], candidate)
+			if index < 0 {
+				break
+			}
+			index += offset
+			end := index + len(candidate)
+			leftOK := index == 0 || !isConfigPathChar(warning[index-1]) || warning[index-1] == '.'
+			rightOK := end == len(warning) || !isConfigPathChar(warning[end]) || warning[end] == '.' || warning[end] == '['
+			if leftOK && rightOK {
+				return true
+			}
+			offset = index + 1
+		}
+	}
+	return false
+}
+
+func isConfigPathChar(value byte) bool {
+	return value == '_' || value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' || value >= '0' && value <= '9'
 }
 
 func configValueChanges(before, after reflect.Value, prefix string, changes *[]configValueChange) {
@@ -138,6 +229,245 @@ func configValueChanges(before, after reflect.Value, prefix string, changes *[]c
 
 func typeImplements(value reflect.Type, interfaceType reflect.Type) bool {
 	return value.Implements(interfaceType) || reflect.PointerTo(value).Implements(interfaceType)
+}
+
+func cloneConfigForLayer(cfg *Config) *Config {
+	clone := *cfg
+	value := reflect.ValueOf(&clone).Elem()
+	original := reflect.ValueOf(cfg).Elem()
+	for index := 0; index < value.NumField(); index++ {
+		field := value.Type().Field(index)
+		if field.PkgPath != "" || field.Name == "sources" || field.Name == "warnings" || field.Name == "snapshot" {
+			continue
+		}
+		value.Field(index).Set(cloneConfigValue(original.Field(index)))
+	}
+	clone.sources = make(map[string]string, len(cfg.sources))
+	for path, source := range cfg.sources {
+		clone.sources[path] = source
+	}
+	clone.warnings = append([]string(nil), cfg.warnings...)
+	clone.dropInPaths = append([]string(nil), cfg.dropInPaths...)
+	return &clone
+}
+
+func cloneConfigValue(value reflect.Value) reflect.Value {
+	if !value.IsValid() {
+		return value
+	}
+	switch value.Kind() {
+	case reflect.Interface:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		copy := reflect.New(value.Type()).Elem()
+		copy.Set(cloneConfigValue(value.Elem()))
+		return copy
+	case reflect.Pointer:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		copy := reflect.New(value.Type().Elem())
+		copy.Elem().Set(cloneConfigValue(value.Elem()))
+		return copy
+	case reflect.Map:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		copy := reflect.MakeMapWithSize(value.Type(), value.Len())
+		iter := value.MapRange()
+		for iter.Next() {
+			copy.SetMapIndex(iter.Key(), cloneConfigValue(iter.Value()))
+		}
+		return copy
+	case reflect.Slice:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		copy := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		for index := 0; index < value.Len(); index++ {
+			copy.Index(index).Set(cloneConfigValue(value.Index(index)))
+		}
+		return copy
+	case reflect.Array:
+		copy := reflect.New(value.Type()).Elem()
+		for index := 0; index < value.Len(); index++ {
+			copy.Index(index).Set(cloneConfigValue(value.Index(index)))
+		}
+		return copy
+	case reflect.Struct:
+		copy := reflect.New(value.Type()).Elem()
+		copy.Set(value)
+		for index := 0; index < value.NumField(); index++ {
+			if copy.Field(index).CanSet() && value.Field(index).CanInterface() {
+				copy.Field(index).Set(cloneConfigValue(value.Field(index)))
+			}
+		}
+		return copy
+	default:
+		return value
+	}
+}
+
+func validateConfigLayer(cfg, lower *Config, source string, data []byte, shadowed map[string]struct{}) {
+	warningStart := len(cfg.warnings)
+	before := cloneConfigForLayer(cfg)
+	cfg.Validate()
+	var changes []configValueChange
+	configValueChanges(reflect.ValueOf(before).Elem(), reflect.ValueOf(cfg).Elem(), "", &changes)
+	invalidPaths := make([]string, 0, len(changes))
+	shadowedPaths := make([]string, 0, len(changes))
+	for _, warning := range cfg.warnings[warningStart:] {
+		for _, change := range changes {
+			if warningNamesConfigPath(warning, change.path) && cfg.sources[change.path] == source {
+				if _, isShadowed := shadowed[change.path]; isShadowed {
+					shadowedPaths = append(shadowedPaths, change.path)
+				} else {
+					invalidPaths = append(invalidPaths, change.path)
+				}
+			}
+		}
+	}
+	invalidPaths = uniqueStrings(invalidPaths)
+	shadowedPaths = uniqueStrings(shadowedPaths)
+	for _, change := range changes {
+		if containsString(shadowedPaths, change.path) {
+			restoreConfigValue(cfg, before, change.path)
+			continue
+		}
+		if !containsString(invalidPaths, change.path) {
+			continue
+		}
+		if restoreConfigValue(cfg, lower, change.path) {
+			cfg.sources[change.path] = lower.sources[change.path]
+		}
+	}
+	if len(invalidPaths) == 0 && len(shadowedPaths) == 0 {
+		return
+	}
+	kept := cfg.warnings[:warningStart]
+	for _, warning := range cfg.warnings[warningStart:] {
+		matched := false
+		for _, path := range append(invalidPaths, shadowedPaths...) {
+			if strings.Contains(warning, path) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			kept = append(kept, warning)
+		}
+	}
+	cfg.warnings = kept
+	for _, path := range invalidPaths {
+		line := configYAMLLine(data, path)
+		cfg.warnf("invalid value in %s at line %d key %s; using the next lower value", source, line, path)
+	}
+}
+
+func startupConfigShadows(settings *StartupSettings) map[string]struct{} {
+	shadowed := make(map[string]struct{})
+	if settings != nil {
+		for path, source := range map[string]string{
+			"server.port":     settings.PortSource,
+			"server.ssl.port": settings.SSLPortSource,
+			"server.listen":   settings.ListenSource,
+			"server.mode":     settings.ModeSource,
+		} {
+			if readOnlyConfigSource(source) {
+				shadowed[path] = struct{}{}
+			}
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("REDXT_OUTPUT_COLOR")); value != "" {
+		if _, err := ParseBool(value, false); err == nil || strings.EqualFold(value, "auto") {
+			shadowed["server.output.color"] = struct{}{}
+		}
+	}
+	if value, exists := os.LookupEnv("REDXT_OUTPUT_EMOJI"); exists {
+		if _, err := ParseBool(value, false); err == nil {
+			shadowed["server.output.emoji"] = struct{}{}
+		}
+	}
+	return shadowed
+}
+
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	unique := make([]string, 0, len(values))
+	for _, value := range values {
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	return unique
+}
+
+func containsString(values []string, sought string) bool {
+	for _, value := range values {
+		if value == sought {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreConfigValue(target, source *Config, path string) bool {
+	destination, destinationOK := configValueAt(target, path)
+	original, originalOK := configValueAt(source, path)
+	if !destinationOK || !originalOK || !destination.CanSet() || destination.Type() != original.Type() {
+		return false
+	}
+	destination.Set(cloneConfigValue(original))
+	return true
+}
+
+func configYAMLLine(data []byte, path string) int {
+	var document yaml.Node
+	if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
+		return 0
+	}
+	node := document.Content[0]
+	for _, part := range strings.Split(path, ".") {
+		if node.Kind == yaml.AliasNode && node.Alias != nil {
+			node = node.Alias
+		}
+		name := part
+		index := -1
+		if open := strings.IndexByte(part, '['); open >= 0 && strings.HasSuffix(part, "]") {
+			name = part[:open]
+			parsed, err := strconv.Atoi(part[open+1 : len(part)-1])
+			if err != nil {
+				return node.Line
+			}
+			index = parsed
+		}
+		if name != "" {
+			if node.Kind != yaml.MappingNode {
+				return node.Line
+			}
+			found := false
+			for pair := 0; pair+1 < len(node.Content); pair += 2 {
+				if node.Content[pair].Value == name {
+					node = node.Content[pair+1]
+					found = true
+					break
+				}
+			}
+			if !found {
+				return 0
+			}
+		}
+		if index >= 0 {
+			if node.Kind != yaml.SequenceNode || index >= len(node.Content) {
+				return node.Line
+			}
+			node = node.Content[index]
+		}
+	}
+	return node.Line
 }
 
 func valueInterface(value reflect.Value) any {
@@ -209,15 +539,20 @@ func (c *Config) saveConfigChanges() error {
 	}
 	var changes []configValueChange
 	configValueChanges(reflect.ValueOf(before).Elem(), reflect.ValueOf(current).Elem(), "", &changes)
+	if err := c.saveClusterConfigChanges(before); err != nil {
+		return err
+	}
 	if c.firstRun {
 		groups := make(map[string][]configValueChange)
 		for _, change := range changes {
-			if !firstRunConfigValue(change.path) {
+			if !firstRunConfigValue(change.path) || readOnlyConfigSource(c.sources[change.path]) || c.clusterConfigWriter != nil && isSharedConfigPath(change.path) {
 				continue
 			}
 			groups[c.path] = append(groups[c.path], change)
 		}
-		if len(groups[c.path]) == 0 {
+		if readOnlyConfigSource(c.sources["server.port"]) {
+			groups[c.path] = append(groups[c.path], configValueChange{path: "server.port", value: reflect.ValueOf(firstRunPersistedPort())})
+		} else if len(groups[c.path]) == 0 {
 			groups[c.path] = []configValueChange{{path: "server.port", value: reflect.ValueOf(c.Server.Port)}}
 		}
 		return c.writeConfigChanges(groups)
@@ -234,6 +569,9 @@ func (c *Config) saveConfigChanges() error {
 		if filepath.Clean(path) == filepath.Clean(c.secretsPath) || isSecretConfigPath(change.path) {
 			continue
 		}
+		if c.clusterConfigWriter != nil && isSharedConfigPath(change.path) {
+			continue
+		}
 		if filepath.Base(path) == "cluster.yml" && filepath.Base(filepath.Dir(path)) == "server.d" {
 			return fmt.Errorf("config: %s is generated; shared settings must be changed through cluster configuration", path)
 		}
@@ -247,12 +585,19 @@ func (c *Config) saveConfigChanges() error {
 			return fmt.Errorf("config: move credentials from %s: %w", path, err)
 		}
 	}
+	if c.restartDeferral {
+		if _, err := c.PreserveRestartRequired(before); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 func firstRunConfigValue(path string) bool {
 	switch path {
-	case "server.port", "server.application_name", "server.application_tagline",
+	case "server.port", "server.application_name", "server.application_tagline", "server.fqdn", "server.mode",
+		"server.ssl.enabled", "server.users.enabled",
+		"server.branding.title", "server.branding.tagline",
 		"server.database.driver", "server.database.url", "server.cache.url",
 		"server.cache.type", "server.cache.host", "server.cache.port",
 		"server.cache.db", "server.cache.username",
@@ -272,7 +617,7 @@ func isSecretConfigPath(path string) bool {
 			return true
 		}
 	}
-	return strings.HasSuffix(path, ".client_secret") || strings.HasSuffix(path, ".bind_password")
+	return strings.HasSuffix(path, ".client_secret") || strings.HasSuffix(path, ".bind_password") || strings.HasSuffix(path, ".sp_private_key_pem")
 }
 
 func (c *Config) writeConfigChanges(groups map[string][]configValueChange) error {
@@ -291,9 +636,13 @@ func (c *Config) writeConfigChanges(groups map[string][]configValueChange) error
 			return fmt.Errorf("config: read %s: %w", path, err)
 		}
 		for _, change := range changes {
-			value, ok := configValueAt(c, change.path)
-			if !ok {
-				return fmt.Errorf("config: cannot locate setting %s", change.path)
+			value := change.value
+			if !value.IsValid() || !value.CanInterface() {
+				var ok bool
+				value, ok = configValueAt(c, change.path)
+				if !ok {
+					return fmt.Errorf("config: cannot locate setting %s", change.path)
+				}
 			}
 			encoded, err := yaml.Marshal(value.Interface())
 			if err != nil {

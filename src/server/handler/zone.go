@@ -1,16 +1,20 @@
 package handler
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	mdns "github.com/miekg/dns"
+	rextdns "github.com/webappsgo/redxt/src/dns"
 	"github.com/webappsgo/redxt/src/server/model"
 	"github.com/webappsgo/redxt/src/service"
 	"github.com/webappsgo/redxt/src/user"
@@ -20,22 +24,84 @@ import (
 const maxZoneImportSize = 10 << 20
 
 type zoneImportInput struct {
-	Name       string `json:"name"`
-	MasterFile string `json:"master_file"`
+	Name         string                 `json:"name"`
+	Kind         string                 `json:"kind"`
+	Primaries    []string               `json:"primaries"`
+	AlsoNotify   []string               `json:"also_notify"`
+	MasterFile   string                 `json:"master_file"`
+	IncludeFiles []bindIncludeFileInput `json:"include_files"`
+}
+
+type bindIncludeFileInput struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type bindMigrationInput struct {
+	Configuration string `json:"configuration"`
+}
+
+type bindAXFRMigrationInput struct {
+	Name          string `json:"name"`
+	Endpoint      string `json:"endpoint"`
+	TSIGKeyName   string `json:"tsig_key_name"`
+	TSIGAlgorithm string `json:"tsig_algorithm"`
+	TSIGSecret    string `json:"tsig_secret"`
+}
+
+type bindAXFRMigrationReport struct {
+	Name          string         `json:"name"`
+	Serial        uint32         `json:"serial"`
+	RecordCount   int            `json:"record_count"`
+	RecordsByType map[string]int `json:"records_by_type"`
+	MasterFile    string         `json:"master_file"`
+}
+
+type bindLiveMigrationInput struct {
+	Configuration string `json:"configuration"`
+	Endpoint      string `json:"endpoint"`
+	TSIGKeyName   string `json:"tsig_key_name"`
+	TSIGAlgorithm string `json:"tsig_algorithm"`
+	TSIGSecret    string `json:"tsig_secret"`
+}
+
+type bindLiveMigrationZone struct {
+	Name            string                   `json:"name"`
+	Kind            string                   `json:"kind,omitempty"`
+	Primaries       []string                 `json:"primaries,omitempty"`
+	PrimaryKeyNames []string                 `json:"primary_key_names,omitempty"`
+	AlsoNotify      []string                 `json:"also_notify,omitempty"`
+	Transfer        *bindAXFRMigrationReport `json:"transfer,omitempty"`
+	TransferError   string                   `json:"transfer_error,omitempty"`
+}
+
+type bindLiveMigrationReport struct {
+	Configuration rextdns.BINDConfigReport `json:"configuration"`
+	Zones         []bindLiveMigrationZone  `json:"zones"`
+}
+
+type bindMigrationCredential struct {
+	algorithm string
+	secret    string
 }
 
 type zoneInput struct {
-	Name         string `json:"name"`
-	Kind         string `json:"kind"`
-	View         string `json:"view"`
-	SerialPolicy string `json:"serial_policy"`
-	MName        string `json:"soa_mname"`
-	RName        string `json:"soa_rname"`
-	Refresh      uint32 `json:"refresh"`
-	Retry        uint32 `json:"retry"`
-	Expire       uint32 `json:"expire"`
-	MinimumTTL   uint32 `json:"minimum_ttl"`
-	DefaultTTL   uint32 `json:"default_ttl"`
+	Name         string            `json:"name"`
+	TemplateID   int64             `json:"template_id"`
+	Variables    map[string]string `json:"variables"`
+	Kind         string            `json:"kind"`
+	Primaries    []string          `json:"primaries"`
+	AlsoNotify   []string          `json:"also_notify"`
+	View         string            `json:"view"`
+	SerialPolicy string            `json:"serial_policy"`
+	MName        string            `json:"soa_mname"`
+	RName        string            `json:"soa_rname"`
+	Refresh      uint32            `json:"refresh"`
+	Retry        uint32            `json:"retry"`
+	Expire       uint32            `json:"expire"`
+	MinimumTTL   uint32            `json:"minimum_ttl"`
+	SOATTL       uint32            `json:"soa_ttl"`
+	DefaultTTL   uint32            `json:"default_ttl"`
 }
 
 func (h *Handler) webCreateZone(w http.ResponseWriter, r *http.Request) {
@@ -47,10 +113,35 @@ func (h *Handler) webCreateZone(w http.ResponseWriter, r *http.Request) {
 		h.orgError(w, r, access, err)
 		return
 	}
-	zone, err := h.svc.CreateZone(r.Context(), access.Org.ID, c.UserID, service.ZoneInput{
+	input := service.ZoneInput{
 		Name: formValue(r, "name"), Kind: formValue(r, "kind"),
+		Primaries: formZonePrimaries(r), AlsoNotify: formZoneEndpointList(r, "also_notify"),
 		SerialPolicy: formValue(r, "serial_policy"),
-	})
+	}
+	templateValue := strings.TrimSpace(formValue(r, "template_id"))
+	variablesJSON := strings.TrimSpace(formValue(r, "variables_json"))
+	var zone model.Zone
+	var err error
+	if templateValue != "" {
+		templateID, parseErr := strconv.ParseInt(templateValue, 10, 64)
+		if parseErr != nil || templateID < 1 {
+			h.orgError(w, r, access, service.ErrValidation)
+			return
+		}
+		variables := make(map[string]string)
+		if variablesJSON != "" {
+			if len(variablesJSON) > 16<<10 || json.Unmarshal([]byte(variablesJSON), &variables) != nil || variables == nil {
+				h.orgError(w, r, access, service.ErrValidation)
+				return
+			}
+		}
+		zone, err = h.svc.CreateZoneFromTemplate(r.Context(), access.Org.ID, c.UserID, templateID, input, variables)
+	} else if variablesJSON != "" {
+		h.orgError(w, r, access, service.ErrValidation)
+		return
+	} else {
+		zone, err = h.svc.CreateZone(r.Context(), access.Org.ID, c.UserID, input)
+	}
 	if err != nil {
 		h.orgError(w, r, access, err)
 		return
@@ -88,8 +179,17 @@ func (h *Handler) webZonePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := zonePageData{
-		Slug: access.Org.Slug, Zone: zone, Records: records,
+		Slug: access.Org.Slug, Zone: zone, Primaries: strings.Join(zone.Primaries, "\n"),
+		AlsoNotify: strings.Join(zone.AlsoNotify, "\n"), Records: records,
 		CanEdit: canEdit, CanAdmin: access.Can(user.PermZonesManage),
+	}
+	if zone.DNSSECEnabled {
+		keys, keyErr := h.svc.DNSSECKeys(r.Context(), access.Org.ID, c.UserID, id)
+		if keyErr != nil {
+			h.orgError(w, r, access, keyErr)
+			return
+		}
+		data.DSRecords = zoneDSRecords(zone, keys)
 	}
 	if zone.Status == model.VerificationPending && data.CanAdmin {
 		data.Verification, err = h.svc.ZoneVerificationInstructions(r.Context(), access.Org.ID, c.UserID, id)
@@ -99,6 +199,63 @@ func (h *Handler) webZonePage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.render(w, r, http.StatusOK, "zone", zone.Name, data)
+}
+
+func (h *Handler) webExportZoneDS(w http.ResponseWriter, r *http.Request) {
+	c, access, ok := h.webOrg(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, "zone_id")
+	if !ok {
+		h.orgError(w, r, access, service.ErrNotFound)
+		return
+	}
+	zone, err := h.svc.Zone(r.Context(), access.Org.ID, c.UserID, id)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	if !zone.DNSSECEnabled {
+		h.orgError(w, r, access, service.ErrNotFound)
+		return
+	}
+	keys, err := h.svc.DNSSECKeys(r.Context(), access.Org.ID, c.UserID, id)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	dsRecords := zoneDSRecords(zone, keys)
+	if len(dsRecords) == 0 {
+		redirect(w, r, "/orgs/"+access.Org.Slug+"/zones/"+strconv.FormatInt(id, 10))
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="dnssec-ds.txt"`)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	for _, record := range dsRecords {
+		if _, err := fmt.Fprintln(w, record); err != nil {
+			return
+		}
+	}
+}
+
+func zoneDSRecords(zone model.Zone, keys []model.DNSSECKey) []string {
+	records := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if !strings.EqualFold(key.Role, "ksk") && !strings.EqualFold(key.Role, "csk") {
+			continue
+		}
+		dnskey := &mdns.DNSKEY{
+			Hdr:   mdns.RR_Header{Name: zone.Name, Rrtype: mdns.TypeDNSKEY, Class: mdns.ClassINET, Ttl: zone.DefaultTTL},
+			Flags: key.Flags, Protocol: 3, Algorithm: key.Algorithm, PublicKey: key.PublicKey,
+		}
+		if ds := dnskey.ToDS(mdns.SHA256); ds != nil {
+			records = append(records, ds.String())
+		}
+	}
+	return records
 }
 
 func zoneFormInput(r *http.Request) (service.ZoneInput, error) {
@@ -126,16 +283,39 @@ func zoneFormInput(r *http.Request) (service.ZoneInput, error) {
 	if err != nil {
 		return service.ZoneInput{}, service.ErrValidation
 	}
+	soaTTL, err := uintField("soa_ttl")
+	if err != nil {
+		return service.ZoneInput{}, service.ErrValidation
+	}
 	defaultTTL, err := uintField("default_ttl")
 	if err != nil {
 		return service.ZoneInput{}, service.ErrValidation
 	}
 	return service.ZoneInput{
 		Kind: formValue(r, "kind"), View: formValue(r, "view"),
+		Primaries:    formZonePrimaries(r),
+		AlsoNotify:   formZoneEndpointList(r, "also_notify"),
 		SerialPolicy: formValue(r, "serial_policy"), MName: formValue(r, "soa_mname"),
 		RName: formValue(r, "soa_rname"), Refresh: refresh, Retry: retry,
-		Expire: expire, MinimumTTL: minimumTTL, DefaultTTL: defaultTTL,
+		Expire: expire, MinimumTTL: minimumTTL, SOATTL: soaTTL, DefaultTTL: defaultTTL,
 	}, nil
+}
+
+func formZonePrimaries(r *http.Request) []string {
+	return formZoneEndpointList(r, "primaries")
+}
+
+func formZoneEndpointList(r *http.Request, field string) []string {
+	if _, present := r.Form[field]; !present {
+		return nil
+	}
+	values := strings.FieldsFunc(formValue(r, field), func(r rune) bool {
+		return r == '\n' || r == ','
+	})
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func (h *Handler) webUpdateZone(w http.ResponseWriter, r *http.Request) {
@@ -309,9 +489,10 @@ type recordInput struct {
 
 func (in zoneInput) serviceInput() service.ZoneInput {
 	return service.ZoneInput{
-		Name: in.Name, Kind: in.Kind, View: in.View, SerialPolicy: in.SerialPolicy,
+		Name: in.Name, Kind: in.Kind, Primaries: in.Primaries, AlsoNotify: in.AlsoNotify,
+		View: in.View, SerialPolicy: in.SerialPolicy,
 		MName: in.MName, RName: in.RName, Refresh: in.Refresh, Retry: in.Retry,
-		Expire: in.Expire, MinimumTTL: in.MinimumTTL, DefaultTTL: in.DefaultTTL,
+		Expire: in.Expire, MinimumTTL: in.MinimumTTL, SOATTL: in.SOATTL, DefaultTTL: in.DefaultTTL,
 	}
 }
 
@@ -346,7 +527,20 @@ func (h *Handler) apiCreateZone(w http.ResponseWriter, r *http.Request) {
 		badRequest(w)
 		return
 	}
-	zone, err := h.svc.CreateZone(r.Context(), access.Org.ID, c.UserID, body.serviceInput())
+	if body.TemplateID < 0 {
+		badRequest(w)
+		return
+	}
+	var zone model.Zone
+	var err error
+	if body.TemplateID > 0 {
+		zone, err = h.svc.CreateZoneFromTemplate(r.Context(), access.Org.ID, c.UserID, body.TemplateID, body.serviceInput(), body.Variables)
+	} else if len(body.Variables) != 0 {
+		badRequest(w)
+		return
+	} else {
+		zone, err = h.svc.CreateZone(r.Context(), access.Org.ID, c.UserID, body.serviceInput())
+	}
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -441,9 +635,13 @@ func (h *Handler) apiExportZone(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(rname) == "" {
 			rname = "hostmaster." + zone.Name
 		}
-		soaTTL := zone.MinimumTTL
+		soaTTL := zone.SOATTL
 		if soaTTL == 0 {
 			soaTTL = 3600
+		}
+		minimumTTL := zone.MinimumTTL
+		if minimumTTL == 0 {
+			minimumTTL = 3600
 		}
 		refresh, retry, expire := zone.Refresh, zone.Retry, zone.Expire
 		if refresh == 0 {
@@ -455,13 +653,21 @@ func (h *Handler) apiExportZone(w http.ResponseWriter, r *http.Request) {
 		if expire == 0 {
 			expire = 3600000
 		}
-		_, _ = fmt.Fprintf(w, "%s %d IN SOA %s %s %d %d %d %d %d\n",
-			zone.Name, soaTTL, mname, rname, zone.Serial, refresh, retry, expire, soaTTL)
+		_, _ = fmt.Fprintf(w, "%s %d IN SOA %s %s %d %d %d %d %d",
+			zone.Name, soaTTL, mname, rname, zone.Serial, refresh, retry, expire, minimumTTL)
+		if comment := normalizeBINDComment(zone.SOAComment); comment != "" {
+			_, _ = fmt.Fprintf(w, " ; %s", comment)
+		}
+		_, _ = fmt.Fprintln(w)
 		for _, record := range records {
 			if strings.EqualFold(record.Type, "SOA") {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "%s %d %s %s %s\n", record.Name, record.TTL, record.Class, record.Type, record.RData)
+			_, _ = fmt.Fprintf(w, "%s %d %s %s %s", record.Name, record.TTL, record.Class, record.Type, record.RData)
+			if comment := normalizeBINDComment(record.Comment); comment != "" {
+				_, _ = fmt.Fprintf(w, " ; %s", comment)
+			}
+			_, _ = fmt.Fprintln(w)
 		}
 	default:
 		sendErr(w, service.ErrValidation)
@@ -482,7 +688,7 @@ func (h *Handler) apiImportZone(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxZoneImportSize)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&body); err != nil || len(body.MasterFile) == 0 || len(body.MasterFile) > maxZoneImportSize {
+	if err = decoder.Decode(&body); err != nil || len(body.MasterFile) > maxZoneImportSize || len(body.IncludeFiles) > 128 {
 		sendErr(w, service.ErrValidation)
 		return
 	}
@@ -490,8 +696,48 @@ func (h *Handler) apiImportZone(w http.ResponseWriter, r *http.Request) {
 		sendErr(w, service.ErrValidation)
 		return
 	}
-	zoneInput, records, err := parseBindZone(body.Name, []byte(body.MasterFile))
-	if err != nil {
+	includeFS := make(bindIncludeFS, len(body.IncludeFiles))
+	includeBytes := len(body.MasterFile)
+	for _, include := range body.IncludeFiles {
+		if !fs.ValidPath(include.Path) || include.Path == "." || strings.ContainsAny(include.Path, `\:`) {
+			sendErr(w, service.ErrValidation)
+			return
+		}
+		if _, exists := includeFS[include.Path]; exists {
+			sendErr(w, service.ErrValidation)
+			return
+		}
+		includeBytes += len(include.Content)
+		if includeBytes > maxZoneImportSize {
+			sendErr(w, service.ErrValidation)
+			return
+		}
+		includeFS[include.Path] = []byte(include.Content)
+	}
+	var zoneInput service.ZoneInput
+	var records []service.RecordInput
+	switch strings.ToLower(strings.TrimSpace(body.Kind)) {
+	case "", "primary":
+		if len(body.MasterFile) == 0 || len(body.Primaries) > 0 {
+			sendErr(w, service.ErrValidation)
+			return
+		}
+		zoneInput, records, err = parseBindZone(body.Name, []byte(body.MasterFile), includeFS)
+		if err != nil {
+			sendErr(w, service.ErrValidation)
+			return
+		}
+		zoneInput.AlsoNotify = body.AlsoNotify
+	case "secondary":
+		if body.MasterFile != "" || len(body.IncludeFiles) > 0 {
+			sendErr(w, service.ErrValidation)
+			return
+		}
+		zoneInput = service.ZoneInput{
+			Name: body.Name, Kind: "secondary", Primaries: body.Primaries,
+			AlsoNotify: body.AlsoNotify,
+		}
+	default:
 		sendErr(w, service.ErrValidation)
 		return
 	}
@@ -511,7 +757,322 @@ func (h *Handler) apiImportZone(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func parseBindZone(name string, body []byte) (service.ZoneInput, []service.RecordInput, error) {
+func (h *Handler) apiPreviewBINDMigration(w http.ResponseWriter, r *http.Request) {
+	_, access, ok := h.orgScope(w, r)
+	if !ok {
+		return
+	}
+	if !access.Can(user.PermZonesManage) {
+		sendErr(w, service.ErrForbidden)
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxZoneImportSize)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var body bindMigrationInput
+	if decoder.Decode(&body) != nil || len(body.Configuration) == 0 || len(body.Configuration) > maxZoneImportSize {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	report, err := rextdns.AnalyzeBINDConfig([]byte(body.Configuration))
+	if err != nil {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	sendOK(w, report)
+}
+
+func (h *Handler) apiPreviewBINDAXFRMigration(w http.ResponseWriter, r *http.Request) {
+	_, access, ok := h.orgScope(w, r)
+	if !ok {
+		return
+	}
+	if !access.Can(user.PermZonesManage) {
+		sendErr(w, service.ErrForbidden)
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var body bindAXFRMigrationInput
+	if decoder.Decode(&body) != nil || len(body.Name) == 0 || len(body.Name) > 253 || len(body.Endpoint) == 0 || len(body.Endpoint) > 512 ||
+		len(body.TSIGKeyName) > 255 || len(body.TSIGAlgorithm) > 64 || len(body.TSIGSecret) > 4096 {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(strings.TrimSpace(body.Name), "."))
+	if err != nil || ascii == "" {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	name := strings.ToLower(mdns.Fqdn(ascii))
+	records, err := rextdns.FetchBINDAXFRWithOptions(r.Context(), body.Endpoint, name, body.TSIGKeyName, body.TSIGAlgorithm, body.TSIGSecret,
+		rextdns.BINDAXFROptions{AllowPrivateTargets: h.config.DNS.Migration.AllowPrivateTargets})
+	if err != nil {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	var master strings.Builder
+	master.WriteString("$ORIGIN ")
+	master.WriteString(name)
+	master.WriteByte('\n')
+	recordTypes := make(map[string]int)
+	for i, record := range records {
+		if i == len(records)-1 {
+			continue
+		}
+		text := record.String() + "\n"
+		if master.Len()+len(text) > maxZoneImportSize {
+			sendErr(w, service.ErrValidation)
+			return
+		}
+		master.WriteString(text)
+		if record.Header().Rrtype != mdns.TypeSOA {
+			recordType := mdns.TypeToString[record.Header().Rrtype]
+			if recordType == "" {
+				recordType = fmt.Sprintf("TYPE%d", record.Header().Rrtype)
+			}
+			recordTypes[recordType]++
+		}
+	}
+	zone, importedRecords, err := parseBindZone(name, []byte(master.String()), nil)
+	if err != nil {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	sendOK(w, bindAXFRMigrationReport{
+		Name: zone.Name, Serial: zone.Serial, RecordCount: len(importedRecords),
+		RecordsByType: recordTypes, MasterFile: master.String(),
+	})
+}
+
+func (h *Handler) apiPreviewBINDLiveMigration(w http.ResponseWriter, r *http.Request) {
+	_, access, ok := h.orgScope(w, r)
+	if !ok {
+		return
+	}
+	if !access.Can(user.PermZonesManage) {
+		sendErr(w, service.ErrForbidden)
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxZoneImportSize+(16<<10))
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var body bindLiveMigrationInput
+	if decoder.Decode(&body) != nil || len(body.Configuration) == 0 || len(body.Configuration) > maxZoneImportSize ||
+		len(body.Endpoint) > 512 || len(body.TSIGKeyName) > 255 || len(body.TSIGAlgorithm) > 64 || len(body.TSIGSecret) > 4096 {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	report, err := buildBINDLiveMigrationReport(r.Context(), body, h.config.DNS.Migration.AllowPrivateTargets,
+		rextdns.FetchBINDAXFRWithOptions)
+	if err != nil {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	sendOK(w, report)
+}
+
+func (h *Handler) apiApplyBINDLiveMigration(w http.ResponseWriter, r *http.Request) {
+	caller, access, ok := h.orgScope(w, r)
+	if !ok {
+		return
+	}
+	if !access.Can(user.PermZonesManage) {
+		sendErr(w, service.ErrForbidden)
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxZoneImportSize+(16<<10))
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var input bindLiveMigrationInput
+	if decoder.Decode(&input) != nil || len(input.Configuration) == 0 || len(input.Configuration) > maxZoneImportSize ||
+		len(input.Endpoint) > 512 || len(input.TSIGKeyName) > 255 || len(input.TSIGAlgorithm) > 64 || len(input.TSIGSecret) > 4096 {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		sendErr(w, service.ErrValidation)
+		return
+	}
+	preview, err := buildBINDLiveMigrationReport(r.Context(), input, h.config.DNS.Migration.AllowPrivateTargets,
+		rextdns.FetchBINDAXFRWithOptions)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	result, err := h.applyBINDLiveMigration(r.Context(), access.Org.ID, caller.UserID, access, input, preview)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	sendOK(w, result)
+}
+
+func buildBINDLiveMigrationReport(
+	ctx context.Context,
+	input bindLiveMigrationInput,
+	allowPrivateTargets bool,
+	fetch func(context.Context, string, string, string, string, string, rextdns.BINDAXFROptions) ([]mdns.RR, error),
+) (bindLiveMigrationReport, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	credentials := make(map[string]bindMigrationCredential)
+	ambiguousCredentials := make(map[string]bool)
+	configuration, err := rextdns.AnalyzeBINDConfigWithCredentials([]byte(input.Configuration), func(name, algorithm, secret string) {
+		canonicalName := mdns.CanonicalName(strings.TrimSpace(name))
+		if _, exists := credentials[canonicalName]; exists {
+			delete(credentials, canonicalName)
+			ambiguousCredentials[canonicalName] = true
+			return
+		}
+		if !ambiguousCredentials[canonicalName] {
+			credentials[canonicalName] = bindMigrationCredential{algorithm: algorithm, secret: secret}
+		}
+	})
+	if err != nil || len(configuration.Zones) == 0 || len(configuration.Zones) > 128 {
+		return bindLiveMigrationReport{}, service.ErrValidation
+	}
+	if fetch == nil {
+		return bindLiveMigrationReport{}, service.ErrValidation
+	}
+	result := bindLiveMigrationReport{
+		Configuration: configuration,
+		Zones:         make([]bindLiveMigrationZone, 0, len(configuration.Zones)),
+	}
+	totalMasterBytes := 0
+	options := rextdns.BINDAXFROptions{AllowPrivateTargets: allowPrivateTargets}
+	for _, configured := range configuration.Zones {
+		zone := bindLiveMigrationZone{
+			Name: configured.Name, Kind: configured.Kind,
+			Primaries:       append([]string(nil), configured.Primaries...),
+			PrimaryKeyNames: append([]string(nil), configured.PrimaryKeyNames...),
+			AlsoNotify:      append([]string(nil), configured.AlsoNotify...),
+		}
+		endpoints := []string{input.Endpoint}
+		if configured.Kind == "secondary" {
+			if len(configured.Primaries) == 0 {
+				zone.TransferError = "AXFR source is unavailable or invalid"
+				result.Zones = append(result.Zones, zone)
+				continue
+			}
+			endpoints = configured.Primaries
+		}
+		if configured.Kind != "primary" && configured.Kind != "secondary" {
+			zone.TransferError = "zone role is unsupported"
+			result.Zones = append(result.Zones, zone)
+			continue
+		}
+		var records []mdns.RR
+		transferred := false
+		for masterIndex, endpoint := range endpoints {
+			tsigKeyName, tsigAlgorithm, tsigSecret := input.TSIGKeyName, input.TSIGAlgorithm, input.TSIGSecret
+			if configured.Kind == "secondary" && masterIndex < len(configured.PrimaryKeyNames) {
+				configuredKey := mdns.CanonicalName(strings.TrimSpace(configured.PrimaryKeyNames[masterIndex]))
+				if configuredKey != "." {
+					if credential, exists := credentials[configuredKey]; exists && !ambiguousCredentials[configuredKey] {
+						tsigKeyName = configuredKey
+						tsigAlgorithm = credential.algorithm
+						tsigSecret = credential.secret
+					} else if ambiguousCredentials[configuredKey] || mdns.CanonicalName(strings.TrimSpace(input.TSIGKeyName)) != configuredKey || input.TSIGSecret == "" {
+						continue
+					}
+				}
+			}
+			var fetchErr error
+			records, fetchErr = fetch(ctx, endpoint, configured.Name, tsigKeyName, tsigAlgorithm, tsigSecret, options)
+			if fetchErr == nil {
+				transferred = true
+				break
+			}
+		}
+		if !transferred {
+			zone.TransferError = "AXFR failed, credentials were unavailable, or the response was invalid"
+			result.Zones = append(result.Zones, zone)
+			continue
+		}
+		transfer, masterBytes, formatErr := formatBINDAXFRMigrationReport(configured.Name, records)
+		if formatErr != nil || totalMasterBytes+masterBytes > 64<<20 {
+			zone.TransferError = "AXFR output is invalid or exceeds the migration preview limit"
+			result.Zones = append(result.Zones, zone)
+			continue
+		}
+		totalMasterBytes += masterBytes
+		zone.Transfer = &transfer
+		result.Zones = append(result.Zones, zone)
+	}
+	return result, nil
+}
+
+func formatBINDAXFRMigrationReport(name string, records []mdns.RR) (bindAXFRMigrationReport, int, error) {
+	var master strings.Builder
+	master.WriteString("$ORIGIN ")
+	master.WriteString(mdns.CanonicalName(name))
+	master.WriteByte('\n')
+	recordTypes := make(map[string]int)
+	for i, record := range records {
+		if record == nil {
+			return bindAXFRMigrationReport{}, 0, service.ErrValidation
+		}
+		if i == len(records)-1 {
+			continue
+		}
+		text := record.String() + "\n"
+		if master.Len()+len(text) > maxZoneImportSize {
+			return bindAXFRMigrationReport{}, 0, service.ErrValidation
+		}
+		master.WriteString(text)
+		if record.Header().Rrtype != mdns.TypeSOA {
+			recordType := mdns.TypeToString[record.Header().Rrtype]
+			if recordType == "" {
+				recordType = fmt.Sprintf("TYPE%d", record.Header().Rrtype)
+			}
+			recordTypes[recordType]++
+		}
+	}
+	zone, importedRecords, err := parseBindZone(name, []byte(master.String()), nil)
+	if err != nil {
+		return bindAXFRMigrationReport{}, 0, err
+	}
+	return bindAXFRMigrationReport{
+		Name: zone.Name, Serial: zone.Serial, RecordCount: len(importedRecords),
+		RecordsByType: recordTypes, MasterFile: master.String(),
+	}, master.Len(), nil
+}
+
+func parseBindZone(name string, body []byte, includeFS fs.FS) (service.ZoneInput, []service.RecordInput, error) {
 	name = strings.TrimSuffix(strings.TrimSpace(name), ".")
 	if name == "" {
 		return service.ZoneInput{}, nil, service.ErrValidation
@@ -524,8 +1085,12 @@ func parseBindZone(name string, body []byte) (service.ZoneInput, []service.Recor
 	if _, valid := mdns.IsDomainName(origin); !valid {
 		return service.ZoneInput{}, nil, service.ErrValidation
 	}
+	if includeFS == nil {
+		includeFS = bindIncludeFS{}
+	}
 	parser := mdns.NewZoneParser(strings.NewReader(string(body)), origin, "")
-	parser.SetIncludeAllowed(false)
+	parser.SetIncludeFS(includeFS)
+	parser.SetIncludeAllowed(true)
 	zone := service.ZoneInput{Name: origin, Kind: "primary"}
 	if ttl, ok := bindDefaultTTL(body); ok {
 		zone.DefaultTTL = ttl
@@ -546,6 +1111,8 @@ func parseBindZone(name string, body []byte) (service.ZoneInput, []service.Recor
 			zone.MName, zone.RName = soa.Ns, soa.Mbox
 			zone.Refresh, zone.Retry, zone.Expire = soa.Refresh, soa.Retry, soa.Expire
 			zone.MinimumTTL = soa.Minttl
+			zone.SOATTL = soa.Hdr.Ttl
+			zone.SOAComment = normalizeBINDComment(parser.Comment())
 			continue
 		}
 		fields := strings.Fields(rr.String())
@@ -559,13 +1126,18 @@ func parseBindZone(name string, body []byte) (service.ZoneInput, []service.Recor
 		records = append(records, service.RecordInput{
 			Name: header.Name, Type: typeName,
 			Class: mdns.ClassToString[header.Class], TTL: header.Ttl,
-			RData: strings.Join(fields[4:], " "),
+			RData:   strings.Join(fields[4:], " "),
+			Comment: normalizeBINDComment(parser.Comment()),
 		})
 	}
 	if parser.Err() != nil || !soaFound {
 		return service.ZoneInput{}, nil, service.ErrValidation
 	}
 	return zone, records, nil
+}
+
+func normalizeBINDComment(comment string) string {
+	return service.NormalizeBINDComment(comment)
 }
 
 func bindDefaultTTL(body []byte) (uint32, bool) {

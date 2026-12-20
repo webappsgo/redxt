@@ -6,6 +6,7 @@
       .map(name => [name, document.querySelector(`meta[name="pwa-${name}"]`)?.content || ''])
   );
   const buildStamp = document.querySelector('meta[name="build-stamp"]')?.content || '';
+  const appName = document.querySelector('meta[name="application-name"]')?.content || 'redxt';
   const recoveredKey = 'redxt_recovered';
   const banners = new Map();
   let formDirty = false;
@@ -22,6 +23,7 @@
     error: { icon: '✗', duration: null },
     warning: { icon: '⚠', duration: 'data-toast-warning-duration' },
     info: { icon: 'ℹ', duration: 'data-toast-duration' },
+    security: { icon: '◆', duration: null },
   };
 
   function configuredToastDuration(container, attribute) {
@@ -229,6 +231,10 @@
     return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   }
 
+  function workerRequired() {
+    return document.querySelector('meta[name="service-worker"][content="required"]') !== null;
+  }
+
   function offerUpdate(registration) {
     if (!isInstalledApp()) {
       if (registration.waiting) registration.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -259,15 +265,26 @@
 
   async function registerWorker() {
     if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+    if (!isInstalledApp() && !workerRequired()) {
+      await removeServiceWorkers();
+      return;
+    }
     try {
-      const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
       const variant = document.querySelector('meta[name="offline-variant"]')?.content || '';
       if (variant) {
         const ready = await navigator.serviceWorker.ready;
         const worker = navigator.serviceWorker.controller || ready.active || registration.active;
         worker?.postMessage({ type: 'OFFLINE_VARIANT', variant });
       }
-      if (registration.waiting && navigator.serviceWorker.controller) offerUpdate(registration);
+      if (registration.waiting && navigator.serviceWorker.controller) applyUpdate(registration);
+      const checkForUpdate = () => registration.update().catch(() => {});
+      checkForUpdate();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkForUpdate();
+      });
+      window.addEventListener('online', checkForUpdate);
+      window.setInterval(checkForUpdate, 60 * 60 * 1000);
       registration.addEventListener('updatefound', () => {
         const worker = registration.installing;
         if (!worker) return;
@@ -275,11 +292,27 @@
           if (worker.state === 'installed' && navigator.serviceWorker.controller) offerUpdate(registration);
         });
       });
-      window.setInterval(() => {
-        registration.update().catch(() => {});
-      }, 60 * 60 * 1000);
     } catch (_) {
       // The site remains usable when service workers are unavailable.
+    }
+  }
+
+  async function removeServiceWorkers() {
+    const appScope = new URL('/', window.location.href).href;
+    try {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.allSettled(registrations
+        .filter(registration => registration.scope === appScope)
+        .map(registration => registration.unregister()));
+    } catch (_) {
+      // Registration storage may be unavailable; cache cleanup still proceeds.
+    }
+    try {
+      const names = await caches.keys();
+      const prefix = `${appName}-`;
+      await Promise.allSettled(names.filter(name => name.startsWith(prefix)).map(name => caches.delete(name)));
+    } catch (_) {
+      // Cache storage may be unavailable; the page remains usable without a service worker.
     }
   }
 
@@ -295,9 +328,9 @@
   }
 
   function rememberOfflineStrings() {
-    if (!('caches' in window)) return;
+    if (!('caches' in window) || (!isInstalledApp() && !workerRequired())) return;
     const content = JSON.stringify(offlineStrings());
-    caches.open('redxt-offline-strings')
+    caches.open(`${appName}-offline-strings`)
       .then(cache => cache.put('/offline-strings.json', new Response(content, {
         headers: { 'Content-Type': 'application/json' },
       })))
@@ -602,6 +635,247 @@
     });
   }
 
+  function installConsentEnhancement() {
+    document.addEventListener('click', event => {
+      if (!(event.target instanceof Element)) return;
+      const trigger = event.target.closest('[data-js-cookie-preferences]');
+      const dialog = document.getElementById('cookie-preferences-modal');
+      if (!trigger || !(dialog instanceof HTMLDialogElement) || typeof dialog.showModal !== 'function' || dialog.open) return;
+      event.preventDefault();
+      dialog.returnFocus = trigger;
+      dialog.addEventListener('close', () => dialog.returnFocus?.focus(), { once: true });
+      dialog.showModal();
+    });
+
+    document.addEventListener('submit', event => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-consent-enhance') || form.dataset.consentNativeFallback === 'true') return;
+      const action = new URL(form.action, window.location.href);
+      if (action.origin !== window.location.origin) return;
+      event.preventDefault();
+      const submitter = event.submitter;
+      const body = new FormData(form);
+      if (submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) {
+        if (submitter.name) body.set(submitter.name, submitter.value);
+      }
+
+      fetch(action, {
+        method: form.method.toUpperCase(),
+        body,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'text/html' },
+      }).then(response => {
+        if (!response.ok) throw new Error('Consent request failed');
+        form.dispatchEvent(new Event('submitcomplete', { bubbles: true }));
+        form.closest('#cookie-consent')?.remove();
+        const dialog = form.closest('dialog');
+        if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close();
+      }).catch(() => {
+        form.dispatchEvent(new Event('submiterror', { bubbles: true }));
+        form.dataset.consentNativeFallback = 'true';
+        if (submitter instanceof HTMLButtonElement || submitter instanceof HTMLInputElement) form.requestSubmit(submitter);
+        else form.requestSubmit();
+        delete form.dataset.consentNativeFallback;
+      });
+    });
+  }
+
+  function installSingleSubmitState() {
+    const inputStates = new WeakMap();
+    const loadingDefault = document.getElementById('toast-container')?.dataset.loadingDefault || '';
+
+    function setBusy(form, busy) {
+      Array.from(form.elements).filter(button => button.type === 'submit').forEach(button => {
+        if (busy) {
+          button.style.setProperty('--btn-hold-width', `${button.offsetWidth}px`);
+          button.setAttribute('aria-busy', 'true');
+          button.setAttribute('aria-disabled', 'true');
+          const loading = button.dataset.loadingText || loadingDefault;
+          button.dataset.loadingText = loading;
+          if (button instanceof HTMLInputElement) {
+            inputStates.set(button, button.value);
+            button.value = loading;
+          } else {
+            button.dataset.idleText = button.textContent;
+            button.textContent = loading;
+          }
+        } else {
+          button.removeAttribute('aria-busy');
+          button.removeAttribute('aria-disabled');
+          if (button instanceof HTMLInputElement) {
+            const value = inputStates.get(button);
+            if (value !== undefined) {
+              button.value = value;
+              inputStates.delete(button);
+            }
+          } else if (button.dataset.idleText) {
+            button.textContent = button.dataset.idleText;
+          }
+          button.style.removeProperty('--btn-hold-width');
+        }
+      });
+      if (busy) form.dataset.submitting = 'true';
+      else delete form.dataset.submitting;
+    }
+
+    document.addEventListener('submit', event => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement)) return;
+      if (form.method === 'dialog') return;
+      if (form.dataset.confirmMessage && form.dataset.confirmApproved !== 'true') return;
+      if (form.dataset.submitting) {
+        event.preventDefault();
+        return;
+      }
+      setBusy(form, true);
+    }, true);
+
+    for (const eventName of ['submiterror', 'submitcomplete']) {
+      document.addEventListener(eventName, event => {
+        if (event.target instanceof HTMLFormElement) setBusy(event.target, false);
+      });
+    }
+
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) {
+        document.querySelectorAll('form[data-submitting]').forEach(form => setBusy(form, false));
+      }
+    });
+  }
+
+  function initializeComponentGallery() {
+    if (window.location.pathname !== '/debug/components') return;
+    document.querySelectorAll('input[data-indeterminate]').forEach(input => {
+      input.indeterminate = true;
+    });
+  }
+
+  function installNotificationChannel() {
+    const bell = document.querySelector('.notification-bell[data-notification-ws][data-notification-history]');
+    if (!bell || !window.WebSocket) return;
+
+    const summary = bell.querySelector('summary');
+    if (!summary) return;
+    let socket = null;
+    let reconnectDelay = 1000;
+    let reconnectTimer = null;
+    let pollTimer = null;
+    let manuallyClosed = false;
+
+    function setUnreadCount(count) {
+      const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+      let badge = summary.querySelector('[data-notification-count]');
+      if (safeCount === 0) {
+        badge?.remove();
+        return;
+      }
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'badge';
+        summary.append(badge);
+      }
+      badge.dataset.notificationCount = String(safeCount);
+      badge.textContent = safeCount > 9 ? '9+' : String(safeCount);
+      const label = bell.dataset.unreadTemplate || String(safeCount);
+      badge.setAttribute('aria-label', label.replace('{count}', String(safeCount)));
+    }
+
+    async function pollHistory() {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch(bell.dataset.notificationHistory, {
+          credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+          headers: { Accept: 'text/html' },
+        });
+        if (!response.ok) return;
+        const html = await response.text();
+        const page = new DOMParser().parseFromString(html, 'text/html');
+        const incomingBell = page.querySelector('.notification-bell');
+        const incomingBadge = incomingBell?.querySelector('[data-notification-count]');
+        setUnreadCount(Number(incomingBadge?.dataset.notificationCount || 0));
+        const incomingDropdown = incomingBell?.querySelector('.notification-dropdown');
+        const currentDropdown = bell.querySelector('.notification-dropdown');
+        if (incomingDropdown && currentDropdown) currentDropdown.replaceWith(incomingDropdown.cloneNode(true));
+      } catch {
+        // A later poll or reconnect retries transient network failures.
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer !== null) return;
+      pollHistory();
+      pollTimer = window.setInterval(pollHistory, 15000);
+    }
+
+    function stopPolling() {
+      if (pollTimer === null) return;
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+
+    function reconnect() {
+      if (manuallyClosed || reconnectTimer !== null) return;
+      startPolling();
+      const jitter = 0.8 + Math.random() * 0.4;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, Math.round(reconnectDelay * jitter));
+      reconnectDelay = Math.min(30000, reconnectDelay * 2);
+    }
+
+    function connect() {
+      if (manuallyClosed) return;
+      const address = new URL(bell.dataset.notificationWs, window.location.href);
+      address.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      try {
+        socket = new WebSocket(address);
+      } catch {
+        reconnect();
+        return;
+      }
+      socket.addEventListener('open', () => {
+        reconnectDelay = 1000;
+        stopPolling();
+        pollHistory();
+      });
+      socket.addEventListener('message', event => {
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          socket.close(1008, 'invalid message');
+          return;
+        }
+        if (message.type === 'unread_count' && Number.isInteger(message.count)) {
+          setUnreadCount(message.count);
+        } else if (message.type === 'notification') {
+          const type = ['success', 'info', 'warning', 'error', 'security'].includes(message.level) ? message.level : 'info';
+          showToast([message.title, message.body].filter(Boolean).join(': '), type);
+          pollHistory();
+        } else if (message.type === 'ping') {
+          socket.send(JSON.stringify({ type: 'pong' }));
+        } else {
+          socket.close(1008, 'invalid message');
+        }
+      });
+      socket.addEventListener('close', reconnect, { once: true });
+      socket.addEventListener('error', () => socket.close());
+    }
+
+    window.addEventListener('pagehide', () => {
+      manuallyClosed = true;
+      stopPolling();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      socket?.close(1000, 'page hidden');
+    }, { once: true });
+    connect();
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     setDirtyState();
     observeNetwork();
@@ -611,7 +885,12 @@
     installCopyControls();
     installNavigationDrawer();
     installProfileMenu();
+    installSingleSubmitState();
     installNativeDialogs();
-    registerWorker();
+    installConsentEnhancement();
+    installNotificationChannel();
+    initializeComponentGallery();
   }, { once: true });
+  if (document.readyState === 'complete') registerWorker();
+  else window.addEventListener('load', registerWorker, { once: true });
 })();

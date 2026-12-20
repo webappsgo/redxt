@@ -44,6 +44,15 @@ const (
 	CategoryTokenUsage = "token_usage"
 )
 
+// Audit sources identify the transport that initiated an action.
+const (
+	AuditSourceWeb       = "web"
+	AuditSourceAPI       = "api"
+	AuditSourceMCP       = "mcp"
+	AuditSourceCLI       = "cli"
+	AuditSourceScheduler = "scheduler"
+)
+
 // Audit results from the PART 11 required-field table.
 const (
 	// ResultSuccess marks an action that completed.
@@ -141,6 +150,8 @@ type AuditEntry struct {
 	Result string `json:"result"`
 	// NodeID is the cluster node that produced the entry.
 	NodeID string `json:"node_id,omitempty"`
+	// Source identifies the transport that initiated the action.
+	Source string `json:"source,omitempty"`
 }
 
 // Audit writes one JSON Lines audit record.
@@ -159,8 +170,14 @@ type AuditEntry struct {
 // Nothing is written when the audit log is disabled in the
 // configuration.
 func (l *Logger) Audit(e AuditEntry) {
+	_ = l.WriteAudit(e)
+}
+
+// WriteAudit writes one audit entry and reports whether the authoritative
+// audit file accepted it.
+func (l *Logger) WriteAudit(e AuditEntry) bool {
 	if !l.auditEnabled || l.audit == nil || l.audit.file == nil {
-		return
+		return false
 	}
 
 	if e.ID == "" {
@@ -177,6 +194,7 @@ func (l *Logger) Audit(e AuditEntry) {
 	e.Severity = sanitize(e.Severity)
 	e.Result = sanitize(e.Result)
 	e.NodeID = sanitize(e.NodeID)
+	e.Source = sanitize(e.Source)
 	e.Actor = sanitizeActor(e.Actor)
 	if e.Target != nil {
 		e.Target = &AuditTarget{
@@ -189,11 +207,13 @@ func (l *Logger) Audit(e AuditEntry) {
 	encoded, err := json.Marshal(e)
 	if err != nil {
 		l.Errorf("audit log encode failed for event %q: %v", e.Event, err)
-		return
+		return false
 	}
 	if err := l.audit.write(newPlainLine(string(encoded))); err != nil {
 		l.reportWriteFailure("audit", err)
+		return false
 	}
+	return true
 }
 
 // sanitizeActor strips control characters and escape sequences from

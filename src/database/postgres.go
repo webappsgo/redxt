@@ -30,18 +30,24 @@ var (
 )
 
 var postgresGeneratedIDTables = map[string]struct{}{
-	"admins":         {},
-	"admin_sessions": {},
-	"custom_domains": {},
-	"dnssec_keys":    {},
-	"invitations":    {},
-	"organizations":  {},
-	"passkeys":       {},
-	"records":        {},
-	"tokens":         {},
-	"user_sessions":  {},
-	"users":          {},
-	"zones":          {},
+	"admins":                {},
+	"admin_sessions":        {},
+	"boot_asset_audit":      {},
+	"boot_assets":           {},
+	"custom_domains":        {},
+	"dnssec_keys":           {},
+	"invitations":           {},
+	"org_dhcp_leases":       {},
+	"org_dhcp_reservations": {},
+	"org_dhcp_scopes":       {},
+	"org_boot_profiles":     {},
+	"organizations":         {},
+	"passkeys":              {},
+	"records":               {},
+	"tokens":                {},
+	"user_sessions":         {},
+	"users":                 {},
+	"zones":                 {},
 }
 
 func openPostgres(cfg config.Database, name string) (*DB, error) {
@@ -273,11 +279,11 @@ type queryRewriteConn struct {
 }
 
 func (c *queryRewriteConn) Prepare(query string) (driver.Stmt, error) {
-	return c.Conn.Prepare(postgresPlaceholderQuery(query))
+	return c.Conn.Prepare(postgresPlaceholderQuery(rewriteSharedTableNames(query)))
 }
 
 func (c *queryRewriteConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	query = postgresPlaceholderQuery(query)
+	query = postgresPlaceholderQuery(rewriteSharedTableNames(query))
 	if conn, ok := c.Conn.(driver.ConnPrepareContext); ok {
 		return conn.PrepareContext(ctx, query)
 	}
@@ -287,9 +293,9 @@ func (c *queryRewriteConn) PrepareContext(ctx context.Context, query string) (dr
 func (c *queryRewriteConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if conn, ok := c.Conn.(driver.ExecerContext); ok {
 		if !postgresInsertNeedsID(query) {
-			return conn.ExecContext(ctx, postgresPlaceholderQuery(query), args)
+			return conn.ExecContext(ctx, postgresPlaceholderQuery(rewriteSharedTableNames(query)), args)
 		}
-		return postgresInsertReturning(ctx, c.Conn, query, args)
+		return postgresInsertReturning(ctx, c.Conn, rewriteSharedTableNames(query), args)
 	}
 	return nil, driver.ErrSkip
 }
@@ -338,7 +344,7 @@ func postgresInsertReturning(ctx context.Context, conn driver.Conn, query string
 
 func (c *queryRewriteConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if conn, ok := c.Conn.(driver.QueryerContext); ok {
-		return conn.QueryContext(ctx, postgresPlaceholderQuery(query), args)
+		return conn.QueryContext(ctx, postgresPlaceholderQuery(rewriteSharedTableNames(query)), args)
 	}
 	return nil, driver.ErrSkip
 }

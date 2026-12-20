@@ -25,4 +25,7 @@ func TestDashboardBuildsValidJSONWithPrefixedExpressions(t *testing.T) {
 	if !strings.Contains(string(body), "redxt_http_requests_total") {
 		t.Fatalf("expected a redxt_-prefixed expression in dashboard JSON")
 	}
+	if !strings.Contains(string(body), "redxt_dns_forwarder_healthy") {
+		t.Fatalf("expected a DNS forwarder health panel in dashboard JSON")
+	}
 }

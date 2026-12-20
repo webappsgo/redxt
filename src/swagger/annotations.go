@@ -42,6 +42,8 @@ const (
 const (
 	// KindString is a UTF-8 text value.
 	KindString Kind = "string"
+	// KindBinary is one binary file part in a multipart request.
+	KindBinary Kind = "binary"
 	// KindInt is a 64-bit signed integer value.
 	KindInt Kind = "int"
 	// KindFloat is a double precision floating point value.
@@ -59,7 +61,7 @@ const (
 // Valid reports whether k is one of the defined kinds.
 func (k Kind) Valid() bool {
 	switch k {
-	case KindString, KindInt, KindFloat, KindBool, KindTime, KindJSON, KindObject:
+	case KindString, KindBinary, KindInt, KindFloat, KindBool, KindTime, KindJSON, KindObject:
 		return true
 	default:
 		return false
@@ -78,6 +80,8 @@ func (k Kind) OpenAPIType() (string, string) {
 		return "boolean", ""
 	case KindTime:
 		return "string", "date-time"
+	case KindBinary:
+		return "string", "binary"
 	case KindJSON:
 		return "object", ""
 	case KindObject:
@@ -183,6 +187,8 @@ type Field struct {
 	// Required marks the field as always present (responses) or
 	// mandatory (requests).
 	Required bool
+	// Nullable marks a present field whose JSON value may be null.
+	Nullable bool
 	// Description is the human-readable documentation for the field.
 	Description string
 }
@@ -251,13 +257,20 @@ type Operation struct {
 	Tag string
 	// Auth is the credential the endpoint requires.
 	Auth Auth
+	// RequiredTokenScope is an additional token scope required by the handler.
+	RequiredTokenScope string
 	// Internal excludes service and diagnostic operations from GraphQL and MCP.
 	Internal bool
+	// GraphQLExcluded omits a public operation with a response shape that cannot
+	// be described by the registered GraphQL object types. MCP remains available.
+	GraphQLExcluded bool
 	// Params are the path, query, and header parameters.
 	Params []Param
 	// RequestType names the object type carried in the request body.
 	// An empty value means the operation takes no body.
 	RequestType string
+	// RequestContentType overrides the request media type. Empty means application/json.
+	RequestContentType string
 	// ResponseKind is the kind of the success payload. KindObject uses
 	// ResponseType; KindJSON is a free-form document.
 	ResponseKind Kind
@@ -266,9 +279,15 @@ type Operation struct {
 	ResponseType string
 	// ResponseList marks a success payload that is a list.
 	ResponseList bool
-	// SuccessStatus overrides the default 200 success status. A 204 response
-	// has no content and is documented without a response schema.
+	// SuccessStatus overrides the default 200 success status. A 101 WebSocket
+	// upgrade and responses marked ResponseBodyless have no content schema.
 	SuccessStatus int
+	// ResponseBodyless declares a successful response with no body, including
+	// statuses such as 202 Accepted that may still carry an error envelope.
+	ResponseBodyless bool
+	// ErrorStatuses lists additional status codes that return the standard
+	// error envelope beyond the common API error responses.
+	ErrorStatuses []int
 	// ResponseContentType overrides the success media type. Empty means
 	// application/json.
 	ResponseContentType string
@@ -314,7 +333,7 @@ func (o Operation) IsMutation() bool {
 // IsGraphQLRead reports whether an operation is a public read that GraphQL
 // may expose.
 func (o Operation) IsGraphQLRead() bool {
-	return !o.Internal && !o.CookieWrite && !o.Personalized && !o.Redirect && o.Auth == AuthNone && o.Method == "GET" && o.Binary == ""
+	return !o.Internal && !o.GraphQLExcluded && !o.CookieWrite && !o.Personalized && !o.Redirect && o.Auth == AuthNone && o.Method == "GET" && o.Binary == ""
 }
 
 // GraphQLName returns the preferred GraphQL field name derived from the
@@ -609,17 +628,25 @@ func validateOperation(op Operation) error {
 	if !op.ResponseKind.Valid() {
 		return fmt.Errorf("swagger: operation %q has invalid response kind %q", op.ID, op.ResponseKind)
 	}
-	if op.SuccessStatus != 0 && (op.SuccessStatus < 200 || op.SuccessStatus >= 300) {
+	if op.SuccessStatus != 0 && op.SuccessStatus != http.StatusSwitchingProtocols && (op.SuccessStatus < 200 || op.SuccessStatus >= 300) {
 		return fmt.Errorf("swagger: operation %q has invalid success status %d", op.ID, op.SuccessStatus)
 	}
-	if op.SuccessStatus == http.StatusNoContent && (op.ResponseList || op.ResponseType != "") {
-		return fmt.Errorf("swagger: operation %q gives a 204 response a content schema", op.ID)
+	if op.ResponseBodyless && (op.ResponseList || op.ResponseType != "") {
+		return fmt.Errorf("swagger: operation %q gives a bodyless response a content schema", op.ID)
+	}
+	if (op.SuccessStatus == http.StatusNoContent || op.SuccessStatus == http.StatusSwitchingProtocols) && (op.ResponseList || op.ResponseType != "") {
+		return fmt.Errorf("swagger: operation %q gives a bodyless response a content schema", op.ID)
 	}
 	if op.ResponseKind == KindObject && op.ResponseType == "" {
 		return fmt.Errorf("swagger: operation %q has an object response with no response type", op.ID)
 	}
 	if op.ResponseKind != KindObject && op.ResponseType != "" {
 		return fmt.Errorf("swagger: operation %q sets a response type but its kind is %q", op.ID, op.ResponseKind)
+	}
+	for _, status := range op.ErrorStatuses {
+		if status < 400 || status >= 600 || status == op.SuccessStatus {
+			return fmt.Errorf("swagger: operation %q has invalid additional error status %d", op.ID, status)
+		}
 	}
 	if op.GraphQLName() == "" {
 		return fmt.Errorf("swagger: operation %q produces an empty GraphQL field name", op.ID)
@@ -822,8 +849,216 @@ func pathPlaceholders(path string) []string {
 // The Swagger and GraphiQL transports are deliberately absent: they
 // carry the documentation, they are not part of the documented API
 // surface, and listing them would make GraphQL describe itself.
-func RegisterServerOperations(r *Registry) error {
+func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 	types := []ObjectType{
+		{
+			Name: "AdminAgent", Description: "Safe operational metadata for one admin-managed agent; credential material is excluded.",
+			Fields: []Field{
+				{Name: "agent_id", Kind: KindString, Required: true, Description: "Agent identifier."},
+				{Name: "name", Kind: KindString, Required: true, Description: "Agent display name."},
+				{Name: "hostname", Kind: KindString, Required: true, Description: "Reported host name."},
+				{Name: "os", Kind: KindString, Required: true, Description: "Reported operating system."},
+				{Name: "arch", Kind: KindString, Required: true, Description: "Reported processor architecture."},
+				{Name: "version", Kind: KindString, Required: true, Description: "Running agent version."},
+				{Name: "tags", Kind: KindString, List: true, Required: true, Description: "Agent tags."},
+				{Name: "status", Kind: KindString, Required: true, Description: "Current agent status."},
+				{Name: "health", Kind: KindString, Required: true, Description: "Derived agent health."},
+				{Name: "uptime_seconds", Kind: KindInt, Required: true, Description: "Reported process uptime in seconds."},
+				{Name: "interval_seconds", Kind: KindInt, Required: true, Description: "Current collection interval in seconds."},
+				{Name: "update_available", Kind: KindString, Required: true, Description: "Eligible update version, or empty."},
+				{Name: "update_required", Kind: KindString, Required: true, Description: "Required minimum version, or empty."},
+				{Name: "ip_address", Kind: KindString, Required: true, Description: "Agent's last reported client IP address."},
+				{Name: "network_addresses", Kind: KindString, List: true, Required: true, Description: "Validated non-loopback interface addresses reported by the agent."},
+				{Name: "public_addresses", Kind: KindString, List: true, Required: true, Description: "Validated public addresses discovered by the agent."},
+				{Name: "connected_at", Kind: KindTime, Required: true, Description: "Most recent registration time."},
+				{Name: "last_seen_at", Kind: KindTime, Required: true, Description: "Most recent heartbeat time."},
+				{Name: "created_at", Kind: KindTime, Required: true, Description: "Agent record creation time."},
+			},
+		},
+		{
+			Name: "AdminBootAsset", Description: "Published PXE asset metadata; storage paths are excluded.",
+			Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "name", Kind: KindString, Required: true}, {Name: "original_filename", Kind: KindString, Required: true}, {Name: "size_bytes", Kind: KindInt, Required: true}, {Name: "sha256", Kind: KindString, Required: true}, {Name: "source_kind", Kind: KindString, Required: true}, {Name: "source_host", Kind: KindString}, {Name: "state", Kind: KindString, Required: true}, {Name: "verification_status", Kind: KindString, Required: true}, {Name: "created_by", Kind: KindString, Required: true}, {Name: "created_at", Kind: KindTime, Required: true}, {Name: "updated_at", Kind: KindTime, Required: true}},
+		},
+		{
+			Name: "AdminBootAssetList", Description: "Paged instance-wide boot assets.",
+			Fields: []Field{{Name: "assets", Kind: KindObject, Ref: "AdminBootAsset", List: true, Required: true}},
+		},
+		{
+			Name: "AdminBootAssetUploadInput", Description: "Bounded multipart boot asset upload.", Input: true,
+			Fields: []Field{{Name: "file", Kind: KindBinary, Required: true}, {Name: "name", Kind: KindString}, {Name: "expected_digest", Kind: KindString}},
+		},
+		{
+			Name: "AdminBootAssetImportInput", Description: "Bounded HTTP(S) boot asset import.", Input: true,
+			Fields: []Field{{Name: "url", Kind: KindString, Required: true}, {Name: "max_size", Kind: KindInt, Required: true}, {Name: "expected_digest", Kind: KindString}},
+		},
+		{
+			Name: "AdminBootAssetDeleteResult", Description: "Boot asset revoke result.",
+			Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "message", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminTFTPAccessPolicy", Description: "TFTP-only source allowlist policy.",
+			Fields: []Field{{Name: "mode", Kind: KindString, Required: true}, {Name: "cidrs", Kind: KindString, List: true, Required: true}},
+		},
+		{
+			Name: "AdminTFTPAccessPatch", Description: "Set a TFTP source mode or CIDR allowlist.", Input: true,
+			Fields: []Field{{Name: "mode", Kind: KindString}, {Name: "cidrs", Kind: KindString, List: true}},
+		},
+		{
+			Name: "AdminDNSForwarderChoice", Description: "One configured upstream resolver.",
+			Fields: []Field{{Name: "profile", Kind: KindString, Required: true}, {Name: "transport", Kind: KindString, Required: true}, {Name: "endpoint", Kind: KindString}},
+		},
+		{
+			Name: "AdminDNSConditionalForwarder", Description: "A conditional DNS forwarding rule and its upstream pair.",
+			Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "match_type", Kind: KindString, Required: true}, {Name: "match_value", Kind: KindString, Required: true}, {Name: "enabled", Kind: KindBool, Required: true}, {Name: "primary", Kind: KindObject, Ref: "AdminDNSForwarderChoice", Required: true}, {Name: "secondary", Kind: KindObject, Ref: "AdminDNSForwarderChoice", Required: true}},
+		},
+		{
+			Name: "AdminDNSConditionalForwarders", Description: "Configured conditional DNS forwarding rules.",
+			Fields: []Field{{Name: "rules", Kind: KindObject, Ref: "AdminDNSConditionalForwarder", List: true, Required: true}},
+		},
+		{
+			Name: "AdminDNSConditionalForwarderInputChoice", Description: "Select a catalog or custom upstream.", Input: true,
+			Fields: []Field{{Name: "profile", Kind: KindString, Required: true}, {Name: "transport", Kind: KindString, Required: true}, {Name: "endpoint", Kind: KindString}},
+		},
+		{
+			Name: "AdminDNSConditionalForwarderInput", Description: "Configure one query match and its required distinct upstream pair.", Input: true,
+			Fields: []Field{{Name: "match_type", Kind: KindString, Required: true, Description: "subnet, domain, tld, or regex."}, {Name: "match_value", Kind: KindString, Required: true}, {Name: "enabled", Kind: KindBool}, {Name: "primary", Kind: KindObject, Ref: "AdminDNSConditionalForwarderInputChoice", Required: true}, {Name: "secondary", Kind: KindObject, Ref: "AdminDNSConditionalForwarderInputChoice", Required: true}},
+		},
+		{
+			Name: "AdminDNSConditionalForwardersPatch", Description: "Replace the complete conditional forwarding rule set.", Input: true,
+			Fields: []Field{{Name: "rules", Kind: KindObject, Ref: "AdminDNSConditionalForwarderInput", List: true, Required: true}},
+		},
+		{
+			Name: "AdminDNSClientGroupForwarder", Description: "A credential, client IP, or subnet group and its upstream pair.",
+			Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "name", Kind: KindString, Required: true}, {Name: "match_type", Kind: KindString, Required: true}, {Name: "match_value", Kind: KindString, Required: true}, {Name: "enabled", Kind: KindBool, Required: true}, {Name: "primary", Kind: KindObject, Ref: "AdminDNSForwarderChoice", Required: true}, {Name: "secondary", Kind: KindObject, Ref: "AdminDNSForwarderChoice", Required: true}},
+		},
+		{
+			Name: "AdminDNSClientGroups", Description: "Configured client-group forwarding overrides.",
+			Fields: []Field{{Name: "groups", Kind: KindObject, Ref: "AdminDNSClientGroupForwarder", List: true, Required: true}},
+		},
+		{
+			Name: "AdminDNSClientGroupForwarderInput", Description: "Configure a credential, IP, or subnet client group with a distinct upstream pair.", Input: true,
+			Fields: []Field{{Name: "name", Kind: KindString, Required: true}, {Name: "match_type", Kind: KindString, Required: true, Description: "credential, ip, or subnet."}, {Name: "match_value", Kind: KindString, Required: true}, {Name: "enabled", Kind: KindBool}, {Name: "primary", Kind: KindObject, Ref: "AdminDNSConditionalForwarderInputChoice", Required: true}, {Name: "secondary", Kind: KindObject, Ref: "AdminDNSConditionalForwarderInputChoice", Required: true}},
+		},
+		{
+			Name: "AdminDNSClientGroupsPatch", Description: "Replace all client-group forwarding overrides.", Input: true,
+			Fields: []Field{{Name: "groups", Kind: KindObject, Ref: "AdminDNSClientGroupForwarderInput", List: true, Required: true}},
+		},
+		{
+			Name: "AdminDNSClientCredential", Description: "Safe DNS client credential metadata; never includes a digest or certificate fingerprint.",
+			Fields: []Field{{Name: "id", Kind: KindString, Required: true}, {Name: "name", Kind: KindString, Required: true}, {Name: "doh_enabled", Kind: KindBool, Required: true}, {Name: "dot_enabled", Kind: KindBool, Required: true}, {Name: "enabled", Kind: KindBool, Required: true}, {Name: "created_at", Kind: KindString, Required: true}, {Name: "groups", Kind: KindString, List: true}},
+		},
+		{
+			Name: "AdminDNSClientCredentials", Description: "DNS client credentials safe metadata.",
+			Fields: []Field{{Name: "credentials", Kind: KindObject, Ref: "AdminDNSClientCredential", List: true, Required: true}},
+		},
+		{
+			Name: "AdminDNSClientCredentialCreate", Description: "Create DoH and/or DoT DNS client authentication.", Input: true,
+			Fields: []Field{{Name: "name", Kind: KindString, Required: true}, {Name: "doh_enabled", Kind: KindBool}, {Name: "dot_certificate_sha256", Kind: KindString}},
+		},
+		{
+			Name: "AdminDNSClientCredentialCreated", Description: "New DNS client credential and optional one-time DoH secret.",
+			Fields: []Field{{Name: "credential", Kind: KindObject, Ref: "AdminDNSClientCredential", Required: true}, {Name: "doh_secret", Kind: KindString}},
+		},
+		{
+			Name: "AdminDNSClientCredentialRotated", Description: "One-time replacement DoH secret.",
+			Fields: []Field{{Name: "id", Kind: KindString, Required: true}, {Name: "doh_secret", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminDNSClientCredentialRevoked", Description: "DNS client credential revocation result.",
+			Fields: []Field{{Name: "revoked", Kind: KindBool, Required: true}},
+		},
+		{
+			Name: "AdminAgentList", Description: "Registered admin-managed agents.",
+			Fields: []Field{{Name: "agents", Kind: KindObject, Ref: "AdminAgent", List: true, Required: true, Description: "Agent records."}},
+		},
+		{
+			Name: "AdminAgentTokenInput", Description: "Create one admin-managed agent enrollment credential.", Input: true,
+			Fields: []Field{{Name: "name", Kind: KindString}, {Name: "tags", Kind: KindString, List: true}},
+		},
+		{
+			Name: "AdminAgentTokenCreated", Description: "Agent enrollment credential returned once.",
+			Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "agent_id", Kind: KindString, Required: true}, {Name: "name", Kind: KindString, Required: true}, {Name: "tags", Kind: KindString, List: true, Required: true}, {Name: "token", Kind: KindString, Required: true}, {Name: "expires_at", Kind: KindTime, Required: true}, {Name: "scope", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminAgentPatch", Description: "Update an agent's display name or tags.", Input: true,
+			Fields: []Field{{Name: "name", Kind: KindString}, {Name: "tags", Kind: KindString, List: true}},
+		},
+		{
+			Name: "AdminAgentRemoved", Description: "Agent removal result.",
+			Fields: []Field{{Name: "removed", Kind: KindBool, Required: true}},
+		},
+		{
+			Name: "AdminAgentMetric", Description: "One agent-reported host metric sample.",
+			Fields: []Field{
+				{Name: "recorded_at", Kind: KindTime}, {Name: "cpu_percent", Kind: KindFloat},
+				{Name: "memory_percent", Kind: KindFloat}, {Name: "memory_used_bytes", Kind: KindInt},
+				{Name: "memory_total_bytes", Kind: KindInt}, {Name: "disk_percent", Kind: KindFloat},
+				{Name: "disk_used_bytes", Kind: KindInt}, {Name: "disk_total_bytes", Kind: KindInt},
+				{Name: "network_rx_bytes", Kind: KindInt}, {Name: "network_tx_bytes", Kind: KindInt},
+				{Name: "load_1", Kind: KindFloat}, {Name: "load_5", Kind: KindFloat},
+				{Name: "load_15", Kind: KindFloat}, {Name: "custom_metrics", Kind: KindJSON},
+			},
+		},
+		{
+			Name: "AdminAgentMetricRecord", Description: "Stored agent metric sample.",
+			Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "recorded_at", Kind: KindTime}, {Name: "cpu_percent", Kind: KindFloat}, {Name: "memory_percent", Kind: KindFloat}, {Name: "memory_used_bytes", Kind: KindInt}, {Name: "memory_total_bytes", Kind: KindInt}, {Name: "disk_percent", Kind: KindFloat}, {Name: "disk_used_bytes", Kind: KindInt}, {Name: "disk_total_bytes", Kind: KindInt}, {Name: "network_rx_bytes", Kind: KindInt}, {Name: "network_tx_bytes", Kind: KindInt}, {Name: "load_1", Kind: KindFloat}, {Name: "load_5", Kind: KindFloat}, {Name: "load_15", Kind: KindFloat}, {Name: "custom_metrics", Kind: KindJSON}},
+		},
+		{
+			Name: "AdminAgentMetrics", Description: "Newest-first history of agent metric samples.",
+			Fields: []Field{{Name: "samples", Kind: KindObject, Ref: "AdminAgentMetricRecord", List: true, Required: true}},
+		},
+		{
+			Name: "AdminAgentRegistrationInput", Description: "Initial admin agent identity and host information.", Input: true,
+			Fields: []Field{{Name: "hostname", Kind: KindString, Required: true}, {Name: "os", Kind: KindString, Required: true}, {Name: "arch", Kind: KindString, Required: true}, {Name: "version", Kind: KindString, Required: true}, {Name: "interval_seconds", Kind: KindInt, Required: true}, {Name: "tags", Kind: KindString, List: true}, {Name: "display_name", Kind: KindString}},
+		},
+		{
+			Name: "AdminAgentSigningKey", Description: "Server signing key metadata returned during agent registration.",
+			Fields: []Field{{Name: "kid", Kind: KindString, Required: true}, {Name: "public_key", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminAgentRegistration", Description: "Registered admin agent identity and server verification key.",
+			Fields: []Field{{Name: "agent_id", Kind: KindString, Required: true}, {Name: "name", Kind: KindString, Required: true}, {Name: "scope", Kind: KindString, Required: true}, {Name: "server_time", Kind: KindString, Required: true}, {Name: "signing_key", Kind: KindObject, Ref: "AdminAgentSigningKey", Required: true}},
+		},
+		{
+			Name: "AdminAgentHeartbeatInput", Description: "Agent process liveness, release status, and discovered addresses.", Input: true,
+			Fields: []Field{{Name: "uptime_seconds", Kind: KindInt, Required: true}, {Name: "interval_seconds", Kind: KindInt, Required: true}, {Name: "version", Kind: KindString, Required: true}, {Name: "update_available", Kind: KindString, Required: true}, {Name: "update_required", Kind: KindString, Required: true}, {Name: "policy_state", Kind: KindString, Description: "ok or key_unknown; omission defaults to ok."}, {Name: "network_addresses", Kind: KindString, List: true, Description: "Non-loopback IPv4 and IPv6 addresses assigned to active interfaces."}, {Name: "public_addresses", Kind: KindString, List: true, Description: "Public IPv4 and IPv6 addresses discovered by the configured lookup service."}},
+		},
+		{
+			Name: "AdminAgentHeartbeat", Description: "Accepted agent liveness state.",
+			Fields: []Field{{Name: "agent_id", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}, {Name: "last_seen_at", Kind: KindTime, Required: true}},
+		},
+		{
+			Name: "AdminAgentReportInput", Description: "Batch of host metrics reported by an admin agent.", Input: true,
+			Fields: []Field{{Name: "samples", Kind: KindObject, Ref: "AdminAgentMetric", List: true, Required: true}},
+		},
+		{
+			Name: "AdminAgentReport", Description: "Number of accepted agent metric samples.",
+			Fields: []Field{{Name: "accepted", Kind: KindInt, Required: true}},
+		},
+		{
+			Name: "AdminAgentInstruction", Description: "Signed server-to-agent instruction envelope.",
+			Fields: []Field{{Name: "payload", Kind: KindJSON, Required: true}, {Name: "signature", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminAgentTokenRotated", Description: "Replacement admin agent credential returned once.",
+			Fields: []Field{{Name: "agent_id", Kind: KindString, Required: true}, {Name: "token", Kind: KindString, Required: true}, {Name: "scope", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminAgentSigningKeyRotateInput", Description: "Fresh authentication proof for server-wide agent signing-key rotation.", Input: true,
+			Fields: []Field{{Name: "current_password", Kind: KindString, Required: true}, {Name: "totp_code", Kind: KindString, Description: "TOTP code or recovery key when configured."}, {Name: "challenge_id", Kind: KindString, Description: "Passkey reauthentication challenge ID when passkey is used."}, {Name: "credential", Kind: KindJSON, Description: "WebAuthn assertion when passkey is used."}},
+		},
+		{
+			Name: "AdminAgentSigningKeyRevokeInput", Description: "Old key ID and fresh authentication proof for server-wide key revocation.", Input: true,
+			Fields: []Field{{Name: "kid", Kind: KindString, Required: true, Description: "Exactly 16 lowercase hexadecimal characters; cannot identify the current signing key."}, {Name: "current_password", Kind: KindString, Required: true}, {Name: "totp_code", Kind: KindString, Description: "TOTP code or recovery key when configured."}, {Name: "challenge_id", Kind: KindString, Description: "Passkey reauthentication challenge ID when passkey is used."}, {Name: "credential", Kind: KindJSON, Description: "WebAuthn assertion when passkey is used."}},
+		},
+		{
+			Name: "AdminAgentSigningKeyRotated", Description: "New public signing-key ID and number of agent rollover instructions queued.",
+			Fields: []Field{{Name: "kid", Kind: KindString, Required: true}, {Name: "previous_kid", Kind: KindString, Required: true}, {Name: "agents", Kind: KindInt, Required: true}},
+		},
+		{
+			Name: "AdminAgentSigningKeyRevoked", Description: "Revoked public signing-key ID and number of agent revocation instructions queued.",
+			Fields: []Field{{Name: "kid", Kind: KindString, Required: true}, {Name: "agents", Kind: KindInt, Required: true}},
+		},
 		{
 			Name:        "HealthStatus",
 			Description: "Public health document served without authentication.",
@@ -979,6 +1214,88 @@ func RegisterServerOperations(r *Registry) error {
 			},
 		},
 		{
+			Name: "ClusterNodeSettings", Description: "This node's configured identity.",
+			Fields: []Field{
+				{Name: "id", Kind: KindString, Required: true},
+				{Name: "display_name", Kind: KindString, Required: true},
+				{Name: "public_url", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "ClusterNodeSettingsPatch", Description: "Partial update of this node's identity.", Input: true,
+			Fields: []Field{
+				{Name: "node_id", Kind: KindString, Description: "Accepted only before joining a cluster."},
+				{Name: "display_name", Kind: KindString},
+				{Name: "public_url", Kind: KindString},
+			},
+		},
+		{
+			Name: "ClusterIdentity", Description: "Identity and routing information returned only to a valid cluster API key.",
+			Fields: []Field{
+				{Name: "instance_id", Kind: KindString, Required: true, Description: "Process-scoped random 128-bit identifier."},
+				{Name: "node_id", Kind: KindString, Required: true},
+				{Name: "cluster_id", Kind: KindJSON, Description: "Cluster identifier; standalone instances do not join a cluster."},
+				{Name: "role", Kind: KindString, Required: true, Description: "primary, member, or standalone."},
+				{Name: "primary_url", Kind: KindString, Required: true},
+				{Name: "join_url", Kind: KindString, Required: true},
+			},
+		},
+		{
+			Name: "ClusterNode", Description: "Safe cluster node identity and heartbeat fields; private addresses are omitted.",
+			Fields: []Field{
+				{Name: "id", Kind: KindString, Required: true},
+				{Name: "display_name", Kind: KindString, Required: true},
+				{Name: "public_url", Kind: KindString, Required: true},
+				{Name: "hostname", Kind: KindString, Required: true},
+				{Name: "version", Kind: KindString, Required: true},
+				{Name: "commit_hash", Kind: KindString, Required: true},
+				{Name: "status", Kind: KindString, Required: true},
+				{Name: "last_heartbeat", Kind: KindTime, Required: true},
+				{Name: "joined_at", Kind: KindTime, Required: true},
+				{Name: "uptime_seconds", Kind: KindInt, Required: true},
+			},
+		},
+		{
+			Name: "ClusterNodeSystem", Description: "Latest public-safe system sample; missing or stale values are null.",
+			Fields: []Field{
+				{Name: "cpu_percent", Kind: KindFloat, Required: true, Nullable: true}, {Name: "memory_used_bytes", Kind: KindInt, Required: true, Nullable: true},
+				{Name: "memory_total_bytes", Kind: KindInt, Required: true, Nullable: true}, {Name: "disk_used_bytes", Kind: KindInt, Required: true, Nullable: true},
+				{Name: "disk_total_bytes", Kind: KindInt, Required: true, Nullable: true},
+			},
+		},
+		{
+			Name: "ClusterNodeDatabase", Description: "Latest database health sample.",
+			Fields: []Field{{Name: "status", Kind: KindString, Required: true}, {Name: "latency_ms", Kind: KindInt, Required: true, Nullable: true}},
+		},
+		{
+			Name: "ClusterNodeTor", Description: "Latest Tor hidden-service state and public onion address.",
+			Fields: []Field{{Name: "status", Kind: KindString, Required: true}, {Name: "onion_address", Kind: KindString, Required: true, Nullable: true}},
+		},
+		{
+			Name: "ClusterNodeDetail", Description: "Safe node identity and latest heartbeat telemetry; private addresses are omitted.",
+			Fields: []Field{{Name: "id", Kind: KindString, Required: true}, {Name: "display_name", Kind: KindString, Required: true}, {Name: "public_url", Kind: KindString, Required: true}, {Name: "hostname", Kind: KindString, Required: true}, {Name: "version", Kind: KindString, Required: true}, {Name: "commit_hash", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}, {Name: "last_heartbeat", Kind: KindTime, Required: true}, {Name: "joined_at", Kind: KindTime, Required: true}, {Name: "uptime_seconds", Kind: KindInt, Required: true}, {Name: "system", Kind: KindObject, Ref: "ClusterNodeSystem", Required: true}, {Name: "database", Kind: KindObject, Ref: "ClusterNodeDatabase", Required: true}, {Name: "tor", Kind: KindObject, Ref: "ClusterNodeTor", Required: true}},
+		},
+		{
+			Name: "ClusterNodeList", Description: "Cluster node listing.",
+			Fields: []Field{{Name: "nodes", Kind: KindObject, Ref: "ClusterNode", List: true, Required: true}},
+		},
+		{
+			Name: "ClusterJoinTokenInput", Description: "Hostname-bound cluster enrollment token request.", Input: true,
+			Fields: []Field{
+				{Name: "hostname", Kind: KindString, Required: true, Description: "RFC 1123 hostname of the joining node."},
+				{Name: "label", Kind: KindString, Description: "Optional operator label, up to 80 Unicode characters."},
+			},
+		},
+		{
+			Name: "ClusterJoinToken", Description: "One-time cluster enrollment token returned only at creation.",
+			Fields: []Field{
+				{Name: "token", Kind: KindString, Required: true},
+				{Name: "hostname", Kind: KindString, Required: true},
+				{Name: "label", Kind: KindString, Required: true},
+				{Name: "expires_at", Kind: KindTime, Required: true},
+			},
+		},
+		{
 			Name: "AdminPasskeyView", Description: "Safe metadata for one active Server Admin passkey; WebAuthn credential material is never returned.",
 			Fields: []Field{
 				{Name: "id", Kind: KindString, Required: true, Description: "Opaque UUID from admin_passkeys.id; never the WebAuthn credential ID."},
@@ -1070,6 +1387,399 @@ func RegisterServerOperations(r *Registry) error {
 			Fields: []Field{{Name: "recovery_keys", Kind: KindString, List: true, Required: true}},
 		},
 	}
+	types = append(types,
+		ObjectType{Name: "AdminGeoIPDatabaseState", Description: "Public-safe state for one loaded GeoIP database.", Fields: []Field{
+			{Name: "id", Kind: KindString, Required: true, Description: "Stable database identifier."},
+			{Name: "file", Kind: KindString, Required: true, Description: "Database file name."},
+			{Name: "database_type", Kind: KindString, Required: true, Description: "Database type reported by the reader."},
+			{Name: "build_epoch", Kind: KindInt, Required: true, Description: "Database build timestamp as Unix seconds."},
+			{Name: "size", Kind: KindInt, Required: true, Description: "Database size in bytes."},
+		}},
+		ObjectType{Name: "AdminGeoIPSettings", Description: "GeoIP policy and loaded database state.", Fields: []Field{
+			{Name: "deny_countries", Kind: KindString, List: true, Required: true},
+			{Name: "allow_countries", Kind: KindString, List: true, Required: true},
+			{Name: "unknown_behavior", Kind: KindString, Required: true},
+			{Name: "tor_behavior", Kind: KindString, Required: true},
+			{Name: "content_restrictions", AdditionalProperties: true, ValueKind: KindString, ValueList: true, Required: true},
+			{Name: "presets", AdditionalProperties: true, ValueKind: KindString, ValueList: true, Required: true},
+			{Name: "databases", Kind: KindObject, Ref: "AdminGeoIPDatabaseState", List: true, Required: true},
+		}},
+		ObjectType{Name: "AdminGeoIPPolicyInput", Description: "Optional GeoIP policy fields; supplied fields replace the existing values.", Input: true, Fields: []Field{
+			{Name: "deny_countries", Kind: KindString, List: true, Description: "Uppercase ISO 3166-1 alpha-2 codes; at most 250."},
+			{Name: "allow_countries", Kind: KindString, List: true, Description: "Uppercase ISO 3166-1 alpha-2 codes; at most 250."},
+			{Name: "unknown_behavior", Kind: KindString, Description: "allow or block."},
+			{Name: "tor_behavior", Kind: KindString, Description: "allow or block."},
+			{Name: "content_restrictions", AdditionalProperties: true, ValueKind: KindString, ValueList: true},
+			{Name: "presets", AdditionalProperties: true, ValueKind: KindString, ValueList: true, Description: "Replaces the complete preset map; at most 250 presets and codes per preset."},
+		}},
+		ObjectType{Name: "AdminAnnouncement", Description: "One scheduled public announcement.", Fields: []Field{
+			{Name: "id", Kind: KindString, Required: true},
+			{Name: "type", Kind: KindString, Required: true},
+			{Name: "title", Kind: KindString},
+			{Name: "message", Kind: KindString},
+			{Name: "start", Kind: KindString, Required: true, Description: "RFC 3339 start time."},
+			{Name: "end", Kind: KindString, Required: true, Description: "RFC 3339 end time, after start."},
+			{Name: "dismissible", Kind: KindBool},
+		}},
+		ObjectType{Name: "AdminAnnouncements", Description: "Public announcement settings.", Fields: []Field{
+			{Name: "enabled", Kind: KindBool, Required: true},
+			{Name: "messages", Kind: KindObject, Ref: "AdminAnnouncement", List: true, Required: true},
+		}},
+		ObjectType{Name: "AdminAnnouncementsWeb", Description: "Web settings wrapper returned by the announcements API.", Fields: []Field{
+			{Name: "announcements", Kind: KindObject, Ref: "AdminAnnouncements", Required: true},
+		}},
+		ObjectType{Name: "AdminAnnouncementsResponse", Description: "Current public announcement settings.", Fields: []Field{
+			{Name: "web", Kind: KindObject, Ref: "AdminAnnouncementsWeb", Required: true},
+		}},
+		ObjectType{Name: "AdminAnnouncementsInput", Description: "Replacement announcement settings request.", Input: true, Fields: []Field{
+			{Name: "web", Kind: KindObject, Ref: "AdminAnnouncementsInputWeb", Required: true},
+		}},
+		ObjectType{Name: "AdminAnnouncementsInputWeb", Description: "Announcements request wrapper.", Input: true, Fields: []Field{
+			{Name: "announcements", Kind: KindObject, Ref: "AdminAnnouncementsInputSettings", Required: true},
+		}},
+		ObjectType{Name: "AdminAnnouncementsInputSettings", Description: "Replacement public announcement settings.", Input: true, Fields: []Field{
+			{Name: "enabled", Kind: KindBool},
+			{Name: "messages", Kind: KindObject, Ref: "AdminAnnouncement", List: true},
+		}},
+		ObjectType{Name: "AdminSecurityPolicy", Description: "Effective disclosure policy Markdown source.", Fields: []Field{
+			{Name: "policy", Kind: KindString, Required: true, Description: "Markdown source with application and FQDN placeholders resolved."},
+			{Name: "is_default", Kind: KindBool, Required: true, Description: "Whether the built-in policy is in use."},
+		}},
+		ObjectType{Name: "AdminSecurityPolicyInput", Description: "Replacement disclosure policy Markdown.", Input: true, Fields: []Field{
+			{Name: "policy", Kind: KindString, Required: true, Description: "Markdown source, at most 65,536 bytes."},
+		}},
+		ObjectType{Name: "AdminSecurityBucket", Description: "A request limit and its window in seconds.", Fields: []Field{
+			{Name: "requests", Kind: KindInt, Required: true}, {Name: "window", Kind: KindInt, Required: true},
+		}},
+		ObjectType{Name: "AdminSecurityAuthFailures", Description: "Failed authentication limits by client IP, token prefix, and server.", Fields: []Field{
+			{Name: "requests", Kind: KindInt, Required: true}, {Name: "window", Kind: KindInt, Required: true},
+			{Name: "prefix_requests", Kind: KindInt, Required: true}, {Name: "global_requests", Kind: KindInt, Required: true},
+		}},
+		ObjectType{Name: "AdminSecurityLimitSettings", Description: "All six canonical limit.* request classes.", Fields: []Field{
+			{Name: "read", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true}, {Name: "write", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true},
+			{Name: "health", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true}, {Name: "strict", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true},
+			{Name: "auth_failures", Kind: KindObject, Ref: "AdminSecurityAuthFailures", Required: true}, {Name: "file_upload", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true},
+			{Name: "global_burst", Kind: KindInt, Required: true},
+		}},
+		ObjectType{Name: "AdminSecuritySettings", Description: "Security settings with the exact server, limit, web, lockout, and IP block keys in AI.md.", Fields: []Field{
+			{Name: "server", Kind: KindObject, Ref: "AdminSecurityServerSettings", Required: true}, {Name: "limit", Kind: KindObject, Ref: "AdminSecurityLimitSettings", Required: true},
+			{Name: "web", Kind: KindObject, Ref: "AdminSecurityWebSettings", Required: true}, {Name: "security", Kind: KindObject, Ref: "AdminSecurityPolicySettings", Required: true},
+		}},
+		ObjectType{Name: "AdminSecuritySettingsResponse", Description: "Current or updated security settings.", Fields: []Field{{Name: "settings", Kind: KindObject, Ref: "AdminSecuritySettings", Required: true}}},
+		ObjectType{Name: "AdminSecurityServerSettings", Description: "Server security settings.", Fields: []Field{{Name: "admin_path", Kind: KindString, Required: true}}},
+		ObjectType{Name: "AdminSecurityWebSettings", Description: "CORS, CSP, and HSTS settings.", Fields: []Field{
+			{Name: "cors", Kind: KindString, Required: true}, {Name: "csp", Kind: KindObject, Ref: "AdminSecurityToggle", Required: true},
+			{Name: "hsts", Kind: KindObject, Ref: "AdminSecurityHSTS", Required: true},
+		}},
+		ObjectType{Name: "AdminSecurityToggle", Description: "An enabled flag.", Fields: []Field{{Name: "enabled", Kind: KindBool, Required: true}}},
+		ObjectType{Name: "AdminSecurityHSTS", Description: "HSTS settings.", Fields: []Field{{Name: "enabled", Kind: KindBool, Required: true}, {Name: "max_age_seconds", Kind: KindInt, Required: true}}},
+		ObjectType{Name: "AdminSecurityPolicySettings", Description: "Account lockout and IP blocking settings.", Fields: []Field{
+			{Name: "account_lockout", Kind: KindObject, Ref: "AdminSecurityLockout", Required: true}, {Name: "ip_block", Kind: KindObject, Ref: "AdminSecurityIPBlock", Required: true},
+		}},
+		ObjectType{Name: "AdminSecurityLockout", Description: "Account lockout thresholds and durations in seconds.", Fields: []Field{
+			{Name: "soft_lock_attempts", Kind: KindInt, Required: true}, {Name: "soft_lock_window", Kind: KindInt, Required: true}, {Name: "soft_lock_duration", Kind: KindInt, Required: true},
+			{Name: "hard_lock_attempts", Kind: KindInt, Required: true}, {Name: "hard_lock_window", Kind: KindInt, Required: true}, {Name: "hard_lock_duration", Kind: KindInt, Required: true},
+			{Name: "permanent_lock_attempts", Kind: KindInt, Required: true}, {Name: "permanent_lock_window", Kind: KindInt, Required: true},
+		}},
+		ObjectType{Name: "AdminSecurityIPBlock", Description: "IP block policy and durations in seconds.", Fields: []Field{
+			{Name: "enabled", Kind: KindBool, Required: true}, {Name: "escalation", Kind: KindBool, Required: true},
+			{Name: "first_duration", Kind: KindInt, Required: true}, {Name: "max_duration", Kind: KindInt, Required: true},
+		}},
+		ObjectType{Name: "AdminSecuritySettingsPatch", Description: "Partial security settings update using canonical nested config keys.", Input: true, Fields: []Field{
+			{Name: "server", Kind: KindObject, Ref: "AdminSecurityServerPatch"}, {Name: "limit", Kind: KindObject, Ref: "AdminSecurityLimitPatch"},
+			{Name: "web", Kind: KindObject, Ref: "AdminSecurityWebPatch"}, {Name: "security", Kind: KindObject, Ref: "AdminSecurityPolicyPatch"},
+		}},
+		ObjectType{Name: "AdminSecurityServerPatch", Description: "Optional server settings.", Input: true, Fields: []Field{{Name: "admin_path", Kind: KindString}}},
+		ObjectType{Name: "AdminSecurityBucketPatch", Description: "Optional request limit fields.", Input: true, Fields: []Field{{Name: "requests", Kind: KindInt}, {Name: "window", Kind: KindInt}}},
+		ObjectType{Name: "AdminSecurityAuthFailuresPatch", Description: "Optional authentication limit fields.", Input: true, Fields: []Field{
+			{Name: "requests", Kind: KindInt}, {Name: "window", Kind: KindInt}, {Name: "prefix_requests", Kind: KindInt}, {Name: "global_requests", Kind: KindInt},
+		}},
+		ObjectType{Name: "AdminSecurityLimitPatch", Description: "Partial updates for the six rate-limit classes.", Input: true, Fields: []Field{
+			{Name: "read", Kind: KindObject, Ref: "AdminSecurityBucketPatch"}, {Name: "write", Kind: KindObject, Ref: "AdminSecurityBucketPatch"},
+			{Name: "health", Kind: KindObject, Ref: "AdminSecurityBucketPatch"}, {Name: "strict", Kind: KindObject, Ref: "AdminSecurityBucketPatch"},
+			{Name: "auth_failures", Kind: KindObject, Ref: "AdminSecurityAuthFailuresPatch"}, {Name: "file_upload", Kind: KindObject, Ref: "AdminSecurityBucketPatch"}, {Name: "global_burst", Kind: KindInt},
+		}},
+		ObjectType{Name: "AdminSecurityTogglePatch", Description: "Optional enabled flag.", Input: true, Fields: []Field{{Name: "enabled", Kind: KindBool}}},
+		ObjectType{Name: "AdminSecurityHSTSPatch", Description: "Optional HSTS settings.", Input: true, Fields: []Field{{Name: "enabled", Kind: KindBool}, {Name: "max_age_seconds", Kind: KindInt}}},
+		ObjectType{Name: "AdminSecurityWebPatch", Description: "Optional web security settings.", Input: true, Fields: []Field{{Name: "cors", Kind: KindString}, {Name: "csp", Kind: KindObject, Ref: "AdminSecurityTogglePatch"}, {Name: "hsts", Kind: KindObject, Ref: "AdminSecurityHSTSPatch"}}},
+		ObjectType{Name: "AdminSecurityLockoutPatch", Description: "Optional account lockout settings.", Input: true, Fields: []Field{
+			{Name: "soft_lock_attempts", Kind: KindInt}, {Name: "soft_lock_window", Kind: KindInt}, {Name: "soft_lock_duration", Kind: KindInt},
+			{Name: "hard_lock_attempts", Kind: KindInt}, {Name: "hard_lock_window", Kind: KindInt}, {Name: "hard_lock_duration", Kind: KindInt},
+			{Name: "permanent_lock_attempts", Kind: KindInt}, {Name: "permanent_lock_window", Kind: KindInt},
+		}},
+		ObjectType{Name: "AdminSecurityIPBlockPatch", Description: "Optional IP block settings.", Input: true, Fields: []Field{{Name: "enabled", Kind: KindBool}, {Name: "escalation", Kind: KindBool}, {Name: "first_duration", Kind: KindInt}, {Name: "max_duration", Kind: KindInt}}},
+		ObjectType{Name: "AdminSecurityPolicyPatch", Description: "Optional account lockout and IP block settings.", Input: true, Fields: []Field{{Name: "account_lockout", Kind: KindObject, Ref: "AdminSecurityLockoutPatch"}, {Name: "ip_block", Kind: KindObject, Ref: "AdminSecurityIPBlockPatch"}}},
+		ObjectType{Name: "AdminUpdateSettings", Description: "Configured server update channel, install policy, deferral, and CLI/agent minimum versions.", Fields: []Field{
+			{Name: "branch", Kind: KindString, Required: true, Description: "Configured update channel."},
+			{Name: "auto_install", Kind: KindBool, Required: true, Description: "Whether eligible server updates install automatically."},
+			{Name: "defer_days", Kind: KindInt, Required: true, Description: "Configured release deferral in days."},
+			{Name: "cli_min_version", Kind: KindString, Required: true, Description: "Minimum supported CLI version, or empty."},
+			{Name: "agent_min_version", Kind: KindString, Required: true, Description: "Minimum supported agent version, or empty."},
+		}},
+		ObjectType{Name: "AdminUpdateSettingsEnvelope", Description: "Settings portion of the updates API response.", Fields: []Field{{Name: "update", Kind: KindObject, Ref: "AdminUpdateSettings", Required: true}}},
+		ObjectType{Name: "AdminUpdateSettingsPatch", Description: "Optional update settings fields to change.", Input: true, Fields: []Field{
+			{Name: "branch", Kind: KindString, Description: "stable, beta, or devel."},
+			{Name: "auto_install", Kind: KindBool},
+			{Name: "defer_days", Kind: KindInt, Description: "0 through 365."},
+			{Name: "cli_min_version", Kind: KindString},
+			{Name: "agent_min_version", Kind: KindString},
+		}},
+		ObjectType{Name: "AdminUpdateSettingsPatchInput", Description: "Partial update settings request.", Input: true, Fields: []Field{
+			{Name: "update", Kind: KindObject, Ref: "AdminUpdateSettingsPatch", Required: true},
+		}},
+		ObjectType{Name: "AdminUpdateSettingsResponse", Description: "Updated server update settings.", Fields: []Field{
+			{Name: "settings", Kind: KindObject, Ref: "AdminUpdateSettingsEnvelope", Required: true},
+		}},
+		ObjectType{Name: "AdminUpdateCheckResult", Description: "Result of checking for a newer eligible server release.", Fields: []Field{
+			{Name: "current", Kind: KindString, Required: true},
+			{Name: "latest", Kind: KindString, Required: true, Nullable: true},
+			{Name: "channel", Kind: KindString, Required: true},
+			{Name: "update_available", Kind: KindBool, Required: true},
+		}},
+		ObjectType{Name: "AdminUpdateApplyResult", Description: "Result of applying or staging a server release.", Fields: []Field{
+			{Name: "applied", Kind: KindBool, Required: true},
+			{Name: "staged", Kind: KindBool, Required: true},
+			{Name: "version", Kind: KindString, Required: true},
+			{Name: "restarting", Kind: KindBool, Required: true},
+		}},
+		ObjectType{Name: "AdminUpdateStatus", Description: "Current server release and update state.", Fields: []Field{
+			{Name: "current", Kind: KindString, Required: true, Description: "Running server version."},
+			{Name: "channel", Kind: KindString, Required: true, Description: "Effective release channel."},
+			{Name: "staged", Kind: KindString, Required: true, Nullable: true, Description: "The release version staged for activation, when one exists."},
+			{Name: "update_pending", Kind: KindBool, Required: true, Description: "Whether a server update is awaiting finalization."},
+			{Name: "settings", Kind: KindObject, Ref: "AdminUpdateSettingsEnvelope", Required: true},
+		}},
+		ObjectType{Name: "AdminBlocklistSource", Description: "Safe status and configuration for one IP/domain blocklist source.", Fields: []Field{
+			{Name: "id", Kind: KindString, Required: true}, {Name: "type", Kind: KindString, Required: true},
+			{Name: "url", Kind: KindString, Required: true}, {Name: "format", Kind: KindString, Required: true},
+			{Name: "enabled", Kind: KindBool, Required: true}, {Name: "rule_count", Kind: KindInt, Required: true},
+			{Name: "last_updated", Kind: KindString, Required: true, Description: "UTC timestamp, or empty when never updated."},
+			{Name: "last_error", Kind: KindString, Required: true, Description: "Last source error, or empty when clear."},
+			{Name: "file_size", Kind: KindInt, Required: true}, {Name: "read_only", Kind: KindBool, Description: "Present for the built-in source."},
+		}},
+		ObjectType{Name: "AdminBlocklistSummary", Description: "Blocklist settings, aggregate counts, and source status.", Fields: []Field{
+			{Name: "enabled", Kind: KindBool, Required: true}, {Name: "auto_update", Kind: KindBool, Required: true},
+			{Name: "action", Kind: KindString, Required: true}, {Name: "reject_message", Kind: KindString, Required: true},
+			{Name: "log_blocked", Kind: KindBool, Required: true}, {Name: "total_sources", Kind: KindInt, Required: true},
+			{Name: "active_sources", Kind: KindInt, Required: true}, {Name: "total_rules", Kind: KindInt, Required: true},
+			{Name: "last_updated", Kind: KindString, Required: true}, {Name: "blocked_today", Kind: KindInt, Required: true},
+			{Name: "sources", Kind: KindObject, Ref: "AdminBlocklistSource", List: true, Required: true},
+		}},
+		ObjectType{Name: "AdminBlocklistStats", Description: "Aggregate counts for the active blocklist state.", Fields: []Field{
+			{Name: "enabled", Kind: KindBool, Required: true}, {Name: "total_sources", Kind: KindInt, Required: true},
+			{Name: "active_sources", Kind: KindInt, Required: true}, {Name: "total_rules", Kind: KindInt, Required: true},
+			{Name: "last_updated", Kind: KindString, Required: true}, {Name: "blocked_today", Kind: KindInt, Required: true},
+		}},
+		ObjectType{Name: "AdminBlocklistSettingsPatch", Description: "Partial update to global blocklist policy.", Input: true, Fields: []Field{
+			{Name: "enabled", Kind: KindBool}, {Name: "auto_update", Kind: KindBool}, {Name: "action", Kind: KindString, Description: "reject or drop."},
+			{Name: "reject_message", Kind: KindString, Description: "UTF-8 message, at most 512 bytes."}, {Name: "log_blocked", Kind: KindBool},
+		}},
+		ObjectType{Name: "AdminBlocklistSourceCreate", Description: "Create an HTTPS blocklist source.", Input: true, Fields: []Field{
+			{Name: "id", Kind: KindString, Required: true, Description: "Immutable lowercase source identifier."}, {Name: "type", Kind: KindString, Required: true, Description: "ip or domain."},
+			{Name: "url", Kind: KindString, Required: true, Description: "HTTPS source URL."}, {Name: "format", Kind: KindString, Description: "auto, plain, cidr, or hosts."}, {Name: "enabled", Kind: KindBool},
+		}},
+		ObjectType{Name: "AdminBlocklistSourcePatch", Description: "Partial update to a source; its ID is immutable.", Input: true, Fields: []Field{
+			{Name: "enabled", Kind: KindBool}, {Name: "type", Kind: KindString}, {Name: "url", Kind: KindString}, {Name: "format", Kind: KindString},
+		}},
+		ObjectType{Name: "AdminBlocklistUpdateInput", Description: "Optional blocklist refresh controls.", Input: true, Fields: []Field{{Name: "force", Kind: KindBool, Description: "Bypass the hourly refresh throttle only."}}},
+		ObjectType{Name: "AdminBlocklistUpdateResult", Description: "Result for one source refresh.", Fields: []Field{
+			{Name: "id", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}, {Name: "error_code", Kind: KindString},
+		}},
+		ObjectType{Name: "AdminBlocklistUpdateResponse", Description: "Synchronous refresh results for one or more sources.", Fields: []Field{
+			{Name: "started", Kind: KindBool, Required: true}, {Name: "results", Kind: KindObject, Ref: "AdminBlocklistUpdateResult", List: true, Required: true},
+		}},
+		ObjectType{Name: "AdminBlocklistCheckResponse", Description: "Blocklist match result for one IP address.", Fields: []Field{
+			{Name: "ip", Kind: KindString, Required: true}, {Name: "blocked", Kind: KindBool, Required: true},
+			{Name: "matched_lists", Kind: KindString, List: true, Required: true}, {Name: "matched_range", Kind: KindString, Required: true},
+		}},
+		ObjectType{Name: "AdminBlockedIP", Description: "One manually or automatically blocked IP address or CIDR.", Fields: []Field{
+			{Name: "ip", Kind: KindString, Required: true}, {Name: "cidr", Kind: KindString}, {Name: "type", Kind: KindString, Required: true},
+			{Name: "reason", Kind: KindString, Required: true}, {Name: "blocked_at", Kind: KindTime, Required: true},
+			{Name: "expires_at", Kind: KindTime, Nullable: true}, {Name: "offense_count", Kind: KindInt, Required: true},
+			{Name: "auto_blocked", Kind: KindBool, Required: true}, {Name: "blocked_by", Kind: KindString},
+		}},
+		ObjectType{Name: "AdminBlockedIPList", Description: "Current IP block records.", Fields: []Field{{Name: "blocks", Kind: KindObject, Ref: "AdminBlockedIP", List: true, Required: true}}},
+		ObjectType{Name: "AdminBlockedIPCreate", Description: "Manually block an address or CIDR.", Input: true, Fields: []Field{
+			{Name: "ip", Kind: KindString, Required: true}, {Name: "reason", Kind: KindString, Description: "At most 500 characters; defaults to manual."},
+			{Name: "duration", Kind: KindString, Description: "Optional duration from one minute to 365 days, using m, h, or d."},
+		}},
+		ObjectType{Name: "AdminBlockedIPPatch", Description: "Extend a block or make it permanent; provide exactly one field.", Input: true, Fields: []Field{
+			{Name: "extend", Kind: KindString, Description: "Duration from one minute to 365 days, using m, h, or d."}, {Name: "permanent", Kind: KindBool, Description: "Must be true when supplied."},
+		}},
+		ObjectType{Name: "AdminBlockedIPBulkInput", Description: "Unblock up to 500 addresses or CIDRs.", Input: true, Fields: []Field{
+			{Name: "action", Kind: KindString, Required: true, Description: "Must be unblock."}, {Name: "ips", Kind: KindString, List: true, Required: true},
+		}},
+		ObjectType{Name: "AdminBlockedIPBulkResult", Description: "Bulk unblock result including addresses not currently blocked.", Fields: []Field{
+			{Name: "unblocked", Kind: KindInt, Required: true}, {Name: "not_found", Kind: KindString, List: true, Required: true},
+		}},
+		ObjectType{Name: "AdminCountResult", Description: "Number of records deleted by a purge operation.", Fields: []Field{{Name: "deleted", Kind: KindInt, Required: true}}},
+		ObjectType{Name: "AdminAllowlistEntry", Description: "One normalized allowlisted IP or CIDR and its provenance.", Fields: []Field{
+			{Name: "id", Kind: KindString, Required: true, Description: "Unpadded base64url of the normalized CIDR."}, {Name: "cidr", Kind: KindString, Required: true},
+			{Name: "description", Kind: KindString}, {Name: "added_at", Kind: KindTime, Required: true}, {Name: "added_by", Kind: KindString, Required: true},
+		}},
+		ObjectType{Name: "AdminAllowlist", Description: "Current allowlist entries.", Fields: []Field{{Name: "entries", Kind: KindObject, Ref: "AdminAllowlistEntry", List: true, Required: true}}},
+		ObjectType{Name: "AdminAllowlistCreate", Description: "Add an IP address or CIDR to the allowlist.", Input: true, Fields: []Field{{Name: "cidr", Kind: KindString, Required: true}, {Name: "description", Kind: KindString}}},
+		ObjectType{Name: "AdminAllowlistMatchedEntry", Description: "The matched allowlist entry without its list-only stable ID.", Fields: []Field{
+			{Name: "cidr", Kind: KindString, Required: true}, {Name: "description", Kind: KindString}, {Name: "added_at", Kind: KindTime, Required: true}, {Name: "added_by", Kind: KindString, Required: true},
+		}},
+		ObjectType{Name: "AdminAllowlistCheck", Description: "Allowlist match result for one IP address.", Fields: []Field{
+			{Name: "ip", Kind: KindString, Required: true}, {Name: "allowlisted", Kind: KindBool, Required: true},
+			{Name: "entry", Kind: KindObject, Ref: "AdminAllowlistMatchedEntry", Required: true, Nullable: true},
+		}},
+		ObjectType{Name: "AdminDeleteResult", Description: "Whether a configuration entry was deleted.", Fields: []Field{{Name: "deleted", Kind: KindBool, Required: true}}},
+		ObjectType{Name: "AdminLockedAccount", Description: "One currently locked user or Server Admin account.", Fields: []Field{
+			{Name: "kind", Kind: KindString, Required: true}, {Name: "id", Kind: KindInt, Required: true},
+			{Name: "locked_until", Kind: KindTime}, {Name: "permanent", Kind: KindBool, Required: true},
+		}},
+		ObjectType{Name: "AdminUnlockResult", Description: "Result of unlocking a user or Server Admin account.", Fields: []Field{
+			{Name: "kind", Kind: KindString, Required: true}, {Name: "id", Kind: KindInt, Required: true}, {Name: "unlocked", Kind: KindBool, Required: true},
+		}},
+		ObjectType{Name: "AdminPageContent", Description: "Localized content for one public page.", Fields: []Field{
+			{Name: "format", Kind: KindString, Required: true}, {Name: "body", Kind: KindJSON, Required: true, Description: "A string or locale-to-string map."},
+		}},
+		ObjectType{Name: "AdminPageContentPatch", Description: "Page content update; body is a string or locale-to-string map.", Input: true, Fields: []Field{
+			{Name: "format", Kind: KindString, Description: "md, html, or txt; defaults to md."}, {Name: "body", Kind: KindJSON, Required: true},
+		}},
+		ObjectType{Name: "AdminContactPageSettings", Description: "Public contact form settings, without CAPTCHA secrets.", Fields: []Field{
+			{Name: "enabled", Kind: KindBool, Required: true}, {Name: "recipient_email", Kind: KindString, Required: true},
+			{Name: "captcha", Kind: KindString, Required: true}, {Name: "success_message", Kind: KindString, Required: true},
+		}},
+		ObjectType{Name: "AdminContactPagePatch", Description: "Partial update of the contact form's public settings.", Input: true, Fields: []Field{
+			{Name: "enabled", Kind: KindBool}, {Name: "recipient_email", Kind: KindString, Description: "An empty value clears the override; a non-empty value must be a valid email address."},
+			{Name: "captcha", Kind: KindString}, {Name: "success_message", Kind: KindString},
+		}},
+		ObjectType{Name: "AdminHelpPageSettings", Description: "Project-specific MCP help content.", Fields: []Field{{Name: "mcp", Kind: KindString, Required: true}}},
+		ObjectType{Name: "AdminHelpPagePatch", Description: "Replace the project-specific MCP help content.", Input: true, Fields: []Field{{Name: "mcp", Kind: KindString, Required: true}}},
+		ObjectType{Name: "AdminPages", Description: "Public page overrides and page-specific settings.", Fields: []Field{
+			{Name: "content", Kind: KindJSON, Required: true, Description: "Map of page names to AdminPageContent values."},
+			{Name: "contact", Kind: KindObject, Ref: "AdminContactPageSettings", Required: true},
+			{Name: "help", Kind: KindObject, Ref: "AdminHelpPageSettings", Required: true},
+		}},
+		ObjectType{Name: "AdminPagePreviewInput", Description: "Content to render without saving it.", Input: true, Fields: []Field{
+			{Name: "format", Kind: KindString, Description: "md, html, or txt; help is always Markdown."}, {Name: "body", Kind: KindString},
+		}},
+		ObjectType{Name: "AdminPagePreview", Description: "Sanitized HTML preview of submitted page content.", Fields: []Field{{Name: "html", Kind: KindString, Required: true}}},
+		ObjectType{Name: "AdminPageResetResult", Description: "Whether the page override was reset to its default.", Fields: []Field{{Name: "reset", Kind: KindBool, Required: true}}},
+		ObjectType{Name: "AdminBackupFile", Description: "Metadata for one verified backup archive.", Fields: []Field{
+			{Name: "filename", Kind: KindString, Required: true}, {Name: "size_bytes", Kind: KindInt, Required: true},
+			{Name: "created_at", Kind: KindTime, Required: true}, {Name: "encrypted", Kind: KindBool, Required: true},
+		}},
+		ObjectType{Name: "AdminBackupList", Description: "Recognized backup archives, newest first.", Fields: []Field{{Name: "backups", Kind: KindObject, Ref: "AdminBackupFile", List: true, Required: true}}},
+		ObjectType{Name: "AdminBackupCreateInput", Description: "Create and verify a manual backup archive.", Input: true, Fields: []Field{
+			{Name: "filename", Kind: KindString}, {Name: "password", Kind: KindString, Description: "Optional archive encryption password; never returned."},
+			{Name: "include_ssl", Kind: KindBool}, {Name: "include_data", Kind: KindBool},
+		}},
+		ObjectType{Name: "AdminBackupCreateResult", Description: "Metadata for the newly created archive.", Fields: []Field{{Name: "backup", Kind: KindObject, Ref: "AdminBackupFile", Required: true}}},
+		ObjectType{Name: "AdminBackupDeleteResult", Description: "Whether the archive was deleted.", Fields: []Field{{Name: "deleted", Kind: KindBool, Required: true}}},
+		ObjectType{Name: "AdminBackupRestoreInput", Description: "Verify and restore an archive, then restart the server.", Input: true, Fields: []Field{
+			{Name: "backup_file", Kind: KindString, Required: true}, {Name: "password", Kind: KindString, Description: "Archive password when encrypted; never returned."},
+			{Name: "scheduled_backup_password", Kind: KindString, Description: "New scheduled-backup password required for encrypted archives; never returned."},
+			{Name: "confirm", Kind: KindString, Required: true, Description: "Must be RESTORE."},
+		}},
+		ObjectType{Name: "AdminBackupRestoreResult", Description: "Accepted restore and restart status.", Fields: []Field{
+			{Name: "restored", Kind: KindBool, Required: true}, {Name: "backup_file", Kind: KindString, Required: true}, {Name: "restart_required", Kind: KindBool, Required: true},
+		}},
+		ObjectType{Name: "AdminBackupTestInput", Description: "Test one named archive or the default restore set.", Input: true, Fields: []Field{
+			{Name: "backup_file", Kind: KindString, Description: "Omit to test the default set; a name tests only that archive and its base."},
+			{Name: "password", Kind: KindString, Description: "One password for encrypted archives in this test run; never returned."},
+		}},
+		ObjectType{Name: "AdminBackupTestResult", Description: "Verification result for a named archive or the default archive set.", Fields: []Field{
+			{Name: "backup_file", Kind: KindString}, {Name: "result", Kind: KindString}, {Name: "report", Kind: KindJSON},
+			{Name: "failed_check", Kind: KindString}, {Name: "backups", Kind: KindJSON},
+		}},
+		ObjectType{Name: "AdminBackupRetention", Description: "Backup retention policy.", Fields: []Field{
+			{Name: "max_backups", Kind: KindInt, Required: true}, {Name: "keep_weekly", Kind: KindInt, Required: true},
+			{Name: "keep_monthly", Kind: KindInt, Required: true}, {Name: "keep_yearly", Kind: KindInt, Required: true},
+			{Name: "max_total_size", Kind: KindString, Required: true},
+		}},
+		ObjectType{Name: "AdminBackupEncryption", Description: "Read-only backup encryption status; no credential is returned.", Fields: []Field{{Name: "enabled", Kind: KindBool, Required: true}}},
+		ObjectType{Name: "AdminBackupPolicy", Description: "Scheduled backup settings.", Fields: []Field{
+			{Name: "enabled", Kind: KindBool, Required: true}, {Name: "hourly_enabled", Kind: KindBool, Required: true},
+			{Name: "schedule", Kind: KindString, Required: true}, {Name: "retention", Kind: KindObject, Ref: "AdminBackupRetention", Required: true},
+			{Name: "encryption", Kind: KindObject, Ref: "AdminBackupEncryption", Required: true},
+		}},
+		ObjectType{Name: "AdminBackupSettings", Description: "Current backup settings.", Fields: []Field{
+			{Name: "backup", Kind: KindObject, Ref: "AdminBackupPolicy", Required: true},
+		}},
+		ObjectType{Name: "AdminBackupSettingsResponse", Description: "Backup settings envelope.", Fields: []Field{{Name: "settings", Kind: KindObject, Ref: "AdminBackupSettings", Required: true}}},
+		ObjectType{Name: "AdminBackupRetentionPatch", Description: "Partial backup retention update.", Input: true, Fields: []Field{
+			{Name: "max_backups", Kind: KindInt}, {Name: "keep_weekly", Kind: KindInt}, {Name: "keep_monthly", Kind: KindInt},
+			{Name: "keep_yearly", Kind: KindInt}, {Name: "max_total_size", Kind: KindString},
+		}},
+		ObjectType{Name: "AdminBackupPolicyPatch", Description: "Partial scheduled backup update.", Input: true, Fields: []Field{
+			{Name: "enabled", Kind: KindBool}, {Name: "hourly_enabled", Kind: KindBool}, {Name: "schedule", Kind: KindString},
+			{Name: "retention", Kind: KindObject, Ref: "AdminBackupRetentionPatch"},
+		}},
+		ObjectType{Name: "AdminBackupSettingsPatch", Description: "Partial backup settings update.", Input: true, Fields: []Field{
+			{Name: "backup", Kind: KindObject, Ref: "AdminBackupPolicyPatch"},
+		}},
+		ObjectType{Name: "AdminBrandingSettings", Description: "Public brand identity values returned by the admin API.", Fields: []Field{
+			{Name: "title", Kind: KindString, Required: true},
+			{Name: "tagline", Kind: KindJSON, Required: true, Description: "A string or locale-to-string map."},
+			{Name: "description", Kind: KindJSON, Required: true, Description: "A string or locale-to-string map."},
+			{Name: "favicon", Kind: KindString, Required: true}, {Name: "logo", Kind: KindString, Required: true},
+		}},
+		ObjectType{Name: "AdminBrandingResponse", Description: "Branding, SEO, and UI configuration returned by the admin API.", Fields: []Field{
+			{Name: "branding", Kind: KindObject, Ref: "AdminBrandingSettings", Required: true},
+			{Name: "seo", Kind: KindJSON, Required: true, Description: "SEO configuration object."},
+			{Name: "web", Kind: KindJSON, Required: true, Description: "Web UI configuration object."},
+		}},
+		ObjectType{Name: "AdminURLDetectionSettings", Description: "URL detection configuration values.", Fields: []Field{
+			{Name: "learning", Kind: KindBool, Required: true}, {Name: "min_samples", Kind: KindInt, Required: true},
+			{Name: "sample_window", Kind: KindString, Required: true}, {Name: "log_changes", Kind: KindBool, Required: true},
+			{Name: "live_reload", Kind: KindBool, Required: true},
+		}},
+		ObjectType{Name: "AdminURLSettingsServer", Description: "Public origin and URL detection settings.", Fields: []Field{
+			{Name: "public_origin", Kind: KindString, Required: true},
+			{Name: "url_detection", Kind: KindObject, Ref: "AdminURLDetectionSettings", Required: true},
+		}},
+		ObjectType{Name: "AdminURLSettingsEnvelope", Description: "Settings portion of the URL settings response.", Fields: []Field{{Name: "server", Kind: KindObject, Ref: "AdminURLSettingsServer", Required: true}}},
+		ObjectType{Name: "AdminURLSettings", Description: "URL detection settings and currently inferred public origins.", Fields: []Field{
+			{Name: "settings", Kind: KindObject, Ref: "AdminURLSettingsEnvelope", Required: true},
+			{Name: "detected_domains", Kind: KindString, List: true, Required: true},
+			{Name: "inferred_wildcard", Kind: KindString, Required: true},
+		}},
+	)
+	includeRegularUsers := len(regularUsers) > 0 && regularUsers[0]
+	includeOrganizations := includeRegularUsers && len(regularUsers) > 1 && regularUsers[1]
+	if includeRegularUsers {
+		types = append(types,
+			ObjectType{Name: "AdminCreateUserInput", Description: "Regular-user account fields selected by a Server Admin.", Input: true, Fields: []Field{{Name: "username", Kind: KindString, Required: true}, {Name: "email", Kind: KindString, Required: true}, {Name: "role", Kind: KindString, Description: "admin, moderator, or user; defaults to user."}}},
+			ObjectType{Name: "AdminCreatedUser", Description: "New pending user and one-time activation delivery result.", Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "username", Kind: KindString, Required: true}, {Name: "email", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}, {Name: "activation_url", Kind: KindString}, {Name: "delivery", Kind: KindString, Required: true}}},
+			ObjectType{Name: "AdminUserListItem", Description: "One masked Regular User account in the admin listing.", Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "username", Kind: KindString, Required: true}, {Name: "email", Kind: KindString, Required: true}, {Name: "role", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}}},
+			ObjectType{Name: "AdminUserList", Description: "A paginated list of regular users.", Fields: []Field{{Name: "users", Kind: KindObject, Ref: "AdminUserListItem", List: true, Required: true}, {Name: "total", Kind: KindInt, Required: true}, {Name: "limit", Kind: KindInt, Required: true}, {Name: "offset", Kind: KindInt, Required: true}}},
+		)
+	}
+	if includeRegularUsers {
+		types = append(types,
+			ObjectType{Name: "AdminCustomDomain", Description: "Safe custom-domain metadata; provider credentials and certificate keys are excluded.", Fields: []Field{
+				{Name: "id", Kind: KindInt, Required: true}, {Name: "owner_type", Kind: KindString, Required: true},
+				{Name: "owner_id", Kind: KindInt, Required: true}, {Name: "org_id", Kind: KindInt, Required: true},
+				{Name: "domain", Kind: KindString, Required: true}, {Name: "purpose", Kind: KindString, Required: true},
+				{Name: "verification_status", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true},
+				{Name: "ssl_enabled", Kind: KindBool, Required: true}, {Name: "ssl_status", Kind: KindString, Required: true},
+				{Name: "ssl_expires_at", Kind: KindTime}, {Name: "suspend_reason", Kind: KindString},
+			}},
+			ObjectType{Name: "AdminCustomDomainList", Description: "A bounded administrator page of custom domains.", Fields: []Field{
+				{Name: "domains", Kind: KindObject, Ref: "AdminCustomDomain", List: true, Required: true},
+				{Name: "total", Kind: KindInt, Required: true}, {Name: "limit", Kind: KindInt, Required: true}, {Name: "offset", Kind: KindInt, Required: true},
+			}},
+			ObjectType{Name: "AdminDomainAudit", Description: "One custom-domain audit event.", Fields: []Field{
+				{Name: "id", Kind: KindInt, Required: true}, {Name: "domain_id", Kind: KindInt, Required: true},
+				{Name: "action", Kind: KindString, Required: true}, {Name: "actor_type", Kind: KindString, Required: true},
+				{Name: "actor_id", Kind: KindInt}, {Name: "details", Kind: KindString, Required: true},
+				{Name: "created_at", Kind: KindTime, Required: true},
+			}},
+			ObjectType{Name: "AdminCustomDomainDetail", Description: "One custom domain and its recent audit events.", Fields: []Field{
+				{Name: "domain", Kind: KindObject, Ref: "AdminCustomDomain", Required: true},
+				{Name: "audit", Kind: KindObject, Ref: "AdminDomainAudit", List: true, Required: true},
+			}},
+			ObjectType{Name: "AdminCustomDomainResult", Description: "A single domain returned by an administrator operation.", Fields: []Field{{Name: "domain", Kind: KindObject, Ref: "AdminCustomDomain", Required: true}}},
+			ObjectType{Name: "AdminCustomDomainDeleteInput", Description: "Typed confirmation for force-deleting a domain.", Input: true, Fields: []Field{{Name: "confirm", Kind: KindString, Required: true}}},
+			ObjectType{Name: "AdminCustomDomainSuspendInput", Description: "Optional reason for suspending a custom domain.", Input: true, Fields: []Field{{Name: "reason", Kind: KindString}}},
+			ObjectType{Name: "AdminCustomDomainActionResult", Description: "Result of an administrator custom-domain action.", Fields: []Field{{Name: "removed", Kind: KindBool}, {Name: "suspended", Kind: KindBool}}},
+		)
+	}
 	for _, t := range types {
 		if err := r.RegisterType(t); err != nil {
 			return err
@@ -1077,6 +1787,615 @@ func RegisterServerOperations(r *Registry) error {
 	}
 
 	ops := []Operation{
+		{
+			ID: "admin.boot_assets.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/boot-assets", Summary: "List PXE boot assets",
+			Description: "Returns paged asset metadata without storage paths or complete import URLs.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 200."}, {Name: "offset", In: ParamQuery, Kind: KindInt, Description: "Number of assets to skip."}},
+			ResponseKind: KindObject, ResponseType: "AdminBootAssetList",
+		},
+		{
+			ID: "admin.boot_assets.upload", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/boot-assets", Summary: "Upload a PXE boot asset",
+			Description: "Stores a bounded multipart file, optionally verifying its SHA-256 digest.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", SuccessStatus: http.StatusCreated,
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminBootAssetUploadInput", RequestContentType: "multipart/form-data",
+			ResponseKind: KindObject, ResponseType: "AdminBootAsset",
+		},
+		{
+			ID: "admin.boot_assets.import", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/boot-assets/import", Summary: "Import a PXE boot asset",
+			Description: "Fetches a public HTTP(S) URL with a required byte limit and optional SHA-256 digest.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", SuccessStatus: http.StatusCreated,
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminBootAssetImportInput",
+			ResponseKind: KindObject, ResponseType: "AdminBootAsset",
+		},
+		{
+			ID: "admin.boot_assets.content", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/boot-assets/{asset_id}/content", Summary: "Download a published PXE asset for cluster replication",
+			Description: "Streams one published, verified asset to an authenticated Server Admin without exposing its storage key.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "asset_id", In: ParamPath, Kind: KindInt, Required: true}},
+			ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream",
+		},
+		{
+			ID: "admin.boot_assets.read", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/boot-assets/{asset_id}", Summary: "Read PXE boot asset metadata",
+			Description: "Returns safe asset metadata without its internal storage key.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "asset_id", In: ParamPath, Kind: KindInt, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBootAsset",
+		},
+		{
+			ID: "admin.boot_assets.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/boot-assets/{asset_id}", Summary: "Revoke a PXE boot asset",
+			Description: "Revokes and removes an asset after checking profile references.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "asset_id", In: ParamPath, Kind: KindInt, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBootAssetDeleteResult",
+		},
+		{
+			ID: "admin.tftp.access.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/tftp/access", Summary: "Read TFTP access policy",
+			Description: "Returns the TFTP-only source mode and allowlist.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminTFTPAccessPolicy",
+		},
+		{
+			ID: "admin.tftp.access.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/tftp/access", Summary: "Update TFTP access policy",
+			Description: "Sets all, private, or a custom TFTP-only source allowlist; HTTP(S) boot access is unaffected.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminTFTPAccessPatch",
+			ResponseKind: KindObject, ResponseType: "AdminTFTPAccessPolicy",
+		},
+		{
+			ID: "admin.dns.conditional_forwarders.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/conditional-forwards", Summary: "List conditional DNS forwarding rules",
+			Description: "Returns enabled and disabled subnet, domain, TLD, and regex rules with their upstream pairs.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminDNSConditionalForwarders",
+		},
+		{
+			ID: "admin.dns.conditional_forwarders.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/conditional-forwards", Summary: "Replace conditional DNS forwarding rules",
+			Description: "Validates and atomically replaces the complete rule set, then applies it to the running resolver.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminDNSConditionalForwardersPatch",
+			ResponseKind: KindObject, ResponseType: "AdminDNSConditionalForwarders",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.dns.client_groups.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/client-groups", Summary: "List DNS client-group forwarding overrides",
+			Description: "Returns enabled and disabled credential/IP/subnet client groups with their upstream pairs.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminDNSClientGroups",
+		},
+		{
+			ID: "admin.dns.client_groups.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/client-groups", Summary: "Replace DNS client-group forwarding overrides",
+			Description: "Validates and atomically replaces credential/IP/subnet client groups, then applies them to the running resolver. Credential matches precede exact IP and the most-specific subnet; client-group pairs precede conditional and default forwarding.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminDNSClientGroupsPatch",
+			ResponseKind: KindObject, ResponseType: "AdminDNSClientGroups",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.dns.client_credentials.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/client-credentials", Summary: "List DNS client credential metadata",
+			Description: "Returns safe credential metadata and group assignments. Digests, secrets, and certificate fingerprints are never returned.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminDNSClientCredentials",
+		},
+		{
+			ID: "admin.dns.client_credentials.post", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/client-credentials", Summary: "Create DNS client credentials",
+			Description: "Creates optional DoH Bearer and DoT certificate authentication. A generated DoH secret is returned once; only its SHA-256 digest is stored.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminDNSClientCredentialCreate", ResponseKind: KindObject, ResponseType: "AdminDNSClientCredentialCreated",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.dns.client_credentials.rotate", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/client-credentials/{credential_id}/rotate", Summary: "Rotate DNS client DoH secret",
+			Description: "Replaces the DoH secret immediately while retaining the DoT certificate identity; returns the new secret once.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "credential_id", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminDNSClientCredentialRotated",
+			ErrorStatuses: []int{http.StatusNotFound},
+		},
+		{
+			ID: "admin.dns.client_credentials.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/dns/client-credentials/{credential_id}", Summary: "Revoke DNS client credentials",
+			Description: "Revokes the DoH token and DoT certificate identity and removes client-group references atomically.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "credential_id", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminDNSClientCredentialRevoked",
+		},
+		{
+			ID: "admin.updates.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/updates", Summary: "Read server update settings",
+			Description: "Returns the current server version, effective update channel, staged release, pending state, and configured update settings.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminUpdateStatus",
+		},
+		{
+			ID: "admin.updates.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/updates", Summary: "Update server update settings",
+			Description: "Updates supplied release channel, installation, deferral, and minimum-version settings.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType:  "AdminUpdateSettingsPatchInput",
+			ResponseKind: KindObject, ResponseType: "AdminUpdateSettingsResponse",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.updates.check", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/updates/check", Summary: "Check for server updates",
+			Description: "Checks the configured release channel and reports the current and latest eligible versions.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminUpdateCheckResult",
+			ErrorStatuses: []int{http.StatusBadGateway, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.updates.apply", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/updates/apply", Summary: "Apply a server update",
+			Description: "Stages or applies the eligible release and restarts when required. Returns NOT_ELEVATED with a manual command only when neither elevated nor owner-writable installation is available.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminUpdateApplyResult",
+			ErrorStatuses: []int{http.StatusConflict, http.StatusBadGateway, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.blocklists.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists", Summary: "List server blocklist sources",
+			Description: "Returns configured blocklist policy, aggregate counts, and source status without exposing local file paths.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBlocklistSummary",
+		},
+		{
+			ID: "admin.blocklists.stats", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists/stats", Summary: "Read server blocklist statistics",
+			Description: "Returns aggregate blocklist source and blocking counts.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBlocklistStats",
+		},
+		{
+			ID: "admin.blocklists.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists", Summary: "Update server blocklist settings",
+			Description: "Applies supplied global policy fields and returns the current blocklist summary.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlocklistSettingsPatch", ResponseKind: KindObject, ResponseType: "AdminBlocklistSummary",
+			ErrorStatuses: []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.blocklists.sources.create", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists/sources", Summary: "Add a blocklist source",
+			Description: "Creates a validated HTTPS source without fetching it and returns the source using its canonical ID.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlocklistSourceCreate", ResponseKind: KindObject, ResponseType: "AdminBlocklistSource", SuccessStatus: http.StatusCreated,
+			ErrorStatuses: []int{http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.blocklists.sources.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists/sources/{id}", Summary: "Update a blocklist source",
+			Description: "Applies supplied source fields after validation; source ID is immutable.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlocklistSourcePatch", ResponseKind: KindObject, ResponseType: "AdminBlocklistSource",
+			ErrorStatuses: []int{http.StatusConflict, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.blocklists.sources.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists/sources/{id}", Summary: "Remove a blocklist source",
+			Description: "Removes the source configuration while retaining its last good cache data.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindJSON, SuccessStatus: http.StatusNoContent, ResponseBodyless: true,
+			ErrorStatuses: []int{http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.blocklists.update", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists/update", Summary: "Update enabled blocklist sources",
+			Description: "Refreshes all enabled sources synchronously and returns per-source success or sanitized error codes.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlocklistUpdateInput", ResponseKind: KindObject, ResponseType: "AdminBlocklistUpdateResponse",
+			ErrorStatuses: []int{http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.blocklists.update_source", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists/update/{id}", Summary: "Update one blocklist source",
+			Description: "Refreshes one enabled source synchronously and returns its result.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlocklistUpdateInput", ResponseKind: KindObject, ResponseType: "AdminBlocklistUpdateResponse",
+			ErrorStatuses: []int{http.StatusConflict, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.blocklists.check", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/blocklists/check/{ip}", Summary: "Check an IP against server blocklists",
+			Description: "Returns whether the normalized IP matches a currently active blocklist range.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "ip", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBlocklistCheckResponse",
+		},
+		{
+			ID: "admin.security.blocked_ips.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips", Summary: "List blocked IP addresses",
+			Description: "Returns active manual and automatic IP/CIDR blocks.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBlockedIPList",
+		},
+		{
+			ID: "admin.security.blocked_ips.create", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips", Summary: "Block an IP address or CIDR",
+			Description: "Creates a manual temporary or permanent block and returns the normalized record.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlockedIPCreate", ResponseKind: KindObject, ResponseType: "AdminBlockedIP", SuccessStatus: http.StatusCreated,
+			ErrorStatuses: []int{http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.security.blocked_ips.read", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips/{ip}", Summary: "Read a blocked IP address or CIDR",
+			Description: "Reads one block; CIDR path segments encode slash as underscore.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "ip", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBlockedIP",
+		},
+		{
+			ID: "admin.security.blocked_ips.update", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips/{ip}", Summary: "Extend or make a block permanent",
+			Description: "Accepts exactly one of extend or permanent=true and returns the updated block.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "ip", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlockedIPPatch", ResponseKind: KindObject, ResponseType: "AdminBlockedIP",
+			ErrorStatuses: []int{http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.security.blocked_ips.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips/{ip}", Summary: "Unblock an IP address or CIDR",
+			Description: "Removes the active block and records its release in history.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "ip", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindJSON, SuccessStatus: http.StatusNoContent, ResponseBodyless: true,
+			ErrorStatuses: []int{http.StatusNotFound},
+		},
+		{
+			ID: "admin.security.blocked_ips.bulk", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips/bulk", Summary: "Unblock multiple IP addresses or CIDRs",
+			Description: "Unblocks 1–500 entries and reports entries that were not active without failing the batch.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBlockedIPBulkInput", ResponseKind: KindObject, ResponseType: "AdminBlockedIPBulkResult",
+			ErrorStatuses: []int{http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.security.blocked_ips.export", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips/export", Summary: "Export blocked IP records",
+			Description: "Downloads CSV by default or JSON when format=json, with Content-Disposition attachment.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "format", In: ParamQuery, Kind: KindString, Description: "csv (default) or json."}},
+			ResponseKind: KindString, ResponseContentType: "text/csv", Binary: "text/csv",
+			ErrorStatuses: []int{http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.security.blocked_ips.purge_expired", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/blocked-ips/expired", Summary: "Purge expired IP blocks",
+			Description: "Purges only expired blocks and leaves active, permanent, and released history untouched.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminCountResult",
+		},
+		{
+			ID: "admin.security.allowlist.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/allowlist", Summary: "List allowlisted IP addresses and CIDRs",
+			Description: "Returns entries with stable IDs encoded as unpadded base64url of normalized CIDRs.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminAllowlist",
+		},
+		{
+			ID: "admin.security.allowlist.create", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/allowlist", Summary: "Add an IP address or CIDR to the allowlist",
+			Description: "Adds one normalized entry and rejects duplicates with conflict.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminAllowlistCreate", ResponseKind: KindObject, ResponseType: "AdminAllowlistEntry", SuccessStatus: http.StatusCreated,
+			ErrorStatuses: []int{http.StatusConflict, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.security.allowlist.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/allowlist/{id}", Summary: "Remove an allowlist entry",
+			Description: "Decodes the unpadded base64url ID, normalizes it, and removes the exact matching CIDR.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminDeleteResult", ErrorStatuses: []int{http.StatusNotFound},
+		},
+		{
+			ID: "admin.security.allowlist.check", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/allowlist/check/{ip}", Summary: "Check an IP against the allowlist",
+			Description: "Returns whether an address is allowlisted and its matching entry, when present.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "ip", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminAllowlistCheck",
+		},
+		{
+			ID: "admin.security.locked_accounts.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/locked-accounts", Summary: "List locked accounts",
+			Description: "Lists currently locked regular-user and Server Admin accounts.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminLockedAccount", ResponseList: true,
+		},
+		{
+			ID: "admin.security.locked_accounts.unlock", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/locked-accounts/{kind}/{id}", Summary: "Unlock an account",
+			Description: "Unlocks a user or Server Admin account by decimal database ID.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "kind", In: ParamPath, Kind: KindString, Required: true, Description: "user or admin."}, {Name: "id", In: ParamPath, Kind: KindInt, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminUnlockResult",
+			ErrorStatuses: []int{http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.pages.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages", Summary: "Read public page settings",
+			Description: "Returns public page overrides, contact settings, and project-specific MCP help content without exposing CAPTCHA secrets.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminPages",
+		},
+		{
+			ID: "admin.pages.about.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/about", Summary: "Read About page content",
+			Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminPageContent",
+		},
+		{
+			ID: "admin.pages.about.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/about", Summary: "Update About page content",
+			Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminPageContentPatch", ResponseKind: KindObject, ResponseType: "AdminPageContent",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.pages.privacy.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/privacy", Summary: "Read Privacy page content",
+			Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminPageContent",
+		},
+		{
+			ID: "admin.pages.privacy.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/privacy", Summary: "Update Privacy page content",
+			Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminPageContentPatch", ResponseKind: KindObject, ResponseType: "AdminPageContent",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.pages.contact.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/contact", Summary: "Read contact form settings",
+			Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminContactPageSettings",
+		},
+		{
+			ID: "admin.pages.contact.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/contact", Summary: "Update contact form settings",
+			Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminContactPagePatch", ResponseKind: KindObject, ResponseType: "AdminContactPageSettings",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.pages.help.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/help", Summary: "Read project MCP help content",
+			Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminHelpPageSettings",
+		},
+		{
+			ID: "admin.pages.help.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/help", Summary: "Update project MCP help content",
+			Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminHelpPagePatch", ResponseKind: KindObject, ResponseType: "AdminHelpPageSettings",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.pages.terms.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/terms", Summary: "Read Terms page content",
+			Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminPageContent",
+		},
+		{
+			ID: "admin.pages.terms.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/terms", Summary: "Update Terms page content",
+			Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminPageContentPatch", ResponseKind: KindObject, ResponseType: "AdminPageContent",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.pages.reset", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/{page}", Summary: "Reset a public page to its default",
+			Description: "Removes the override for about, privacy, terms, or help. Contact settings cannot be reset through this operation.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "page", In: ParamPath, Kind: KindString, Required: true, Description: "about, privacy, terms, or help."}},
+			ResponseKind: KindObject, ResponseType: "AdminPageResetResult", ErrorStatuses: []int{http.StatusNotFound},
+		},
+		{
+			ID: "admin.pages.preview", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/pages/{page}/preview", Summary: "Preview public page content",
+			Description: "Renders submitted About, Privacy, Terms, or Help content with the page sanitizer without saving it.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "page", In: ParamPath, Kind: KindString, Required: true, Description: "about, privacy, terms, or help."}},
+			RequestType: "AdminPagePreviewInput", ResponseKind: KindObject, ResponseType: "AdminPagePreview",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.backups.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup", Summary: "List backup archives",
+			Description: "Returns recognized backup archives newest first, with metadata only.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBackupList",
+		},
+		{
+			ID: "admin.backups.create", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup", Summary: "Create a backup archive",
+			Description: "Creates and verifies a manual archive; any supplied encryption password is never returned.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBackupCreateInput", ResponseKind: KindObject, ResponseType: "AdminBackupCreateResult",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.backups.read", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup/{id}", Summary: "Read backup archive details",
+			Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBackupFile", ErrorStatuses: []int{http.StatusNotFound},
+		},
+		{
+			ID: "admin.backups.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup/{id}", Summary: "Delete a backup archive",
+			Description: "A full backup required by retained incrementals returns BACKUP_BASE_IN_USE with dependent incremental IDs; it is never cascade-deleted.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBackupDeleteResult",
+			ErrorStatuses: []int{http.StatusConflict, http.StatusNotFound},
+		},
+		{
+			ID: "admin.backups.download", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup/{id}/download", Summary: "Download a backup archive",
+			Description: "Downloads the selected archive as an attachment; binary downloads are not MCP tools.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream",
+			ErrorStatuses: []int{http.StatusNotFound},
+		},
+		{
+			ID: "admin.backups.restore", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup/restore", Summary: "Restore a backup archive",
+			Description: "Requires confirm=RESTORE. Encrypted archives require both the archive password and a separate new scheduled-backup password; neither is returned or logged. Validates before changing live files and accepts an asynchronous restore with restart.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBackupRestoreInput", ResponseKind: KindObject, ResponseType: "AdminBackupRestoreResult", SuccessStatus: http.StatusAccepted,
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.backups.test", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup/test", Summary: "Verify backup archives",
+			Description: "Tests one named archive and its base, or the default restore set when backup_file is omitted, using one password for the run.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBackupTestInput", ResponseKind: KindObject, ResponseType: "AdminBackupTestResult",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge},
+		},
+		{
+			ID: "admin.backups.settings.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup/settings", Summary: "Read backup settings",
+			Description: "Returns scheduled backup policy and archive import safety limits; encryption credentials are never returned.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBackupSettingsResponse",
+		},
+		{
+			ID: "admin.backups.settings.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/backup/settings", Summary: "Update backup settings",
+			Description: "Applies a partial update to scheduled backup policy and archive import limits. Encryption enabled is read-only; an unknown key is 400 and an invalid value is 422.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBackupSettingsPatch", ResponseKind: KindObject, ResponseType: "AdminBackupSettingsResponse",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable},
+		},
+		{
+			ID: "admin.network.geoip.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/geoip", Summary: "Read server GeoIP settings",
+			Description: "Returns the GeoIP policy and public-safe state for each loaded database.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminGeoIPSettings",
+		},
+		{
+			ID: "admin.network.geoip.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/geoip", Summary: "Update server GeoIP policy",
+			Description: "Replaces supplied GeoIP policy fields and returns the stored policy with public-safe database states.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType:  "AdminGeoIPPolicyInput",
+			ResponseKind: KindObject, ResponseType: "AdminGeoIPSettings",
+		},
+		{
+			ID: "admin.network.geoip.update", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/geoip/update", Summary: "Refresh GeoIP databases",
+			Description: "Runs the geoip_update task once and returns 202 Accepted with no response body.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindJSON, SuccessStatus: http.StatusAccepted, ResponseBodyless: true,
+		},
+		{
+			ID: "admin.announcements.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/announcements", Summary: "Read public announcements",
+			Description: "Returns the current site-wide announcement settings.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminAnnouncementsResponse",
+		},
+		{
+			ID: "admin.announcements.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/announcements", Summary: "Replace public announcements",
+			Description: "Replaces the complete public announcements settings and returns the stored value.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType:  "AdminAnnouncementsInput",
+			ResponseKind: KindObject, ResponseType: "AdminAnnouncementsResponse",
+		},
+		{
+			ID: "admin.security.policy.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/policy", Summary: "Read disclosure policy",
+			Description: "Returns the effective disclosure policy Markdown source and whether the built-in default is in use.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminSecurityPolicy",
+		},
+		{
+			ID: "admin.security.policy.put", Method: "PUT", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/policy", Summary: "Replace disclosure policy",
+			Description: "Replaces the disclosure policy Markdown source; raw HTML is returned as source and must be sanitized by clients that render it.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType:  "AdminSecurityPolicyInput",
+			ResponseKind: KindObject, ResponseType: "AdminSecurityPolicy",
+			ErrorStatuses: []int{http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.security.policy.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/policy", Summary: "Reset disclosure policy",
+			Description: "Clears the stored policy so the built-in disclosure policy is used.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminSecurityPolicy",
+		},
+		{
+			ID: "admin.security.settings.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/settings", Summary: "Read server security settings",
+			Description: "Returns the complete documented security settings, including all six canonical limit.* classes.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminSecuritySettingsResponse",
+		},
+		{
+			ID: "admin.security.settings.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/security/settings", Summary: "Update server security settings",
+			Description: "Applies supplied nested settings only; unknown fields return 400 and invalid values return 422.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminSecuritySettingsPatch", ResponseKind: KindObject, ResponseType: "AdminSecuritySettingsResponse",
+			ErrorStatuses: []int{http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.branding.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/branding", Summary: "Read server branding settings",
+			Description: "Returns public branding, SEO, and UI settings. Secret values are not included.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminBrandingResponse",
+		},
+		{
+			ID: "admin.url.settings.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/url/settings", Summary: "Read URL detection settings",
+			Description: "Returns public-origin and URL-detection settings plus learned public domains and inferred wildcard.",
+			Tag:         "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminURLSettings",
+		},
 		{
 			ID:           "server.healthz",
 			Method:       "GET",
@@ -1234,6 +2553,169 @@ func RegisterServerOperations(r *Registry) error {
 			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "admin_username", In: ParamPath, Kind: KindString, Required: true}},
 			RequestType: "AdminRecoveryKeysInput", ResponseKind: KindObject, ResponseType: "AdminRecoveryKeysResult",
 		},
+		{
+			ID: "cluster.identity.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/cluster/identity", Summary: "Get automated cluster identity",
+			Description: "Returns this process and cluster routing identity to a valid cluster API key only.", Tag: "admin", Auth: AuthBearer,
+			ResponseKind: KindObject, ResponseType: "ClusterIdentity",
+		},
+		{
+			ID: "admin.nodes.settings.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/nodes/settings", Summary: "Get this node's identity settings",
+			Description: "Returns the local node ID, display name, and public URL.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "ClusterNodeSettings",
+		},
+		{
+			ID: "admin.agents.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents", Summary: "List managed agents",
+			Description: "Lists registered admin-managed agents and their health metadata.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminAgentList",
+		},
+		{
+			ID: "admin.agents.signing_key.rotate", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/signing-key/rotate", Summary: "Rotate the server agent signing key",
+			Description: "Requires an admin-owned token (not the operator token) and fresh password plus any configured second factor. Atomically stores the new shared key and queues one current-key-signed 30-day rollover per registered agent.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminAgentSigningKeyRotateInput", ResponseKind: KindObject, ResponseType: "AdminAgentSigningKeyRotated",
+		},
+		{
+			ID: "admin.agents.signing_key.revoke", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/signing-key/revoke", Summary: "Revoke an old agent signing key",
+			Description: "Requires an admin-owned token (not the operator token) and fresh password plus any configured second factor. Queues a current-key-signed revocation for every registered agent; the current key cannot be revoked.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminAgentSigningKeyRevokeInput", ResponseKind: KindObject, ResponseType: "AdminAgentSigningKeyRevoked",
+		},
+		{
+			ID: "admin.agents.token.create", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents", Summary: "Create an agent credential",
+			Description: "Creates an agent enrollment credential and returns it once.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminAgentTokenInput", ResponseKind: KindObject, ResponseType: "AdminAgentTokenCreated",
+		},
+		{
+			ID: "admin.agents.read", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/{agent_id}", Summary: "Read a managed agent",
+			Description: "Reads one managed agent by its registered display name.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "agent_id", In: ParamPath, Kind: KindString, Required: true, Description: "Registered agent display name."}},
+			ResponseKind: KindObject, ResponseType: "AdminAgent",
+		},
+		{
+			ID: "admin.agents.update", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/{agent_id}", Summary: "Update a managed agent",
+			Description: "Updates an agent's display name or tags.", Tag: "admin", Auth: AuthBearer,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "agent_id", In: ParamPath, Kind: KindString, Required: true, Description: "Registered agent display name."}},
+			RequestType: "AdminAgentPatch", ResponseKind: KindObject, ResponseType: "AdminAgent",
+		},
+		{
+			ID: "admin.agents.delete", Method: "DELETE", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/{agent_id}", Summary: "Remove a managed agent",
+			Description: "Removes an admin-managed agent and revokes its enrollment.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "agent_id", In: ParamPath, Kind: KindString, Required: true, Description: "Registered agent display name."}},
+			ResponseKind: KindObject, ResponseType: "AdminAgentRemoved",
+		},
+		{
+			ID: "admin.agents.token.rotate", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/{agent_id}/token", Summary: "Rotate an agent credential",
+			Description: "Revokes the existing agent credential and returns its replacement once.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "agent_id", In: ParamPath, Kind: KindString, Required: true, Description: "Registered agent display name."}},
+			ResponseKind: KindObject, ResponseType: "AdminAgentTokenRotated",
+		},
+		{
+			ID: "admin.agents.metrics", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/{agent_id}/metrics", Summary: "Read managed agent metrics",
+			Description: "Returns bounded, newest-first metric history for one managed agent.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "agent_id", In: ParamPath, Kind: KindString, Required: true, Description: "Registered agent display name."}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Maximum samples from 1 to 1000; defaults to 100."}},
+			ResponseKind: KindObject, ResponseType: "AdminAgentMetrics",
+		},
+		{
+			ID: "admin.agents.register", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/register", Summary: "Register a managed agent",
+			Description: "Consumes a pending agent credential and returns public server signing-key metadata.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "agent",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminAgentRegistrationInput", ResponseKind: KindObject, ResponseType: "AdminAgentRegistration",
+		},
+		{
+			ID: "admin.agents.heartbeat", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/heartbeat", Summary: "Report managed agent liveness",
+			Description: "Updates liveness and release state for the agent authenticated by its credential.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "agent",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminAgentHeartbeatInput", ResponseKind: KindObject, ResponseType: "AdminAgentHeartbeat",
+		},
+		{
+			ID: "admin.agents.report", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/report", Summary: "Submit managed agent metrics",
+			Description: "Stores host metrics for the agent authenticated by its credential.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "agent",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminAgentReportInput", ResponseKind: KindObject, ResponseType: "AdminAgentReport",
+		},
+		{
+			ID: "admin.agents.policy", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/agents/policy", Summary: "Poll managed agent instructions",
+			Description: "Returns signed server instructions after the requested sequence to the authenticated agent.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "agent",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "after_seq", In: ParamQuery, Kind: KindInt, Description: "Return instructions after this sequence."}},
+			ResponseKind: KindObject, ResponseType: "AdminAgentInstruction", ResponseList: true,
+		},
+		{
+			ID: "admin.nodes.settings.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/nodes/settings", Summary: "Update this node's identity settings",
+			Description: "Updates the local display name and validated public URL. The node ID is mutable only before joining a cluster.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "ClusterNodeSettingsPatch", ResponseKind: KindObject, ResponseType: "ClusterNodeSettings",
+		},
+		{
+			ID: "admin.nodes.list", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/nodes", Summary: "List cluster nodes",
+			Description: "Lists node identity and heartbeat status without exposing internal addresses.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "ClusterNodeList",
+		},
+		{
+			ID: "admin.nodes.read", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/nodes/{node}", Summary: "Read cluster node details",
+			Description: "Returns the node's safe identity and telemetry from its latest heartbeat; stale fields are null and remote nodes are not probed.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "node", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "ClusterNodeDetail",
+		},
+		{
+			ID: "admin.nodes.tokens.create", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/nodes/tokens", Summary: "Create cluster join token",
+			Description: "Creates a one-use, 15-minute token bound to the joining node hostname. The plaintext token is returned once; only its SHA-256 hash is stored.",
+			Tag:         "admin", Auth: AuthBearer, SuccessStatus: http.StatusCreated,
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "ClusterJoinTokenInput", ResponseKind: KindObject, ResponseType: "ClusterJoinToken",
+		},
+	}
+	if includeRegularUsers {
+		ops = append(ops,
+			Operation{ID: "users.agents.binary", Method: "GET", Scope: ScopeAPI, Path: "/users/agents/agent/binaries/{filename}", Summary: "Download a verified user agent binary", Description: "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires a user-owned agent-scoped bearer token.", Tag: "users", Auth: AuthBearer, Params: []Param{{Name: "filename", In: ParamPath, Kind: KindString, Required: true, Description: "Supported project agent binary filename for one operating system and architecture."}}, ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream"},
+			Operation{ID: "admin.users.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/users", Summary: "List regular users", Description: "Lists regular-user accounts without exposing unmasked email addresses.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 200; defaults to 50."}, {Name: "offset", In: ParamQuery, Kind: KindInt, Description: "Number of users to skip."}}, ResponseKind: KindObject, ResponseType: "AdminUserList"},
+			Operation{ID: "admin.users.create", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/users", Summary: "Create user account", Description: "Creates a passwordless account and sends or discloses a one-time activation link.", Tag: "admin", Auth: AuthBearer, SuccessStatus: http.StatusCreated, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminCreateUserInput", ResponseKind: KindObject, ResponseType: "AdminCreatedUser"},
+		)
+	}
+	if includeRegularUsers {
+		ops = append(ops,
+			Operation{ID: "admin.domains.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/domains", Summary: "List custom domains", Description: "Lists custom domains in a bounded page without exposing provider credentials or certificate keys.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 200; defaults to 50."}, {Name: "offset", In: ParamQuery, Kind: KindInt, Description: "Number of domains to skip."}}, ResponseKind: KindObject, ResponseType: "AdminCustomDomainList"},
+			Operation{ID: "admin.domains.get", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}", Summary: "Read a custom domain", Description: "Returns safe domain metadata and the recent audit history.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminCustomDomainDetail"},
+			Operation{ID: "admin.domains.delete", Method: "DELETE", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}", Summary: "Force-delete a custom domain", Description: "Immediately removes the domain after an exact typed-name confirmation while retaining its audit snapshot.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminCustomDomainDeleteInput", ResponseKind: KindObject, ResponseType: "AdminCustomDomainActionResult"},
+			Operation{ID: "admin.domains.suspend", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}/suspend", Summary: "Suspend a custom domain", Description: "Disables a domain while retaining its ownership and certificate records.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminCustomDomainSuspendInput", ResponseKind: KindObject, ResponseType: "AdminCustomDomainActionResult"},
+			Operation{ID: "admin.domains.unsuspend", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}/unsuspend", Summary: "Unsuspend a custom domain", Description: "Restores a verified domain to active service.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminCustomDomainActionResult"},
+			Operation{ID: "admin.domains.ssl.renew", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}/ssl/renew", Summary: "Force SSL renewal", Description: "Triggers certificate renewal for a verified domain with SSL enabled.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminCustomDomainResult"},
+		)
+	}
+	if includeOrganizations {
+		ops = append(ops, Operation{
+			ID: "org.agents.binary", Method: "GET", Scope: ScopeAPI,
+			Path: "/orgs/{slug}/agents/agent/binaries/{filename}", Summary: "Download a verified organization agent binary",
+			Description: "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires an agent-scoped bearer token owned by the organization in the route.",
+			Tag:         "orgs", Auth: AuthBearer, RequiredTokenScope: "agent",
+			Params: []Param{
+				{Name: "slug", In: ParamPath, Kind: KindString, Required: true},
+				{Name: "filename", In: ParamPath, Kind: KindString, Required: true, Description: "Supported project agent binary filename for one operating system and architecture."},
+			},
+			ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream",
+		})
 	}
 	for _, op := range ops {
 		if err := r.Register(op); err != nil {

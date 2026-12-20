@@ -23,12 +23,19 @@ import (
 // server.db: Regular Users, organizations, and their credentials live
 // in their own database, separate from the server's operational state.
 type Store struct {
-	db *database.DB
+	db       *database.DB
+	serverDB *database.DB
 }
 
 // New returns a Store backed by an open users.db handle.
 func New(db *database.DB) *Store {
 	return &Store{db: db}
+}
+
+// NewWithServerDB includes the operational database for registry-declared
+// privacy cleanup actions that cross the users.db boundary.
+func NewWithServerDB(usersDB, serverDB *database.DB) *Store {
+	return &Store{db: usersDB, serverDB: serverDB}
 }
 
 // DB exposes the underlying handle for a caller that needs to run its
@@ -45,6 +52,12 @@ var (
 	// ErrConflict reports a uniqueness violation: a username, email,
 	// slug, or domain that is already taken.
 	ErrConflict = errors.New("store: already exists")
+	// ErrDomainLimit reports an atomic custom-domain cap violation.
+	ErrDomainLimit = errors.New("store: custom-domain limit reached")
+	// ErrDDNSHostLimit reports an atomic per-user dynamic host cap violation.
+	ErrDDNSHostLimit = errors.New("store: dynamic DNS host limit reached")
+	// ErrDDNSHostSuspended reports an update blocked by the host abuse control.
+	ErrDDNSHostSuspended = errors.New("store: dynamic DNS host suspended")
 	// ErrProofRequired reports an absent, expired, replayed, or credential-
 	// mismatched identity proof without exposing which condition applied.
 	ErrProofRequired = errors.New("store: fresh identity proof required")

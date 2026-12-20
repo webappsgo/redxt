@@ -3,11 +3,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	mdns "github.com/miekg/dns"
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/server/model"
 )
@@ -15,9 +19,9 @@ import (
 const EventZoneVersionRestored = "zone.version_restored"
 
 const zoneColumns = `id, org_id, name, kind, view, serial, serial_policy,
-	soa_mname, soa_rname, refresh, retry, expire, minimum_ttl, default_ttl,
+	soa_mname, soa_rname, refresh, retry, expire, minimum_ttl, soa_ttl, soa_comment, default_ttl,
 	dnssec_enabled, nsec3, status, verification_token_hash, verification_token_encrypted, verified_at,
-	created_at, updated_at`
+	created_at, updated_at, primaries, also_notify, allow_transfer`
 
 const recordColumns = `r.id, r.zone_id, r.name, r.type, r.class, r.ttl,
 	r.rdata, r.priority, r.weight, r.geo_scope, r.healthy, r.disabled,
@@ -25,19 +29,44 @@ const recordColumns = `r.id, r.zone_id, r.name, r.type, r.class, r.ttl,
 
 func scanZone(scan func(...any) error) (model.Zone, error) {
 	var zone model.Zone
-	var serial, refresh, retry, expire, minimum, defaultTTL int64
+	var serial, refresh, retry, expire, minimum, soaTTL, defaultTTL int64
 	var dnssec, nsec3 int
 	var verified, created, updated any
+	var primaries, alsoNotify, allowTransfer string
 	err := scan(&zone.ID, &zone.OrgID, &zone.Name, &zone.Kind, &zone.View,
 		&serial, &zone.SerialPolicy, &zone.MName, &zone.RName, &refresh,
-		&retry, &expire, &minimum, &defaultTTL, &dnssec, &nsec3,
-		&zone.Status, &zone.VerificationTokenHash, &zone.VerificationTokenEncrypted, &verified, &created, &updated)
+		&retry, &expire, &minimum, &soaTTL, &zone.SOAComment, &defaultTTL, &dnssec, &nsec3,
+		&zone.Status, &zone.VerificationTokenHash, &zone.VerificationTokenEncrypted, &verified, &created, &updated, &primaries, &alsoNotify, &allowTransfer)
 	if err != nil {
 		return model.Zone{}, err
 	}
 	zone.Serial, zone.Refresh, zone.Retry = uint32(serial), uint32(refresh), uint32(retry)
-	zone.Expire, zone.MinimumTTL, zone.DefaultTTL = uint32(expire), uint32(minimum), uint32(defaultTTL)
+	zone.Expire, zone.MinimumTTL, zone.SOATTL, zone.DefaultTTL = uint32(expire), uint32(minimum), uint32(soaTTL), uint32(defaultTTL)
 	zone.DNSSECEnabled, zone.NSEC3 = dnssec != 0, nsec3 != 0
+	if primaries != "" {
+		if err := json.Unmarshal([]byte(primaries), &zone.Primaries); err != nil {
+			return model.Zone{}, fmt.Errorf("store: decode zone primary servers: %w", err)
+		}
+	}
+	if zone.Primaries == nil {
+		zone.Primaries = []string{}
+	}
+	if alsoNotify != "" {
+		if err := json.Unmarshal([]byte(alsoNotify), &zone.AlsoNotify); err != nil {
+			return model.Zone{}, fmt.Errorf("store: decode zone notification targets: %w", err)
+		}
+	}
+	if zone.AlsoNotify == nil {
+		zone.AlsoNotify = []string{}
+	}
+	if allowTransfer != "" {
+		if err := json.Unmarshal([]byte(allowTransfer), &zone.AllowTransfer); err != nil {
+			return model.Zone{}, fmt.Errorf("store: decode zone transfer networks: %w", err)
+		}
+	}
+	if zone.AllowTransfer == nil {
+		zone.AllowTransfer = []string{}
+	}
 	if scanned := database.ScanTime(verified); !scanned.IsZero() {
 		zone.VerifiedAt = &scanned
 	}
@@ -122,6 +151,14 @@ func loadZoneRecordsTx(ctx context.Context, tx *sql.Tx, orgID, zoneID int64) ([]
 }
 
 func appendZoneVersionTx(ctx context.Context, tx *sql.Tx, orgID, zoneID, actorID int64) error {
+	return appendZoneVersionSourceTx(ctx, tx, orgID, zoneID, actorID, "user")
+}
+
+func appendZoneVersionSourceTx(ctx context.Context, tx *sql.Tx, orgID, zoneID, actorID int64, source string) error {
+	return appendZoneVersionSourceTxWithSerial(ctx, tx, orgID, zoneID, actorID, source, false)
+}
+
+func appendZoneVersionSourceTxWithSerial(ctx context.Context, tx *sql.Tx, orgID, zoneID, actorID int64, source string, serialAlreadyAdvanced bool) error {
 	zone, err := loadZoneTx(ctx, tx, orgID, zoneID)
 	if err != nil {
 		return err
@@ -141,13 +178,15 @@ func appendZoneVersionTx(ctx context.Context, tx *sql.Tx, orgID, zoneID, actorID
 	if !first && previous == content {
 		return nil
 	}
-	if !first {
+	if !first && !serialAlreadyAdvanced {
 		zone.Serial = nextZoneSerial(zone.Serial, zone.SerialPolicy, now())
 		if _, err = tx.ExecContext(ctx,
 			`UPDATE zones SET serial = ?, updated_at = ? WHERE org_id = ? AND id = ?`,
 			zone.Serial, database.FormatTime(now()), orgID, zoneID); err != nil {
 			return err
 		}
+	}
+	if !first {
 		content = renderZoneMasterFile(zone, records)
 	}
 	diff := unifiedZoneDiff(previous, content)
@@ -157,9 +196,19 @@ func appendZoneVersionTx(ctx context.Context, tx *sql.Tx, orgID, zoneID, actorID
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO zone_versions (zone_id, serial, content, diff, author, source, created_at)
-		 VALUES (?, ?, ?, ?, ?, 'user', ?)`,
-		zoneID, zone.Serial, content, diff, author, database.FormatTime(now()))
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		zoneID, zone.Serial, content, diff, author, source, database.FormatTime(now()))
 	return err
+}
+
+func normalizeZoneVersionComment(comment string) string {
+	comment = strings.Map(func(character rune) rune {
+		if unicode.IsControl(character) {
+			return ' '
+		}
+		return character
+	}, comment)
+	return strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(comment), ";"))
 }
 
 func renderZoneMasterFile(zone model.Zone, records []model.Record) string {
@@ -173,9 +222,13 @@ func renderZoneMasterFile(zone model.Zone, records []model.Record) string {
 	if strings.TrimSpace(rname) == "" {
 		rname = "hostmaster." + zone.Name
 	}
-	soaTTL := zone.MinimumTTL
+	soaTTL := zone.SOATTL
 	if soaTTL == 0 {
 		soaTTL = 3600
+	}
+	minimumTTL := zone.MinimumTTL
+	if minimumTTL == 0 {
+		minimumTTL = 3600
 	}
 	refresh, retry, expire := zone.Refresh, zone.Retry, zone.Expire
 	if refresh == 0 {
@@ -187,8 +240,12 @@ func renderZoneMasterFile(zone model.Zone, records []model.Record) string {
 	if expire == 0 {
 		expire = 3600000
 	}
-	_, _ = fmt.Fprintf(&output, "%s %d IN SOA %s %s %d %d %d %d %d\n",
-		zone.Name, soaTTL, mname, rname, zone.Serial, refresh, retry, expire, soaTTL)
+	_, _ = fmt.Fprintf(&output, "%s %d IN SOA %s %s %d %d %d %d %d",
+		zone.Name, soaTTL, mname, rname, zone.Serial, refresh, retry, expire, minimumTTL)
+	if comment := normalizeZoneVersionComment(zone.SOAComment); comment != "" {
+		_, _ = fmt.Fprintf(&output, " ; %s", comment)
+	}
+	_, _ = fmt.Fprintln(&output)
 	for _, record := range records {
 		if strings.EqualFold(record.Type, "SOA") {
 			continue
@@ -197,7 +254,11 @@ func renderZoneMasterFile(zone model.Zone, records []model.Record) string {
 		if class == "" {
 			class = "IN"
 		}
-		_, _ = fmt.Fprintf(&output, "%s %d %s %s %s\n", record.Name, record.TTL, class, record.Type, record.RData)
+		_, _ = fmt.Fprintf(&output, "%s %d %s %s %s", record.Name, record.TTL, class, record.Type, record.RData)
+		if comment := normalizeZoneVersionComment(record.Comment); comment != "" {
+			_, _ = fmt.Fprintf(&output, " ; %s", comment)
+		}
+		_, _ = fmt.Fprintln(&output)
 	}
 	return output.String()
 }
@@ -306,21 +367,33 @@ func zoneVersionSummary(diff string) string {
 // until the service confirms its DNS ownership challenge.
 func (s *Store) CreateZone(ctx context.Context, zone model.Zone, actorID ...int64) (model.Zone, error) {
 	ts := database.FormatTime(now())
-	if zone.Serial == 0 {
+	if zone.Serial == 0 && zone.Kind != "secondary" {
 		zone.Serial = initialZoneSerial(zone.SerialPolicy, now())
 	}
 	var id int64
-	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
+	primaries, err := json.Marshal(zone.Primaries)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	alsoNotify, err := json.Marshal(zone.AlsoNotify)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	allowTransfer, err := json.Marshal(zone.AllowTransfer)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	err = database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx,
 			`INSERT INTO zones (org_id, name, kind, view, serial, serial_policy,
-				soa_mname, soa_rname, refresh, retry, expire, minimum_ttl, default_ttl,
-				dnssec_enabled, nsec3, status, verification_token_hash,
+				soa_mname, soa_rname, refresh, retry, expire, minimum_ttl, soa_ttl, soa_comment, default_ttl,
+				dnssec_enabled, nsec3, primaries, also_notify, allow_transfer, status, verification_token_hash,
 				verification_token_encrypted, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
 			zone.OrgID, zone.Name, zone.Kind, zone.View, zone.Serial, zone.SerialPolicy,
 			zone.MName, zone.RName, zone.Refresh, zone.Retry, zone.Expire,
-			zone.MinimumTTL, zone.DefaultTTL, boolInt(zone.DNSSECEnabled),
-			boolInt(zone.NSEC3), zone.VerificationTokenHash, zone.VerificationTokenEncrypted, ts, ts)
+			zone.MinimumTTL, zone.SOATTL, zone.SOAComment, zone.DefaultTTL, boolInt(zone.DNSSECEnabled),
+			boolInt(zone.NSEC3), string(primaries), string(alsoNotify), string(allowTransfer), zone.VerificationTokenHash, zone.VerificationTokenEncrypted, ts, ts)
 		if err != nil {
 			return err
 		}
@@ -346,16 +419,28 @@ func (s *Store) CreateZone(ctx context.Context, zone model.Zone, actorID ...int6
 // single transaction so a failed import cannot leave a partial zone behind.
 func (s *Store) ImportZone(ctx context.Context, zone model.Zone, records []model.Record, actorID ...int64) (model.Zone, error) {
 	ts := database.FormatTime(now())
-	err := database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
+	primaries, err := json.Marshal(zone.Primaries)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	alsoNotify, err := json.Marshal(zone.AlsoNotify)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	allowTransfer, err := json.Marshal(zone.AllowTransfer)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	err = database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx,
 			`INSERT INTO zones (org_id, name, kind, view, serial, serial_policy,
-			 soa_mname, soa_rname, refresh, retry, expire, minimum_ttl, default_ttl,
-			 dnssec_enabled, nsec3, status, verification_token_hash,
+				 soa_mname, soa_rname, refresh, retry, expire, minimum_ttl, soa_ttl, soa_comment, default_ttl,
+			 dnssec_enabled, nsec3, primaries, also_notify, allow_transfer, status, verification_token_hash,
 			 verification_token_encrypted, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
 			zone.OrgID, zone.Name, zone.Kind, zone.View, zone.Serial, zone.SerialPolicy,
 			zone.MName, zone.RName, zone.Refresh, zone.Retry, zone.Expire,
-			zone.MinimumTTL, zone.DefaultTTL, boolInt(zone.DNSSECEnabled), boolInt(zone.NSEC3),
+			zone.MinimumTTL, zone.SOATTL, zone.SOAComment, zone.DefaultTTL, boolInt(zone.DNSSECEnabled), boolInt(zone.NSEC3), string(primaries), string(alsoNotify), string(allowTransfer),
 			zone.VerificationTokenHash, zone.VerificationTokenEncrypted, ts, ts)
 		if err != nil {
 			return err
@@ -418,6 +503,90 @@ func (s *Store) ListOrgZones(ctx context.Context, orgID int64) ([]model.Zone, er
 	return zones, rows.Err()
 }
 
+// RedirectRecords returns redirect-relevant records from active, verified
+// primary zones that contain hostname. All returned rows remain org-scoped.
+func (s *Store) RedirectRecords(ctx context.Context, orgID int64, hostname string) ([]model.Record, error) {
+	hostname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if hostname == "" || orgID <= 0 {
+		return nil, nil
+	}
+	zones, err := s.ListOrgZones(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	var result []model.Record
+	for _, zone := range zones {
+		zoneName := strings.TrimSuffix(strings.ToLower(zone.Name), ".")
+		if zone.Kind != "primary" || zone.Status != "active" || zone.VerifiedAt == nil ||
+			(hostname != zoneName && !strings.HasSuffix(hostname, "."+zoneName)) {
+			continue
+		}
+		records, listErr := s.ListZoneRecords(ctx, orgID, zone.ID)
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, record := range records {
+			if record.Disabled || !record.Healthy || (record.Type != "CNAME" && record.Type != "TXT") {
+				continue
+			}
+			owner := strings.TrimSuffix(strings.ToLower(record.Name), ".")
+			wildcardCNAME := strings.HasPrefix(owner, "*.") && strings.HasSuffix(hostname, owner[1:]) &&
+				strings.Count(hostname, ".") == strings.Count(owner, ".")
+			if owner == hostname || wildcardCNAME || strings.HasPrefix(owner, "_redirect.") && strings.HasSuffix(owner, "."+hostname) ||
+				owner == "_redirect."+hostname || owner == "_redirect._."+hostname || strings.HasSuffix(owner, ".path."+hostname) {
+				result = append(result, record)
+			}
+		}
+	}
+	return result, nil
+}
+
+// ListDNSSECMonitorZones returns active, verified primary zones that require
+// parent DS consistency checks.
+func (s *Store) ListDNSSECMonitorZones(ctx context.Context) ([]model.Zone, error) {
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT `+zoneColumns+` FROM zones
+		 WHERE kind = 'primary' AND status = 'active' AND verified_at IS NOT NULL
+		 AND dnssec_enabled = 1 ORDER BY org_id, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	zones := make([]model.Zone, 0)
+	for rows.Next() {
+		zone, scanErr := scanZone(rows.Scan)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		zones = append(zones, zone)
+	}
+	return zones, rows.Err()
+}
+
+// ListDomainExpiryMonitorZones returns all active, verified primary zones
+// whose registrable domains may have an external RDAP expiry event.
+func (s *Store) ListDomainExpiryMonitorZones(ctx context.Context) ([]model.Zone, error) {
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT `+zoneColumns+` FROM zones
+		 WHERE kind = 'primary' AND status = 'active' AND verified_at IS NOT NULL
+		 ORDER BY org_id, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	zones := make([]model.Zone, 0)
+	for rows.Next() {
+		zone, scanErr := scanZone(rows.Scan)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		zones = append(zones, zone)
+	}
+	return zones, rows.Err()
+}
+
 // ZoneByID scopes an identifier to its organization to prevent IDOR reads.
 func (s *Store) ZoneByID(ctx context.Context, orgID, zoneID int64) (model.Zone, error) {
 	var zone model.Zone
@@ -428,6 +597,34 @@ func (s *Store) ZoneByID(ctx context.Context, orgID, zoneID int64) (model.Zone, 
 			return scanErr
 		}, `SELECT `+zoneColumns+` FROM zones WHERE org_id = ? AND id = ?`, orgID, zoneID)
 	return zone, notFound(err)
+}
+
+// RDAPZoneByName returns only an active, verified hosted zone and its public
+// records for the RDAP domain representation.
+func (s *Store) RDAPZoneByName(ctx context.Context, name string) (model.Zone, []model.Record, error) {
+	var zone model.Zone
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error {
+		var scanErr error
+		zone, scanErr = scanZone(row.Scan)
+		return scanErr
+	}, `SELECT `+zoneColumns+` FROM zones WHERE lower(name) = ? AND status = 'active' AND verified_at IS NOT NULL`, name)
+	if err != nil {
+		return model.Zone{}, nil, notFound(err)
+	}
+	records, err := s.ListZoneRecords(ctx, zone.OrgID, zone.ID)
+	return zone, records, err
+}
+
+// RDAPNameserverExists reports whether a nameserver is delegated by an
+// active, verified hosted zone.
+func (s *Store) RDAPNameserverExists(ctx context.Context, name string) (bool, error) {
+	var count int
+	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error {
+		return row.Scan(&count)
+	}, `SELECT COUNT(*) FROM records r JOIN zones z ON z.id = r.zone_id
+		WHERE z.status = 'active' AND z.verified_at IS NOT NULL AND upper(r.type) = 'NS'
+		AND lower(r.rdata) = ?`, name)
+	return count > 0, err
 }
 
 // ZoneVerificationHash reads only the hash needed to compare a DNS proof.
@@ -454,14 +651,22 @@ func (s *Store) VerifyZone(ctx context.Context, orgID, zoneID int64) error {
 // UpdateZone changes supported zone settings without changing org ownership.
 func (s *Store) UpdateZone(ctx context.Context, zone model.Zone, actorID ...int64) error {
 	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
+		primaries, err := json.Marshal(zone.Primaries)
+		if err != nil {
+			return err
+		}
+		alsoNotify, err := json.Marshal(zone.AlsoNotify)
+		if err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx,
 			`UPDATE zones SET kind = ?, view = ?, serial_policy = ?, soa_mname = ?,
-			 soa_rname = ?, refresh = ?, retry = ?, expire = ?, minimum_ttl = ?,
-			 default_ttl = ?, dnssec_enabled = ?, nsec3 = ?, updated_at = ?
+			 soa_rname = ?, refresh = ?, retry = ?, expire = ?, minimum_ttl = ?, soa_ttl = ?, soa_comment = ?,
+			 default_ttl = ?, dnssec_enabled = ?, nsec3 = ?, primaries = ?, also_notify = ?, updated_at = ?
 			 WHERE org_id = ? AND id = ?`,
 			zone.Kind, zone.View, zone.SerialPolicy, zone.MName, zone.RName,
-			zone.Refresh, zone.Retry, zone.Expire, zone.MinimumTTL, zone.DefaultTTL,
-			boolInt(zone.DNSSECEnabled), boolInt(zone.NSEC3), database.FormatTime(now()),
+			zone.Refresh, zone.Retry, zone.Expire, zone.MinimumTTL, zone.SOATTL, zone.SOAComment, zone.DefaultTTL,
+			boolInt(zone.DNSSECEnabled), boolInt(zone.NSEC3), string(primaries), string(alsoNotify), database.FormatTime(now()),
 			zone.OrgID, zone.ID)
 		if err := affected(result, err); err != nil {
 			return err
@@ -623,10 +828,10 @@ func (s *Store) RestoreZoneContent(ctx context.Context, zone model.Zone, records
 	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx,
 			`UPDATE zones SET soa_mname = ?, soa_rname = ?, refresh = ?, retry = ?,
-			 expire = ?, minimum_ttl = ?, default_ttl = ?, updated_at = ?
+			 expire = ?, minimum_ttl = ?, soa_ttl = ?, soa_comment = ?, default_ttl = ?, updated_at = ?
 			 WHERE org_id = ? AND id = ?`,
 			zone.MName, zone.RName, zone.Refresh, zone.Retry, zone.Expire,
-			zone.MinimumTTL, zone.DefaultTTL, database.FormatTime(now()), zone.OrgID, zone.ID)
+			zone.MinimumTTL, zone.SOATTL, zone.SOAComment, zone.DefaultTTL, database.FormatTime(now()), zone.OrgID, zone.ID)
 		if err != nil {
 			return err
 		}
@@ -646,5 +851,67 @@ func (s *Store) RestoreZoneContent(ctx context.Context, zone model.Zone, records
 			}
 		}
 		return appendZoneVersionTx(ctx, tx, zone.OrgID, zone.ID, actorID)
+	})
+}
+
+// ReplaceSecondaryZone atomically applies an authenticated master snapshot to
+// a secondary zone and appends its transfer history only when content changes.
+func (s *Store) ReplaceSecondaryZone(ctx context.Context, zone model.Zone, records []model.Record) error {
+	if zone.ID < 1 || zone.OrgID < 1 || zone.Kind != "secondary" {
+		return errors.New("store: invalid secondary-zone snapshot")
+	}
+	zoneName := mdns.CanonicalName(zone.Name)
+	if _, valid := mdns.IsDomainName(zoneName); !valid || zoneName == "." {
+		return errors.New("store: invalid secondary-zone name")
+	}
+	for i := range records {
+		record := &records[i]
+		record.Name = mdns.CanonicalName(record.Name)
+		record.Type = strings.ToUpper(strings.TrimSpace(record.Type))
+		record.Class = strings.ToUpper(strings.TrimSpace(record.Class))
+		if record.Class == "" {
+			record.Class = "IN"
+		}
+		_, validOwner := mdns.IsDomainName(record.Name)
+		if record.ZoneID != zone.ID || record.OrgID != zone.OrgID || record.Class != "IN" || record.Type == "SOA" ||
+			!validOwner || !mdns.IsSubDomain(zoneName, record.Name) || strings.TrimSpace(record.RData) == "" {
+			return errors.New("store: secondary-zone snapshot contains an invalid record")
+		}
+		rr, err := mdns.NewRR(fmt.Sprintf("%s %d IN %s %s", record.Name, record.TTL, record.Type, record.RData))
+		if err != nil || rr.Header().Rrtype == mdns.TypeSOA || rr.Header().Rrtype == mdns.TypeOPT ||
+			rr.Header().Rrtype == mdns.TypeTSIG || rr.Header().Rrtype == mdns.TypeAXFR ||
+			rr.Header().Rrtype == mdns.TypeIXFR || rr.Header().Rrtype == mdns.TypeMAILA ||
+			rr.Header().Rrtype == mdns.TypeMAILB || rr.Header().Rrtype == mdns.TypeANY {
+			return errors.New("store: secondary-zone snapshot contains an invalid record")
+		}
+		record.RData = strings.TrimSpace(record.RData)
+	}
+	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
+		var kind, status string
+		if err := tx.QueryRowContext(ctx, `SELECT kind, status FROM zones WHERE org_id = ? AND id = ?`, zone.OrgID, zone.ID).Scan(&kind, &status); err != nil {
+			return notFound(err)
+		}
+		if kind != "secondary" || status != "active" && status != "pending" {
+			return errors.New("store: zone is not a pending or active secondary")
+		}
+		ts := database.FormatTime(now())
+		if _, err := tx.ExecContext(ctx, `UPDATE zones SET serial = ?, soa_mname = ?, soa_rname = ?, refresh = ?, retry = ?,
+			expire = ?, minimum_ttl = ?, soa_ttl = ?, default_ttl = ?, updated_at = ? WHERE org_id = ? AND id = ?`,
+			zone.Serial, zone.MName, zone.RName, zone.Refresh, zone.Retry, zone.Expire,
+			zone.MinimumTTL, zone.SOATTL, zone.DefaultTTL, ts, zone.OrgID, zone.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM records WHERE zone_id = ?`, zone.ID); err != nil {
+			return err
+		}
+		for _, record := range records {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO records (zone_id, name, type, class, ttl, rdata, priority,
+				weight, geo_scope, healthy, disabled, comment, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, 0, 0, '', 1, 0, '', ?, ?)`,
+				record.ZoneID, record.Name, record.Type, record.Class, record.TTL, record.RData, ts, ts); err != nil {
+				return err
+			}
+		}
+		return appendZoneVersionSourceTxWithSerial(ctx, tx, zone.OrgID, zone.ID, 0, "transfer", true)
 	})
 }

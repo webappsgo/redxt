@@ -227,8 +227,8 @@ func TestAdminAPIChangePasswordRotatesCSRFSecretAndRevokesSessions(t *testing.T)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	jsonAPIForTest(h).ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("change password response = %d %s", response.Code, response.Body.String())
+	if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+		t.Fatalf("change password response = %d %s, want empty 204", response.Code, response.Body.String())
 	}
 	if auditEvent != "admin.password_changed" {
 		t.Fatalf("password-change audit event = %q", auditEvent)

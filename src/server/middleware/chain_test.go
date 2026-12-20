@@ -142,3 +142,41 @@ func TestNewRunsTheFullStackInPartTwelveOrder(t *testing.T) {
 		t.Errorf("logged = %v, want one entry for /records: the log stage must have run innermost", logged)
 	}
 }
+
+func TestNewCoalescesIdenticalPostSubmissions(t *testing.T) {
+	calls := 0
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Location", "/saved")
+		w.WriteHeader(http.StatusSeeOther)
+		_, _ = w.Write([]byte("saved"))
+	})
+	wrapped := New(Options{
+		CSRF: CSRFOptions{Enabled: true, SessionCookieNames: []string{"session"}},
+	})(handler)
+
+	request := func(body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://app.example.test/settings", strings.NewReader("csrf_token=token&"+body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set(HeaderOrigin, "http://app.example.test")
+		req.AddCookie(&http.Cookie{Name: "session", Value: "owner"})
+		req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: "token"})
+		wrapped.ServeHTTP(recorder, req)
+		return recorder
+	}
+
+	first := request("name=one")
+	duplicate := request("name=one")
+	if calls != 1 {
+		t.Fatalf("handler calls = %d, want one for identical submissions", calls)
+	}
+	if first.Code != duplicate.Code || first.Header().Get("Location") != duplicate.Header().Get("Location") || first.Body.String() != duplicate.Body.String() {
+		t.Fatalf("duplicate response = (%d, %q, %q), want first response (%d, %q, %q)", duplicate.Code, duplicate.Header().Get("Location"), duplicate.Body.String(), first.Code, first.Header().Get("Location"), first.Body.String())
+	}
+
+	request("name=two")
+	if calls != 2 {
+		t.Errorf("handler calls after distinct body = %d, want 2", calls)
+	}
+}

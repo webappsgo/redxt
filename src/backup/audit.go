@@ -10,6 +10,9 @@ const (
 	EventRestored = "backup.restored"
 	// EventDeleted fires for each backup file retention removes.
 	EventDeleted = "backup.deleted"
+	// EventDeleteRejected fires when a backup cannot be deleted because a
+	// retained incremental depends on it as its restore base.
+	EventDeleteRejected = "backup.delete_rejected"
 	// EventFailed fires when backup creation itself errors out (not a
 	// verification failure — see EventVerificationFailed for that).
 	EventFailed = "backup.failed"
@@ -37,6 +40,10 @@ const (
 // AuditRecorder. A RecordAudit failure is logged but never propagated — a
 // broken audit sink must not abort a backup that otherwise succeeded.
 func (s *Service) audit(event, level, actor string, data map[string]any) {
+	s.auditFromSource(event, level, actor, data, "")
+}
+
+func (s *Service) auditFromSource(event, level, actor string, data map[string]any, source string) {
 	switch level {
 	case LevelWarn:
 		s.logger().Warnf("backup: %s %v", event, data)
@@ -48,7 +55,7 @@ func (s *Service) audit(event, level, actor string, data map[string]any) {
 	if s.Audit == nil {
 		return
 	}
-	if err := s.Audit.RecordAudit(event, level, actor, data); err != nil {
+	if err := s.Audit.RecordAudit(event, level, actor, data, source); err != nil {
 		s.logger().Warnf("backup: record audit event %s: %v", event, err)
 	}
 }

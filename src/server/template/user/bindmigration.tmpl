@@ -1,0 +1,180 @@
+{{define "content"}}
+<header class="page-header">
+  <h1 class="page-title">{{t "public.pages.zone.migration.title"}}</h1>
+</header>
+<p>{{t "public.pages.zone.migration.description"}}</p>
+
+<section class="section-card" aria-labelledby="bind-migration-security">
+  <h2 id="bind-migration-security">{{t "public.pages.zone.migration.security_title"}}</h2>
+  <p>{{t "public.pages.zone.migration.security_notice"}}</p>
+</section>
+
+{{if .Data.Error}}
+<p role="alert" class="error">{{.Data.Error}}</p>
+{{end}}
+
+<form class="section-card" method="post" enctype="multipart/form-data" action="{{.Base}}/orgs/{{.Data.Slug}}/zone-migrations/live-preview">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label for="bind-migration-configuration">{{t "public.pages.zone.migration.configuration"}}</label>
+  <textarea id="bind-migration-configuration" name="configuration" rows="16" maxlength="10469376" spellcheck="false" autocapitalize="off" autocomplete="off" required aria-describedby="bind-migration-configuration-help"></textarea>
+  <p id="bind-migration-configuration-help" class="muted">{{t "public.pages.zone.migration.configuration_help"}}</p>
+
+  <label for="bind-migration-endpoint">{{t "public.pages.zone.migration.endpoint"}}</label>
+  <input id="bind-migration-endpoint" name="endpoint" type="text" maxlength="512" autocomplete="url" aria-describedby="bind-migration-endpoint-help">
+  <p id="bind-migration-endpoint-help" class="muted">{{t "public.pages.zone.migration.endpoint_help"}}</p>
+
+  <h2>{{t "public.pages.zone.migration.tsig_title"}}</h2>
+  <p class="muted">{{t "public.pages.zone.migration.tsig_help"}}</p>
+  <label for="bind-migration-tsig-name">{{t "public.pages.zone.migration.tsig_key_name"}}</label>
+  <input id="bind-migration-tsig-name" name="tsig_key_name" type="text" maxlength="255" autocomplete="off">
+
+  <label for="bind-migration-tsig-algorithm">{{t "public.pages.zone.migration.tsig_algorithm"}}</label>
+  <input id="bind-migration-tsig-algorithm" name="tsig_algorithm" type="text" maxlength="64" autocomplete="off" spellcheck="false">
+
+  <label for="bind-migration-tsig-secret">{{t "public.pages.zone.migration.tsig_secret"}}</label>
+  <input id="bind-migration-tsig-secret" name="tsig_secret" type="password" maxlength="4096" autocomplete="off">
+
+  <div class="form-actions">
+    <button type="submit">{{t "public.pages.zone.migration.preview"}}</button>
+    <button type="submit" formaction="{{.Base}}/orgs/{{.Data.Slug}}/zone-migrations/apply">{{t "public.pages.zone.migration.apply"}}</button>
+    <button type="reset" class="btn-secondary">{{t "public.pages.zone.migration.clear"}}</button>
+  </div>
+</form>
+
+{{if .Data.ApplyReport}}
+<section aria-labelledby="bind-migration-apply-title">
+  <h2 id="bind-migration-apply-title">{{t "public.pages.zone.migration.apply_results"}}</h2>
+  {{range .Data.ApplyReport.Zones}}
+  <article class="section-card" aria-label="{{.Name}}">
+    <h3 class="long-string">{{.Name}}</h3>
+    <p><strong>{{t "public.pages.zone.migration.zone_status"}}:</strong> {{.Status}}</p>
+    {{if .Detail}}<p role="status">{{.Detail}}</p>{{end}}
+    {{if .VerificationName}}<p><strong>{{t "public.pages.zone.migration.verification_name"}}:</strong> <code class="long-string">{{.VerificationName}}</code></p>{{end}}
+    {{if .VerificationTXT}}<p><strong>{{t "public.pages.zone.migration.verification_value"}}:</strong> <code class="long-string">{{.VerificationTXT}}</code></p>{{end}}
+  </article>
+  {{end}}
+</section>
+{{end}}
+
+{{if .Data.HasReport}}
+<section aria-labelledby="bind-migration-report-title">
+  <header class="page-header">
+    <h2 id="bind-migration-report-title">{{t "public.pages.zone.migration.report_title"}}</h2>
+  </header>
+
+  <section aria-labelledby="bind-migration-zone-title">
+    <h3 id="bind-migration-zone-title">{{t "public.pages.zone.migration.configured_zones"}}</h3>
+    {{if .Data.Report.Configuration.Zones}}
+    <div class="table-wrapper">
+      <table class="data-table">
+        <thead><tr><th scope="col">{{t "public.pages.zone.name"}}</th><th scope="col">{{t "public.pages.zone.kind"}}</th><th scope="col">{{t "public.pages.zone.primaries"}}</th><th scope="col">{{t "public.pages.zone.migration.primary_keys"}}</th><th scope="col">{{t "public.pages.zone.also_notify"}}</th></tr></thead>
+        <tbody>
+          {{range .Data.Report.Configuration.Zones}}
+          <tr>
+            <th scope="row" class="long-string">{{.Name}}</th>
+            <td>{{if .Kind}}{{t (printf "public.pages.zone.kinds.%s" .Kind)}}{{else}}{{t "public.pages.zone.migration.unsupported_role"}}{{end}}</td>
+            <td>{{if .Primaries}}{{range .Primaries}}<span class="long-string">{{.}}</span><br>{{end}}{{else}}{{t "public.pages.zone.migration.none"}}{{end}}</td>
+            <td>{{if .PrimaryKeyNames}}{{range .PrimaryKeyNames}}<span class="long-string">{{.}}</span><br>{{end}}{{else}}{{t "public.pages.zone.migration.none"}}{{end}}</td>
+            <td>{{if .AlsoNotify}}{{range .AlsoNotify}}<span class="long-string">{{.}}</span><br>{{end}}{{else}}{{t "public.pages.zone.migration.none"}}{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p>{{t "public.pages.zone.migration.no_zones"}}</p>
+    {{end}}
+  </section>
+
+  <section aria-labelledby="bind-migration-transfer-title">
+    <h3 id="bind-migration-transfer-title">{{t "public.pages.zone.migration.transfers"}}</h3>
+    {{range .Data.Report.Zones}}
+    <article class="section-card" aria-label="{{.Name}}">
+      <h4 class="long-string">{{.Name}}</h4>
+      <p>{{if .Kind}}{{t (printf "public.pages.zone.kinds.%s" .Kind)}}{{else}}{{t "public.pages.zone.migration.unsupported_role"}}{{end}}</p>
+      {{if .Transfer}}
+      <div class="table-wrapper">
+        <table class="data-table">
+          <caption>{{t "public.pages.zone.migration.transfer_summary"}}</caption>
+          <tbody>
+            <tr><th scope="row">{{t "public.pages.zone.migration.serial"}}</th><td>{{.Transfer.Serial}}</td></tr>
+            <tr><th scope="row">{{t "public.pages.zone.migration.record_count"}}</th><td>{{.Transfer.RecordCount}}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      {{if .Transfer.RecordsByType}}
+      <h5>{{t "public.pages.zone.migration.records_by_type"}}</h5>
+      <div class="table-wrapper">
+        <table class="data-table">
+          <thead><tr><th scope="col">{{t "public.pages.zone.type"}}</th><th scope="col">{{t "public.pages.zone.migration.record_count"}}</th></tr></thead>
+          <tbody>{{range $type, $count := .Transfer.RecordsByType}}<tr><th scope="row">{{$type}}</th><td>{{$count}}</td></tr>{{end}}</tbody>
+        </table>
+      </div>
+      {{end}}
+      <details>
+        <summary>{{t "public.pages.zone.migration.show_master_file"}}</summary>
+        <pre class="code-block long-string">{{.Transfer.MasterFile}}</pre>
+      </details>
+      {{else}}
+      <p role="status" class="status-warning">{{t "public.pages.zone.migration.transfer_failed"}}</p>
+      {{end}}
+      {{if .Primaries}}
+      <p><strong>{{t "public.pages.zone.primaries"}}:</strong> {{range .Primaries}}<span class="long-string">{{.}}</span><br>{{end}}</p>
+      {{end}}
+      {{if .PrimaryKeyNames}}
+      <p><strong>{{t "public.pages.zone.migration.primary_keys"}}:</strong> {{range .PrimaryKeyNames}}<span class="long-string">{{.}}</span><br>{{end}}</p>
+      {{end}}
+    </article>
+    {{else}}
+    <p>{{t "public.pages.zone.migration.no_transfer_results"}}</p>
+    {{end}}
+  </section>
+
+  <section aria-labelledby="bind-migration-key-title">
+    <h3 id="bind-migration-key-title">{{t "public.pages.zone.migration.keys"}}</h3>
+    {{if .Data.Report.Configuration.Keys}}
+    <div class="table-wrapper">
+      <table class="data-table">
+        <thead><tr><th scope="col">{{t "public.pages.zone.migration.tsig_key_name"}}</th><th scope="col">{{t "public.pages.zone.migration.tsig_algorithm"}}</th><th scope="col">{{t "public.pages.zone.migration.credential_status"}}</th></tr></thead>
+        <tbody>{{range .Data.Report.Configuration.Keys}}<tr><th scope="row" class="long-string">{{.Name}}</th><td>{{.Algorithm}}</td><td>{{if .CredentialPresent}}{{t "public.pages.zone.migration.credential_present"}}{{else}}{{t "public.pages.zone.migration.credential_missing"}}{{end}}</td></tr>{{end}}</tbody>
+      </table>
+    </div>
+    {{else}}
+    <p>{{t "public.pages.zone.migration.no_keys"}}</p>
+    {{end}}
+  </section>
+
+  <section aria-labelledby="bind-migration-acl-title">
+    <h3 id="bind-migration-acl-title">{{t "public.pages.zone.migration.acls"}}</h3>
+    {{if .Data.Report.Configuration.ACLs}}
+    {{range .Data.Report.Configuration.ACLs}}
+    <article class="section-card">
+      <h4 class="long-string">{{.Name}}</h4>
+      <ul>{{range .Entries}}<li class="long-string">{{.}}</li>{{end}}</ul>
+    </article>
+    {{end}}
+    {{else}}
+    <p>{{t "public.pages.zone.migration.no_acls"}}</p>
+    {{end}}
+  </section>
+
+  <section aria-labelledby="bind-migration-unmapped-title">
+    <h3 id="bind-migration-unmapped-title">{{t "public.pages.zone.migration.unmapped"}}</h3>
+    {{if .Data.Report.Configuration.Unmapped}}
+    <div class="table-wrapper">
+      <table class="data-table">
+        <thead><tr><th scope="col">{{t "public.pages.zone.migration.directive"}}</th><th scope="col">{{t "public.pages.zone.migration.source_line"}}</th><th scope="col">{{t "public.pages.zone.migration.finding"}}</th></tr></thead>
+        <tbody>{{range .Data.Report.Configuration.Unmapped}}<tr><th scope="row" class="long-string">{{.Directive}}</th><td>{{.Line}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody>
+      </table>
+    </div>
+    {{else}}
+    <p role="status">{{t "public.pages.zone.migration.no_unmapped"}}</p>
+    {{end}}
+  </section>
+</section>
+{{else}}
+<p class="muted">{{t "public.pages.zone.migration.empty_state"}}</p>
+{{end}}
+
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}">{{t "public.pages.organization.back"}}</a></p>
+{{end}}

@@ -96,8 +96,12 @@ func TestEmailVerificationLinkIsNoStoreAndDoesNotConsumeOnGet(t *testing.T) {
 		t.Fatalf("a link scanner consumed the verification token: second GET status = %d", second.Code)
 	}
 	verified := ts.do(t, http.MethodPost, path, url.Values{"csrf_token": {csrfMatch[1]}}, page.Result().Cookies()...)
-	if verified.Code != http.StatusOK || !strings.Contains(verified.Body.String(), "Email verified") {
+	if verified.Code != http.StatusSeeOther || verified.Header().Get("Location") != "/server/auth/verify/complete" {
 		t.Fatalf("verification link POST = %d %s", verified.Code, verified.Body.String())
+	}
+	receipt := ts.do(t, http.MethodGet, verified.Header().Get("Location"), nil)
+	if receipt.Code != http.StatusOK || receipt.Header().Get("Cache-Control") != "no-store" || !strings.Contains(receipt.Body.String(), "Email verified") {
+		t.Fatalf("verification receipt = %d headers=%v body=%s", receipt.Code, receipt.Header(), receipt.Body.String())
 	}
 	if replay := ts.do(t, http.MethodGet, path, nil); replay.Code != http.StatusNotFound {
 		t.Fatalf("consumed verification link GET = %d, want 404", replay.Code)

@@ -2,8 +2,10 @@ package cache
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
@@ -14,11 +16,80 @@ import (
 	"time"
 
 	redis "github.com/redis/go-redis/v9"
+	"github.com/webappsgo/redxt/src/config"
 )
 
 type redisCache struct {
 	client redis.UniversalClient
 	prefix string
+}
+
+const allowWindowScript = `
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local cutoff = now - window
+redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local retry = math.max(0, tonumber(oldest[2]) + window - now)
+  return {0, count, retry}
+end
+redis.call('ZADD', key, now, ARGV[4])
+redis.call('PEXPIRE', key, window)
+return {1, count + 1, 0}
+`
+
+// AllowWindow counts an event atomically in a Redis sorted-set sliding window.
+func (c *redisCache) AllowWindow(ctx context.Context, key string, limit int, window time.Duration, now time.Time) (WindowDecision, error) {
+	if limit <= 0 || window <= 0 {
+		return WindowDecision{}, fmt.Errorf("cache: sliding window limit and duration must be positive")
+	}
+	windowMS := window.Milliseconds()
+	if windowMS < 1 {
+		windowMS = 1
+	}
+	memberBytes := make([]byte, 16)
+	if _, err := rand.Read(memberBytes); err != nil {
+		return WindowDecision{}, fmt.Errorf("cache: create sliding window member: %w", err)
+	}
+	nowMS := now.UTC().UnixMilli()
+	member := strconv.FormatInt(now.UTC().UnixNano(), 10) + ":" + hex.EncodeToString(memberBytes)
+	result, err := c.client.Eval(ctx, allowWindowScript, []string{c.cacheKey(key)}, nowMS, windowMS, limit, member).Result()
+	if err != nil {
+		return WindowDecision{}, fmt.Errorf("cache: allow sliding window: %w", err)
+	}
+	values, ok := result.([]interface{})
+	if !ok || len(values) != 3 {
+		return WindowDecision{}, fmt.Errorf("cache: invalid sliding window response")
+	}
+	allowed, err := redisResultInt(values[0])
+	if err != nil {
+		return WindowDecision{}, err
+	}
+	count, err := redisResultInt(values[1])
+	if err != nil {
+		return WindowDecision{}, err
+	}
+	retryMS, err := redisResultInt(values[2])
+	if err != nil {
+		return WindowDecision{}, err
+	}
+	return WindowDecision{
+		Allowed:    allowed == 1,
+		Count:      int(count),
+		RetryAfter: time.Duration(retryMS) * time.Millisecond,
+	}, nil
+}
+
+func redisResultInt(value any) (int64, error) {
+	parsed, err := strconv.ParseInt(fmt.Sprint(value), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("cache: invalid sliding window response: %w", err)
+	}
+	return parsed, nil
 }
 
 func newRedisClient(cfg Config) (redis.UniversalClient, error) {
@@ -80,17 +151,21 @@ func redisOptions(cfg Config) (*redis.Options, *redis.ClusterOptions, error) {
 			}
 			query := parsed.Query()
 			if value := query.Get("tls"); value != "" {
-				tlsEnabled, err = strconv.ParseBool(value)
-				if err != nil {
+				var parsed bool
+				parsed, parseErr := config.ParseBool(value, false)
+				if parseErr != nil {
 					return nil, nil, fmt.Errorf("cache: invalid tls URL option %q", value)
 				}
+				tlsEnabled = parsed
 				query.Del("tls")
 			}
 			if value := query.Get("tls_skip_verify"); value != "" {
-				skipVerify, err = strconv.ParseBool(value)
-				if err != nil {
+				var parsed bool
+				parsed, parseErr := config.ParseBool(value, false)
+				if parseErr != nil {
 					return nil, nil, fmt.Errorf("cache: invalid tls_skip_verify URL option %q", value)
 				}
+				skipVerify = parsed
 				query.Del("tls_skip_verify")
 			}
 			parsed.RawQuery = query.Encode()
@@ -218,11 +293,13 @@ func (c *redisCache) cacheKey(key string) string {
 func (c *redisCache) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	value, err := c.client.Get(ctx, c.cacheKey(key)).Bytes()
 	if err == redis.Nil {
+		recordGet(ctx, false)
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("cache: get: %w", err)
 	}
+	recordGet(ctx, true)
 	return value, true, nil
 }
 

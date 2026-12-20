@@ -73,6 +73,61 @@ func TestPGPPrivateKeyEncryptionRejectsTampering(t *testing.T) {
 	}
 }
 
+func TestPGPPrivateKeyRotationStageAndRecovery(t *testing.T) {
+	previous, err := DecodeSecret(SecretInstallation, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := DecodeSecret(SecretInstallation, "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU=", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := GeneratePGPKeyPair("redxt", "security@example.test", previous, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configDir := t.TempDir()
+	if err := WritePGPKeyPair(configDir, pair); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := StagePGPPrivateKeyRotation(configDir, previous, current)
+	if err != nil || !staged {
+		t.Fatalf("StagePGPPrivateKeyRotation = (%v, %v), want true", staged, err)
+	}
+	active, err := ReadPGPPrivateEncrypted(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecryptPGPPrivateKey(active, previous); err != nil {
+		t.Fatalf("staging changed the active private key: %v", err)
+	}
+	if changed, err := RecoverPGPPrivateKeyRotation(configDir, current, &previous); err != nil || !changed {
+		t.Fatalf("RecoverPGPPrivateKeyRotation(stage) = (%v, %v), want true", changed, err)
+	}
+	active, err = ReadPGPPrivateEncrypted(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecryptPGPPrivateKey(active, current); err != nil {
+		t.Fatalf("activated private key does not use current secret: %v", err)
+	}
+
+	if err := WritePGPKeyPair(configDir, pair); err != nil {
+		t.Fatal(err)
+	}
+	previous.ExpiresAt = time.Now().UTC().Add(time.Hour)
+	if changed, err := RecoverPGPPrivateKeyRotation(configDir, current, &previous); err != nil || !changed {
+		t.Fatalf("RecoverPGPPrivateKeyRotation(active old file) = (%v, %v), want true", changed, err)
+	}
+	active, err = ReadPGPPrivateEncrypted(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecryptPGPPrivateKey(active, current); err != nil {
+		t.Fatalf("recovered private key does not use current secret: %v", err)
+	}
+}
+
 func TestPGPRotationCertificationAndCrashRecovery(t *testing.T) {
 	installation, err := DecodeSecret(SecretInstallation, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", 1)
 	if err != nil {
@@ -134,6 +189,10 @@ func TestImportPGPKeyPairValidatesIdentityAndSealsPrivateKey(t *testing.T) {
 	private, err := DecryptPGPPrivateKey(original.PrivateEncrypted, installation)
 	if err != nil {
 		t.Fatal(err)
+	}
+	foundIdentity, err := ImportedPGPIdentity(private, now.Add(time.Minute))
+	if err != nil || foundIdentity != "redxt Security <security@example.test>" {
+		t.Fatalf("ImportedPGPIdentity() = %q, %v", foundIdentity, err)
 	}
 	imported, matches, err := ImportPGPKeyPair(private, "redxt Security <security@example.test>", false, installation, now.Add(time.Minute))
 	if err != nil || !matches {

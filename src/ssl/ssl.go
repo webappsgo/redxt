@@ -131,8 +131,9 @@ type Manager struct {
 	minVersion             uint16
 	onDNSCredentialSuccess func(time.Time)
 
-	mu      sync.RWMutex
-	current *Certificate
+	mu                 sync.RWMutex
+	current            *Certificate
+	domainCertificates map[string]*tls.Certificate
 
 	challengeMu sync.RWMutex
 	httpTokens  map[string]string
@@ -166,13 +167,14 @@ func New(cfg config.SSL, sslRoot, fqdn string) (*Manager, error) {
 		return nil, fmt.Errorf("%w: %q", ErrHostNotEligible, host)
 	}
 	return &Manager{
-		cfg:        cfg,
-		locator:    NewLocator(sslRoot),
-		fqdn:       host,
-		challenge:  challenge,
-		minVersion: minVersion,
-		httpTokens: make(map[string]string),
-		alpnCerts:  make(map[string]*tls.Certificate),
+		cfg:                cfg,
+		locator:            NewLocator(sslRoot),
+		fqdn:               host,
+		challenge:          challenge,
+		minVersion:         minVersion,
+		httpTokens:         make(map[string]string),
+		alpnCerts:          make(map[string]*tls.Certificate),
+		domainCertificates: make(map[string]*tls.Certificate),
 	}, nil
 }
 
@@ -256,15 +258,14 @@ func (m *Manager) install(cert *Certificate) {
 // takes effect on the next connection without restarting the server.
 func (m *Manager) TLSConfig() *tls.Config {
 	nextProtos := []string{"h2", "http/1.1"}
-	if m.cfg.LetsEncrypt.Enabled && m.challenge == ChallengeTLSALPN01 {
+	if m.cfg.LetsEncrypt.Enabled && m.Challenge() == ChallengeTLSALPN01 {
 		nextProtos = append(nextProtos, acme.ALPNProto)
 	}
 	return &tls.Config{
-		MinVersion:       m.minVersion,
-		CipherSuites:     ModernCipherSuites(),
-		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384},
-		NextProtos:       nextProtos,
-		GetCertificate:   m.GetCertificate,
+		MinVersion:     m.minVersion,
+		CipherSuites:   ModernCipherSuites(),
+		NextProtos:     nextProtos,
+		GetCertificate: m.GetCertificate,
 	}
 }
 
@@ -295,13 +296,69 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 			return m.challengeCertificate(hello.ServerName)
 		}
 	}
+	name := normalizeHost(hello.ServerName)
 	m.mu.RLock()
+	if cert := m.domainCertificates[name]; cert != nil {
+		m.mu.RUnlock()
+		return cert, nil
+	}
+	if cert := matchingWildcardCertificate(m.domainCertificates, name); cert != nil {
+		m.mu.RUnlock()
+		return cert, nil
+	}
 	current := m.current
 	m.mu.RUnlock()
 	if current == nil {
 		return nil, fmt.Errorf("%w for %q", ErrNoCertificate, m.fqdn)
 	}
 	return &current.TLS, nil
+}
+
+// SetDomainCertificate installs an issued custom-domain pair for SNI lookups.
+func (m *Manager) SetDomainCertificate(domain string, cert tls.Certificate) error {
+	name, err := normalizeDomainCertificateName(domain)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.domainCertificates[name] = &cert
+	m.mu.Unlock()
+	return nil
+}
+
+// RemoveDomainCertificate removes the custom-domain pair from SNI lookups.
+func (m *Manager) RemoveDomainCertificate(domain string) {
+	name, err := normalizeDomainCertificateName(domain)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	delete(m.domainCertificates, name)
+	m.mu.Unlock()
+}
+
+func matchingWildcardCertificate(certificates map[string]*tls.Certificate, host string) *tls.Certificate {
+	labels := strings.Split(host, ".")
+	if len(labels) < 3 {
+		return nil
+	}
+	return certificates["*."+strings.Join(labels[1:], ".")]
+}
+
+func normalizeDomainCertificateName(domain string) (string, error) {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	if strings.HasPrefix(name, "*.") {
+		base := normalizeHost(strings.TrimPrefix(name, "*."))
+		if base == "" || !urlvars.IsValidSSLHost(base) {
+			return "", fmt.Errorf("%w: %q", ErrHostNotEligible, domain)
+		}
+		return "*." + base, nil
+	}
+	name = normalizeHost(name)
+	if name == "" || !urlvars.IsValidSSLHost(name) {
+		return "", fmt.Errorf("%w: %q", ErrHostNotEligible, domain)
+	}
+	return name, nil
 }
 
 // challengeCertificate returns the pending TLS-ALPN-01 certificate for a

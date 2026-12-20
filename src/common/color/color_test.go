@@ -20,7 +20,7 @@ func TestParseColorFlag(t *testing.T) {
 		{name: "auto padded", value: "  auto  ", want: nil},
 		{name: "yes", value: "yes", want: boolPtr(true)},
 		{name: "true", value: "true", want: boolPtr(true)},
-		{name: "always", value: "always", want: boolPtr(true)},
+		{name: "sure", value: "sure", want: boolPtr(true)},
 		{name: "on", value: "on", want: boolPtr(true)},
 		{name: "enabled", value: "enabled", want: boolPtr(true)},
 		{name: "one", value: "1", want: boolPtr(true)},
@@ -32,6 +32,8 @@ func TestParseColorFlag(t *testing.T) {
 		{name: "disabled", value: "disabled", want: boolPtr(false)},
 		{name: "zero", value: "0", want: boolPtr(false)},
 		{name: "invalid", value: "maybe", wantErr: true},
+		{name: "none is invalid", value: "none", wantErr: true},
+		{name: "always is invalid", value: "always", wantErr: true},
 		{name: "invalid number", value: "2", wantErr: true},
 	}
 
@@ -75,6 +77,9 @@ func TestParseOutputColor(t *testing.T) {
 		{value: "no", want: boolPtr(false)},
 		{value: "off", want: boolPtr(false)},
 		{value: "disabled", want: boolPtr(false)},
+		{value: "sure", want: boolPtr(true)},
+		{value: "never", want: boolPtr(false)},
+		{value: "none", bad: true},
 		{value: "always", bad: true},
 	} {
 		got, err := ParseOutputColor(tt.value)
@@ -226,5 +231,17 @@ func TestStatusPrefixes(t *testing.T) {
 				t.Errorf("%s(false) = %q, want %q", tt.name, got, tt.wantPlain)
 			}
 		})
+	}
+}
+
+func TestStatusLabelTextStylesCanonicalStatusAndUsesTranslatedText(t *testing.T) {
+	if got := StatusLabelText("healthy", "正常", false, false); got != "正常" {
+		t.Errorf("StatusLabelText() = %q, want translated label", got)
+	}
+	if got, want := StatusLabelText("healthy", "正常", true, false), "\x1b[32m正常\x1b[0m"; got != want {
+		t.Errorf("StatusLabelText() = %q, want %q", got, want)
+	}
+	if got, want := StatusLabelText("degraded", "低下", false, true), "⚠️ 低下"; got != want {
+		t.Errorf("StatusLabelText() = %q, want %q", got, want)
 	}
 }

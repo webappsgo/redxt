@@ -1,0 +1,16 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_cluster_nodes.title"}}</h1></header>
+{{if .Data.ClusterReady}}
+<section class="admin-panel">
+  <div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead><tr><th scope="col">{{t "admin_cluster_nodes.column_name"}}</th><th scope="col">{{t "admin_cluster_nodes.column_status"}}</th><th scope="col">{{t "admin_cluster_nodes.column_uptime"}}</th><th scope="col">{{t "admin_cluster_nodes.column_version"}}</th><th scope="col">{{t "admin_cluster_nodes.column_last_seen"}}</th></tr></thead>
+      <tbody>{{range .Data.Nodes}}<tr><th scope="row"><a href="{{$.Base}}/nodes/{{urlquery .ID}}">{{.Name}}</a></th><td>{{.Status}}</td><td>{{.Uptime}}</td><td>{{.Version}}</td><td>{{if .LastSeen.Display}}<time datetime="{{.LastSeen.RFC3339}}">{{.LastSeen.Display}}</time>{{else}}—{{end}}</td></tr>{{else}}<tr><td colspan="5">{{t "admin_cluster_nodes.empty"}}</td></tr>{{end}}</tbody>
+    </table>
+  </div>
+</section>
+{{else}}
+<section class="admin-panel"><p>{{t "admin_cluster_nodes.not_ready"}}</p></section>
+{{end}}
+<p><a href="{{.Base}}/nodes/settings">{{t "admin_cluster_nodes.settings"}}</a></p>
+{{end}}

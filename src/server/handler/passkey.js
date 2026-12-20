@@ -69,7 +69,6 @@
   };
 
   if (!window.PublicKeyCredential || !navigator.credentials?.create) {
-    form.querySelector('button[type="submit"]').disabled = true;
     const message = document.createElement("p");
     message.setAttribute("role", "alert");
     message.textContent = form.dataset.unsupported;
@@ -79,8 +78,6 @@
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const button = form.querySelector('button[type="submit"]');
-    button.disabled = true;
     result.replaceChildren();
     try {
       const values = Object.fromEntries(new FormData(form));
@@ -112,13 +109,14 @@
         credential: JSON.stringify(credential),
         name: values.name,
       });
+      form.dispatchEvent(new Event("submitcomplete", { bubbles: true }));
       showRecoveryKeys(completed);
     } catch {
       const message = document.createElement("p");
       message.setAttribute("role", "alert");
       message.textContent = form.dataset.error;
       result.append(message);
-      button.disabled = false;
+      form.dispatchEvent(new Event("submiterror", { bubbles: true }));
     }
   });
 })();

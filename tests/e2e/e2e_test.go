@@ -7,18 +7,16 @@
 // every request exercises the actual router, templates, and health
 // document rather than a mock.
 //
-// Scope for this pass is Universal Coverage only: the routes and
-// behaviors that exist regardless of which DNS features (PART 18-23)
-// are implemented — home page, health, admin login page, theme,
-// responsive viewport, and error pages. DNS-feature-specific admin UI
-// (zones, records, DDNS, redirect engine) is out of scope until those
-// features exist; see TODO.AI.md for the tracked follow-up.
+// The suite covers the public page matrix, error pages, API documentation
+// browsers, the shared component gallery, and server behavior available
+// without optional DNS administration features.
 package e2e
 
 import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,17 +30,37 @@ import (
 // testServer starts a real redxt server rooted at a fresh temp
 // directory tree and returns its base URL.
 func testServer(t *testing.T) string {
+	base, _ := startTestServer(t, false)
+	return base
+}
+
+func testServerWithDebug(t *testing.T) (string, string) {
+	return startTestServer(t, true)
+}
+
+func startTestServer(t *testing.T, debug bool) (string, string) {
 	t.Helper()
+	t.Setenv("DOMAIN", "redxt.example.com")
 
 	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("create test config directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("limit:\n  read:\n    requests: 1000000\n    window: 60\n  global_burst: 1000000\nweb:\n  robots:\n    allow:\n      - /\n"), 0o600); err != nil {
+		t.Fatalf("write test config: %v", err)
+	}
 	args := []string{
-		"--config", filepath.Join(root, "config"),
+		"--config", configDir,
 		"--data", filepath.Join(root, "data"),
 		"--cache", filepath.Join(root, "cache"),
 		"--log", filepath.Join(root, "log"),
 		"--backup", filepath.Join(root, "backup"),
 		"--pid", filepath.Join(root, "run", "redxt.pid"),
 		"--color", "no",
+	}
+	if debug {
+		args = append(args, "--debug")
 	}
 
 	opts, err := cli.Parse("redxt", args, io.Discard)
@@ -60,7 +78,7 @@ func testServer(t *testing.T) string {
 		}
 	})
 
-	return "http://127.0.0.1:" + strconv.Itoa(server.Config.Server.Port)
+	return "http://127.0.0.1:" + strconv.Itoa(server.Config.Server.Port), server.Config.Server.Token
 }
 
 // get performs a bounded GET so a hung server fails the test instead
@@ -138,13 +156,13 @@ func TestHomeIsResponsiveMarkup(t *testing.T) {
 // per PART 16.
 func TestThemeSupportsPreferredColorScheme(t *testing.T) {
 	base := testServer(t)
-	resp := get(t, base+"/", map[string]string{"Accept": "text/html"})
+	resp := get(t, base+"/static/css/common.css", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Skip("home page redirects before rendering — theme CSS is exercised on whichever page does render")
+		t.Fatalf("GET common stylesheet status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
-	html := body(t, resp)
-	if !strings.Contains(html, "prefers-color-scheme") {
-		t.Errorf("home page CSS does not honor prefers-color-scheme")
+	css := body(t, resp)
+	if !strings.Contains(css, "prefers-color-scheme") {
+		t.Errorf("common stylesheet does not honor prefers-color-scheme")
 	}
 }
 

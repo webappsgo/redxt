@@ -49,7 +49,7 @@ func Render(b Banner) string {
 	fd := int(os.Stdout.Fd())
 	width, _, sizeErr := term.GetSize(fd)
 	plain := sizeErr != nil || !term.IsTerminal(fd) || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" || !color.EmojiEnabled(b.Emoji)
-	colorEnabled := !plain && color.ColorEnabledWithConfig(b.ForceColor, b.ConfigColor)
+	colorEnabled := color.ColorEnabledWithConfig(b.ForceColor, b.ConfigColor)
 	return RenderAtWidth(b, width, plain, colorEnabled)
 }
 
@@ -64,12 +64,14 @@ func RenderAtWidth(b Banner, width int, plain, useColor bool) string {
 				value := line.Plain
 				if fancy {
 					value = line.fancy()
-					if useColor {
-						value = color.Cyan(true, value)
-					}
 				}
-				output.WriteString(value)
-				output.WriteByte('\n')
+				for _, part := range wrapText(value, width) {
+					if useColor && (fancy || plain) {
+						part = color.Cyan(true, part)
+					}
+					output.WriteString(part)
+					output.WriteByte('\n')
+				}
 			}
 		}
 	}
@@ -77,8 +79,17 @@ func RenderAtWidth(b Banner, width int, plain, useColor bool) string {
 	case plain:
 		writeLines(false)
 	case width < 40:
-		output.WriteString(b.Micro)
-		output.WriteByte('\n')
+		if lipgloss.Width(b.Micro) <= width {
+			output.WriteString(b.Micro)
+			output.WriteByte('\n')
+			break
+		}
+		if separator := strings.LastIndexByte(b.Micro, ' '); separator > 0 {
+			writeResponsiveLine(&output, b.Micro[:separator], width)
+			writeResponsiveLine(&output, b.Micro[separator+1:], width)
+		} else {
+			writeResponsiveLine(&output, b.Micro, width)
+		}
 	case width < 60:
 		writeLines(false)
 	case width < 80:
@@ -91,10 +102,40 @@ func RenderAtWidth(b Banner, width int, plain, useColor bool) string {
 		}
 	}
 	for _, line := range b.After {
-		output.WriteString(line)
-		output.WriteByte('\n')
+		writeResponsiveLine(&output, line, width)
 	}
 	return output.String()
+}
+
+func writeResponsiveLine(output *strings.Builder, value string, width int) {
+	for _, part := range wrapText(value, width) {
+		output.WriteString(part)
+		output.WriteByte('\n')
+	}
+}
+
+func wrapText(value string, width int) []string {
+	if width < 1 || lipgloss.Width(value) <= width {
+		return []string{value}
+	}
+	var lines []string
+	var line strings.Builder
+	lineWidth := 0
+	for _, r := range value {
+		part := string(r)
+		partWidth := lipgloss.Width(part)
+		if lineWidth > 0 && lineWidth+partWidth > width {
+			lines = append(lines, line.String())
+			line.Reset()
+			lineWidth = 0
+		}
+		line.WriteString(part)
+		lineWidth += partWidth
+	}
+	if line.Len() > 0 {
+		lines = append(lines, line.String())
+	}
+	return lines
 }
 
 func renderBox(groups [][]Line, width int, useColor bool) (string, bool) {

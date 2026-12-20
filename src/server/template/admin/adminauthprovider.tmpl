@@ -1,0 +1,29 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Data.Title}}</h1></header>
+<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/auth">{{t "admin_security.auth_settings"}}</a> · <a href="{{.Data.Base}}">{{.Data.KindLabel}}</a></nav>
+{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+{{if .Data.Error}}<p class="form-error" role="alert">{{.Data.Error}}</p>{{end}}
+{{if .Data.Saved}}<p role="status">{{t "admin_security.settings_saved"}}</p>{{end}}
+<form method="post" action="{{if .Data.New}}{{.Data.Base}}/new{{else}}{{.Data.Base}}/{{urlquery .Data.Provider}}{{end}}" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
+<section class="admin-card"><h2>{{.Data.KindLabel}}</h2>
+{{range .Data.Fields}}
+<label>{{.Name}}
+{{if eq .Kind "bool"}}<input type="hidden" name="{{.Name}}" value="false"><input type="checkbox" name="{{.Name}}" value="true" {{if eq .Value "true"}}checked{{end}}>
+{{else if .Secret}}<input type="password" name="{{.Name}}" autocomplete="new-password" value="" placeholder="{{if .Value}}Leave blank to keep the saved value{{else}}Not configured{{end}}">
+{{else if or (eq .Kind "json") (eq .Kind "list") (eq .Kind "string")}}
+{{if or (eq .Kind "json") (eq .Kind "list")}}<textarea name="{{.Name}}" rows="5" spellcheck="false">{{.Value}}</textarea>{{else}}<input name="{{.Name}}" value="{{.Value}}">{{end}}
+{{else if eq .Kind "int"}}<input type="number" name="{{.Name}}" min="0" value="{{.Value}}">
+{{else}}<input name="{{.Name}}" value="{{.Value}}">{{end}}
+</label>
+{{end}}
+<button type="submit">{{t "common.save"}}</button></section>
+</form>
+{{if not .Data.New}}
+<form method="post" action="{{.Data.Base}}/{{urlquery .Data.Provider}}/remove" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
+<label>Type {{.Data.Provider}} to remove this provider <input name="confirm" autocomplete="off" required></label>
+<button type="submit">{{t "common.delete"}}</button>
+</form>
+{{end}}
+{{end}}

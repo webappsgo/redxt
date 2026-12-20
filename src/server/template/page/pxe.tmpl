@@ -1,0 +1,22 @@
+{{define "content"}}
+<header class="page-header page-header--hero">
+  <h1 class="page-title">{{.Data.Title}}</h1>
+  <p class="page-lead">{{.Data.Lead}}</p>
+</header>
+<section class="section-card" aria-labelledby="pxe-setup">
+  <h2 id="pxe-setup">{{.Data.SetupTitle}}</h2>
+  <p>{{.Data.Setup}}</p>
+</section>
+<section class="section-card" aria-labelledby="pxe-tftp">
+  <h2 id="pxe-tftp">{{.Data.TFTPTitle}}</h2>
+  <p>{{.Data.TFTP}}</p>
+</section>
+<section class="section-card" aria-labelledby="pxe-http">
+  <h2 id="pxe-http">{{.Data.HTTPTitle}}</h2>
+  <p>{{.Data.HTTP}}</p>
+</section>
+<section class="section-card" aria-labelledby="pxe-admin">
+  <h2 id="pxe-admin">{{.Data.AdminTitle}}</h2>
+  <p>{{.Data.Admin}}</p>
+</section>
+{{end}}

@@ -32,6 +32,9 @@ func TestAdminAPIBackupSettingsReadUpdateAndSecretRedaction(t *testing.T) {
 	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "private-backup-secret") {
 		t.Fatalf("GET settings status=%d body=%s", response.Code, response.Body.String())
 	}
+	if strings.Contains(response.Body.String(), `"import"`) {
+		t.Fatalf("GET settings exposed undeclared archive-import settings: %s", response.Body.String())
+	}
 	var result struct {
 		Data struct {
 			Settings backupSettingsView `json:"settings"`
@@ -43,7 +46,7 @@ func TestAdminAPIBackupSettingsReadUpdateAndSecretRedaction(t *testing.T) {
 	if !result.Data.Settings.Backup.Encryption.Enabled {
 		t.Fatal("encryption enabled was false despite a configured password")
 	}
-	body := []byte(`{"backup":{"retention":{"max_backups":3,"keep_weekly":1}},"import":{"max_files":2500,"max_archive_size":"2G"}}`)
+	body := []byte(`{"backup":{"retention":{"max_backups":3,"keep_weekly":1}}}`)
 	request = httptest.NewRequest(http.MethodPatch, base, bytes.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+operatorToken)
 	request.Header.Set("Content-Type", "application/json")
@@ -52,8 +55,8 @@ func TestAdminAPIBackupSettingsReadUpdateAndSecretRedaction(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("PATCH settings status=%d body=%s", response.Code, response.Body.String())
 	}
-	if h.config.Server.Backup.Retention.MaxBackups != 3 || h.config.Server.Backup.Retention.KeepWeekly != 1 || h.config.Server.Import.MaxFiles != 2500 || h.config.Server.Import.MaxArchiveSize.Bytes() != 2<<30 {
-		t.Fatalf("settings were not applied: backup=%+v import=%+v", h.config.Server.Backup.Retention, h.config.Server.Import)
+	if h.config.Server.Backup.Retention.MaxBackups != 3 || h.config.Server.Backup.Retention.KeepWeekly != 1 {
+		t.Fatalf("settings were not applied: backup=%+v", h.config.Server.Backup.Retention)
 	}
 }
 
@@ -75,6 +78,7 @@ func TestAdminAPIBackupSettingsRejectsReadOnlyEncryptionAndInvalidValues(t *test
 		{name: "invalid count", body: `{"backup":{"retention":{"max_backups":0}}}`, status: http.StatusUnprocessableEntity},
 		{name: "invalid cron", body: `{"backup":{"schedule":"@daily"}}`, status: http.StatusUnprocessableEntity},
 		{name: "unknown setting", body: `{"backup":{"unexpected":true}}`, status: http.StatusBadRequest},
+		{name: "undeclared archive import settings", body: `{"import":{"max_archive_size":"1G"}}`, status: http.StatusBadRequest},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPatch, base, strings.NewReader(test.body))
@@ -86,5 +90,16 @@ func TestAdminAPIBackupSettingsRejectsReadOnlyEncryptionAndInvalidValues(t *test
 				t.Fatalf("PATCH status=%d body=%s, want %d", response.Code, response.Body.String(), test.status)
 			}
 		})
+	}
+}
+
+func TestBackupSettingsFormRejectsUndeclaredArchiveImportFields(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader("import.max_files=1"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := request.ParseForm(); err != nil {
+		t.Fatalf("parse form: %v", err)
+	}
+	if _, err := backupSettingsUpdateFromForm(request); err == nil {
+		t.Fatal("backup settings form accepted undeclared archive import fields")
 	}
 }

@@ -36,6 +36,7 @@ func TestAgentEnvironmentUsesClosedSettingList(t *testing.T) {
 	}
 	t.Setenv("REDXT_AGENT_SERVER_PRIMARY", "https://env.example.test")
 	t.Setenv("REDXT_AGENT_HOSTNAME", "env-node")
+	t.Setenv("REDXT_AGENT_ORG", "env-org")
 	t.Setenv("REDXT_AGENT_COLLECTION_INTERVAL", "12s")
 	t.Setenv("REDXT_OUTPUT_COLOR", "yes")
 	t.Setenv("REDXT_OUTPUT_EMOJI", "false")
@@ -45,7 +46,7 @@ func TestAgentEnvironmentUsesClosedSettingList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Primary != "https://env.example.test" || cfg.Identity.Hostname != "env-node" || cfg.Collection.Interval != "12s" || !cfg.Debug {
+	if cfg.Server.Primary != "https://env.example.test" || cfg.Identity.Hostname != "env-node" || cfg.Auth.Org != "env-org" || cfg.Collection.Interval != "12s" || !cfg.Debug {
 		t.Fatalf("closed environment settings were not applied: %+v", cfg)
 	}
 	if cfg.Server.Timeout != "17s" {

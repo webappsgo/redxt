@@ -25,7 +25,15 @@ func newTestStore(t *testing.T) *Store {
 	if err = database.EnsureUsersSchema(context.Background(), db); err != nil {
 		t.Fatalf("EnsureUsersSchema: %v", err)
 	}
-	return NewStore(db)
+	serverDB, err := database.OpenServer(config.Database{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenServer: %v", err)
+	}
+	t.Cleanup(func() { _ = serverDB.Close() })
+	if err = database.EnsureServerSchema(context.Background(), serverDB); err != nil {
+		t.Fatalf("EnsureServerSchema: %v", err)
+	}
+	return NewStoreWithSessionDB(db, serverDB)
 }
 
 func TestCreateAndReadAdmin(t *testing.T) {
@@ -237,5 +245,24 @@ func TestPurgeExpiredSessions(t *testing.T) {
 
 	if _, err := s.SessionByHash(ctx, live.Hash); err != nil {
 		t.Fatalf("SessionByHash live after purge: %v", err)
+	}
+}
+
+func TestExternalAdminIdentityLookupIsStable(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	created, err := s.CreateAdmin(ctx, Admin{Username: "chosen-name", Email: "changed@example.test", PasswordHash: "hash", Source: "saml:corp", ExternalID: "persistent-subject", Groups: `["ops"]`, LastSyncAt: time.Now().UTC().Truncate(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.AdminByExternalIdentity(ctx, "saml:corp", "persistent-subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.ID != created.ID || found.Username != "chosen-name" || found.Groups != `["ops"]` || found.Source != "saml:corp" {
+		t.Fatalf("external admin lookup = %#v", found)
+	}
+	if _, err := s.AdminByExternalIdentity(ctx, "saml:corp", "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing external identity error = %v", err)
 	}
 }

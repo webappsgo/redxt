@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/update"
 )
@@ -48,9 +49,10 @@ var errCLIChecksumInvalid = errors.New("published CLI checksum did not match")
 // makes any feature request. It returns false when the invocation is handled
 // by --update or must stop for a required minimum version.
 func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader, out, errOut io.Writer, interactive bool) (bool, int) {
+	lang := i18n.ResolveOutputLanguage(opts.Lang, cfg.Lang)
 	if client.BaseURL == "" {
 		if opts.Update != "" {
-			_, _ = fmt.Fprintln(errOut, "no server configured (use --server or set server.url in cli.yml)")
+			writeCLIUpdateError(errOut, lang, "no_server", nil)
 			return false, 1
 		}
 		return true, 0
@@ -59,7 +61,7 @@ func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader
 	discovery, err := readCLIDiscovery(client)
 	if err != nil {
 		if opts.Update != "" {
-			_, _ = fmt.Fprintf(errOut, "update check failed: %v\n", err)
+			writeCLIUpdateError(errOut, lang, "check_failed", map[string]string{"error": err.Error()})
 			return false, 1
 		}
 		return true, 0
@@ -69,19 +71,19 @@ func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	release, published := discovery.CLIVersions[platform]
 	if err := validateCLIMinimumChannel(discovery.CLIMinVersion, discovery.CLIVersions); err != nil {
-		_, _ = fmt.Fprintf(errOut, "invalid server CLI minimum version: %v\n", err)
+		writeCLIUpdateError(errOut, lang, "invalid_minimum", map[string]string{"error": err.Error()})
 		return false, 1
 	}
 	belowMinimum, err := versionBelowMinimum(current, discovery.CLIMinVersion)
 	if err != nil {
-		_, _ = fmt.Fprintf(errOut, "invalid server CLI minimum version: %v\n", err)
+		writeCLIUpdateError(errOut, lang, "invalid_minimum", map[string]string{"error": err.Error()})
 		return false, 1
 	}
 	available := false
 	if published {
 		available, err = releaseIsNewer(current, release.Version)
 		if err != nil {
-			_, _ = fmt.Fprintf(errOut, "invalid published CLI version: %v\n", err)
+			writeCLIUpdateError(errOut, lang, "invalid_release", map[string]string{"error": err.Error()})
 			if opts.Update != "" || belowMinimum {
 				return false, 1
 			}
@@ -91,28 +93,28 @@ func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader
 
 	if opts.Update == "check" {
 		if available {
-			_, _ = fmt.Fprintf(out, "CLI update available: %s (current %s)\n", release.Version, current)
+			_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "update.cli.available", map[string]string{"version": release.Version, "current": current}))
 		} else {
-			_, _ = fmt.Fprintf(out, "CLI is up to date: %s\n", current)
+			_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "update.cli.up_to_date", map[string]string{"version": current}))
 		}
 		if belowMinimum {
-			writeForcedUpdate(errOut, current, discovery.CLIMinVersion)
+			writeForcedUpdate(errOut, current, discovery.CLIMinVersion, lang)
 			return false, 1
 		}
 		return false, 0
 	}
 	if opts.Update == "yes" && !available {
 		if belowMinimum {
-			writeForcedUpdate(errOut, current, discovery.CLIMinVersion)
+			writeForcedUpdate(errOut, current, discovery.CLIMinVersion, lang)
 			return false, 1
 		}
-		_, _ = fmt.Fprintf(out, "CLI is up to date: %s\n", current)
+		_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "update.cli.up_to_date", map[string]string{"version": current}))
 		return false, 0
 	}
 
 	if !available {
 		if belowMinimum {
-			writeForcedUpdate(errOut, current, discovery.CLIMinVersion)
+			writeForcedUpdate(errOut, current, discovery.CLIMinVersion, lang)
 			return false, 1
 		}
 		return true, 0
@@ -120,7 +122,7 @@ func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader
 
 	force := opts.Update == "yes"
 	if !force && interactive {
-		_, _ = fmt.Fprintf(out, "CLI update %s is available. Install now? [y/N] ", release.Version)
+		_, _ = fmt.Fprint(out, i18n.TranslateFormat(lang, "update.cli.prompt", map[string]string{"version": release.Version}))
 		force = promptForCLIUpdate(in)
 	}
 	if !force && !interactive && cfg.Update.Auto {
@@ -128,10 +130,10 @@ func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader
 	}
 	if !force {
 		if belowMinimum {
-			writeForcedUpdate(errOut, current, discovery.CLIMinVersion)
+			writeForcedUpdate(errOut, current, discovery.CLIMinVersion, lang)
 			return false, 1
 		}
-		_, _ = fmt.Fprintf(errOut, "update available: run '%s --update yes' to install %s\n", BinaryName(), release.Version)
+		_, _ = fmt.Fprintln(errOut, i18n.TranslateFormat(lang, "update.cli.install_warning", map[string]string{"program": BinaryName(), "version": release.Version}))
 		if opts.Update == "check" {
 			return false, 0
 		}
@@ -140,19 +142,19 @@ func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader
 
 	currentPath, err := os.Executable()
 	if err != nil {
-		_, _ = fmt.Fprintf(errOut, "resolve current CLI binary: %v\n", err)
+		writeCLIUpdateError(errOut, lang, "resolve_binary", map[string]string{"error": err.Error()})
 		return false, 1
 	}
 	currentPath, err = filepath.EvalSymlinks(currentPath)
 	if err != nil {
-		_, _ = fmt.Fprintf(errOut, "resolve current CLI binary path: %v\n", err)
+		writeCLIUpdateError(errOut, lang, "resolve_path", map[string]string{"error": err.Error()})
 		return false, 1
 	}
 	if err := installCLIRelease(client, discovery.API.CurrentVersion, platform, release, currentPath); err != nil {
 		if errors.Is(err, errCLIChecksumInvalid) {
 			emitCLIUpdate(errOut, "cli.update_checksum_invalid", map[string]string{"current_version": current, "new_version": release.Version, "os_arch": platform})
 		}
-		_, _ = fmt.Fprintf(errOut, "CLI update failed: %v\n", err)
+		writeCLIUpdateError(errOut, lang, "failed", map[string]string{"error": err.Error()})
 		return false, 1
 	}
 	_ = os.Setenv("REDXT_CLI_UPDATE_OLD_VERSION", current)
@@ -162,7 +164,7 @@ func maybeUpdateCLI(client *HTTPClient, cfg *Config, opts *Options, in io.Reader
 		_ = os.Unsetenv("REDXT_CLI_UPDATE_OLD_VERSION")
 		_ = os.Unsetenv("REDXT_CLI_UPDATE_NEW_VERSION")
 		_ = os.Unsetenv("REDXT_CLI_UPDATE_OS_ARCH")
-		_, _ = fmt.Fprintf(errOut, "updated CLI but could not restart: %v\n", err)
+		writeCLIUpdateError(errOut, lang, "restart_failed", map[string]string{"error": err.Error()})
 		return false, 1
 	}
 	return false, 0
@@ -439,6 +441,7 @@ func (c *HTTPClient) newRequest(ctx context.Context, path string) (*http.Request
 	}
 	request.Header.Set("User-Agent", UserAgent())
 	request.Header.Set("Accept", "application/octet-stream")
+	request.Header.Set("Accept-Language", c.outputLanguage())
 	if c.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -474,9 +477,14 @@ func checkInstallDirectory(directory string) error {
 	return os.Remove(name)
 }
 
-func writeForcedUpdate(out io.Writer, current, minimum string) {
-	_, _ = fmt.Fprintf(out, "CLI version %s is below the required minimum %s; run '%s --update yes'\n", current, minimum, BinaryName())
+func writeForcedUpdate(out io.Writer, current, minimum, lang string) {
+	writeCLIUpdateError(out, lang, "below_minimum", map[string]string{"current": current, "minimum": minimum, "program": BinaryName()})
 	emitCLIUpdate(out, "cli.update_forced", map[string]string{"current_version": current, "minimum": minimum})
+}
+
+func writeCLIUpdateError(out io.Writer, lang, key string, values map[string]string) {
+	message := i18n.TranslateFormat(lang, "update.cli."+key, values)
+	_, _ = fmt.Fprintf(out, "%s: %s\n", i18n.Translate(lang, "common.error"), message)
 }
 
 func completePendingCLIUpdate(errOut io.Writer) {

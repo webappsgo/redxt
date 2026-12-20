@@ -63,6 +63,14 @@ func flushAdminText(w http.ResponseWriter, recorder *adminAPIRecorder) {
 		recorder.status = http.StatusOK
 	}
 	copyAdminHeaders(w.Header(), recorder.header)
+	if recorder.method == http.MethodHead {
+		if isAdminJSON(recorder.header.Get("Content-Type")) {
+			w.Header().Set("Content-Type", httputil.FormatText.ContentType())
+			w.Header().Del("Content-Length")
+		}
+		w.WriteHeader(recorder.status)
+		return
+	}
 	if isAdminJSON(recorder.header.Get("Content-Type")) {
 		w.Header().Set("Content-Type", httputil.FormatText.ContentType())
 		w.Header().Del("Content-Length")

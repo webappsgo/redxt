@@ -1,0 +1,10 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Title}}</h1></header>
+<p>{{t "domain_pages.delete_instruction"}}</p>
+<form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain}}/delete">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "domain_pages.confirm_domain_name"}}<input name="confirm" autocomplete="off" required></label>
+  <button type="submit">{{t "domain_pages.delete_domain"}}</button>
+</form>
+<p><a href="{{.Base}}/orgs/{{.Data.Slug}}/domains/{{.Data.Domain}}">{{t "domain_pages.cancel"}}</a></p>
+{{end}}

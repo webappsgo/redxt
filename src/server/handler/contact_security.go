@@ -127,6 +127,40 @@ func (h *Handler) webContact(w http.ResponseWriter, r *http.Request) {
 	h.renderContact(w, r, securityFormPage{Mode: "form", Form: form, CaptchaID: captchaID, CaptchaQuestion: question, AbuseEmail: h.publicAbuseEmail()})
 }
 
+func (h *Handler) webContactReceived(w http.ResponseWriter, r *http.Request) {
+	if !h.config.Server.Pages.Contact.Enabled {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "contactreceived", i18n.Translate(lang, "public.security.message_received"), map[string]string{
+		"Message": h.config.Server.Pages.Contact.SuccessMessage,
+	})
+}
+
+func (h *Handler) webSecurityReportReceived(w http.ResponseWriter, r *http.Request) {
+	if !h.config.Server.Pages.Contact.Enabled {
+		http.NotFound(w, r)
+		return
+	}
+	trackingID := r.URL.Query().Get("tracking_id")
+	if len(trackingID) != 20 || !strings.HasPrefix(trackingID, "sec_") {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := hex.DecodeString(strings.TrimPrefix(trackingID, "sec_")); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "securitycontactthanks", i18n.Translate(lang, "public.security.report_received"), map[string]any{
+		"TrackingID": trackingID,
+		"AckSent":    r.URL.Query().Get("ack_sent") == "1",
+	})
+}
+
 func (h *Handler) webContactChooser(w http.ResponseWriter, r *http.Request) {
 	lang := h.requestLanguage(w, r)
 	h.renderContact(w, r, securityFormPage{Mode: "chooser", AbuseEmail: h.publicAbuseEmail(), Types: []contactTypeLink{
@@ -224,7 +258,7 @@ func (h *Handler) apiContactPost(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 		return
 	}
-	if !contactKeysAllowed(input, securityMode, mapKeys(raw)) {
+	if !contactKeysAllowed(input, securityMode, mapKeys(raw), false) {
 		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 		return
 	}
@@ -298,7 +332,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 		}
 		return
 	}
-	if !api && !contactKeysAllowed(input, securityMode, formKeys(r.Form)) {
+	if !api && !contactKeysAllowed(input, securityMode, formKeys(r.Form), true) {
 		contactFail(w, false, apierror.CodeValidationFailed, http.StatusBadRequest)
 		return
 	}
@@ -432,7 +466,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 			_ = apierror.SendOK(w, map[string]string{"tracking_id": trackingID})
 			return
 		}
-		h.render(w, r, http.StatusOK, "contactreceived", i18n.Translate(h.requestLanguage(w, r), "public.security.message_received"), map[string]string{"Message": h.config.Server.Pages.Contact.SuccessMessage})
+		redirect(w, r, "/server/contact/received")
 		return
 	}
 	if input.Website != "" {
@@ -447,7 +481,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 				_ = apierror.SendOK(w, map[string]string{"message": h.config.Server.Pages.Contact.SuccessMessage})
 				return
 			}
-			h.render(w, r, http.StatusOK, "contactreceived", i18n.Translate(h.requestLanguage(w, r), "public.security.message_received"), map[string]string{"Message": h.config.Server.Pages.Contact.SuccessMessage})
+			redirect(w, r, "/server/contact/received")
 			return
 		}
 	} else {
@@ -465,7 +499,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 				_ = apierror.SendOK(w, map[string]string{"message": h.config.Server.Pages.Contact.SuccessMessage})
 				return
 			}
-			h.render(w, r, http.StatusOK, "contactreceived", i18n.Translate(h.requestLanguage(w, r), "public.security.message_received"), map[string]string{"Message": h.config.Server.Pages.Contact.SuccessMessage})
+			redirect(w, r, "/server/contact/received")
 			return
 		}
 		if h.securitySubmit == nil {
@@ -514,7 +548,11 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 		_ = apierror.SendOK(w, response)
 		return
 	}
-	h.render(w, r, http.StatusOK, "securitycontactthanks", i18n.Translate(h.requestLanguage(w, r), "public.security.report_received"), map[string]any{"TrackingID": trackingID, "AckSent": ackSent})
+	query := url.Values{"tracking_id": {trackingID}}
+	if ackSent {
+		query.Set("ack_sent", "1")
+	}
+	redirect(w, r, "/server/security/report-received?"+query.Encode())
 }
 
 func (h *Handler) validSecurityFields(in securityContactForm) bool {
@@ -751,8 +789,11 @@ func mapKeys(values map[string]json.RawMessage) []string {
 	return keys
 }
 
-func contactKeysAllowed(in securityContactForm, securityMode bool, keys []string) bool {
+func contactKeysAllowed(in securityContactForm, securityMode bool, keys []string, allowCSRF bool) bool {
 	allowed := map[string]bool{"security_id": true, "form_token": true, "review_token": true, "step": true, "website": true, "name": true, "email": true, "captcha_id": true, "captcha_answer": true, "confirmed": true}
+	if allowCSRF {
+		allowed["csrf_token"] = true
+	}
 	if securityMode {
 		for _, name := range []string{"researcher_gpg", "component", "endpoint", "severity", "summary", "steps", "impact", "suggested_fix", "cve_requested", "disclosure_days", "credit_preference", "credit_handle", "coordinated_disclosure"} {
 			allowed[name] = true
@@ -1131,16 +1172,27 @@ func (h *Handler) verifyCaptcha(ctx context.Context, id, answer string) (bool, e
 }
 
 func (h *Handler) webSecurityReportStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		w = headOnlyResponseWriter{ResponseWriter: w}
+	}
 	if h.securityStatus == nil {
 		http.NotFound(w, r)
 		return
 	}
-	status, err := h.securityStatus(r.Context(), r.PathValue("tracking_id"), r.URL.Query().Get("token"))
+	status, err := h.securityStatus(r.Context(), r.PathValue("tracking_id"), r.URL.Query().Get("token"), r.Method != http.MethodHead)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	h.render(w, r, http.StatusOK, "securityreportstatus", i18n.Translate(h.requestLanguage(w, r), "public.security.report_status"), status)
+}
+
+type headOnlyResponseWriter struct {
+	http.ResponseWriter
+}
+
+func (w headOnlyResponseWriter) Write(body []byte) (int, error) {
+	return len(body), nil
 }
 
 func securityContactFields() []map[string]any {

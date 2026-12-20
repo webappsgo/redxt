@@ -24,7 +24,7 @@ func TestPrivacyRequestCreationIsIdempotentAndClaimedOnce(t *testing.T) {
 		t.Fatalf("CreateReauthProof for duplicate: %v", err)
 	}
 	second, created, err := s.CreatePrivacyRequest(ctx, account.ID, "session:privacy", "export", "", now.Add(time.Minute))
-	if err != nil || created || second.ID != first.ID {
+	if err != nil || created || second.ID != first.ID || second.SubjectID != first.SubjectID {
 		t.Fatalf("duplicate CreatePrivacyRequest = %+v, created %t, error %v", second, created, err)
 	}
 	if _, _, err := s.CreatePrivacyRequest(ctx, account.ID, "session:privacy", "export", "", now.Add(2*time.Minute)); !errors.Is(err, ErrProofRequired) {
@@ -40,6 +40,20 @@ func TestPrivacyRequestCreationIsIdempotentAndClaimedOnce(t *testing.T) {
 	}
 	if _, err := s.ClaimPrivacyRequest(ctx, "worker-b", now.Add(2*time.Minute)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second worker claimed same request: %v", err)
+	}
+	if _, err := s.FailPrivacyRequest(ctx, first.ID, "worker-a", "test_terminal", now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("FailPrivacyRequest: %v", err)
+	}
+	if _, err := s.CreateReauthProof(ctx, account.ID, "session:privacy", now.Add(4*time.Minute)); err != nil {
+		t.Fatalf("CreateReauthProof for second export: %v", err)
+	}
+	third, created, err := s.CreatePrivacyRequest(ctx, account.ID, "session:privacy", "export", "", now.Add(4*time.Minute))
+	if err != nil || !created || third.ID == first.ID || third.SubjectID != first.SubjectID {
+		t.Fatalf("second completed request = %+v, created %t, error %v", third, created, err)
+	}
+	var mappedSubject string
+	if err := s.DB().QueryRow(`SELECT subject_ref FROM privacy_subjects WHERE user_id = ?`, account.ID).Scan(&mappedSubject); err != nil || mappedSubject != first.SubjectID {
+		t.Fatalf("stable privacy subject mapping = %q, %v", mappedSubject, err)
 	}
 }
 
@@ -141,11 +155,11 @@ func TestPrivacyRequestRecoveryFailsAfterThreeLostWorkers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("recover attempt %d: %v", attempt, err)
 		}
-		if attempt < 3 && (requeued != 1 || failed != 0) {
-			t.Fatalf("recovery after attempt %d = requeued %d, failed %d", attempt, requeued, failed)
+		if attempt < 3 && (requeued != 1 || len(failed) != 0) {
+			t.Fatalf("recovery after attempt %d = requeued %d, failed %d", attempt, requeued, len(failed))
 		}
-		if attempt == 3 && (requeued != 0 || failed != 1) {
-			t.Fatalf("final recovery = requeued %d, failed %d", requeued, failed)
+		if attempt == 3 && (requeued != 0 || len(failed) != 1 || failed[0].ID != request.ID || failed[0].SubjectID != request.SubjectID || failed[0].Status != "failed") {
+			t.Fatalf("final recovery = requeued %d, failed %+v", requeued, failed)
 		}
 		at = recoveredAt.Add(time.Minute)
 	}

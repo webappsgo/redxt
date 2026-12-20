@@ -19,6 +19,9 @@ func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, 
 	if id == "" || worker == "" || !supportsPrivacyDatabase(s.db) {
 		return errors.New("store: invalid privacy deletion")
 	}
+	if err := validatePrivacyOwnershipRegistry(ctx, s); err != nil {
+		return err
+	}
 	at = at.UTC().Truncate(time.Second)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -49,6 +52,19 @@ func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, 
 	if err := deletePrivacyOwnedRows(ctx, tx, s.db.Driver(), request.UserID); err != nil {
 		return err
 	}
+	if s.serverDB != nil {
+		for _, entry := range privacyOwnershipRegistry {
+			if entry.cleanup == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO privacy_cleanup_outbox
+				(request_id, action, owner_id, status, attempts, available_at, created_at, updated_at)
+				VALUES (?, ?, ?, 'queued', 0, ?, ?, ?) ON CONFLICT(request_id, action) DO NOTHING`,
+				id, entry.cleanup, privacyCleanupOwnerID(request.UserID), at.Unix(), at.Unix(), at.Unix()); err != nil {
+				return err
+			}
+		}
+	}
 	for _, statement := range []string{
 		`DELETE FROM tokens WHERE owner_type = 'user' AND owner_id = ?`,
 		`DELETE FROM api_tokens WHERE owner_type = 'user' AND owner_id = ?`,
@@ -64,14 +80,27 @@ func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, 
 	if _, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET user_id = NULL WHERE user_id = ?`, request.UserID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM privacy_subjects WHERE user_id = ?`, request.UserID); err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, request.UserID)
 	if err := affected(result, err); err != nil {
 		return err
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'completed', updated_at = ?, terminal_at = ?,
-		status_capability_expires_at = ?, claimed_at = NULL, claimed_by = ''
-		WHERE id = ? AND kind = 'delete' AND status = 'processing' AND claimed_by = ?`,
-		at.Unix(), at.Unix(), at.Add(30*24*time.Hour).Unix(), id, worker)
+	var pending int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM privacy_cleanup_outbox WHERE request_id = ? AND status <> 'completed'`, id).Scan(&pending); err != nil {
+		return err
+	}
+	if pending > 0 {
+		result, err = tx.ExecContext(ctx, `UPDATE privacy_requests SET updated_at = ?, claimed_at = NULL, claimed_by = ''
+			WHERE id = ? AND kind = 'delete' AND status = 'processing' AND claimed_by = ?`, at.Unix(), id, worker)
+	} else {
+		result, err = tx.ExecContext(ctx, `UPDATE privacy_requests SET status = 'completed', updated_at = ?, finished_at = ?,
+			status_expires_at = ?, active_key = subject_ref || ':' || kind || ':' || id,
+			claimed_at = NULL, claimed_by = NULL
+			WHERE id = ? AND kind = 'delete' AND status = 'processing' AND claimed_by = ?`,
+			at.Unix(), at.Unix(), at.Add(30*24*time.Hour).Unix(), id, worker)
+	}
 	if err := affected(result, err); err != nil {
 		return err
 	}
@@ -79,9 +108,11 @@ func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, 
 }
 
 type deletionFK struct {
-	table string
-	from  string
-	to    string
+	table       string
+	from        string
+	to          string
+	filter      string
+	filterValue string
 }
 
 func deletePrivacyOwnedRows(ctx context.Context, tx *sql.Tx, driver string, userID int64) error {
@@ -125,6 +156,22 @@ func deletePrivacyOwnedRows(ctx context.Context, tx *sql.Tx, driver string, user
 		if err != nil {
 			return err
 		}
+		for _, entry := range privacyOwnershipRegistry {
+			if entry.table != table {
+				continue
+			}
+			found := false
+			for i := range fks {
+				if fks[i].table == entry.parentTable && fks[i].from == entry.column && fks[i].to == entry.parentKey {
+					fks[i].filter = entry.filter
+					fks[i].filterValue = entry.filterValue
+					found = true
+				}
+			}
+			if !found {
+				fks = append(fks, deletionFK{table: entry.parentTable, from: entry.column, to: entry.parentKey, filter: entry.filter, filterValue: entry.filterValue})
+			}
+		}
 		if len(keys) == 0 && len(fks) > 0 {
 			return fmt.Errorf("store: owned-capable table %s has no primary key", table)
 		}
@@ -137,11 +184,16 @@ func deletePrivacyOwnedRows(ctx context.Context, tx *sql.Tx, driver string, user
 				continue
 			}
 			for _, fk := range foreignKeys[table] {
+				if fk.table == "users" {
+					if _, ok := registeredPrivacyOwner(table, fk.from, fk.table, fk.to); !ok {
+						continue
+					}
+				}
 				parentValues := owned[fk.table][fk.to]
 				if len(parentValues) == 0 {
 					continue
 				}
-				values, err := selectOwnedColumn(ctx, tx, table, fk.from, primaryKeys[table], parentValues)
+				values, err := selectOwnedColumn(ctx, tx, table, fk.from, fk.filter, fk.filterValue, primaryKeys[table], parentValues)
 				if err != nil {
 					return err
 				}
@@ -338,7 +390,7 @@ func privacyDeleteForeignKeys(ctx context.Context, tx *sql.Tx, driver, table str
 	return result, rows.Close()
 }
 
-func selectOwnedColumn(ctx context.Context, tx *sql.Tx, table, ownerColumn string, keys []string, values []any) ([][]any, error) {
+func selectOwnedColumn(ctx context.Context, tx *sql.Tx, table, ownerColumn, filterColumn, filterValue string, keys []string, values []any) ([][]any, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
@@ -351,7 +403,12 @@ func selectOwnedColumn(ctx context.Context, tx *sql.Tx, table, ownerColumn strin
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
 	query := `SELECT ` + strings.Join(selectKeys, ",") + ` FROM ` + quoteSQLiteIdentifier(table) + ` WHERE ` + quoteSQLiteIdentifier(ownerColumn) + ` IN (` + marks + ")"
-	rows, err := tx.QueryContext(ctx, query, values...)
+	args := append([]any(nil), values...)
+	if filterColumn != "" {
+		query += ` AND ` + quoteSQLiteIdentifier(filterColumn) + ` = ?`
+		args = append(args, filterValue)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

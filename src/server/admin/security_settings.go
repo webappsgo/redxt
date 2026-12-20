@@ -17,6 +17,41 @@ import (
 type securityAuthSettings struct {
 	Password       apiSecurityPassword `json:"password"`
 	AccountLockout apiSecurityLockout  `json:"account_lockout"`
+	Session        apiSecuritySession  `json:"session"`
+	MFA            apiSecurityMFA      `json:"mfa"`
+	Auth           apiExternalAuth     `json:"auth"`
+}
+
+type apiExternalAuth struct {
+	OIDC apiAuthProviderFamily `json:"oidc"`
+	LDAP apiAuthProviderFamily `json:"ldap"`
+	SAML apiAuthProviderFamily `json:"saml"`
+}
+
+type apiAuthProviderFamily struct {
+	Enabled   bool                     `json:"enabled"`
+	Providers []apiAuthProviderSummary `json:"providers"`
+}
+
+type apiAuthProviderSummary struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	Enabled     bool   `json:"enabled"`
+}
+
+type apiSecurityMFA struct {
+	Enabled bool     `json:"enabled"`
+	Methods []string `json:"methods"`
+}
+
+type apiSecuritySession struct {
+	Admin            apiSessionScope `json:"admin"`
+	User             apiSessionScope `json:"user"`
+	ExtendOnActivity bool            `json:"extend_on_activity"`
+}
+
+type apiSessionScope struct {
+	IdleTimeout string `json:"idle_timeout"`
 }
 
 type apiSecurityPassword struct {
@@ -41,8 +76,36 @@ type apiSecurityLockout struct {
 }
 
 type securityAuthUpdate struct {
-	Password       *passwordPolicyUpdate `json:"password"`
-	AccountLockout *accountLockoutUpdate `json:"account_lockout"`
+	Password       *passwordPolicyUpdate     `json:"password"`
+	AccountLockout *accountLockoutUpdate     `json:"account_lockout"`
+	Session        *securitySessionUpdate    `json:"session"`
+	MFA            *securityMFAUpdate        `json:"mfa"`
+	Auth           *externalAuthFamilyUpdate `json:"auth"`
+}
+
+type externalAuthFamilyUpdate struct {
+	OIDC *authFamilyToggle `json:"oidc"`
+	LDAP *authFamilyToggle `json:"ldap"`
+	SAML *authFamilyToggle `json:"saml"`
+}
+
+type authFamilyToggle struct {
+	Enabled *bool `json:"enabled"`
+}
+
+type securityMFAUpdate struct {
+	Enabled *bool    `json:"enabled"`
+	Methods []string `json:"methods"`
+}
+
+type securitySessionUpdate struct {
+	Admin            *sessionScopeUpdate `json:"admin"`
+	User             *sessionScopeUpdate `json:"user"`
+	ExtendOnActivity *bool               `json:"extend_on_activity"`
+}
+
+type sessionScopeUpdate struct {
+	IdleTimeout *string `json:"idle_timeout"`
 }
 
 type passwordPolicyUpdate struct {
@@ -67,8 +130,19 @@ type accountLockoutUpdate struct {
 }
 
 type securityAuthPageData struct {
-	Password       config.PasswordPolicy
-	AccountLockout config.AccountLockout
+	Password         config.PasswordPolicy
+	AccountLockout   config.AccountLockout
+	Sessions         config.Session
+	ExtendOnActivity bool
+	MFA              config.MFAPolicy
+	TOTPAllowed      bool
+	PasskeyAllowed   bool
+	OIDCEnabled      bool
+	LDAPEnabled      bool
+	SAMLEnabled      bool
+	OIDCProviders    []apiAuthProviderSummary
+	LDAPProviders    []apiAuthProviderSummary
+	SAMLProviders    []apiAuthProviderSummary
 }
 
 func (h *Handler) securityAuthPage(w http.ResponseWriter, r *http.Request) {
@@ -90,15 +164,37 @@ func (h *Handler) securityAuthPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) securityAuthPageData() securityAuthPageData {
+	mfa := h.config.Server.Security.MFA
+	methods := make(map[string]bool, len(mfa.Methods))
+	for _, method := range mfa.Methods {
+		methods[method] = true
+	}
 	return securityAuthPageData{
-		Password:       h.config.Server.Security.Password,
-		AccountLockout: h.config.Server.Security.AccountLockout,
+		Password:         h.config.Server.Security.Password,
+		AccountLockout:   h.config.Server.Security.AccountLockout,
+		Sessions:         h.config.Server.Session,
+		ExtendOnActivity: h.config.Server.Session.ExtendOnActivity,
+		MFA:              mfa,
+		TOTPAllowed:      methods["totp"],
+		PasskeyAllowed:   methods["passkey"],
+		OIDCEnabled:      h.config.Server.Auth.OIDC.Enabled,
+		LDAPEnabled:      h.config.Server.Auth.LDAP.Enabled,
+		SAMLEnabled:      h.config.Server.Auth.SAML.Enabled,
+		OIDCProviders:    authProviderSummaries(h.config.Server.Auth.OIDC.Providers),
+		LDAPProviders:    authProviderSummaries(h.config.Server.Auth.LDAP.Providers),
+		SAMLProviders:    authProviderSummaries(h.config.Server.Auth.SAML.Providers),
 	}
 }
 
 func (h *Handler) restoreSecurityAuthPageData(data securityAuthPageData) {
 	h.config.Server.Security.Password = data.Password
 	h.config.Server.Security.AccountLockout = data.AccountLockout
+	h.config.Server.Session = data.Sessions
+	h.config.Server.Security.MFA = data.MFA
+	h.config.Server.Auth.OIDC.Enabled = data.OIDCEnabled
+	h.config.Server.Auth.LDAP.Enabled = data.LDAPEnabled
+	h.config.Server.Auth.SAML.Enabled = data.SAMLEnabled
+	h.svc.SetSessionPolicy(h.config.Server.Session)
 }
 
 func (h *Handler) saveSecurityAuthPage(w http.ResponseWriter, r *http.Request) {
@@ -125,12 +221,18 @@ func (h *Handler) saveSecurityAuthPage(w http.ResponseWriter, r *http.Request) {
 		h.renderSecurityAuthError(w, r, http.StatusInternalServerError)
 		return
 	}
+	h.svc.SetSessionPolicy(h.config.Server.Session)
 	if h.audit != nil {
 		h.audit("security.auth.settings_updated", admin.Username, map[string]any{
-			"password_min_length":    h.config.Server.Security.Password.MinLength,
-			"password_max_age_days":  h.config.Server.Security.Password.MaxAgeDays,
-			"password_history_count": h.config.Server.Security.Password.HistoryCount,
-			"account_lockout":        h.config.Server.Security.AccountLockout,
+			"password_min_length":        h.config.Server.Security.Password.MinLength,
+			"password_max_age_days":      h.config.Server.Security.Password.MaxAgeDays,
+			"password_history_count":     h.config.Server.Security.Password.HistoryCount,
+			"account_lockout":            h.config.Server.Security.AccountLockout,
+			"session_extend_on_activity": h.config.Server.Session.ExtendOnActivity,
+			"session_admin_idle_timeout": h.config.Server.Session.Admin.IdleTimeout.String(),
+			"session_user_idle_timeout":  h.config.Server.Session.User.IdleTimeout.String(),
+			"mfa_enabled":                h.config.Server.Security.MFA.Enabled,
+			"mfa_methods":                h.config.Server.Security.MFA.Methods,
 		}, true)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/security/auth?saved=1")
@@ -176,12 +278,28 @@ func securityAuthUpdateFromForm(r *http.Request) (securityAuthUpdate, error) {
 			HardLockWindow: stringForm(r, "hard_lock_window"), HardLockDuration: stringForm(r, "hard_lock_duration"),
 			PermanentLockAttempts: &permanentAttempts, PermanentLockWindow: stringForm(r, "permanent_lock_window"),
 		},
+		Session: &securitySessionUpdate{
+			Admin:            &sessionScopeUpdate{IdleTimeout: stringForm(r, "session.admin.idle_timeout")},
+			User:             &sessionScopeUpdate{IdleTimeout: stringForm(r, "session.user.idle_timeout")},
+			ExtendOnActivity: boolForm(r, "session.extend_on_activity"),
+		},
+		MFA: &securityMFAUpdate{Enabled: boolForm(r, "mfa.enabled"), Methods: append([]string{}, r.Form["mfa.methods"]...)},
+		Auth: &externalAuthFamilyUpdate{
+			OIDC: &authFamilyToggle{Enabled: boolForm(r, "auth.oidc.enabled")},
+			LDAP: &authFamilyToggle{Enabled: boolForm(r, "auth.ldap.enabled")},
+			SAML: &authFamilyToggle{Enabled: boolForm(r, "auth.saml.enabled")},
+		},
 	}, nil
 }
 
 func boolForm(r *http.Request, name string) *bool {
-	value := formValue(r, name)
-	parsed := value == "1" || strings.EqualFold(value, "true")
+	parsed := false
+	for _, value := range r.Form[name] {
+		if value == "1" || strings.EqualFold(value, "true") {
+			parsed = true
+			break
+		}
+	}
 	return &parsed
 }
 
@@ -207,7 +325,7 @@ func (h *Handler) renderSecurityAuthError(w http.ResponseWriter, r *http.Request
 	}
 }
 
-func (h *Handler) apiSecuritySettings(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) apiSecurityAuth(w http.ResponseWriter, r *http.Request) {
 	auth, ok := h.authorizeAdminAPI(w, r, security.HashToken(h.config.Server.Token))
 	if !ok {
 		return
@@ -236,6 +354,7 @@ func (h *Handler) apiSecuritySettings(w http.ResponseWriter, r *http.Request) {
 			_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 			return
 		}
+		h.svc.SetSessionPolicy(h.config.Server.Session)
 		actor := "operator"
 		if !auth.operator {
 			if admin, err := h.svc.store.AdminByID(r.Context(), auth.adminID); err == nil {
@@ -244,10 +363,15 @@ func (h *Handler) apiSecuritySettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.audit != nil {
 			h.audit("security.auth.settings_updated", actor, map[string]any{
-				"password_min_length":    h.config.Server.Security.Password.MinLength,
-				"password_max_age_days":  h.config.Server.Security.Password.MaxAgeDays,
-				"password_history_count": h.config.Server.Security.Password.HistoryCount,
-				"account_lockout":        h.config.Server.Security.AccountLockout,
+				"password_min_length":        h.config.Server.Security.Password.MinLength,
+				"password_max_age_days":      h.config.Server.Security.Password.MaxAgeDays,
+				"password_history_count":     h.config.Server.Security.Password.HistoryCount,
+				"account_lockout":            h.config.Server.Security.AccountLockout,
+				"session_extend_on_activity": h.config.Server.Session.ExtendOnActivity,
+				"session_admin_idle_timeout": h.config.Server.Session.Admin.IdleTimeout.String(),
+				"session_user_idle_timeout":  h.config.Server.Session.User.IdleTimeout.String(),
+				"mfa_enabled":                h.config.Server.Security.MFA.Enabled,
+				"mfa_methods":                h.config.Server.Security.MFA.Methods,
 			}, true)
 		}
 		_ = apierror.SendOK(w, h.securityAuthSettings())
@@ -273,10 +397,25 @@ func (h *Handler) securityAuthSettings() securityAuthSettings {
 			HardLockWindow: lockout.HardLockWindow.String(), HardLockDuration: lockout.HardLockDuration.String(),
 			PermanentLockAttempts: lockout.PermanentLockAttempts, PermanentLockWindow: lockout.PermanentLockWindow.String(),
 		},
+		Session: apiSecuritySession{
+			Admin:            apiSessionScope{IdleTimeout: h.config.Server.Session.Admin.IdleTimeout.String()},
+			User:             apiSessionScope{IdleTimeout: h.config.Server.Session.User.IdleTimeout.String()},
+			ExtendOnActivity: h.config.Server.Session.ExtendOnActivity,
+		},
+		MFA: apiSecurityMFA{Enabled: h.config.Server.Security.MFA.Enabled, Methods: append([]string(nil), h.config.Server.Security.MFA.Methods...)},
+		Auth: apiExternalAuth{
+			OIDC: apiAuthProviderFamily{Enabled: h.config.Server.Auth.OIDC.Enabled, Providers: authProviderSummaries(h.config.Server.Auth.OIDC.Providers)},
+			LDAP: apiAuthProviderFamily{Enabled: h.config.Server.Auth.LDAP.Enabled, Providers: authProviderSummaries(h.config.Server.Auth.LDAP.Providers)},
+			SAML: apiAuthProviderFamily{Enabled: h.config.Server.Auth.SAML.Enabled, Providers: authProviderSummaries(h.config.Server.Auth.SAML.Providers)},
+		},
 	}
 }
 
 func (h *Handler) restoreSecurityAuthSettings(settings securityAuthSettings) {
+	h.config.Server.Security.MFA = config.MFAPolicy{Enabled: settings.MFA.Enabled, Methods: append([]string(nil), settings.MFA.Methods...)}
+	h.config.Server.Auth.OIDC.Enabled = settings.Auth.OIDC.Enabled
+	h.config.Server.Auth.LDAP.Enabled = settings.Auth.LDAP.Enabled
+	h.config.Server.Auth.SAML.Enabled = settings.Auth.SAML.Enabled
 	h.config.Server.Security.Password = config.PasswordPolicy{
 		MinLength: settings.Password.MinLength, RequireUppercase: settings.Password.RequireUppercase,
 		RequireLowercase: settings.Password.RequireLowercase, RequireNumber: settings.Password.RequireNumber,
@@ -292,6 +431,10 @@ func (h *Handler) restoreSecurityAuthSettings(settings securityAuthSettings) {
 	lockout.HardLockDuration = config.Duration(mustParseDuration(settings.AccountLockout.HardLockDuration))
 	lockout.PermanentLockAttempts = settings.AccountLockout.PermanentLockAttempts
 	lockout.PermanentLockWindow = config.Duration(mustParseDuration(settings.AccountLockout.PermanentLockWindow))
+	h.config.Server.Session.ExtendOnActivity = settings.Session.ExtendOnActivity
+	h.config.Server.Session.Admin.IdleTimeout = config.Duration(mustParseDuration(settings.Session.Admin.IdleTimeout))
+	h.config.Server.Session.User.IdleTimeout = config.Duration(mustParseDuration(settings.Session.User.IdleTimeout))
+	h.svc.SetSessionPolicy(h.config.Server.Session)
 }
 
 func decodeSecurityAuthUpdate(w http.ResponseWriter, r *http.Request, update *securityAuthUpdate) error {
@@ -311,6 +454,8 @@ func decodeSecurityAuthUpdate(w http.ResponseWriter, r *http.Request, update *se
 func (h *Handler) applySecurityAuthUpdate(update securityAuthUpdate) error {
 	password := h.config.Server.Security.Password
 	lockout := h.config.Server.Security.AccountLockout
+	session := h.config.Server.Session
+	mfa := h.config.Server.Security.MFA
 	if policy := update.Password; policy != nil {
 		if policy.MinLength != nil {
 			password.MinLength = *policy.MinLength
@@ -364,6 +509,50 @@ func (h *Handler) applySecurityAuthUpdate(update securityAuthUpdate) error {
 			*setting.target = config.Duration(duration)
 		}
 	}
+	if settings := update.Session; settings != nil && settings.ExtendOnActivity != nil {
+		session.ExtendOnActivity = *settings.ExtendOnActivity
+	}
+	if settings := update.Session; settings != nil {
+		for _, item := range []struct {
+			update *sessionScopeUpdate
+			target *config.Duration
+			maxAge config.Duration
+		}{
+			{settings.Admin, &session.Admin.IdleTimeout, session.Admin.MaxAge},
+			{settings.User, &session.User.IdleTimeout, session.User.MaxAge},
+		} {
+			if item.update == nil || item.update.IdleTimeout == nil {
+				continue
+			}
+			duration, err := config.ParseDuration(*item.update.IdleTimeout)
+			if err != nil || duration <= 0 || duration > item.maxAge.Duration() {
+				return errors.New("admin: invalid session idle timeout")
+			}
+			*item.target = config.Duration(duration)
+		}
+	}
+	if settings := update.MFA; settings != nil {
+		if settings.Enabled != nil {
+			mfa.Enabled = *settings.Enabled
+		}
+		if settings.Methods != nil {
+			mfa.Methods = append([]string(nil), settings.Methods...)
+		}
+	}
+	if settings := update.Auth; settings != nil {
+		if settings.OIDC != nil && settings.OIDC.Enabled != nil {
+			h.config.Server.Auth.OIDC.Enabled = *settings.OIDC.Enabled
+		}
+		if settings.LDAP != nil && settings.LDAP.Enabled != nil {
+			h.config.Server.Auth.LDAP.Enabled = *settings.LDAP.Enabled
+		}
+		if settings.SAML != nil && settings.SAML.Enabled != nil {
+			h.config.Server.Auth.SAML.Enabled = *settings.SAML.Enabled
+		}
+	}
+	if err := validateSecurityMFAPolicy(mfa); err != nil {
+		return err
+	}
 	if password.MinLength < 8 || password.MinLength > 1024 || password.MaxAgeDays < 0 || password.HistoryCount < 0 {
 		return errors.New("admin: invalid password policy")
 	}
@@ -381,6 +570,25 @@ func (h *Handler) applySecurityAuthUpdate(update securityAuthUpdate) error {
 	}
 	h.config.Server.Security.Password = password
 	h.config.Server.Security.AccountLockout = lockout
+	h.config.Server.Session = session
+	h.config.Server.Security.MFA = mfa
+	return nil
+}
+
+func validateSecurityMFAPolicy(policy config.MFAPolicy) error {
+	if len(policy.Methods) == 0 {
+		return errors.New("admin: at least one MFA method is required")
+	}
+	seen := make(map[string]struct{}, len(policy.Methods))
+	for _, method := range policy.Methods {
+		if method != "totp" && method != "passkey" {
+			return errors.New("admin: unsupported MFA method")
+		}
+		if _, ok := seen[method]; ok {
+			return errors.New("admin: duplicate MFA method")
+		}
+		seen[method] = struct{}{}
+	}
 	return nil
 }
 

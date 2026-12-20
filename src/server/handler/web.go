@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	htmltemplate "html/template"
 	"log"
 	"net/http"
@@ -16,12 +15,14 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/common/httputil"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/markdown"
 	"github.com/webappsgo/redxt/src/common/offline"
 	"github.com/webappsgo/redxt/src/common/tracking"
 	"github.com/webappsgo/redxt/src/common/version"
+	"github.com/webappsgo/redxt/src/externalauth"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/admin"
@@ -40,6 +41,79 @@ const partialSessionCookieName = "partial_session"
 //go:embed public.css
 var publicCSS []byte
 
+type webRoute struct {
+	Method  string
+	Path    string
+	Handler http.HandlerFunc
+}
+
+func (h *Handler) projectZoneWebRoutes() []webRoute {
+	return []webRoute{
+		{Method: http.MethodGet, Path: "/", Handler: h.webIndex},
+		{Method: http.MethodGet, Path: "/pxeboot", Handler: h.webPXEGuide},
+		{Method: http.MethodGet, Path: "/pxeboot/{profile_id}/windows.ipxe", Handler: h.webPXEWindowsScript},
+		{Method: http.MethodGet, Path: "/pxeboot/{profile_id}/{asset_path...}", Handler: h.webPXEAsset},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/boot-profiles", Handler: h.webOrgBootProfiles},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/boot-profiles/add", Handler: h.webOrgBootProfileAddPage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/boot-profiles/add", Handler: h.webOrgBootProfileCreate},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/boot-profiles/{profile_id}", Handler: h.webOrgBootProfilePage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/boot-profiles/{profile_id}", Handler: h.webOrgBootProfileSave},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/dhcp", Handler: h.webOrgDHCPScopeList},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/dhcp/scopes/add", Handler: h.webOrgDHCPScopeAddPage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/dhcp/scopes/add", Handler: h.webOrgDHCPScopeAdd},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/dhcp/scopes/{scope_id}", Handler: h.webOrgDHCPScopePage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/dhcp/scopes/{scope_id}", Handler: h.webOrgDHCPScopeSave},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/dhcp/leases", Handler: h.webOrgDHCPLeasesPage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/dhcp/leases/{lease_id}/release", Handler: h.webOrgDHCPLeaseRelease},
+		{Method: http.MethodGet, Path: "/users/agents", Handler: h.webUserAgentsPage},
+		{Method: http.MethodGet, Path: "/users/domains", Handler: h.webUserDomains},
+		{Method: http.MethodGet, Path: "/users/domains/add", Handler: h.webUserDomainAddPage},
+		{Method: http.MethodPost, Path: "/users/domains/add", Handler: h.webUserDomainAdd},
+		{Method: http.MethodGet, Path: "/users/domains/{domain}", Handler: h.webUserDomainPage},
+		{Method: http.MethodGet, Path: "/users/domains/{domain}/dns", Handler: h.webUserDomainDNS},
+		{Method: http.MethodGet, Path: "/users/domains/{domain}/ssl", Handler: h.webUserDomainSSL},
+		{Method: http.MethodPost, Path: "/users/domains/{domain}/ssl", Handler: h.webUserDomainConfigureSSL},
+		{Method: http.MethodPost, Path: "/users/domains/{domain}/ssl/renew", Handler: h.webUserDomainRenewSSL},
+		{Method: http.MethodPost, Path: "/users/domains/{domain}/verify", Handler: h.webUserDomainVerify},
+		{Method: http.MethodGet, Path: "/users/domains/{domain}/delete", Handler: h.webUserDomainDeletePage},
+		{Method: http.MethodPost, Path: "/users/domains/{domain}/delete", Handler: h.webUserDomainDelete},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/domains", Handler: h.webOrgDomains},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/domains/add", Handler: h.webOrgDomainAddPage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/domains/add", Handler: h.webOrgDomainAdd},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/domains/{domain}", Handler: h.webOrgDomainPage},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/domains/{domain}/dns", Handler: h.webOrgDomainDNS},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/domains/{domain}/ssl", Handler: h.webOrgDomainSSL},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/domains/{domain}/ssl", Handler: h.webOrgDomainConfigureSSL},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/domains/{domain}/ssl/renew", Handler: h.webOrgDomainRenewSSL},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/domains/{domain}/verify", Handler: h.webOrgDomainVerify},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/domains/{domain}/delete", Handler: h.webOrgDomainDelete},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/domains/{domain}/delete", Handler: h.webOrgDomainDeletePage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/domains/{domain}", Handler: h.webSaveDomain},
+		{Method: http.MethodPost, Path: "/users/agents", Handler: h.webCreateUserAgent},
+		{Method: http.MethodGet, Path: "/users/agents/{agent_id}", Handler: h.webUserAgentPage},
+		{Method: http.MethodPost, Path: "/users/agents/{agent_id}", Handler: h.webUpdateUserAgent},
+		{Method: http.MethodPost, Path: "/users/agents/{agent_id}/token", Handler: h.webRotateUserAgentToken},
+		{Method: http.MethodPost, Path: "/users/agents/{agent_id}/delete", Handler: h.webDeleteUserAgent},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/security/sessions", Handler: h.webOrgSessionsPage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/security/sessions/{session_id}/revoke", Handler: h.webRevokeOrgSession},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}/history", Handler: h.webZoneHistoryPage},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}/history/{version_id}", Handler: h.webZoneVersionPage},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}/dnssec/export", Handler: h.webExportZoneDS},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones", Handler: h.webCreateZone},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}", Handler: h.webUpdateZone},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}/delete", Handler: h.webDeleteZone},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}/verification", Handler: h.webVerifyZone},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}/records", Handler: h.webCreateZoneRecord},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}/records/{record_id}", Handler: h.webUpdateZoneRecord},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}/records/{record_id}/remove", Handler: h.webDeleteZoneRecord},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/zone-migrations/live-preview", Handler: h.webBINDLiveMigrationPage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zone-migrations/live-preview", Handler: h.webBINDLiveMigrationPreview},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zone-migrations/apply", Handler: h.webBINDLiveMigrationApply},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}", Handler: h.webZonePage},
+		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore", Handler: h.webRestoreZoneVersion},
+	}
+}
+
 // Web returns the server-rendered surface for PART 34, 35 and 36.
 //
 // Every page is a form that posts to a route on this same mux and is
@@ -47,8 +121,12 @@ var publicCSS []byte
 // requires to work before any script is considered.
 func (h *Handler) Web() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /update", h.ddnsDuckDNSUpdate)
+	mux.HandleFunc("GET /nic/update", h.ddnsDynDNSUpdate)
+	mux.HandleFunc("GET /update.php", h.ddnsFreeDNSUpdate)
 	mux.HandleFunc("GET /assets/app.css", h.webStylesheet)
 	mux.HandleFunc("GET /server/tracking.js", h.webTrackingJS)
+	mux.HandleFunc("POST /server/announcements/dismiss", h.webDismissAnnouncement)
 	mux.HandleFunc("GET /server", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/server/about", http.StatusMovedPermanently)
 	})
@@ -72,20 +150,32 @@ func (h *Handler) Web() http.Handler {
 
 	mux.HandleFunc("GET /server/auth/login", h.webLoginPage)
 	mux.HandleFunc("POST /server/auth/login", h.webLogin)
+	mux.HandleFunc("GET /server/auth/oidc/{provider}", h.oidcStart)
+	mux.HandleFunc("GET /server/auth/oidc/{provider}/callback", h.oidcCallback)
+	mux.HandleFunc("GET /server/auth/external/username", h.externalUsernamePage)
+	mux.HandleFunc("POST /server/auth/external/username", h.externalUsernameSubmit)
 	mux.HandleFunc("GET /server/auth/register", h.webRegisterPage)
 	mux.HandleFunc("POST /server/auth/register", h.webRegister)
 	mux.HandleFunc("GET /server/auth/invite/user/{code}", h.webInvitePage)
+	mux.HandleFunc("GET /server/auth/activate/{token}", h.webUserActivation)
+	mux.HandleFunc("POST /server/auth/activate/{token}", h.webUserActivation)
 	mux.HandleFunc("POST /server/auth/logout", h.webLogout)
 	mux.HandleFunc("GET /server/auth/2fa", h.webTwoFactorPage)
 	mux.HandleFunc("POST /server/auth/2fa", h.webTwoFactor)
 	mux.HandleFunc("GET /server/auth/passkey.js", h.webPasskeyLoginScript)
+	mux.HandleFunc("GET /server/auth/primary-passkey.js", h.webPrimaryPasskeyLoginScript)
 	mux.HandleFunc("POST /server/auth/passkey/challenge", h.webStartPartialPasskeyLogin)
 	mux.HandleFunc("POST /server/auth/passkey/verify", h.webCompletePartialPasskeyLogin)
+	mux.HandleFunc("POST /server/auth/passkey/primary/challenge", h.webStartPrimaryPasskeyLogin)
+	mux.HandleFunc("POST /server/auth/passkey/primary/verify", h.webCompletePrimaryPasskeyLogin)
 	mux.HandleFunc("POST /server/auth/recovery/use", h.webUseLoginRecovery)
 	mux.HandleFunc("GET /server/auth/password/forgot", h.webForgotPage)
 	mux.HandleFunc("POST /server/auth/password/forgot", h.webForgot)
 	mux.HandleFunc("GET /server/auth/password/reset", h.webResetPage)
 	mux.HandleFunc("POST /server/auth/password/reset", h.webReset)
+	mux.HandleFunc("GET /server/auth/password/change-required", h.webRequiredPasswordPage)
+	mux.HandleFunc("POST /server/auth/password/change-required", h.webRequiredPassword)
+	mux.HandleFunc("GET /server/auth/verify/complete", h.webVerifyComplete)
 	mux.HandleFunc("GET /server/auth/verify/{code}", h.webVerify)
 	mux.HandleFunc("POST /server/auth/verify/{code}", h.webVerify)
 
@@ -98,10 +188,14 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST /users/avatar/type", h.webSelectAvatar)
 	mux.HandleFunc("GET /users/settings", h.webSettingsPage)
 	mux.HandleFunc("POST /users/settings", h.webSaveSettings)
+	mux.HandleFunc("GET /users/settings/notifications", h.webUserNotificationPreferences)
+	mux.HandleFunc("POST /users/settings/notifications", h.webSaveUserNotificationPreferences)
 	mux.HandleFunc("GET /users/security", h.webSecurityPage)
 	mux.HandleFunc("GET /users/passkeys.js", h.webPasskeyScript)
 	mux.HandleFunc("GET /users/tokens", h.webTokensPage)
 	mux.HandleFunc("GET /users/notifications", h.webNotifications)
+	mux.HandleFunc("GET /users/notifications/ws", h.webNotificationsWS)
+	mux.HandleFunc("GET /users/notifications/clear", h.webConfirmClearNotifications)
 	mux.HandleFunc("POST /users/notifications/{notification_id}/read", h.webMarkNotificationRead)
 	mux.HandleFunc("POST /users/notifications/read-all", h.webMarkAllNotificationsRead)
 	mux.HandleFunc("POST /users/notifications/clear", h.webClearNotifications)
@@ -126,17 +220,12 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST /orgs", h.webCreateOrg)
 	mux.HandleFunc("POST /users/invites/{code}", h.webAcceptInvite)
 	mux.HandleFunc("GET /orgs/{slug}", h.webOrgPage)
-	mux.HandleFunc("POST /orgs/{slug}/zones", h.webCreateZone)
-	mux.HandleFunc("GET /orgs/{slug}/zones/{zone_id}/history", h.webZoneHistoryPage)
-	mux.HandleFunc("GET /orgs/{slug}/zones/{zone_id}/history/{version_id}", h.webZoneVersionPage)
-	mux.HandleFunc("POST /orgs/{slug}/zones/{zone_id}/history/{version_id}/restore", h.webRestoreZoneVersion)
-	mux.HandleFunc("GET /orgs/{slug}/zones/{zone_id}", h.webZonePage)
-	mux.HandleFunc("POST /orgs/{slug}/zones/{zone_id}", h.webUpdateZone)
-	mux.HandleFunc("POST /orgs/{slug}/zones/{zone_id}/delete", h.webDeleteZone)
-	mux.HandleFunc("POST /orgs/{slug}/zones/{zone_id}/verification", h.webVerifyZone)
-	mux.HandleFunc("POST /orgs/{slug}/zones/{zone_id}/records", h.webCreateZoneRecord)
-	mux.HandleFunc("POST /orgs/{slug}/zones/{zone_id}/records/{record_id}", h.webUpdateZoneRecord)
-	mux.HandleFunc("POST /orgs/{slug}/zones/{zone_id}/records/{record_id}/remove", h.webDeleteZoneRecord)
+	for _, route := range h.projectZoneWebRoutes() {
+		if route.Path == "/" {
+			continue
+		}
+		mux.HandleFunc(route.Method+" "+route.Path, route.Handler)
+	}
 	mux.HandleFunc("POST /orgs/{slug}/settings", h.webSaveOrg)
 	mux.HandleFunc("POST /orgs/{slug}/avatar", h.webUploadOrgAvatar)
 	mux.HandleFunc("POST /orgs/{slug}/avatar/type", h.webSelectOrgAvatar)
@@ -145,11 +234,6 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST /orgs/{slug}/invites", h.webCreateInvite)
 	mux.HandleFunc("POST /orgs/{slug}/invites/{invite_id}/revoke", h.webRevokeInvite)
 	mux.HandleFunc("GET /orgs/{slug}/audit", h.webAudit)
-	mux.HandleFunc("POST /orgs/{slug}/domains", h.webAddDomain)
-	mux.HandleFunc("GET /orgs/{slug}/domains/{domain_id}", h.webDomainPage)
-	mux.HandleFunc("POST /orgs/{slug}/domains/{domain_id}", h.webSaveDomain)
-	mux.HandleFunc("POST /orgs/{slug}/domains/{domain_id}/verify", h.webVerifyDomain)
-	mux.HandleFunc("POST /orgs/{slug}/domains/{domain_id}/remove", h.webRemoveDomain)
 
 	return h.withPrivacySignal(mux)
 }
@@ -157,10 +241,62 @@ func (h *Handler) Web() http.Handler {
 // Index renders the public landing page at / using the same server-side
 // page shell and configured project content as the rest of the website.
 func (h *Handler) Index() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lang := h.requestLanguage(w, r)
-		h.render(w, r, http.StatusOK, "home", h.config.Server.ApplicationName, h.homePage(lang))
+	return http.HandlerFunc(h.webIndex)
+}
+
+func (h *Handler) webIndex(w http.ResponseWriter, r *http.Request) {
+	if h.isPXEHost(r.Host) {
+		h.webPXEGuide(w, r)
+		return
+	}
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "home", h.config.Server.ApplicationName, h.homePage(lang))
+}
+
+func (h *Handler) isPXEHost(requestedHost string) bool {
+	if h == nil || h.publicURLs == nil {
+		return false
+	}
+	base := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h.publicURLs.StartupFQDN()), "."))
+	base = strings.TrimPrefix(base, "www.")
+	if !strings.Contains(requestedHost, "://") {
+		requestedHost = "//" + requestedHost
+	}
+	return base != "" && strings.EqualFold(requestHost(requestedHost), "pxe."+base)
+}
+
+func (h *Handler) webPXEGuide(w http.ResponseWriter, r *http.Request) {
+	guidePath := r.URL.Path == "/pxeboot" || (r.URL.Path == "/" && h.isPXEHost(r.Host))
+	if !guidePath {
+		http.NotFound(w, r)
+		return
+	}
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "pxe", h.config.Server.ApplicationName, pxeGuidePage{
+		Title:      i18n.Translate(lang, "public.pxe.title"),
+		Lead:       i18n.Translate(lang, "public.pxe.lead"),
+		SetupTitle: i18n.Translate(lang, "public.pxe.setup_title"),
+		Setup:      i18n.Translate(lang, "public.pxe.setup"),
+		TFTPTitle:  i18n.Translate(lang, "public.pxe.tftp_title"),
+		TFTP:       i18n.Translate(lang, "public.pxe.tftp"),
+		HTTPTitle:  i18n.Translate(lang, "public.pxe.http_title"),
+		HTTP:       i18n.Translate(lang, "public.pxe.http"),
+		AdminTitle: i18n.Translate(lang, "public.pxe.admin_title"),
+		Admin:      i18n.Translate(lang, "public.pxe.admin"),
 	})
+}
+
+type pxeGuidePage struct {
+	Title      string
+	Lead       string
+	SetupTitle string
+	Setup      string
+	TFTPTitle  string
+	TFTP       string
+	HTTPTitle  string
+	HTTP       string
+	AdminTitle string
+	Admin      string
 }
 
 // WebPrefixes returns the patterns the main router mounts the
@@ -170,6 +306,8 @@ func (h *Handler) WebPrefixes() []string {
 		"/assets/",
 		"/server",
 		"/server/about",
+		"/pxeboot",
+		"/pxeboot/",
 		"/server/terms",
 		"/server/help",
 		"/server/help/mcp",
@@ -186,6 +324,9 @@ func (h *Handler) WebPrefixes() []string {
 		"/orgs",
 		"/orgs/",
 		"/uploads/avatars/",
+		"/update",
+		"/nic/update",
+		"/update.php",
 	}
 }
 
@@ -201,7 +342,16 @@ func (h *Handler) PublicSitemapPages() []string {
 			paths = append(paths, entry.Path)
 		}
 	}
-	return paths
+	seen := make(map[string]struct{}, len(paths))
+	unique := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if _, exists := seen[path]; exists {
+			continue
+		}
+		seen[path] = struct{}{}
+		unique = append(unique, path)
+	}
+	return unique
 }
 
 type aboutPage struct {
@@ -434,24 +584,17 @@ func (h *Handler) aboutPage(lang string) aboutPage {
 		},
 		Links: []aboutLink{
 			{Title: i18n.Translate(lang, "public.about.github"), URL: "https://github.com/webappsgo/redxt"},
-			{Title: i18n.Translate(lang, "public.about.documentation"), URL: "https://webappsgo-redxt.readthedocs.io"},
 			{Title: i18n.Translate(lang, "public.about.official_site"), URL: officialSiteURL()},
 		},
 	}
 }
 
 func (h *Handler) homePage(lang string) homePage {
-	links := h.aboutPage(lang).Links
-	documentationURL := "https://webappsgo-redxt.readthedocs.io"
-	if len(links) > 1 && links[1].URL != "" {
-		documentationURL = links[1].URL
-	}
 	return homePage{
 		Title:       h.config.Server.ApplicationName,
 		Description: i18n.Translate(lang, "public.home.description"),
 		Actions: []homeAction{
 			{ID: "login", Label: i18n.Translate(lang, "auth.login"), URL: "/server/auth/login"},
-			{ID: "documentation", Label: i18n.Translate(lang, "public.about.documentation"), URL: documentationURL},
 		},
 		Sections: []homeSection{{
 			ID:          "getting-started",
@@ -524,13 +667,6 @@ func (h *Handler) helpPage(lang string) []helpPage {
 			ID:    "troubleshooting",
 			Title: i18n.Translate(lang, "public.help.troubleshooting"),
 			Text:  i18n.Translate(lang, "public.help.troubleshooting_text"),
-		},
-		{
-			ID:       "documentation",
-			Title:    i18n.Translate(lang, "public.help.documentation"),
-			Text:     i18n.Translate(lang, "public.help.documentation_text"),
-			LinkText: i18n.Translate(lang, "public.help.documentation_link"),
-			LinkURL:  "https://webappsgo-redxt.readthedocs.io",
 		},
 	}
 	if h.overlayAddresses != nil {
@@ -647,7 +783,7 @@ func (h *Handler) requestLanguage(w http.ResponseWriter, r *http.Request) string
 				return i18n.LangFromRequestCookie(r, cfg.Server.I18n.CookieName)
 			}
 		}
-		if h.config.Server.Privacy.Cookies.Preferences.Enabled && readPrivacyConsent(r).Preferences {
+		if h.config.Server.Privacy.Cookies.PreferencesEnabled && readPrivacyConsent(r).Preferences {
 			http.SetCookie(w, &http.Cookie{Name: cfg.Server.I18n.CookieName, Value: q, Path: "/", MaxAge: int(cfg.Server.I18n.CookieMaxAge.Duration().Seconds()), Secure: h.requestHTTPS(r), SameSite: http.SameSiteLaxMode})
 		}
 		return q
@@ -655,9 +791,34 @@ func (h *Handler) requestLanguage(w http.ResponseWriter, r *http.Request) string
 	return i18n.LangFromRequestCookie(r, cfg.Server.I18n.CookieName)
 }
 
+func (h *Handler) requestDisplayZone(w http.ResponseWriter, r *http.Request) *time.Location {
+	if caller, ok := currentUser(r); ok {
+		_, zone := h.userAgentDisplaySettings(w, r, caller.UserID)
+		return zone
+	}
+	return h.serverDisplayZone(r)
+}
+
 // page builds the data every template receives.
 func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, data any) template.Page {
-	theme := "dark"
+	consent := readPrivacyConsent(r)
+	if h.privacyOptOutSignal(r) {
+		consent.Preferences = false
+		consent.Analytics = false
+	}
+	consentMessage := h.config.Server.Privacy.Consent.Message
+	if h.config.Server.Privacy.Data.Sold && h.config.Server.Privacy.Consent.MessageIfSold != "" {
+		consentMessage = h.config.Server.Privacy.Consent.MessageIfSold
+	}
+	theme := h.config.Web.UI.Theme
+	if theme == "" {
+		theme = "dark"
+	}
+	if theme == "auto" {
+		theme = ""
+	}
+	lang := h.requestLanguage(w, r)
+	zone := h.requestDisplayZone(w, r)
 	if cookie, err := r.Cookie("theme"); err == nil {
 		switch cookie.Value {
 		case "dark", "light":
@@ -667,35 +828,45 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		}
 	}
 	p := template.Page{
-		Title:                  title,
-		Homepage:               r.URL.Path == "/",
-		FooterVersion:          version.Version(),
-		FooterBuildDateTime:    "unknown",
-		AppName:                h.config.Server.ApplicationName,
-		APIBase:                h.apiBase(),
-		Language:               h.requestLanguage(w, r),
-		Languages:              i18n.Languages(),
-		Theme:                  theme,
-		NextTheme:              nextTheme(theme),
-		ToastDuration:          strconv.FormatFloat(h.config.Server.Notifications.WebUI.Duration.Duration().Seconds(), 'f', -1, 64),
-		ToastWarningDuration:   strconv.FormatFloat(h.config.Server.Notifications.WebUI.WarningDuration.Duration().Seconds(), 'f', -1, 64),
-		ToastPosition:          h.config.Server.Notifications.WebUI.Position,
-		ToastRuntimeURL:        "/static/css/runtime.css?v=" + version.AssetStamp() + "-" + h.config.ToastRuntimeStamp(),
-		CSRF:                   h.csrfToken(w, r),
-		Data:                   data,
-		RequestPath:            r.URL.Path,
-		OperatorContent:        map[string]htmltemplate.HTML{},
-		OperatorContentPresent: map[string]bool{},
-		ConsentBanner: h.config.Server.Privacy.Consent.ShowUntilAcknowledged &&
-			!readPrivacyConsent(r).Essential,
-		ConsentMessage:       h.config.Server.Privacy.Consent.Message,
-		ConsentPolicyURL:     h.config.Server.Privacy.Consent.Policy.URL,
-		GlobalPrivacyControl: strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1",
-		PrivacySignal:        h.privacySignal(r),
-		ConsentRequired:      r.URL.Query().Get("consent_required") == "1",
+		Title:                     title,
+		Homepage:                  r.URL.Path == "/",
+		FooterVersion:             version.Version(),
+		FooterBuildDateTime:       "unknown",
+		AppName:                   h.config.Server.ApplicationName,
+		APIBase:                   h.apiBase(),
+		Language:                  lang,
+		Languages:                 i18n.Languages(),
+		Theme:                     theme,
+		NextTheme:                 nextTheme(theme),
+		ToastDuration:             strconv.FormatFloat(h.config.Server.Notifications.WebUI.Duration.Duration().Seconds(), 'f', -1, 64),
+		ToastWarningDuration:      strconv.FormatFloat(h.config.Server.Notifications.WebUI.WarningDuration.Duration().Seconds(), 'f', -1, 64),
+		ToastPosition:             h.config.Server.Notifications.WebUI.Position,
+		ToastRuntimeURL:           "/static/css/runtime.css?v=" + version.AssetStamp() + "-" + h.config.ToastRuntimeStamp(),
+		CSRF:                      h.csrfToken(w, r),
+		Announcements:             h.activeAnnouncements(r, time.Now().UTC()),
+		Data:                      data,
+		RequestPath:               r.URL.Path,
+		OperatorContent:           map[string]htmltemplate.HTML{},
+		OperatorContentPresent:    map[string]bool{},
+		ConsentBanner:             h.config.Server.Privacy.Consent.ShowUntilAcknowledged && !consent.Essential && r.URL.Path != "/server/preferences",
+		ShowConsentPreferences:    h.config.Server.Privacy.Consent.ShowPreferences,
+		ConsentPreferencesEnabled: h.config.Server.Privacy.Cookies.PreferencesEnabled,
+		ConsentAnalyticsEnabled:   h.config.Server.Privacy.Cookies.AnalyticsEnabled,
+		ConsentPreferences:        consent.Preferences,
+		ConsentAnalytics:          consent.Analytics,
+		IsPreferencesPage:         r.URL.Path == "/server/preferences",
+		ConsentMessage:            consentMessage,
+		ConsentPolicyText:         h.config.Server.Privacy.Consent.PolicyText,
+		ConsentAcceptText:         h.config.Server.Privacy.Consent.ButtonsAccept,
+		ConsentDeclineText:        h.config.Server.Privacy.Consent.ButtonsDecline,
+		ConsentPreferencesText:    h.config.Server.Privacy.Consent.PreferencesText,
+		ConsentPolicyURL:          h.config.Server.Privacy.Consent.PolicyURL,
+		GlobalPrivacyControl:      strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1",
+		PrivacySignal:             h.privacySignal(r),
+		ConsentRequired:           r.URL.Query().Get("consent_required") == "1",
 	}
 	if epoch := version.BuildEpoch(); epoch != 0 {
-		p.FooterBuildDateTime = time.Unix(epoch, 0).UTC().Format("January 02, 2006 at 15:04:05 MST")
+		p.FooterBuildDateTime = commonformat.FormatTimeInZone(time.Unix(epoch, 0), lang, zone)
 	}
 	if h.overlayAddresses != nil {
 		onion, i2p := h.overlayAddresses()
@@ -716,7 +887,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 	if h.trackingOverlayRequest(r) {
 		p.ConsentPolicyURL = ""
 	}
-	if h.config.Server.Privacy.Cookies.Analytics.Enabled && readPrivacyConsent(r).Analytics && h.privacySignal(r) == "" && !h.trackingOverlayRequest(r) {
+	if h.config.Server.Privacy.Cookies.AnalyticsEnabled && readPrivacyConsent(r).Analytics && h.privacySignal(r) == "" && !h.trackingOverlayRequest(r) {
 		if snippet, enabled := tracking.Build(h.config.Server.Tracking); enabled {
 			p.TrackingHead = snippet.Tags
 			p.TrackingNoscript = tracking.Noscript(h.config.Server.Tracking)
@@ -765,6 +936,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		p.NavItems = append([]template.NavItem{{Key: "nav.home", Path: "/", Current: true}}, p.NavItems...)
 	}
 	p.ShowNavDrawer = len(p.NavItems) >= 2
+	h.applyBranding(&p, r)
 	if p.Viewer != nil {
 		p.OfflineVariant = ""
 	}
@@ -783,7 +955,7 @@ func (h *Handler) trackingOverlayRequest(r *http.Request) bool {
 
 func (h *Handler) webTrackingJS(w http.ResponseWriter, r *http.Request) {
 	snippet, enabled := tracking.Build(h.config.Server.Tracking)
-	if !enabled || snippet.Body == "" || !h.config.Server.Privacy.Cookies.Analytics.Enabled || !readPrivacyConsent(r).Analytics || h.privacySignal(r) != "" || h.trackingOverlayRequest(r) {
+	if !enabled || snippet.Body == "" || !h.config.Server.Privacy.Cookies.AnalyticsEnabled || !readPrivacyConsent(r).Analytics || h.privacySignal(r) != "" || h.trackingOverlayRequest(r) {
 		http.NotFound(w, r)
 		return
 	}
@@ -818,7 +990,9 @@ func (h *Handler) operatorSource(r *http.Request, name string) (string, string, 
 			format = "html"
 		}
 	}
-	body, ok := entry.Body.Resolve(h.requestLanguage(httptest.NewRecorder(), r))
+	displayWriter := httptest.NewRecorder()
+	lang := h.requestLanguage(displayWriter, r)
+	body, ok := entry.Body.Resolve(lang)
 	if !ok {
 		return "", "", false
 	}
@@ -826,12 +1000,13 @@ func (h *Handler) operatorSource(r *http.Request, name string) (string, string, 
 		log.Printf("invalid server.branding.content.%s: body exceeds 256 KiB; using built-in content", name)
 		return "", "", false
 	}
+	zone := h.requestDisplayZone(displayWriter, r)
 	buildDateTime := "unknown"
 	if epoch := version.BuildEpoch(); epoch != 0 {
-		buildDateTime = time.Unix(epoch, 0).UTC().Format("January 02, 2006 at 15:04:05 MST")
+		buildDateTime = commonformat.FormatTimeInZone(time.Unix(epoch, 0), lang, zone)
 	}
 	values := map[string]string{
-		"{current_year}": fmt.Sprint(time.Now().Year()),
+		"{current_year}": commonformat.YearInLanguage(time.Now().In(zone).Year(), lang),
 		"{project_name}": paths.ProjectName(), "{project_org}": paths.ProjectOrg(), "{app_name}": h.config.Server.ApplicationName,
 		"{project_version}": version.Version(), "{build_datetime}": buildDateTime,
 		"{onion_address}": "", "{i2p_address}": "",
@@ -878,8 +1053,8 @@ func (h *Handler) webPreferencesPage(w http.ResponseWriter, r *http.Request) {
 	data := privacyPageData{
 		Privacy:            h.config.Server.Privacy,
 		MorePages:          h.registeredPages("preferences", lang),
-		ConsentPreferences: h.config.Server.Privacy.Cookies.Preferences.Enabled && consent.Preferences,
-		ConsentAnalytics:   h.config.Server.Privacy.Cookies.Analytics.Enabled && consent.Analytics,
+		ConsentPreferences: h.config.Server.Privacy.Cookies.PreferencesEnabled && consent.Preferences,
+		ConsentAnalytics:   h.config.Server.Privacy.Cookies.AnalyticsEnabled && consent.Analytics,
 		CCPAOptedOut:       privacyOptedOut(r),
 		GPCReceived:        strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1",
 		PrivacySignal:      h.privacySignal(r),
@@ -896,12 +1071,17 @@ func (h *Handler) webSavePreferences(w http.ResponseWriter, r *http.Request) {
 	}
 	if formValue(r, "action") == "reset" {
 		secure := h.requestHTTPS(r)
-		for _, name := range []string{"theme", h.config.Server.I18n.CookieName, "cookie_consent", "ccpa_opt_out", "redxt_build"} {
+		for _, name := range []string{"theme", h.config.Server.I18n.CookieName, "cookie_consent", "ccpa_opt_out", "redxt_build", dismissedAnnouncementsCookie} {
 			if name == "" {
 				continue
 			}
 			http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, Secure: secure, SameSite: http.SameSiteLaxMode})
 		}
+		http.SetCookie(w, &http.Cookie{
+			Name: "admin_theme", Value: "", Path: h.config.AdminBasePath(), MaxAge: -1,
+			HttpOnly: true, Secure: h.cookieSecure(h.config.Server.Session.Secure, r),
+			SameSite: http.SameSiteLaxMode,
+		})
 		for _, cookie := range r.Cookies() {
 			if strings.HasPrefix(cookie.Name, "redxt_pref_") {
 				http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", MaxAge: -1, Secure: secure, SameSite: http.SameSiteLaxMode})
@@ -914,25 +1094,25 @@ func (h *Handler) webSavePreferences(w http.ResponseWriter, r *http.Request) {
 	state := readPrivacyConsent(r)
 	if formValue(r, "consent_form") == "1" {
 		state.Essential = true
-		if h.config.Server.Privacy.Cookies.Preferences.Enabled {
+		if h.config.Server.Privacy.Cookies.PreferencesEnabled {
 			state.Preferences = formValue(r, "consent_preferences") == "on"
 		}
-		if h.config.Server.Privacy.Cookies.Analytics.Enabled {
+		if h.config.Server.Privacy.Cookies.AnalyticsEnabled {
 			state.Analytics = formValue(r, "consent_analytics") == "on"
 		}
 		state.Timestamp = time.Now().Unix()
 		if h.privacyOptOutSignal(r) {
-			if h.config.Server.Privacy.Cookies.Preferences.Enabled {
+			if h.config.Server.Privacy.Cookies.PreferencesEnabled {
 				state.Preferences = false
 			}
-			if h.config.Server.Privacy.Cookies.Analytics.Enabled {
+			if h.config.Server.Privacy.Cookies.AnalyticsEnabled {
 				state.Analytics = false
 			}
 		}
 		_ = h.recordPrivacyAudit(r, "compliance.consent_updated", map[string]any{
 			"consent_type": "cookies", "essential": true,
 			"preferences": state.Preferences, "analytics": state.Analytics,
-			"policy_version": h.config.Server.Privacy.Consent.Policy.Version,
+			"policy_version": h.config.Server.Privacy.Consent.PolicyVersion,
 		})
 		encoded, err := json.Marshal(state)
 		if err == nil {
@@ -954,9 +1134,9 @@ func (h *Handler) webSavePreferences(w http.ResponseWriter, r *http.Request) {
 	}
 	consentRequired := false
 	if strings.TrimSpace(formValue(r, "theme")) != "" || strings.TrimSpace(formValue(r, "lang")) != "" {
-		consentRequired = !h.config.Server.Privacy.Cookies.Preferences.Enabled || !state.Preferences
+		consentRequired = !h.config.Server.Privacy.Cookies.PreferencesEnabled || !state.Preferences
 	}
-	if !h.privacyOptOutSignal(r) && h.config.Server.Privacy.Cookies.Preferences.Enabled && state.Preferences {
+	if !h.privacyOptOutSignal(r) && h.config.Server.Privacy.Cookies.PreferencesEnabled && state.Preferences {
 		lang := strings.TrimSpace(formValue(r, "lang"))
 		if lang != "" && lang != "auto" && i18n.IsSupported(lang) {
 			http.SetCookie(w, &http.Cookie{Name: h.config.Server.I18n.CookieName, Value: strings.ToLower(lang), Path: "/", MaxAge: int(h.config.Server.I18n.CookieMaxAge.Duration().Seconds()), Secure: h.requestHTTPS(r), SameSite: http.SameSiteLaxMode})
@@ -1072,7 +1252,7 @@ func (h *Handler) renderErr(w http.ResponseWriter, r *http.Request, name, title 
 			if minutes < 1 {
 				minutes = 1
 			}
-			e.Message = i18n.TranslateFormat(lang, "auth.locked_temporary", map[string]string{"minutes": strconv.FormatInt(minutes, 10)})
+			e.Message = i18n.TranslateFormat(lang, "auth.locked_temporary", map[string]string{"minutes": commonformat.CountInLanguage(minutes, lang)})
 		}
 	}
 	if wantsFrontendJSON(r) {
@@ -1161,7 +1341,8 @@ type secretData struct {
 
 // loginData is the sign-in page payload.
 type loginData struct {
-	RegistrationOpen bool
+	RegistrationOpen  bool
+	ExternalProviders []externalLoginProviderLink
 }
 
 // registerData is the registration page payload.
@@ -1186,16 +1367,41 @@ type securityData struct {
 	Email            string
 	EmailVerified    bool
 	TwoFactorEnabled bool
-	Passkeys         []service.PasskeyInfo
-	Sessions         []model.Session
+	Passkeys         []securityPasskeyPageRow
+	Sessions         []securitySessionPageRow
 	Tokens           []tokenView
 	Orgs             []orgView
 }
 
+type securityPasskeyPageRow struct {
+	service.PasskeyInfo
+	CreatedAtView  tokenPageTimeView
+	LastUsedAtView tokenPageTimeView
+}
+
+type securitySessionPageRow struct {
+	model.Session
+	LastActiveView tokenPageTimeView
+}
+
 type tokenPageData struct {
-	Tokens        []tokenView
+	Tokens        []tokenPageRow
 	Orgs          []orgView
 	IsPreferences bool
+	CreatedSecret string
+}
+
+type tokenPageTimeView struct {
+	Display string
+	RFC3339 string
+}
+
+type tokenPageRow struct {
+	tokenView
+	CreatedAtView  tokenPageTimeView
+	LastUsedAtView tokenPageTimeView
+	ExpiresAtView  tokenPageTimeView
+	HasExpiresAt   bool
 }
 
 // orgsData is the organization index payload.
@@ -1209,42 +1415,114 @@ type orgsData struct {
 type orgData struct {
 	Org              orgView
 	Role             string
+	SessionsOnly     bool
+	Sessions         []orgSessionPageRow
 	CanManageMembers bool
 	CanManageZones   bool
 	CanSettings      bool
-	Members          []memberView
-	Invites          []inviteView
+	Members          []orgMemberPageRow
+	Invites          []orgInvitePageRow
 	Domains          []domainView
 	Zones            []model.Zone
+	ZoneTemplates    []model.ZoneTemplate
+}
+
+type orgSessionPageRow struct {
+	Session      store.OrgSession
+	CreatedAt    tokenPageTimeView
+	LastActiveAt tokenPageTimeView
+}
+
+type orgMemberPageRow struct {
+	Member   memberView
+	JoinedAt tokenPageTimeView
+}
+
+type orgInvitePageRow struct {
+	Invite    inviteView
+	ExpiresAt tokenPageTimeView
+}
+
+// webOrgSessionsPage shows active sessions for organization owners and admins.
+func (h *Handler) webOrgSessionsPage(w http.ResponseWriter, r *http.Request) {
+	c, access, ok := h.webOrg(w, r)
+	if !ok {
+		return
+	}
+	sessions, _, err := h.svc.ListOrgSessions(r.Context(), access.Org.ID, c.UserID, 100, 0)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	lang, displayZone := h.userAgentDisplaySettings(w, r, c.UserID)
+	prefs, err := h.svc.Preferences(r.Context(), c.UserID)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	rows := make([]orgSessionPageRow, 0, len(sessions))
+	for _, session := range sessions {
+		rows = append(rows, orgSessionPageRow{
+			Session:      session,
+			CreatedAt:    userDateTimeView(session.CreatedAt, lang, displayZone, prefs.DateFormat, prefs.TimeFormat),
+			LastActiveAt: userDateTimeView(session.LastSeenAt, lang, displayZone, prefs.DateFormat, prefs.TimeFormat),
+		})
+	}
+	h.render(w, r, http.StatusOK, "org", access.Org.Name+" sessions", orgData{
+		Org:          newOrgView(access.Org),
+		Role:         string(access.Role),
+		SessionsOnly: true,
+		Sessions:     rows,
+	})
+}
+
+// webRevokeOrgSession ends an organization member session after the shared
+// CSRF middleware validates the form token.
+func (h *Handler) webRevokeOrgSession(w http.ResponseWriter, r *http.Request) {
+	c, access, ok := h.webOrg(w, r)
+	if !ok {
+		return
+	}
+	if err := parseForm(r); err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	if err := h.svc.RevokeOrgSession(r.Context(), access.Org.ID, c.UserID, r.PathValue("session_id")); err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	redirect(w, r, "/orgs/"+access.Org.Slug+"/security/sessions")
 }
 
 type zonePageData struct {
 	Slug         string
 	Zone         model.Zone
+	DSRecords    []string
+	Primaries    string
+	AlsoNotify   string
 	Records      []model.Record
 	Verification service.VerificationRecord
 	CanEdit      bool
 	CanAdmin     bool
 }
 
-// domainData is the custom-domain detail payload.
-type domainData struct {
-	Slug   string
-	Domain domainView
-	Record service.VerificationRecord
-}
-
 // auditData is the audit page payload.
 type auditData struct {
 	Slug    string
-	Entries []model.AuditEntry
+	Entries []auditPageRow
+}
+
+type auditPageRow struct {
+	Entry     model.AuditEntry
+	CreatedAt tokenPageTimeView
 }
 
 // webLoginPage renders the sign-in form.
 func (h *Handler) webLoginPage(w http.ResponseWriter, r *http.Request) {
 	mode := h.svc.RegistrationMode()
 	h.render(w, r, http.StatusOK, "login", "Sign in", loginData{
-		RegistrationOpen: mode.SelfServiceAllowed() || mode.InviteAllowed(),
+		RegistrationOpen:  mode.SelfServiceAllowed() || mode.InviteAllowed(),
+		ExternalProviders: h.externalLoginProviders(),
 	})
 }
 
@@ -1270,6 +1548,7 @@ func (h *Handler) webLogin(w http.ResponseWriter, r *http.Request) {
 		UserAgent:  r.UserAgent(),
 	})
 	if err == nil {
+		middleware.MarkLoginAttempt(r, middleware.LoginAttemptSucceeded)
 		if result.TwoFactorPending {
 			h.setPartialSession(w, r, result.PartialToken)
 			h.rotateCSRFCookie(w, r)
@@ -1279,7 +1558,7 @@ func (h *Handler) webLogin(w http.ResponseWriter, r *http.Request) {
 		h.setSession(w, r, result.SessionToken)
 		h.rotateCSRFCookie(w, r)
 		if result.User.MustChangePassword {
-			redirect(w, r, "/users/security?force_password_change=1")
+			redirect(w, r, "/server/auth/password/change-required")
 			return
 		}
 		redirect(w, r, "/users")
@@ -1287,8 +1566,9 @@ func (h *Handler) webLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.admin != nil {
-		token, _, adminErr := h.admin.Login(r.Context(), identifier, password, h.clientIP(r), r.UserAgent())
+		token, account, adminErr := h.admin.Login(r.Context(), identifier, password, h.clientIP(r), r.UserAgent())
 		if adminErr == nil {
+			middleware.MarkLoginAttempt(r, middleware.LoginAttemptSucceeded)
 			if partial, pendingErr := h.svc.PendingLoginChallenge(r.Context(), token); pendingErr == nil && partial.AccountType == "admin" {
 				h.setPartialSession(w, r, token)
 				h.rotateCSRFCookie(w, r)
@@ -1297,6 +1577,10 @@ func (h *Handler) webLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			admin.SetSessionCookie(w, r, h.config, token, h.isHTTPS)
 			h.rotateCSRFCookie(w, r)
+			if account.MustChangePassword {
+				redirect(w, r, "/server/auth/password/change-required")
+				return
+			}
 			redirect(w, r, h.config.AdminBasePath()+"/")
 			return
 		}
@@ -1308,6 +1592,9 @@ func (h *Handler) webLogin(w http.ResponseWriter, r *http.Request) {
 				err = service.ErrAccountLocked
 			}
 		}
+	}
+	if errors.Is(err, service.ErrInvalidCredentials) {
+		middleware.MarkLoginAttempt(r, middleware.LoginAttemptFailed)
 	}
 
 	mode := h.svc.RegistrationMode()
@@ -1360,12 +1647,104 @@ func (h *Handler) webRegister(w http.ResponseWriter, r *http.Request) {
 
 // webLogout ends the session and returns to the sign-in page.
 func (h *Handler) webLogout(w http.ResponseWriter, r *http.Request) {
+	providerName, logoutURL := h.oidcLogoutURL(r, h.oidcSessionSource(r))
 	if token := h.sessionToken(r); token != "" {
 		_ = h.svc.Logout(r.Context(), token)
 	}
+	if h.admin != nil {
+		if cookie, err := r.Cookie(admin.SessionCookieName(h.config)); err == nil && cookie.Value != "" {
+			_ = h.admin.Logout(r.Context(), cookie.Value)
+			admin.ClearSessionCookie(w, r, h.config, h.isHTTPS)
+		}
+	}
 	h.clearSession(w, r)
 	h.rotateCSRFCookie(w, r)
+	if providerName != "" {
+		h.auditOIDCLogout(r, providerName, logoutURL != "")
+	}
+	if logoutURL != "" {
+		redirect(w, r, logoutURL)
+		return
+	}
 	redirect(w, r, "/server/auth/login")
+}
+
+func (h *Handler) oidcSessionSource(r *http.Request) string {
+	if h.admin != nil {
+		if cookie, err := r.Cookie(admin.SessionCookieName(h.config)); err == nil && cookie.Value != "" {
+			if db := h.admin.ServerDB(); db != nil {
+				var source string
+				if db.QueryRowContext(r.Context(), `SELECT source FROM admin_sessions WHERE session_hash = ?`, security.HashToken(cookie.Value)).Scan(&source) == nil {
+					return source
+				}
+			}
+		}
+	}
+	if h.svc != nil {
+		if token := h.sessionToken(r); token != "" {
+			if session, err := h.svc.Store().SessionByHash(r.Context(), security.HashToken(token)); err == nil {
+				return session.Source
+			}
+		}
+	}
+	return ""
+}
+
+func (h *Handler) oidcLogoutURL(r *http.Request, source string) (string, string) {
+	if !strings.HasPrefix(source, "oidc:") {
+		return "", ""
+	}
+	providerName := strings.TrimPrefix(source, "oidc:")
+	provider, enabled := h.oidcProvider(providerName)
+	if !enabled {
+		return providerName, ""
+	}
+	if enabled, configured := provider["rp_initiated_logout"].(bool); configured && !enabled {
+		return providerName, ""
+	}
+	if h.publicURLs == nil {
+		return providerName, ""
+	}
+	postLogoutURL := ""
+	if h.resolveOrigin != nil {
+		_, origin := h.resolveOrigin(r)
+		if parsed, err := url.Parse(strings.TrimSpace(origin)); err == nil && parsed.IsAbs() && parsed.Host != "" && parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
+			parsed.Path = "/server/auth/login"
+			parsed.RawPath = ""
+			postLogoutURL = parsed.String()
+		}
+	}
+	if postLogoutURL == "" {
+		postLogoutURL = h.publicURLs.BuildURL(r, "/server/auth/login")
+	}
+	if postLogoutURL == "" {
+		return providerName, ""
+	}
+	client, err := externalauth.NewOIDCClient(r.Context(), provider, "")
+	if err != nil {
+		return providerName, ""
+	}
+	logoutURL, ok := client.EndSessionURL(postLogoutURL)
+	if !ok {
+		return providerName, ""
+	}
+	return providerName, logoutURL
+}
+
+func (h *Handler) auditOIDCLogout(r *http.Request, provider string, idpLogout bool) {
+	if h.securityEvent == nil {
+		return
+	}
+	event := map[string]any{"provider": provider, "idp_rp_initiated_logout": idpLogout}
+	if identity, ok := middleware.AuthFromContext(r.Context()); ok {
+		switch identity.Kind {
+		case middleware.SubjectUser:
+			event["user_id"] = identity.Subject
+		case middleware.SubjectAdmin:
+			event["admin_id"] = identity.Subject
+		}
+	}
+	_ = h.securityEvent(r.Context(), "oidc.logout", event)
 }
 
 // webTwoFactorPage renders the second-factor prompt.
@@ -1396,7 +1775,16 @@ func (h *Handler) webTwoFactor(w http.ResponseWriter, r *http.Request) {
 			redirect(w, r, "/server/auth/login")
 			return
 		}
-		token, _, completeErr := h.admin.CompleteLoginTwoFactor(r.Context(), partialToken(r), code)
+		mayComplete, policyErr := h.adminMFAMethodMayCompleteForEnrollment(r.Context(), partial.AccountID, "totp")
+		if policyErr != nil {
+			h.renderErr(w, r, "twofactor", "Two-factor code", nil, policyErr)
+			return
+		}
+		if !mayComplete {
+			h.renderErr(w, r, "twofactor", "Two-factor code", nil, service.ErrInvalidCredentials)
+			return
+		}
+		token, account, completeErr := h.admin.CompleteLoginTwoFactor(r.Context(), partialToken(r), code)
 		if completeErr != nil {
 			h.renderErr(w, r, "twofactor", "Two-factor code", nil, completeErr)
 			return
@@ -1404,6 +1792,10 @@ func (h *Handler) webTwoFactor(w http.ResponseWriter, r *http.Request) {
 		admin.SetSessionCookie(w, r, h.config, token, h.isHTTPS)
 		h.clearPartialSession(w, r)
 		h.rotateCSRFCookie(w, r)
+		if account.MustChangePassword {
+			redirect(w, r, "/server/auth/password/change-required")
+			return
+		}
 		redirect(w, r, h.config.AdminBasePath()+"/")
 		return
 	case "user":
@@ -1550,7 +1942,7 @@ func (h *Handler) webReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token := formValue(r, "token")
-	if err := h.svc.CompletePasswordReset(r.Context(), token, r.PostFormValue("password")); err != nil {
+	if err := h.svc.CompletePasswordReset(r.Context(), token, r.PostFormValue("password"), h.clientIP(r)); err != nil {
 		h.renderErr(w, r, "reset", "Choose a new password", resetData{Token: token}, err)
 		return
 	}
@@ -1567,7 +1959,8 @@ func (h *Handler) webVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	token := r.PathValue("code")
 	if r.Method == http.MethodGet {
-		if err := h.svc.ValidateEmailVerification(r.Context(), token); err != nil {
+		if err := h.svc.ValidateEmailVerification(r.Context(), token); err != nil &&
+			(h.admin == nil || h.admin.ValidateEmailVerification(r.Context(), token) != nil) {
 			http.NotFound(w, r)
 			return
 		}
@@ -1579,13 +1972,26 @@ func (h *Handler) webVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.svc.CompleteEmailVerification(r.Context(), token); err != nil {
+		if h.admin == nil || h.admin.CompleteEmailVerification(r.Context(), token) != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	redirect(w, r, "/server/auth/verify/complete")
+}
+
+func (h *Handler) webVerifyComplete(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if wantsFrontendJSON(r) {
 		http.NotFound(w, r)
 		return
 	}
-	h.render(w, r, http.StatusOK, "message", "Email verified", messageData{
-		Body:     "Your email address is confirmed.",
+	lang := h.requestLanguage(w, r)
+	h.render(w, r, http.StatusOK, "message", i18n.Translate(lang, "public.pages.email_verified_title"), messageData{
+		Body:     i18n.Translate(lang, "public.pages.email_verified_body"),
 		LinkURL:  "/users",
-		LinkText: "Your profile",
+		LinkText: i18n.Translate(lang, "nav.profile"),
 	})
 }
 
@@ -1718,6 +2124,10 @@ func (h *Handler) webSaveSettings(w http.ResponseWriter, r *http.Request) {
 		DateFormat:    formValue(r, "date_format"),
 		TimeFormat:    formValue(r, "time_format"),
 	}
+	if !validDateTimePreferences(submitted.DateFormat, submitted.TimeFormat) {
+		h.renderErr(w, r, "settings", "Settings", submitted, errors.New("choose valid date and time formats"))
+		return
+	}
 	if err = h.svc.SavePreferences(r.Context(), submitted.apply(stored)); err != nil {
 		h.renderErr(w, r, "settings", "Settings", submitted, err)
 		return
@@ -1735,7 +2145,7 @@ func (h *Handler) webSecurityPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := h.securityData(r, c.UserID)
+	data, err := h.securityData(w, r, c.UserID)
 	if err != nil {
 		h.renderErr(w, r, "message", "Security", messageData{}, err)
 		return
@@ -1756,7 +2166,7 @@ func (h *Handler) webRevokePasskey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.RevokePasskey(r.Context(), c.UserID, passkeyID, r.PostFormValue("current_password")); err != nil {
-		data, loadErr := h.securityData(r, c.UserID)
+		data, loadErr := h.securityData(w, r, c.UserID)
 		if loadErr != nil {
 			h.renderErr(w, r, "message", "Security", messageData{}, loadErr)
 			return
@@ -1783,20 +2193,48 @@ func (h *Handler) webTokensPage(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, "message", "API tokens", messageData{}, err)
 		return
 	}
+	prefs, err := h.svc.Preferences(r.Context(), c.UserID)
+	if err != nil {
+		h.renderErr(w, r, "message", "API tokens", messageData{}, err)
+		return
+	}
+	lang, zone := h.userAgentDisplaySettings(w, r, c.UserID)
+	tokenRows := make([]tokenPageRow, 0, len(tokens))
+	for _, token := range tokens {
+		tokenRows = append(tokenRows, tokenPageRow{
+			tokenView:      newTokenView(token),
+			CreatedAtView:  userDateTimeView(token.CreatedAt, lang, zone, prefs.DateFormat, prefs.TimeFormat),
+			LastUsedAtView: userDateTimeView(token.LastUsedAt, lang, zone, prefs.DateFormat, prefs.TimeFormat),
+			ExpiresAtView:  userDateTimeView(token.ExpiresAt, lang, zone, prefs.DateFormat, prefs.TimeFormat),
+			HasExpiresAt:   !token.ExpiresAt.IsZero(),
+		})
+	}
 	orgs, err := h.svc.OrgsForUser(r.Context(), c.UserID)
 	if err != nil {
 		h.renderErr(w, r, "message", "API tokens", messageData{}, err)
 		return
 	}
+	createdSecret := h.takeTokenView(w, r, c.UserID)
 	h.render(w, r, http.StatusOK, "tokens", "API tokens", tokenPageData{
-		Tokens:        tokenViews(tokens),
+		Tokens:        tokenRows,
 		Orgs:          orgViews(orgs),
 		IsPreferences: r.URL.Path == "/server/preferences/tokens",
+		CreatedSecret: createdSecret,
 	})
 }
 
+func userDateTimeView(value time.Time, lang string, zone *time.Location, dateFormat, timeFormat string) tokenPageTimeView {
+	if value.IsZero() {
+		return tokenPageTimeView{}
+	}
+	return tokenPageTimeView{
+		Display: commonformat.FormatTimeWithPreferences(value, lang, zone, dateFormat, timeFormat),
+		RFC3339: value.UTC().Format(time.RFC3339),
+	}
+}
+
 // securityData collects everything the security page shows.
-func (h *Handler) securityData(r *http.Request, userID int64) (securityData, error) {
+func (h *Handler) securityData(w http.ResponseWriter, r *http.Request, userID int64) (securityData, error) {
 	account, err := h.svc.User(r.Context(), userID)
 	if err != nil {
 		return securityData{}, err
@@ -1821,13 +2259,37 @@ func (h *Handler) securityData(r *http.Request, userID int64) (securityData, err
 	if err != nil {
 		return securityData{}, err
 	}
+	prefs, err := h.svc.Preferences(r.Context(), userID)
+	if err != nil {
+		return securityData{}, err
+	}
+	lang, zone := h.userAgentDisplaySettings(w, r, userID)
+	passkeyRows := make([]securityPasskeyPageRow, 0, len(passkeys))
+	for _, passkey := range passkeys {
+		lastUsedAt := time.Time{}
+		if passkey.LastUsedAt != nil {
+			lastUsedAt = *passkey.LastUsedAt
+		}
+		passkeyRows = append(passkeyRows, securityPasskeyPageRow{
+			PasskeyInfo:    passkey,
+			CreatedAtView:  userDateTimeView(passkey.CreatedAt, lang, zone, prefs.DateFormat, prefs.TimeFormat),
+			LastUsedAtView: userDateTimeView(lastUsedAt, lang, zone, prefs.DateFormat, prefs.TimeFormat),
+		})
+	}
+	sessionRows := make([]securitySessionPageRow, 0, len(sessions))
+	for _, session := range sessions {
+		sessionRows = append(sessionRows, securitySessionPageRow{
+			Session:        session,
+			LastActiveView: userDateTimeView(session.LastActive, lang, zone, prefs.DateFormat, prefs.TimeFormat),
+		})
+	}
 
 	return securityData{
 		Email:            account.Email,
 		EmailVerified:    account.EmailVerified,
 		TwoFactorEnabled: enabled,
-		Passkeys:         passkeys,
-		Sessions:         sessions,
+		Passkeys:         passkeyRows,
+		Sessions:         sessionRows,
 		Tokens:           tokenViews(tokens),
 		Orgs:             orgViews(orgs),
 	}, nil
@@ -1845,9 +2307,9 @@ func (h *Handler) webChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := h.svc.ChangePassword(r.Context(), c.UserID,
-		r.PostFormValue("current_password"), r.PostFormValue("new_password"))
+		r.PostFormValue("current_password"), r.PostFormValue("new_password"), h.clientIP(r))
 	if err != nil {
-		data, loadErr := h.securityData(r, c.UserID)
+		data, loadErr := h.securityData(w, r, c.UserID)
 		if loadErr != nil {
 			h.renderErr(w, r, "message", "Security", messageData{}, err)
 			return
@@ -1859,6 +2321,75 @@ func (h *Handler) webChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Every session ended with the password, including this one.
 	h.clearSession(w, r)
 	redirect(w, r, "/server/auth/login")
+}
+
+func (h *Handler) webRequiredPasswordPage(w http.ResponseWriter, r *http.Request) {
+	if h.admin != nil {
+		if cookie, err := r.Cookie(admin.SessionCookieName(h.config)); err == nil && cookie.Value != "" {
+			account, adminErr := h.admin.CurrentAdminReadOnly(r.Context(), cookie.Value)
+			if adminErr == nil {
+				if !account.MustChangePassword {
+					redirect(w, r, h.config.AdminBasePath()+"/")
+					return
+				}
+				h.render(w, r, http.StatusOK, "passwordchange", i18n.Translate(h.requestLanguage(w, r), "public.pages.choose_password"), nil)
+				return
+			}
+		}
+	}
+	c, ok := h.webUser(w, r)
+	if !ok {
+		return
+	}
+	required, err := h.svc.PasswordChangeRequired(r.Context(), c.UserID)
+	if err != nil {
+		h.renderErr(w, r, "message", "Security", messageData{}, err)
+		return
+	}
+	if !required {
+		redirect(w, r, "/users")
+		return
+	}
+	h.render(w, r, http.StatusOK, "passwordchange", i18n.Translate(h.requestLanguage(w, r), "public.pages.choose_password"), nil)
+}
+
+func (h *Handler) webRequiredPassword(w http.ResponseWriter, r *http.Request) {
+	if h.admin != nil {
+		if cookie, err := r.Cookie(admin.SessionCookieName(h.config)); err == nil && cookie.Value != "" {
+			account, adminErr := h.admin.CurrentAdmin(r.Context(), cookie.Value)
+			if adminErr == nil {
+				if err := parseForm(r); err != nil {
+					h.renderErr(w, r, "passwordchange", i18n.Translate(h.requestLanguage(w, r), "public.pages.choose_password"), nil, err)
+					return
+				}
+				token, err := h.admin.CompleteRequiredPasswordChange(r.Context(), account.ID, r.PostFormValue("new_password"), true, h.clientIP(r), r.UserAgent())
+				if err != nil {
+					h.renderErr(w, r, "passwordchange", i18n.Translate(h.requestLanguage(w, r), "public.pages.choose_password"), nil, err)
+					return
+				}
+				admin.SetSessionCookie(w, r, h.config, token, h.isHTTPS)
+				h.rotateCSRFCookie(w, r)
+				redirect(w, r, h.config.AdminBasePath()+"/")
+				return
+			}
+		}
+	}
+	c, ok := h.webUser(w, r)
+	if !ok {
+		return
+	}
+	if err := parseForm(r); err != nil {
+		h.renderErr(w, r, "passwordchange", i18n.Translate(h.requestLanguage(w, r), "public.pages.choose_password"), nil, err)
+		return
+	}
+	token, err := h.svc.CompleteRequiredPasswordChange(r.Context(), c.UserID, r.PostFormValue("new_password"), true, h.clientIP(r), r.UserAgent())
+	if err != nil {
+		h.renderErr(w, r, "passwordchange", i18n.Translate(h.requestLanguage(w, r), "public.pages.choose_password"), nil, err)
+		return
+	}
+	h.setSession(w, r, token)
+	h.rotateCSRFCookie(w, r)
+	redirect(w, r, "/users")
 }
 
 // webTwoFactorStart begins an enrollment and shows the seed once.
@@ -1939,7 +2470,7 @@ func (h *Handler) webTwoFactorAcknowledge(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	if err := h.svc.AcknowledgeTwoFactor(r.Context(), c.UserID, r.PostFormValue("acknowledgement_id")); err != nil {
+	if err := h.svc.AcknowledgeTwoFactorFromIP(r.Context(), c.UserID, r.PostFormValue("acknowledgement_id"), h.clientIP(r)); err != nil {
 		h.renderErr(w, r, "message", title, messageData{
 			LinkURL:  "/users/security",
 			LinkText: "Back to security",
@@ -1959,8 +2490,8 @@ func (h *Handler) webTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, "message", "Security", messageData{}, err)
 		return
 	}
-	if err := h.svc.DisableTwoFactor(r.Context(), c.UserID, r.PostFormValue("password")); err != nil {
-		data, loadErr := h.securityData(r, c.UserID)
+	if err := h.svc.DisableTwoFactorFromIP(r.Context(), c.UserID, r.PostFormValue("password"), h.clientIP(r)); err != nil {
+		data, loadErr := h.securityData(w, r, c.UserID)
 		if loadErr != nil {
 			h.renderErr(w, r, "message", "Security", messageData{}, err)
 			return
@@ -1985,7 +2516,7 @@ func (h *Handler) webRegenerateRecoveryKeys(w http.ResponseWriter, r *http.Reque
 	}
 	codes, err := h.svc.RegenerateRecoveryKeys(r.Context(), c.UserID, r.PostFormValue("current_password"), r.PostFormValue("totp_code"))
 	if err != nil {
-		data, loadErr := h.securityData(r, c.UserID)
+		data, loadErr := h.securityData(w, r, c.UserID)
 		if loadErr != nil {
 			h.renderErr(w, r, "message", title, messageData{}, err)
 			return
@@ -2062,11 +2593,8 @@ func (h *Handler) webIssueToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.render(w, r, http.StatusOK, "secret", "API token", secretData{
-		Secret:   issued.Secret,
-		LinkURL:  "/users/tokens",
-		LinkText: "Back to tokens",
-	})
+	h.setTokenView(w, r, c.UserID, issued.Token.ID, issued.Secret)
+	redirect(w, r, "/users/tokens")
 }
 
 func tokenExpiryDays(r *http.Request) int {
@@ -2122,9 +2650,8 @@ func (h *Handler) webRotateToken(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, "message", "API token", messageData{}, err)
 		return
 	}
-	h.render(w, r, http.StatusOK, "secret", "API token", secretData{
-		Secret: issued.Secret, LinkURL: "/users/tokens", LinkText: "Back to tokens",
-	})
+	h.setTokenView(w, r, c.UserID, issued.Token.ID, issued.Secret)
+	redirect(w, r, "/users/tokens")
 }
 
 // webProfile renders a public vanity profile.
@@ -2155,13 +2682,14 @@ func (h *Handler) webOrgsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgs, err := h.svc.OrgsForUser(r.Context(), c.UserID)
+	title := i18n.Translate(h.requestLanguage(w, r), "public.organizations.title")
 	if err != nil {
-		h.renderErr(w, r, "message", "Organizations", messageData{}, err)
+		h.renderErr(w, r, "message", title, messageData{}, err)
 		return
 	}
 
 	mode := h.svc.CreationMode()
-	h.render(w, r, http.StatusOK, "orgs", "Organizations", orgsData{
+	h.render(w, r, http.StatusOK, "orgs", title, orgsData{
 		Orgs:           orgViews(orgs),
 		CanCreate:      mode.SelfServiceAllowed() || mode.InviteAllowed(),
 		InviteRequired: !mode.SelfServiceAllowed() && mode.InviteAllowed(),
@@ -2222,7 +2750,7 @@ func (h *Handler) webOrgPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := h.orgPageData(r, c, access)
+	data, err := h.orgPageData(w, r, c, access)
 	if err != nil {
 		h.renderErr(w, r, "message", access.Org.Name, messageData{}, err)
 		return
@@ -2235,7 +2763,7 @@ func (h *Handler) webOrgPage(w http.ResponseWriter, r *http.Request) {
 // A listing the caller's role does not reach is left empty rather than
 // failing the page, so a viewer sees what they may see and learns
 // nothing about the rest.
-func (h *Handler) orgPageData(r *http.Request, c caller, access service.OrgAccess) (orgData, error) {
+func (h *Handler) orgPageData(w http.ResponseWriter, r *http.Request, c caller, access service.OrgAccess) (orgData, error) {
 	data := orgData{
 		Org:              newOrgView(access.Org),
 		Role:             string(access.Role),
@@ -2243,17 +2771,23 @@ func (h *Handler) orgPageData(r *http.Request, c caller, access service.OrgAcces
 		CanSettings:      access.Can(user.PermOrgSettings),
 		CanManageZones:   access.Can(user.PermZonesManage),
 	}
+	lang, displayZone := h.userAgentDisplaySettings(w, r, c.UserID)
+	prefs, err := h.svc.Preferences(r.Context(), c.UserID)
+	if err != nil {
+		return orgData{}, err
+	}
 
 	members, err := h.svc.Members(r.Context(), access.Org.ID, c.UserID)
 	if err != nil {
 		return orgData{}, err
 	}
 	for _, m := range members {
-		data.Members = append(data.Members, memberView{
-			UserID:   m.UserID,
-			Username: m.Username,
-			Role:     m.Role,
-			JoinedAt: m.CreatedAt,
+		member := memberView{
+			UserID: m.UserID, Username: m.Username, Role: m.Role, JoinedAt: m.CreatedAt,
+		}
+		data.Members = append(data.Members, orgMemberPageRow{
+			Member:   member,
+			JoinedAt: userDateTimeView(m.CreatedAt, lang, displayZone, prefs.DateFormat, prefs.TimeFormat),
 		})
 	}
 
@@ -2263,7 +2797,10 @@ func (h *Handler) orgPageData(r *http.Request, c caller, access service.OrgAcces
 			return orgData{}, inviteErr
 		}
 		for _, inv := range invites {
-			data.Invites = append(data.Invites, newInviteView(inv))
+			data.Invites = append(data.Invites, orgInvitePageRow{
+				Invite:    newInviteView(inv),
+				ExpiresAt: userDateTimeView(inv.ExpiresAt, lang, displayZone, prefs.DateFormat, prefs.TimeFormat),
+			})
 		}
 	}
 
@@ -2278,6 +2815,12 @@ func (h *Handler) orgPageData(r *http.Request, c caller, access service.OrgAcces
 	data.Zones, err = h.svc.ListZones(r.Context(), access.Org.ID, c.UserID)
 	if err != nil {
 		return orgData{}, err
+	}
+	if data.CanManageZones {
+		data.ZoneTemplates, err = h.svc.ZoneTemplates(r.Context(), access.Org.ID, c.UserID)
+		if err != nil {
+			return orgData{}, err
+		}
 	}
 
 	return data, nil
@@ -2462,73 +3005,23 @@ func (h *Handler) webAudit(w http.ResponseWriter, r *http.Request) {
 		h.orgError(w, r, access, err)
 		return
 	}
+	lang, displayZone := h.userAgentDisplaySettings(w, r, c.UserID)
+	prefs, err := h.svc.Preferences(r.Context(), c.UserID)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	rows := make([]auditPageRow, 0, len(entries))
+	for _, entry := range entries {
+		rows = append(rows, auditPageRow{
+			Entry:     entry,
+			CreatedAt: userDateTimeView(entry.CreatedAt, lang, displayZone, prefs.DateFormat, prefs.TimeFormat),
+		})
+	}
 	h.render(w, r, http.StatusOK, "audit", "Audit log", auditData{
 		Slug:    access.Org.Slug,
-		Entries: entries,
+		Entries: rows,
 	})
-}
-
-// webAddDomain claims a custom domain.
-func (h *Handler) webAddDomain(w http.ResponseWriter, r *http.Request) {
-	c, access, ok := h.webOrg(w, r)
-	if !ok {
-		return
-	}
-	if err := parseForm(r); err != nil {
-		h.orgError(w, r, access, err)
-		return
-	}
-
-	domain, err := h.svc.AddDomain(r.Context(), access.Org.ID, c.UserID, service.AddDomainInput{
-		Domain:  formValue(r, "domain"),
-		Purpose: formValue(r, "purpose"),
-	})
-	if err != nil {
-		h.orgError(w, r, access, err)
-		return
-	}
-	redirect(w, r, "/orgs/"+access.Org.Slug+"/domains/"+strconv.FormatInt(domain.ID, 10))
-}
-
-// webDomainPage renders a domain's verification instructions and state.
-func (h *Handler) webDomainPage(w http.ResponseWriter, r *http.Request) {
-	c, access, ok := h.webOrg(w, r)
-	if !ok {
-		return
-	}
-	id, ok := pathID(r, "domain_id")
-	if !ok {
-		h.orgError(w, r, access, service.ErrNotFound)
-		return
-	}
-
-	domains, err := h.svc.ListDomains(r.Context(), access.Org.ID, c.UserID)
-	if err != nil {
-		h.orgError(w, r, access, err)
-		return
-	}
-	var found model.Domain
-	for _, d := range domains {
-		if d.ID == id {
-			found = d
-			break
-		}
-	}
-	if found.ID == 0 {
-		h.orgError(w, r, access, service.ErrNotFound)
-		return
-	}
-
-	data := domainData{Slug: access.Org.Slug, Domain: newDomainView(found)}
-	// The challenge value is fetched only while the domain is still
-	// unverified, and only for a caller whose role carries the settings
-	// permission the service checks.
-	if found.VerificationStatus != model.VerificationVerified {
-		if record, recErr := h.svc.VerificationInstructions(r.Context(), access.Org.ID, c.UserID, id); recErr == nil {
-			data.Record = record
-		}
-	}
-	h.render(w, r, http.StatusOK, "domain", found.Name, data)
 }
 
 // webSaveDomain changes what a domain is used for.
@@ -2541,51 +3034,15 @@ func (h *Handler) webSaveDomain(w http.ResponseWriter, r *http.Request) {
 		h.orgError(w, r, access, err)
 		return
 	}
-	id, ok := pathID(r, "domain_id")
-	if !ok {
-		h.orgError(w, r, access, service.ErrNotFound)
-		return
-	}
-	err := h.svc.SetDomainPurpose(r.Context(), access.Org.ID, c.UserID, id, formValue(r, "purpose"))
+	domain, err := h.svc.OrgDomain(r.Context(), access.Org.ID, c.UserID, r.PathValue("domain"))
 	if err != nil {
 		h.orgError(w, r, access, err)
 		return
 	}
-	redirect(w, r, "/orgs/"+access.Org.Slug+"/domains/"+strconv.FormatInt(id, 10))
-}
-
-// webVerifyDomain checks a published record and activates the domain.
-func (h *Handler) webVerifyDomain(w http.ResponseWriter, r *http.Request) {
-	c, access, ok := h.webOrg(w, r)
-	if !ok {
-		return
-	}
-	id, ok := pathID(r, "domain_id")
-	if !ok {
-		h.orgError(w, r, access, service.ErrNotFound)
-		return
-	}
-	if _, err := h.svc.VerifyDomain(r.Context(), access.Org.ID, c.UserID, id); err != nil {
+	err = h.svc.SetDomainPurpose(r.Context(), access.Org.ID, c.UserID, domain.ID, formValue(r, "purpose"))
+	if err != nil {
 		h.orgError(w, r, access, err)
 		return
 	}
-	redirect(w, r, "/orgs/"+access.Org.Slug+"/domains/"+strconv.FormatInt(id, 10))
-}
-
-// webRemoveDomain releases a custom domain.
-func (h *Handler) webRemoveDomain(w http.ResponseWriter, r *http.Request) {
-	c, access, ok := h.webOrg(w, r)
-	if !ok {
-		return
-	}
-	id, ok := pathID(r, "domain_id")
-	if !ok {
-		h.orgError(w, r, access, service.ErrNotFound)
-		return
-	}
-	if err := h.svc.RemoveDomain(r.Context(), access.Org.ID, c.UserID, id); err != nil {
-		h.orgError(w, r, access, err)
-		return
-	}
-	redirect(w, r, "/orgs/"+access.Org.Slug)
+	redirect(w, r, "/orgs/"+access.Org.Slug+"/domains/"+domain.Name)
 }

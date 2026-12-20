@@ -1,0 +1,9 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{.Title}}</h1></header>
+<form method="post" action="{{.Base}}/users/domains/add">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "domain_pages.domain_name"}}<input name="domain" autocomplete="url" required></label>
+  <button type="submit">{{t "domain_pages.add_domain"}}</button>
+</form>
+<p><a href="{{.Base}}/users/domains">{{t "domain_pages.back_to_domains"}}</a></p>
+{{end}}

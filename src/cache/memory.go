@@ -77,8 +77,10 @@ func (c *memoryCache) Get(ctx context.Context, key string) ([]byte, bool, error)
 	e, ok := c.entries[key]
 	c.mu.RUnlock()
 	if !ok || e.expired(time.Now()) {
+		recordGet(ctx, false)
 		return nil, false, nil
 	}
+	recordGet(ctx, true)
 	out := make([]byte, len(e.value))
 	copy(out, e.value)
 	return out, true, nil

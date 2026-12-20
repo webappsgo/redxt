@@ -1,5 +1,5 @@
 {{define "content"}}
-<header class="page-header text-center">
+<header class="page-header page-header--hero text-center stack">
   <h1 class="page-title">{{.Data.Title}}</h1>
   <p class="page-lead">{{.Data.Description}}</p>
   {{if .Data.Actions}}<div class="cluster">
@@ -9,11 +9,11 @@
   </div>{{end}}
 </header>
 {{range $section := .Data.Sections}}
-<section class="section-card stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
-  <h2 id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
-  {{if $section.Description}}<p class="text-muted">{{$section.Description}}</p>{{end}}
+<section class="stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
+	<h2 class="text-center" id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
+	{{if $section.Description}}<p class="text-muted text-center">{{$section.Description}}</p>{{end}}
   {{if $section.Items}}<ul class="hub-list grid">
-    {{range $item := $section.Items}}<li class="hub-item"><a class="hub-link" id="homepage-item-{{$section.ID}}-{{$item.ID}}" href="{{$item.URL}}"><span class="hub-title">{{$item.Label}}</span><span class="hub-desc">{{$item.Description}}</span></a></li>{{end}}
+		{{range $item := $section.Items}}<li class="hub-item">{{if $item.URL}}<a class="hub-link" id="homepage-item-{{$section.ID}}-{{$item.ID}}" href="{{$item.URL}}"><span class="hub-title">{{$item.Label}}</span><span class="hub-desc">{{$item.Description}}</span></a>{{else}}<div class="hub-link" id="homepage-item-{{$section.ID}}-{{$item.ID}}"><span class="hub-title">{{$item.Label}}</span><span class="hub-desc">{{$item.Description}}</span></div>{{end}}</li>{{end}}
   </ul>{{end}}
 </section>
 {{end}}

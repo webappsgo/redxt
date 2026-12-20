@@ -3,6 +3,9 @@ package dns
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,10 +13,12 @@ import (
 )
 
 type testZoneSource struct {
-	zone    Zone
-	found   bool
-	records []Record
-	err     error
+	zone         Zone
+	found        bool
+	records      []Record
+	history      string
+	historyFound bool
+	err          error
 }
 
 func (s testZoneSource) AuthoritativeZone(context.Context, string) (Zone, bool, error) {
@@ -22,6 +27,13 @@ func (s testZoneSource) AuthoritativeZone(context.Context, string) (Zone, bool, 
 
 func (s testZoneSource) ZoneRecords(context.Context, int64) ([]Record, error) {
 	return s.records, s.err
+}
+
+func (s testZoneSource) ZoneTransferSnapshot(_ context.Context, zoneID int64, _ uint32, _ bool) (Zone, []Record, string, bool, error) {
+	if !s.found || s.zone.ID != zoneID {
+		return Zone{}, nil, "", false, nil
+	}
+	return s.zone, s.records, s.history, s.historyFound, s.err
 }
 
 func testAuthoritative(records ...Record) *Authoritative {
@@ -37,6 +49,7 @@ func testAuthoritative(records ...Record) *Authoritative {
 			Retry:      900,
 			Expire:     1209600,
 			MinimumTTL: 300,
+			SOATTL:     600,
 			DefaultTTL: 3600,
 		},
 		found:   true,
@@ -50,6 +63,182 @@ func query(name string, qtype uint16) *mdns.Msg {
 	return message
 }
 
+type captureDNSResponseWriter struct {
+	network  string
+	response *mdns.Msg
+	remote   net.Addr
+}
+
+func (w *captureDNSResponseWriter) LocalAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53, Zone: w.network}
+}
+
+func (w *captureDNSResponseWriter) RemoteAddr() net.Addr {
+	if w.remote != nil {
+		return w.remote
+	}
+	return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: 53000, Zone: w.network}
+}
+
+func (w *captureDNSResponseWriter) WriteMsg(message *mdns.Msg) error {
+	w.response = message.Copy()
+	return nil
+}
+
+func (*captureDNSResponseWriter) Write([]byte) (int, error) { return 0, nil }
+func (*captureDNSResponseWriter) Close() error              { return nil }
+func (*captureDNSResponseWriter) TsigStatus() error         { return nil }
+func (*captureDNSResponseWriter) TsigTimersOnly(bool)       {}
+func (*captureDNSResponseWriter) Hijack()                   {}
+
+func TestQueryAuditAnonymizesClientAndCapturesOutcome(t *testing.T) {
+	server := testAuthoritative()
+	var event QueryAuditEvent
+	called := 0
+	server.SetQueryAuditHandler(func(_ context.Context, got QueryAuditEvent) {
+		event = got
+		called++
+	})
+	writer := &captureDNSResponseWriter{
+		network: "udp",
+		remote:  &net.UDPAddr{IP: net.ParseIP("198.51.100.129"), Port: 53000},
+	}
+	server.ServeDNS(writer, query("www.example.com", mdns.TypeA))
+	if called != 1 {
+		t.Fatalf("audit callback count = %d, want 1", called)
+	}
+	if event.ZoneID != 4 || event.ClientIP != "198.51.100.0/24" || event.Transport != "do53" || event.QName != "www.example.com." || event.QType != "A" || event.QClass != "IN" {
+		t.Fatalf("unexpected query audit metadata: %+v", event)
+	}
+	if event.RCode != "NXDOMAIN" || event.AnswerCount != 0 || event.LatencyUS < 0 {
+		t.Fatalf("unexpected query audit result: %+v", event)
+	}
+	if len(event.Answer) != 0 {
+		t.Fatalf("negative answer records = %#v, want empty list", event.Answer)
+	}
+}
+
+func TestAnonymizeQueryClientIPUsesRequiredPrefixes(t *testing.T) {
+	tests := map[string]string{
+		"192.0.2.129":           "192.0.2.0/24",
+		"2001:db8:1234:5678::1": "2001:db8:1234:5600::/56",
+		"::ffff:192.0.2.129":    "192.0.2.0/24",
+	}
+	for input, want := range tests {
+		if got := anonymizeQueryClientIP(input); got != want {
+			t.Errorf("anonymizeQueryClientIP(%q) = %q, want %q", input, got, want)
+		}
+	}
+	if got := anonymizeQueryClientIP("not-an-ip"); got != "" {
+		t.Errorf("invalid client address = %q, want empty", got)
+	}
+}
+
+func TestServeDNSCapsUDPResponsesToLegacyPayloadSize(t *testing.T) {
+	records := make([]Record, 20)
+	for index := range records {
+		records[index] = Record{
+			Name: "www", Type: "TXT", Class: "IN", TTL: 60,
+			RData: fmt.Sprintf("%q", fmt.Sprintf("%03d%s", index, strings.Repeat("x", 180))), Healthy: true,
+		}
+	}
+	writer := &captureDNSResponseWriter{network: "udp"}
+	testAuthoritative(records...).ServeDNS(writer, query("www.example.com", mdns.TypeTXT))
+	if writer.response == nil {
+		t.Fatal("ServeDNS wrote no UDP response")
+	}
+	wire, err := writer.response.Pack()
+	if err != nil {
+		t.Fatalf("pack UDP response: %v", err)
+	}
+	if len(wire) > mdns.MinMsgSize || !writer.response.Truncated || len(writer.response.Answer) != 0 {
+		t.Fatalf("legacy UDP response size/truncated/answers = %d/%v/%d, want <= %d, TC and no partial RRset", len(wire), writer.response.Truncated, len(writer.response.Answer), mdns.MinMsgSize)
+	}
+}
+
+func TestServeDNSCapsEDNSUDPResponsesAtRFC9715Recommendation(t *testing.T) {
+	records := make([]Record, 20)
+	for index := range records {
+		records[index] = Record{
+			Name: "www", Type: "TXT", Class: "IN", TTL: 60,
+			RData: fmt.Sprintf("%q", fmt.Sprintf("%03d%s", index, strings.Repeat("x", 180))), Healthy: true,
+		}
+	}
+	request := query("www.example.com", mdns.TypeTXT)
+	request.SetEdns0(4096, false)
+	writer := &captureDNSResponseWriter{network: "udp"}
+	testAuthoritative(records...).ServeDNS(writer, request)
+	if writer.response == nil {
+		t.Fatal("ServeDNS wrote no EDNS UDP response")
+	}
+	wire, err := writer.response.Pack()
+	if err != nil {
+		t.Fatalf("pack EDNS UDP response: %v", err)
+	}
+	if len(wire) > 1400 || !writer.response.Truncated || len(writer.response.Answer) != 0 {
+		t.Fatalf("EDNS UDP response size/truncated/answers = %d/%v/%d, want <= 1400, TC and no partial RRset", len(wire), writer.response.Truncated, len(writer.response.Answer))
+	}
+}
+
+func TestTruncateUDPResponseHonorsAdvertisedAndRecommendedSizes(t *testing.T) {
+	tests := []struct {
+		name     string
+		advert   uint16
+		wantSize int
+	}{
+		{name: "client limit", advert: 1024, wantSize: 1024},
+		{name: "recommended maximum", advert: 4096, wantSize: maxDNSUDPPayloadSize},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := query("example.com", mdns.TypeTXT)
+			request.SetEdns0(test.advert, false)
+			response := new(mdns.Msg)
+			response.SetReply(request)
+			for index := range 30 {
+				rr, err := mdns.NewRR(fmt.Sprintf("host%d.example.com. 60 IN TXT %q", index, strings.Repeat("x", 100)))
+				if err != nil {
+					t.Fatalf("create test TXT record: %v", err)
+				}
+				response.Answer = append(response.Answer, rr)
+			}
+			writer := &captureDNSResponseWriter{network: "udp"}
+			truncateUDPResponse(writer, request, response)
+			wire, err := response.Pack()
+			if err != nil {
+				t.Fatalf("pack truncated UDP response: %v", err)
+			}
+			if len(wire) > test.wantSize || !response.Truncated || len(response.Answer) == 0 || len(response.Answer) >= 30 {
+				t.Fatalf("truncated response size/TC/answer-count = %d/%v/%d, want <= %d, TC and a partial set of complete RRsets", len(wire), response.Truncated, len(response.Answer), test.wantSize)
+			}
+		})
+	}
+}
+
+func TestServeDNSTruncatesTSIGUDPResponseBeforeSigning(t *testing.T) {
+	records := make([]Record, 20)
+	for index := range records {
+		records[index] = Record{
+			Name: "www", Type: "TXT", Class: "IN", TTL: 60,
+			RData: fmt.Sprintf("%q", fmt.Sprintf("%03d%s", index, strings.Repeat("x", 180))), Healthy: true,
+		}
+	}
+	request := query("www.example.com", mdns.TypeTXT)
+	request.SetTsig("client.example.", mdns.HmacSHA256, 300, time.Now().Unix())
+	writer := &captureDNSResponseWriter{network: "udp"}
+	testAuthoritative(records...).ServeDNS(writer, request)
+	if writer.response == nil {
+		t.Fatal("ServeDNS wrote no TSIG UDP response")
+	}
+	wire, err := writer.response.Pack()
+	if err != nil {
+		t.Fatalf("pack TSIG UDP response: %v", err)
+	}
+	if len(wire) > mdns.MinMsgSize || signedDNSResponseSize(writer.response, request.IsTsig()) > mdns.MinMsgSize || !writer.response.Truncated {
+		t.Fatalf("TSIG UDP response size/signed-size/truncated = %d/%d/%v, want <= %d and TC", len(wire), signedDNSResponseSize(writer.response, request.IsTsig()), writer.response.Truncated, mdns.MinMsgSize)
+	}
+}
+
 func TestAnswerAuthoritativeARecord(t *testing.T) {
 	server := testAuthoritative(Record{
 		Name: "www", Type: "A", Class: "IN", TTL: 120, RData: "192.0.2.10", Healthy: true,
@@ -60,6 +249,100 @@ func TestAnswerAuthoritativeARecord(t *testing.T) {
 	}
 	if len(response.Answer) != 1 || response.Answer[0].String() != "www.example.com.\t120\tIN\tA\t192.0.2.10" {
 		t.Fatalf("answer = %v, want the configured A record", response.Answer)
+	}
+}
+
+func TestSecondaryPreservesTransferredRRSIGForDOQuery(t *testing.T) {
+	server := NewAuthoritativeWithSource(testZoneSource{
+		zone:  Zone{ID: 4, Name: "example.com.", Kind: "secondary", Serial: 2026121601, SOATTL: 600, MinimumTTL: 300},
+		found: true,
+		records: []Record{
+			{Name: "www", Type: "A", Class: "IN", TTL: 120, RData: "192.0.2.10", Healthy: true},
+			{Name: "www", Type: "RRSIG", Class: "IN", TTL: 120, RData: "A 13 3 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+			{Name: "*.example.com", Type: "A", Class: "IN", TTL: 120, RData: "192.0.2.11", Healthy: true},
+			{Name: "*.example.com", Type: "RRSIG", Class: "IN", TTL: 120, RData: "A 13 2 120 20300101000000 20200101000000 12346 example.com. AQID", Healthy: true},
+			{Name: "a", Type: "NSEC", Class: "IN", TTL: 120, RData: "z.example.com. A RRSIG NSEC", Healthy: true},
+			{Name: "a", Type: "RRSIG", Class: "IN", TTL: 120, RData: "NSEC 13 3 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+		},
+	})
+	request := query("www.example.com", mdns.TypeA)
+	request.SetEdns0(1232, true)
+	response := server.Answer(context.Background(), request)
+	if response.Rcode != mdns.RcodeSuccess {
+		t.Fatalf("response rcode = %d, want NOERROR", response.Rcode)
+	}
+	if !sectionHasRRType(response.Answer, mdns.TypeRRSIG) {
+		t.Fatalf("answer = %v, want the master's transferred RRSIG", response.Answer)
+	}
+	for _, rr := range response.Answer {
+		if rr.Header().Rrtype == mdns.TypeRRSIG && rr.(*mdns.RRSIG).KeyTag != 12345 {
+			t.Fatalf("signature = %v, want transferred key tag 12345", rr)
+		}
+	}
+	wildcardRequest := query("shop.example.com", mdns.TypeA)
+	wildcardRequest.SetEdns0(1232, true)
+	wildcard := server.Answer(context.Background(), wildcardRequest)
+	if wildcard.Rcode != mdns.RcodeSuccess || !sectionHasRRType(wildcard.Answer, mdns.TypeRRSIG) {
+		t.Fatalf("wildcard answer = %v, want transferred wildcard signature", wildcard.Answer)
+	}
+	for _, rr := range wildcard.Answer {
+		if rr.Header().Rrtype == mdns.TypeRRSIG && rr.(*mdns.RRSIG).KeyTag != 12346 {
+			t.Fatalf("wildcard signature = %v, want transferred key tag 12346", rr)
+		}
+	}
+}
+
+func TestSecondaryNXDOMAINUsesTransferredNSECAndSignatures(t *testing.T) {
+	server := NewAuthoritativeWithSource(testZoneSource{
+		zone:  Zone{ID: 4, Name: "example.com.", Kind: "secondary", Serial: 2026121601, SOATTL: 600, MinimumTTL: 300},
+		found: true,
+		records: []Record{
+			{Name: "a", Type: "A", TTL: 120, RData: "192.0.2.10", Healthy: true},
+			{Name: "z", Type: "A", TTL: 120, RData: "192.0.2.20", Healthy: true},
+			{Name: "a", Type: "NSEC", TTL: 120, RData: "z.example.com. A RRSIG NSEC", Healthy: true},
+			{Name: "z", Type: "NSEC", TTL: 120, RData: "a.example.com. A RRSIG NSEC", Healthy: true},
+			{Name: "a", Type: "RRSIG", TTL: 120, RData: "A 13 3 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+			{Name: "z", Type: "RRSIG", TTL: 120, RData: "A 13 3 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+			{Name: "a", Type: "RRSIG", TTL: 120, RData: "NSEC 13 3 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+			{Name: "z", Type: "RRSIG", TTL: 120, RData: "NSEC 13 3 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+			{Name: "example.com", Type: "RRSIG", TTL: 120, RData: "SOA 13 2 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+		},
+	})
+	request := query("missing.example.com", mdns.TypeA)
+	request.SetEdns0(1232, true)
+	response := server.Answer(context.Background(), request)
+	if response.Rcode != mdns.RcodeNameError || !sectionHasRRType(response.Ns, mdns.TypeNSEC) || !sectionHasRRType(response.Ns, mdns.TypeRRSIG) {
+		t.Fatalf("secondary negative response = %#v, want NXDOMAIN with transferred NSEC and RRSIG proofs", response)
+	}
+}
+
+func TestSecondaryNXDOMAINUsesTransferredNSEC3ParametersAndSignatures(t *testing.T) {
+	zone := Zone{ID: 4, Name: "example.com.", Kind: "secondary", Serial: 2026121601, SOATTL: 600, MinimumTTL: 300}
+	base := []Record{
+		{Name: "a", Type: "A", TTL: 120, RData: "192.0.2.10", Healthy: true},
+		{Name: "z", Type: "A", TTL: 120, RData: "192.0.2.20", Healthy: true},
+	}
+	parsed, err := usableRecords(base, zone.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, _, err := nsec3Chain(parsed, zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, proof := range chain {
+		fields := strings.Fields(proof.String())
+		base = append(base,
+			Record{Name: proof.Hdr.Name, Type: "NSEC3", Class: "IN", TTL: proof.Hdr.Ttl, RData: strings.Join(fields[4:], " "), Healthy: true},
+			Record{Name: proof.Hdr.Name, Type: "RRSIG", Class: "IN", TTL: proof.Hdr.Ttl, RData: "NSEC3 13 3 120 20300101000000 20200101000000 12345 example.com. AQID", Healthy: true},
+		)
+	}
+	server := NewAuthoritativeWithSource(testZoneSource{zone: zone, found: true, records: base})
+	request := query("missing.example.com", mdns.TypeA)
+	request.SetEdns0(1232, true)
+	response := server.Answer(context.Background(), request)
+	if response.Rcode != mdns.RcodeNameError || !sectionHasRRType(response.Ns, mdns.TypeNSEC3) || !sectionHasRRType(response.Ns, mdns.TypeRRSIG) {
+		t.Fatalf("secondary negative response = %#v, want NXDOMAIN with transferred NSEC3 and RRSIG proofs", response)
 	}
 }
 
@@ -151,6 +434,8 @@ func TestAnswerEmptyNonTerminalReturnsNoData(t *testing.T) {
 	}
 	if len(response.Ns) != 1 || response.Ns[0].Header().Rrtype != mdns.TypeSOA {
 		t.Errorf("authority = %v, want negative SOA", response.Ns)
+	} else if response.Ns[0].Header().Ttl != 300 {
+		t.Errorf("negative SOA TTL = %d, want min(RR TTL 600, MINIMUM 300)", response.Ns[0].Header().Ttl)
 	}
 }
 
@@ -190,8 +475,8 @@ func TestAnswerApexSOA(t *testing.T) {
 		t.Fatalf("response = %#v, want apex SOA answer", response)
 	}
 	soa, ok := response.Answer[0].(*mdns.SOA)
-	if !ok || soa.Serial != 2026112401 {
-		t.Errorf("SOA = %#v, want stored serial", response.Answer[0])
+	if !ok || soa.Serial != 2026112401 || soa.Hdr.Ttl != 600 || soa.Minttl != 300 {
+		t.Errorf("SOA = %#v, want stored serial, RR TTL 600, and MINIMUM 300", response.Answer[0])
 	}
 }
 
@@ -236,13 +521,13 @@ func TestAnswerANYUsesRFC8482MinimalResponse(t *testing.T) {
 	}
 }
 
-func TestAnswerRefusesNonAuthoritativeAndUnsupportedTransfer(t *testing.T) {
+func TestAnswerRefusesNonAuthoritativeAndSingleMessageTransfer(t *testing.T) {
 	missing := NewAuthoritativeWithSource(testZoneSource{})
 	if got := missing.Answer(context.Background(), query("outside.example", mdns.TypeA)).Rcode; got != mdns.RcodeRefused {
 		t.Errorf("unserved zone rcode = %d, want REFUSED", got)
 	}
 	if got := testAuthoritative().Answer(context.Background(), query("example.com", mdns.TypeAXFR)).Rcode; got != mdns.RcodeRefused {
-		t.Errorf("AXFR rcode = %d, want REFUSED until transfer service is enabled", got)
+		t.Errorf("single-message AXFR rcode = %d, want REFUSED", got)
 	}
 }
 

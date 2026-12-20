@@ -184,25 +184,54 @@ func flattenPlurals(value any, prefix string, out map[string]map[string]string) 
 		return fmt.Errorf("plurals must be an object")
 	}
 	for key, raw := range groups {
-		forms, ok := raw.(map[string]any)
-		if !ok {
-			return fmt.Errorf("plural message %s must be an object", key)
-		}
-		plural := make(map[string]string, len(forms))
-		for category, form := range forms {
-			text, ok := form.(string)
-			if !ok || text == "" {
-				return fmt.Errorf("plural %s.%s must be a non-empty string", key, category)
-			}
-			plural[category] = text
-		}
 		path := key
 		if prefix != "" {
 			path = prefix + "." + key
 		}
-		out[path] = plural
+		forms, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("plural message %s must be an object", path)
+		}
+		if len(forms) == 0 {
+			return fmt.Errorf("plural message %s must define at least one form or subgroup", path)
+		}
+		if isPluralForms(forms) {
+			plural := make(map[string]string, len(forms))
+			for category, form := range forms {
+				text := form.(string)
+				if text == "" {
+					return fmt.Errorf("plural %s.%s must be a non-empty string", path, category)
+				}
+				plural[category] = text
+			}
+			if _, exists := out[path]; exists {
+				return fmt.Errorf("duplicate plural message %s", path)
+			}
+			out[path] = plural
+			continue
+		}
+		if err := flattenPlurals(forms, path, out); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func isPluralForms(forms map[string]any) bool {
+	if len(forms) == 0 {
+		return false
+	}
+	for category, form := range forms {
+		switch category {
+		case "zero", "one", "two", "few", "many", "other":
+		default:
+			return false
+		}
+		if _, ok := form.(string); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func validateCatalogs(all map[string]localeCatalog) error {

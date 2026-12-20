@@ -1,7 +1,12 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/subtle"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -43,6 +48,10 @@ type CSRFOptions struct {
 	// Enabled mirrors server.csrf.enabled. When false the stage is a
 	// pass-through.
 	Enabled bool
+
+	// InitialSetupPath is the exact admin setup route whose one-time
+	// setup token replaces the CSRF token on its first POST.
+	InitialSetupPath string
 
 	// ExemptPaths lists path prefixes from server.csrf.exempt_paths
 	// that skip the check — inbound webhooks, whose sender cannot know a
@@ -137,6 +146,9 @@ func CSRFRequired(opts CSRFOptions, req *http.Request) bool {
 	if !opts.Enabled || req == nil {
 		return false
 	}
+	if isInitialSetupTokenPost(opts, req) {
+		return false
+	}
 	for _, method := range csrfSafeMethods {
 		if req.Method == method {
 			return false
@@ -172,6 +184,10 @@ func CSRFRequired(opts CSRFOptions, req *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+func isInitialSetupTokenPost(opts CSRFOptions, req *http.Request) bool {
+	return req.Method == http.MethodPost && opts.InitialSetupPath != "" && req.URL.Path == opts.InitialSetupPath
 }
 
 // isFrontendPath limits validation to the server-rendered form surface.
@@ -262,21 +278,82 @@ func csrfSelfOrigin(opts CSRFOptions, req *http.Request) string {
 //
 // The form field is read only for an urlencoded body, and through
 // PostFormValue, which caches the parsed form on the request: the
-// handler downstream still sees its own form values. A multipart body is
-// left untouched — an upload form carries its token in a header or not
-// at all, because buffering the upload here to find a field would defeat
-// the streaming the handler relies on.
+// handler downstream still sees its own form values. For multipart forms,
+// only the bounded prefix containing the first hidden token field is
+// captured and replayed, so the upload body remains available downstream.
 func csrfPresentedToken(req *http.Request, headerNames []string, fieldName string) string {
 	for _, name := range headerNames {
 		if value := strings.TrimSpace(req.Header.Get(name)); value != "" {
 			return value
 		}
 	}
-	contentType, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";")
+	contentType, params, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if equalFold(contentType, "application/x-www-form-urlencoded") {
 		return strings.TrimSpace(req.PostFormValue(fieldName))
 	}
+	if equalFold(contentType, "multipart/form-data") && params["boundary"] != "" {
+		return csrfMultipartField(req, fieldName)
+	}
 	return ""
+}
+
+const maxCSRFMultipartPrefix = 64 << 10
+
+var errCSRFMultipartPrefixTooLarge = errors.New("middleware: multipart CSRF prefix exceeds size limit")
+
+type csrfCaptureBody struct {
+	source   io.ReadCloser
+	captured bytes.Buffer
+}
+
+func (b *csrfCaptureBody) Read(p []byte) (int, error) {
+	remaining := maxCSRFMultipartPrefix - b.captured.Len()
+	if remaining <= 0 {
+		return 0, errCSRFMultipartPrefixTooLarge
+	}
+	if len(p) > remaining {
+		p = p[:remaining]
+	}
+	n, err := b.source.Read(p)
+	if n > 0 {
+		_, _ = b.captured.Write(p[:n])
+	}
+	return n, err
+}
+
+func (b *csrfCaptureBody) Close() error {
+	return b.source.Close()
+}
+
+type csrfReplayBody struct {
+	io.Reader
+	io.Closer
+}
+
+func csrfMultipartField(req *http.Request, fieldName string) string {
+	if req.Body == nil {
+		return ""
+	}
+	original := req.Body
+	capture := &csrfCaptureBody{source: original}
+	req.Body = capture
+	_, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		req.Body = &csrfReplayBody{Reader: io.MultiReader(bytes.NewReader(capture.captured.Bytes()), original), Closer: original}
+		return ""
+	}
+	reader := multipart.NewReader(capture, params["boundary"])
+	part, err := reader.NextPart()
+	if err != nil || part.FormName() != fieldName || part.FileName() != "" {
+		req.Body = &csrfReplayBody{Reader: io.MultiReader(bytes.NewReader(capture.captured.Bytes()), original), Closer: original}
+		return ""
+	}
+	value, readErr := io.ReadAll(io.LimitReader(part, maxCSRFMultipartPrefix+1))
+	req.Body = &csrfReplayBody{Reader: io.MultiReader(bytes.NewReader(capture.captured.Bytes()), original), Closer: original}
+	if readErr != nil || len(value) > maxCSRFMultipartPrefix {
+		return ""
+	}
+	return strings.TrimSpace(string(value))
 }
 
 // rejectCSRF writes the PART 14 FORBIDDEN envelope. It names no reason:

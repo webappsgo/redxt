@@ -20,7 +20,7 @@ func TestCreateManualVerifyRestoreUnencrypted(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(p.Config, "secrets.yml"), []byte("server:\n  token: operator-backup-token\n  security:\n    encryption_key: keep-this-secret\n"), 0o600); err != nil {
 		t.Fatalf("write backup secrets: %v", err)
 	}
-	svc := &Service{Project: "redxt", Paths: p}
+	svc := newTestBackupService(p)
 
 	res, err := svc.CreateManual(CreateOptions{CreatedBy: "tester"})
 	if err != nil {
@@ -119,7 +119,7 @@ func TestCreateManualVerifyRestoreUnencrypted(t *testing.T) {
 
 func TestCreateManualEncryptedRoundTrip(t *testing.T) {
 	p := newTestPaths(t)
-	svc := &Service{Project: "redxt", Paths: p}
+	svc := newTestBackupService(p)
 
 	res, err := svc.CreateManual(CreateOptions{Password: "correct-horse", CreatedBy: "tester"})
 	if err != nil {
@@ -136,7 +136,7 @@ func TestCreateManualEncryptedRoundTrip(t *testing.T) {
 
 func TestVerifyWrongPasswordFails(t *testing.T) {
 	p := newTestPaths(t)
-	svc := &Service{Project: "redxt", Paths: p}
+	svc := newTestBackupService(p)
 
 	res, err := svc.CreateManual(CreateOptions{Password: "correct-horse", CreatedBy: "tester"})
 	if err != nil {
@@ -175,7 +175,7 @@ func TestCreateManualComplianceWithoutPasswordBlocked(t *testing.T) {
 
 func TestVerifyChecksumMismatchDetected(t *testing.T) {
 	p := newTestPaths(t)
-	svc := &Service{Project: "redxt", Paths: p}
+	svc := newTestBackupService(p)
 
 	res, err := svc.CreateManual(CreateOptions{CreatedBy: "tester"})
 	if err != nil {
@@ -368,7 +368,7 @@ func TestRunDailyProducesFullAndDailyFiles(t *testing.T) {
 
 func TestCheckDiskSpaceAbortsWhenRecentBackupTooLarge(t *testing.T) {
 	p := newTestPaths(t)
-	svc := &Service{Project: "redxt", Paths: p}
+	svc := newTestBackupService(p)
 
 	ok, _, _, err := svc.checkDiskSpace(1 << 62)
 	if err != nil {
@@ -527,7 +527,7 @@ func TestBackupIncludesReferencedTLSAndRelocatesExternalCertificate(t *testing.T
 		t.Fatalf("write TLS config: %v", err)
 	}
 
-	svc := &Service{Project: "redxt", Paths: p}
+	svc := newTestBackupService(p)
 	created, err := svc.CreateManual(CreateOptions{CreatedBy: "tester"})
 	if err != nil {
 		t.Fatalf("CreateManual: %v", err)

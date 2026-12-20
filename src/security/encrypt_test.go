@@ -276,6 +276,106 @@ func TestKeyRing(t *testing.T) {
 	}
 }
 
+func TestKeyRingDecryptAndReencrypt(t *testing.T) {
+	oldCipher := newTestCipher(t, 1)
+	currentCipher := newTestCipher(t, 2)
+	oldValue := mustEncrypt(t, oldCipher, "dependent secret")
+	currentValue := mustEncrypt(t, currentCipher, "current secret")
+	ring := NewKeyRing(currentCipher, oldCipher)
+
+	plaintext, replacement, changed, err := ring.DecryptAndReencrypt(oldValue)
+	if err != nil {
+		t.Fatalf("DecryptAndReencrypt(previous): %v", err)
+	}
+	if string(plaintext) != "dependent secret" || !changed || replacement == oldValue {
+		t.Fatalf("previous-key result = (%q, changed=%v, replacement=%q)", plaintext, changed, replacement)
+	}
+	if !strings.HasPrefix(replacement, "v2:") {
+		t.Fatalf("replacement = %q, want current-key version v2", replacement)
+	}
+	if got, err := currentCipher.DecryptString(replacement); err != nil || got != "dependent secret" {
+		t.Fatalf("replacement decrypt = (%q, %v), want plaintext under current key", got, err)
+	}
+
+	plaintext, replacement, changed, err = ring.DecryptAndReencrypt(currentValue)
+	if err != nil {
+		t.Fatalf("DecryptAndReencrypt(current): %v", err)
+	}
+	if string(plaintext) != "current secret" || changed || replacement != currentValue {
+		t.Fatalf("current-key result = (%q, changed=%v, replacement=%q)", plaintext, changed, replacement)
+	}
+
+	if plaintext, replacement, changed, err = ring.DecryptAndReencrypt("unreadable"); !errors.Is(err, ErrDecryptFailed) || plaintext != nil || replacement != "" || changed {
+		t.Fatalf("unreadable result = (%q, %q, %v, %v), want fail-closed empty result", plaintext, replacement, changed, err)
+	}
+}
+
+func TestKeyRingReplaceWithUpdatesExistingReferences(t *testing.T) {
+	first := newTestCipher(t, 1)
+	second := newTestCipher(t, 2)
+	legacy := mustEncrypt(t, first, "legacy value")
+	ring := NewKeyRing(first)
+	sharedReference := ring
+	ring.ReplaceWith(NewKeyRing(second, first))
+
+	encoded, err := sharedReference.EncryptString("new value")
+	if err != nil {
+		t.Fatalf("EncryptString after replacement: %v", err)
+	}
+	if !strings.HasPrefix(encoded, "v2:") {
+		t.Fatalf("EncryptString = %q, want v2 ciphertext", encoded)
+	}
+	if got, err := sharedReference.DecryptString(legacy); err != nil || got != "legacy value" {
+		t.Fatalf("DecryptString with grace key = (%q, %v), want legacy value", got, err)
+	}
+}
+
+func TestWrapAndUnwrapPreviousEncryptionKey(t *testing.T) {
+	oldKey, err := GenerateEncryptionKey()
+	if err != nil {
+		t.Fatalf("GenerateEncryptionKey(previous): %v", err)
+	}
+	currentKey, err := GenerateEncryptionKey()
+	if err != nil {
+		t.Fatalf("GenerateEncryptionKey(current): %v", err)
+	}
+	current, err := NewCipher(currentKey, 2)
+	if err != nil {
+		t.Fatalf("NewCipher(current): %v", err)
+	}
+	wrapped, err := WrapPreviousEncryptionKey(oldKey, current)
+	if err != nil {
+		t.Fatalf("WrapPreviousEncryptionKey: %v", err)
+	}
+	if strings.Contains(wrapped, oldKey) || !strings.HasPrefix(wrapped, "v2:") {
+		t.Fatalf("wrapped previous key contains plaintext or has wrong version: %q", wrapped)
+	}
+	previous, err := UnwrapPreviousEncryptionKey(wrapped, current)
+	if err != nil {
+		t.Fatalf("UnwrapPreviousEncryptionKey: %v", err)
+	}
+	if previous.Version() != 1 {
+		t.Fatalf("previous key version = %d, want 1", previous.Version())
+	}
+
+	oldCipher, err := NewCipher(oldKey, 1)
+	if err != nil {
+		t.Fatalf("NewCipher(previous): %v", err)
+	}
+	oldValue := mustEncrypt(t, oldCipher, "old dependent data")
+	plaintext, replacement, changed, err := NewKeyRing(current, previous).DecryptAndReencrypt(oldValue)
+	if err != nil || string(plaintext) != "old dependent data" || !changed {
+		t.Fatalf("grace-window decrypt = (%q, changed=%v, err=%v)", plaintext, changed, err)
+	}
+	if _, err := current.Decrypt(replacement); err != nil {
+		t.Fatalf("re-encrypted data did not use current key: %v", err)
+	}
+	wrongCurrent := newTestCipher(t, 2)
+	if _, err := UnwrapPreviousEncryptionKey(wrapped, wrongCurrent); !errors.Is(err, ErrDecryptFailed) {
+		t.Fatalf("unwrap with wrong current key error = %v, want ErrDecryptFailed", err)
+	}
+}
+
 // mustEncrypt seals a value with the given cipher or fails the test.
 func mustEncrypt(t *testing.T, c *Cipher, plaintext string) string {
 	t.Helper()

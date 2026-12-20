@@ -71,6 +71,9 @@ func (s *Service) BeginAdminPasskeyRegistration(ctx context.Context, adminID int
 	if s == nil || s.store == nil || strings.TrimSpace(password) == "" {
 		return AdminPasskeyRegistrationStart{}, ErrInvalidCredentials
 	}
+	if s.mfaCipher == nil {
+		return AdminPasskeyRegistrationStart{}, errors.New("admin: MFA encryption is unavailable")
+	}
 	name = strings.TrimSpace(name)
 	if len([]rune(name)) < 1 || len([]rune(name)) > 64 {
 		return AdminPasskeyRegistrationStart{}, ErrInvalidCredentials
@@ -146,14 +149,35 @@ func (s *Service) BeginAdminPasskeyRegistration(ctx context.Context, adminID int
 	if err != nil {
 		return AdminPasskeyRegistrationStart{}, err
 	}
-	now := time.Now().UTC()
-	if err := s.store.SaveAdminPasskeyChallenge(ctx, AdminPasskeyChallenge{
-		AdminID: adminID, ChallengeIDHash: security.HashToken(challengeID), SessionData: string(sessionData),
-		Origin: originURL, RPID: rpID, Name: name, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
-	}); err != nil {
+	optionsData, err := json.Marshal(options)
+	if err != nil {
 		return AdminPasskeyRegistrationStart{}, err
 	}
-	return AdminPasskeyRegistrationStart{Options: options, ChallengeID: challengeID}, nil
+	encryptedChallengeID, err := s.mfaCipher.EncryptString(challengeID)
+	if err != nil {
+		return AdminPasskeyRegistrationStart{}, err
+	}
+	now := time.Now().UTC()
+	saved, err := s.store.SaveAdminPasskeyChallenge(ctx, AdminPasskeyChallenge{
+		AdminID: adminID, ChallengeIDHash: security.HashToken(challengeID), ChallengeIDEncrypted: encryptedChallengeID,
+		OptionsJSON: string(optionsData), SessionData: string(sessionData), Origin: originURL, RPID: rpID,
+		Name: name, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+	})
+	if err != nil {
+		return AdminPasskeyRegistrationStart{}, err
+	}
+	if saved.ChallengeIDHash == security.HashToken(challengeID) {
+		return AdminPasskeyRegistrationStart{Options: options, ChallengeID: challengeID}, nil
+	}
+	savedChallengeID, err := s.mfaCipher.DecryptString(saved.ChallengeIDEncrypted)
+	if err != nil || security.HashToken(savedChallengeID) != saved.ChallengeIDHash {
+		return AdminPasskeyRegistrationStart{}, errors.New("admin: stored passkey challenge ID is invalid")
+	}
+	var savedOptions protocol.CredentialCreation
+	if err := json.Unmarshal([]byte(saved.OptionsJSON), &savedOptions); err != nil {
+		return AdminPasskeyRegistrationStart{}, fmt.Errorf("admin: decode saved passkey options: %w", err)
+	}
+	return AdminPasskeyRegistrationStart{Options: &savedOptions, ChallengeID: savedChallengeID}, nil
 }
 
 // CompleteAdminPasskeyRegistration consumes the challenge, validates the
@@ -237,7 +261,14 @@ func (s *Service) AcknowledgeAdminPasskey(ctx context.Context, adminID int64, ac
 	if acknowledgementID == "" {
 		return ErrNotFound
 	}
-	return s.store.AcknowledgeAdminPasskey(ctx, adminID, security.HashToken(acknowledgementID), time.Now().UTC())
+	wasEnabled, _ := s.TwoFactorEnabled(ctx, adminID)
+	if err := s.store.AcknowledgeAdminPasskey(ctx, adminID, security.HashToken(acknowledgementID), time.Now().UTC()); err != nil {
+		return err
+	}
+	if !wasEnabled {
+		s.notifyAdminTwoFactorChanged(ctx, adminID, true)
+	}
+	return nil
 }
 
 // RenameAdminPasskey validates and renames one of the admin's active passkeys.
@@ -260,7 +291,15 @@ func (s *Service) RevokeAdminPasskey(ctx context.Context, adminID int64, publicI
 	if adminID < 1 || publicID == "" {
 		return ErrNotFound
 	}
-	return s.store.DeleteAdminPasskey(ctx, adminID, publicID)
+	wasEnabled, _ := s.TwoFactorEnabled(ctx, adminID)
+	if err := s.store.DeleteAdminPasskey(ctx, adminID, publicID); err != nil {
+		return err
+	}
+	stillEnabled, _ := s.TwoFactorEnabled(ctx, adminID)
+	if wasEnabled && !stillEnabled {
+		s.notifyAdminTwoFactorChanged(ctx, adminID, false)
+	}
+	return nil
 }
 
 // BeginAdminPartialPasskeyLogin starts an assertion ceremony for a password-
@@ -329,6 +368,277 @@ func (s *Service) BeginAdminPartialPasskeyLogin(ctx context.Context, partialToke
 	return AdminPasskeyLoginStart{Options: options, ChallengeID: challengeID}, nil
 }
 
+// BeginAdminPrimaryPasskeyLogin starts an anonymous discoverable assertion.
+func (s *Service) BeginAdminPrimaryPasskeyLogin(ctx context.Context, origin string) (AdminPasskeyLoginStart, error) {
+	if s == nil || s.store == nil {
+		return AdminPasskeyLoginStart{}, ErrInvalidCredentials
+	}
+	originURL, rpID, err := validateAdminPasskeyOrigin(origin)
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	wa, err := webauthn.New(&webauthn.Config{RPID: rpID, RPDisplayName: "redxt", RPOrigins: []string{originURL},
+		AttestationPreference:  protocol.PreferNoAttestation,
+		AuthenticatorSelection: protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired},
+		Timeouts:               webauthn.TimeoutsConfig{Login: webauthn.TimeoutConfig{Enforce: true, Timeout: 5 * time.Minute}},
+	})
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	options, session, err := wa.BeginDiscoverableLogin(webauthn.WithLoginOrigin(originURL), webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	challengeID, err := security.RandomString(48)
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	now := time.Now().UTC()
+	if err := s.store.SaveAdminPrimaryPasskeyChallenge(ctx, AdminPasskeyChallenge{
+		ChallengeIDHash: security.HashToken(challengeID), SessionData: string(encoded), Origin: originURL,
+		RPID: rpID, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+	}); err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	return AdminPasskeyLoginStart{Options: options, ChallengeID: challengeID}, nil
+}
+
+// CompleteAdminPrimaryPasskeyLogin validates a discoverable assertion and
+// issues a normal admin web session or API login token.
+func (s *Service) CompleteAdminPrimaryPasskeyLogin(ctx context.Context, challengeID string, assertionJSON []byte, api bool, ip, agent string) (string, Admin, error) {
+	if s == nil || s.store == nil || challengeID == "" || len(assertionJSON) == 0 {
+		return "", Admin{}, ErrInvalidCredentials
+	}
+	challenge, err := s.store.ConsumeAdminPrimaryPasskeyChallenge(ctx, security.HashToken(challengeID), time.Now().UTC())
+	if err != nil {
+		return "", Admin{}, ErrInvalidCredentials
+	}
+	var session webauthn.SessionData
+	if err := json.Unmarshal([]byte(challenge.SessionData), &session); err != nil || len(session.UserID) != 0 {
+		return "", Admin{}, ErrInvalidCredentials
+	}
+	wa, err := webauthn.New(&webauthn.Config{RPID: challenge.RPID, RPDisplayName: "redxt", RPOrigins: []string{challenge.Origin},
+		AttestationPreference: protocol.PreferNoAttestation,
+		Timeouts:              webauthn.TimeoutsConfig{Login: webauthn.TimeoutConfig{Enforce: true, Timeout: 5 * time.Minute}},
+	})
+	if err != nil {
+		return "", Admin{}, err
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(assertionJSON)
+	if err != nil {
+		return "", Admin{}, ErrInvalidCredentials
+	}
+	var resolved Admin
+	credential, err := wa.ValidateDiscoverableLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
+		adminID, lookupErr := s.store.AdminIDByConfirmedPasskey(ctx, base64.RawURLEncoding.EncodeToString(rawID))
+		if lookupErr != nil || string(userHandle) != strconv.FormatInt(adminID, 10) {
+			return nil, ErrInvalidCredentials
+		}
+		account, accountErr := s.store.AdminByID(ctx, adminID)
+		if accountErr != nil || account.Disabled || (!middleware.IsAllowlisted(ctx) && (account.PermanentlyLocked || account.LockedUntil.After(time.Now().UTC()))) {
+			return nil, ErrInvalidCredentials
+		}
+		keys, keyErr := s.store.AdminPasskeys(ctx, adminID)
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		credentials := make([]webauthn.Credential, 0, len(keys))
+		for _, key := range keys {
+			id, idErr := base64.RawURLEncoding.DecodeString(key.CredentialID)
+			publicKey, keyErr := base64.RawURLEncoding.DecodeString(key.PublicKey)
+			if idErr != nil || keyErr != nil {
+				return nil, ErrInvalidCredentials
+			}
+			transports := make([]protocol.AuthenticatorTransport, 0, len(key.Transports))
+			for _, transport := range key.Transports {
+				transports = append(transports, protocol.AuthenticatorTransport(transport))
+			}
+			credentials = append(credentials, webauthn.Credential{ID: id, PublicKey: publicKey, Transport: transports,
+				Authenticator: webauthn.Authenticator{SignCount: key.SignCount}})
+		}
+		resolved = account
+		return adminWebAuthnUser{account: account, credentials: credentials}, nil
+	}, session, parsed)
+	if err != nil || credential == nil || !parsed.Response.AuthenticatorData.Flags.HasUserVerified() || resolved.ID < 1 {
+		if resolved.ID > 0 {
+			if failureErr := s.recordAdminFactorFailure(ctx, resolved.ID); failureErr != nil {
+				return "", Admin{}, failureErr
+			}
+		}
+		return "", Admin{}, ErrInvalidCredentials
+	}
+	keys, err := s.store.AdminPasskeys(ctx, resolved.ID)
+	if err != nil {
+		return "", Admin{}, err
+	}
+	matched := false
+	for _, key := range keys {
+		id, decodeErr := base64.RawURLEncoding.DecodeString(key.CredentialID)
+		if decodeErr != nil {
+			return "", Admin{}, ErrInvalidCredentials
+		}
+		if string(id) == string(credential.ID) {
+			if err := s.store.UpdateAdminPasskeyUsage(ctx, resolved.ID, key.ID, key.SignCount, credential.Authenticator.SignCount, time.Now().UTC()); err != nil {
+				return "", Admin{}, err
+			}
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return "", Admin{}, ErrInvalidCredentials
+	}
+	if err := s.store.RecordLoginSuccess(ctx, resolved.ID); err != nil {
+		return "", Admin{}, err
+	}
+	var token string
+	if api {
+		token, err = s.issueAdminLoginToken(ctx, resolved.ID)
+	} else {
+		token, err = s.openSessionWithFactor(ctx, resolved.ID, ip, agent, true)
+	}
+	if err != nil {
+		return "", Admin{}, err
+	}
+	if api && s.securityEvent != nil {
+		s.securityEvent("audit.admin_api_login_token_issued", map[string]any{
+			"account_id": security.HashToken("account:admin:" + strconv.FormatInt(resolved.ID, 10))[:12],
+		})
+	}
+	s.notifyAdminLoginIfNew(ctx, resolved.ID, security.HashToken(token), ip, agent)
+	return token, resolved, nil
+}
+
+// BeginAdminPasskeyReauthentication creates an origin-bound assertion
+// challenge for a signed-in admin who is rotating recovery keys.
+func (s *Service) BeginAdminPasskeyReauthentication(ctx context.Context, adminID int64, origin string) (AdminPasskeyLoginStart, error) {
+	if s == nil || s.store == nil || adminID < 1 {
+		return AdminPasskeyLoginStart{}, ErrInvalidCredentials
+	}
+	account, err := s.store.AdminByID(ctx, adminID)
+	if err != nil || account.Disabled {
+		return AdminPasskeyLoginStart{}, ErrInvalidCredentials
+	}
+	keys, err := s.store.AdminPasskeys(ctx, adminID)
+	if err != nil || len(keys) == 0 {
+		return AdminPasskeyLoginStart{}, ErrInvalidCredentials
+	}
+	credentials := make([]webauthn.Credential, 0, len(keys))
+	for _, key := range keys {
+		id, idErr := base64.RawURLEncoding.DecodeString(key.CredentialID)
+		publicKey, keyErr := base64.RawURLEncoding.DecodeString(key.PublicKey)
+		if idErr != nil || keyErr != nil {
+			return AdminPasskeyLoginStart{}, errors.New("admin: stored passkey credential is invalid")
+		}
+		transports := make([]protocol.AuthenticatorTransport, 0, len(key.Transports))
+		for _, transport := range key.Transports {
+			transports = append(transports, protocol.AuthenticatorTransport(transport))
+		}
+		credentials = append(credentials, webauthn.Credential{ID: id, PublicKey: publicKey, Transport: transports,
+			Authenticator: webauthn.Authenticator{SignCount: key.SignCount}})
+	}
+	originURL, rpID, err := validateAdminPasskeyOrigin(origin)
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	wa, err := webauthn.New(&webauthn.Config{RPID: rpID, RPDisplayName: "redxt", RPOrigins: []string{originURL},
+		AttestationPreference:  protocol.PreferNoAttestation,
+		AuthenticatorSelection: protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired},
+		Timeouts:               webauthn.TimeoutsConfig{Login: webauthn.TimeoutConfig{Enforce: true, Timeout: 5 * time.Minute}},
+	})
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	options, session, err := wa.BeginLogin(adminWebAuthnUser{account: account, credentials: credentials},
+		webauthn.WithLoginOrigin(originURL), webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	challengeID, err := security.RandomString(48)
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	now := time.Now().UTC()
+	if err := s.store.SaveAdminPasskeyReauthChallenge(ctx, AdminPasskeyChallenge{AdminID: adminID,
+		ChallengeIDHash: security.HashToken(challengeID), SessionData: string(encoded), Origin: originURL, RPID: rpID,
+		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}); err != nil {
+		return AdminPasskeyLoginStart{}, err
+	}
+	return AdminPasskeyLoginStart{Options: options, ChallengeID: challengeID}, nil
+}
+
+// VerifyAdminPasskeyReauthentication consumes and validates one assertion,
+// including user verification and the authenticator counter update.
+func (s *Service) VerifyAdminPasskeyReauthentication(ctx context.Context, adminID int64, challengeID string, assertionJSON []byte) error {
+	if s == nil || s.store == nil || adminID < 1 || challengeID == "" || len(assertionJSON) == 0 {
+		return ErrInvalidCredentials
+	}
+	now := time.Now().UTC()
+	challenge, err := s.store.ConsumeAdminPasskeyReauthChallenge(ctx, adminID, security.HashToken(challengeID), now)
+	if err != nil {
+		return ErrInvalidCredentials
+	}
+	account, err := s.store.AdminByID(ctx, adminID)
+	if err != nil || account.Disabled {
+		return ErrInvalidCredentials
+	}
+	keys, err := s.store.AdminPasskeys(ctx, adminID)
+	if err != nil {
+		return err
+	}
+	credentials := make([]webauthn.Credential, 0, len(keys))
+	for _, key := range keys {
+		id, idErr := base64.RawURLEncoding.DecodeString(key.CredentialID)
+		publicKey, keyErr := base64.RawURLEncoding.DecodeString(key.PublicKey)
+		if idErr != nil || keyErr != nil {
+			return errors.New("admin: stored passkey credential is invalid")
+		}
+		transports := make([]protocol.AuthenticatorTransport, 0, len(key.Transports))
+		for _, transport := range key.Transports {
+			transports = append(transports, protocol.AuthenticatorTransport(transport))
+		}
+		credentials = append(credentials, webauthn.Credential{ID: id, PublicKey: publicKey, Transport: transports,
+			Authenticator: webauthn.Authenticator{SignCount: key.SignCount}})
+	}
+	var session webauthn.SessionData
+	if err := json.Unmarshal([]byte(challenge.SessionData), &session); err != nil {
+		return ErrInvalidCredentials
+	}
+	wa, err := webauthn.New(&webauthn.Config{RPID: challenge.RPID, RPDisplayName: "redxt", RPOrigins: []string{challenge.Origin},
+		AttestationPreference: protocol.PreferNoAttestation,
+		Timeouts:              webauthn.TimeoutsConfig{Login: webauthn.TimeoutConfig{Enforce: true, Timeout: 5 * time.Minute}},
+	})
+	if err != nil {
+		return err
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(assertionJSON)
+	var credential *webauthn.Credential
+	if err == nil {
+		credential, err = wa.ValidateLogin(adminWebAuthnUser{account: account, credentials: credentials}, session, parsed)
+	}
+	if err != nil || credential == nil || !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
+		return ErrInvalidCredentials
+	}
+	for _, key := range keys {
+		id, decodeErr := base64.RawURLEncoding.DecodeString(key.CredentialID)
+		if decodeErr != nil {
+			return errors.New("admin: stored passkey ID is invalid")
+		}
+		if string(id) == string(credential.ID) {
+			return s.store.UpdateAdminPasskeyUsage(ctx, adminID, key.ID, key.SignCount, credential.Authenticator.SignCount, now)
+		}
+	}
+	return ErrInvalidCredentials
+}
+
 // CompleteAdminPartialPasskeyLogin validates an assertion, consumes the admin
 // partial session and creates the requested browser or API credential.
 func (s *Service) CompleteAdminPartialPasskeyLogin(ctx context.Context, partialToken, challengeID string, assertionJSON []byte, api bool) (string, Admin, error) {
@@ -377,7 +687,7 @@ func (s *Service) CompleteAdminPartialPasskeyLogin(ctx context.Context, partialT
 	if err == nil {
 		credential, err = wa.ValidateLogin(adminWebAuthnUser{account: account, credentials: credentials}, session, parsed)
 	}
-	if err != nil || credential == nil || !credential.Flags.UserVerified {
+	if err != nil || credential == nil || !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
 		if failErr := s.recordAdminFactorFailure(ctx, account.ID); failErr != nil {
 			return "", Admin{}, failErr
 		}
@@ -420,7 +730,7 @@ func (s *Service) CompleteAdminPartialPasskeyLogin(ctx context.Context, partialT
 		}
 		return token, account, nil
 	}
-	token, err := s.openSession(ctx, account.ID, claimed.IP, claimed.UserAgent)
+	token, err := s.openSessionWithIdentity(ctx, account.ID, claimed.IP, claimed.UserAgent, true, claimed.Source, claimed.IDPSID, claimed.IDPSub)
 	if err != nil {
 		return "", Admin{}, err
 	}
@@ -447,22 +757,51 @@ func validateAdminPasskeyOrigin(raw string) (string, string, error) {
 
 // SetSecurityCipher configures encryption for recoverable admin MFA seeds.
 func (s *Service) SetSecurityCipher(cipher *security.Cipher) {
-	s.mfaCipher = cipher
+	if cipher == nil {
+		s.mfaCipher = nil
+		return
+	}
+	s.mfaCipher = security.NewKeyRing(cipher)
+}
+
+// SetSecurityKeyRing configures current and grace-period encryption keys for MFA data.
+func (s *Service) SetSecurityKeyRing(keys *security.KeyRing) { s.mfaCipher = keys }
+
+// EncryptDeliveryValue keeps a one-use disclosure encrypted while it is pending.
+func (s *Service) EncryptDeliveryValue(value string) (string, error) {
+	if s == nil || s.mfaCipher == nil {
+		return "", security.ErrCipherUnavailable
+	}
+	return s.mfaCipher.EncryptString(value)
+}
+
+// DecryptDeliveryValue opens a one-use disclosure after its owner consumes it.
+func (s *Service) DecryptDeliveryValue(value string) (string, error) {
+	if s == nil || s.mfaCipher == nil {
+		return "", security.ErrCipherUnavailable
+	}
+	return s.mfaCipher.DecryptString(value)
 }
 
 // StartAdminTOTP verifies the current password and persists a fresh encrypted
 // seed that expires unless the admin verifies and acknowledges recovery keys.
 func (s *Service) StartAdminTOTP(ctx context.Context, adminID int64, password string) (AdminTOTPSetup, error) {
+	return s.startAdminTOTP(ctx, adminID, password, false)
+}
+
+func (s *Service) startAdminTOTP(ctx context.Context, adminID int64, password string, allowPending bool) (AdminTOTPSetup, error) {
 	if s == nil || s.store == nil || s.mfaCipher == nil {
 		return AdminTOTPSetup{}, errors.New("admin: MFA encryption is unavailable")
 	}
 	account, err := s.store.AdminByID(ctx, adminID)
-	if err != nil || account.Disabled {
+	if err != nil || account.Disabled && !allowPending {
 		return AdminTOTPSetup{}, ErrInvalidCredentials
 	}
-	valid, err := security.VerifyPassword(password, account.PasswordHash)
-	if err != nil || !valid {
-		return AdminTOTPSetup{}, ErrInvalidCredentials
+	if !allowPending {
+		valid, err := security.VerifyPassword(password, account.PasswordHash)
+		if err != nil || !valid {
+			return AdminTOTPSetup{}, ErrInvalidCredentials
+		}
 	}
 	status, err := s.store.AdminMFAStatus(ctx, adminID)
 	if err != nil {
@@ -470,6 +809,18 @@ func (s *Service) StartAdminTOTP(ctx context.Context, adminID int64, password st
 	}
 	if status.TOTPEnabled {
 		return AdminTOTPSetup{}, ErrConflict
+	}
+	now := time.Now().UTC()
+	if pending, err := s.store.AdminTOTP(ctx, adminID); err == nil {
+		if !pending.Confirmed && !pending.SetupVerified && now.Before(pending.PendingExpiresAt) {
+			secret, err := s.mfaCipher.DecryptString(pending.SecretEncrypted)
+			if err != nil {
+				return AdminTOTPSetup{}, err
+			}
+			return AdminTOTPSetup{Secret: secret, URI: security.TOTPProvisioningURI("redxt", account.Username, secret)}, nil
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return AdminTOTPSetup{}, err
 	}
 	secret, err := security.GenerateTOTPSecret()
 	if err != nil {
@@ -479,8 +830,15 @@ func (s *Service) StartAdminTOTP(ctx context.Context, adminID int64, password st
 	if err != nil {
 		return AdminTOTPSetup{}, err
 	}
-	now := time.Now().UTC()
-	if err := s.store.SavePendingAdminTOTP(ctx, adminID, encrypted, s.mfaCipher.Version(), now); err != nil {
+	if err := s.store.SavePendingAdminTOTP(ctx, adminID, encrypted, s.mfaCipher.Current().Version(), now); err != nil {
+		return AdminTOTPSetup{}, err
+	}
+	pending, err := s.store.AdminTOTP(ctx, adminID)
+	if err != nil {
+		return AdminTOTPSetup{}, err
+	}
+	secret, err = s.mfaCipher.DecryptString(pending.SecretEncrypted)
+	if err != nil {
 		return AdminTOTPSetup{}, err
 	}
 	return AdminTOTPSetup{
@@ -520,7 +878,14 @@ func (s *Service) AcknowledgeAdminRecoveryKeys(ctx context.Context, adminID int6
 	if strings.TrimSpace(acknowledgementID) == "" {
 		return ErrInvalidCredentials
 	}
-	return s.store.AcknowledgeAdminMFA(ctx, adminID, security.HashToken(acknowledgementID), time.Now().UTC())
+	wasEnabled, _ := s.TwoFactorEnabled(ctx, adminID)
+	if err := s.store.AcknowledgeAdminMFA(ctx, adminID, security.HashToken(acknowledgementID), time.Now().UTC()); err != nil {
+		return err
+	}
+	if !wasEnabled {
+		s.notifyAdminTwoFactorChanged(ctx, adminID, true)
+	}
+	return nil
 }
 
 // AdminMFA reports active factors and the remaining one-time recovery keys.
@@ -590,10 +955,11 @@ func (s *Service) CompleteLoginTwoFactor(ctx context.Context, partialToken, code
 	if s.securityEvent != nil {
 		s.securityEvent("audit.partial_session_token_consumed", map[string]any{"account_type": "admin"})
 	}
-	token, err := s.openSession(ctx, account.ID, challenge.IP, challenge.UserAgent)
+	token, err := s.openSessionWithFactor(ctx, account.ID, challenge.IP, challenge.UserAgent, true)
 	if err != nil {
 		return "", Admin{}, err
 	}
+	s.notifyAdminLoginIfNew(ctx, account.ID, security.HashToken(token), challenge.IP, challenge.UserAgent)
 	return token, account, nil
 }
 
@@ -618,13 +984,14 @@ func (s *Service) CompleteLoginRecovery(ctx context.Context, partialToken, recov
 		}
 		return "", Admin{}, 0, err
 	}
-	token, err := s.openSession(ctx, account.ID, claimed.IP, claimed.UserAgent)
+	token, err := s.openSessionWithIdentity(ctx, account.ID, claimed.IP, claimed.UserAgent, true, claimed.Source, claimed.IDPSID, claimed.IDPSub)
 	if err != nil {
 		return "", Admin{}, 0, err
 	}
 	if s.securityEvent != nil {
 		s.securityEvent("audit.partial_session_token_consumed", map[string]any{"account_type": "admin", "method": "recovery_key"})
 	}
+	s.notifyAdminLoginIfNew(ctx, account.ID, security.HashToken(token), claimed.IP, claimed.UserAgent)
 	return token, account, remaining, nil
 }
 
@@ -632,7 +999,7 @@ func (s *Service) CompleteLoginRecovery(ctx context.Context, partialToken, recov
 // 24-hour Bearer token required by API login. The challenge's account and
 // network metadata stay inside the admin service.
 func (s *Service) CompleteLoginAPITwoFactor(ctx context.Context, partialToken, code string) (string, Admin, error) {
-	_, account, err := s.verifyAdminLoginChallenge(ctx, partialToken, code)
+	challenge, account, err := s.verifyAdminLoginChallenge(ctx, partialToken, code)
 	if err != nil {
 		return "", Admin{}, err
 	}
@@ -649,6 +1016,7 @@ func (s *Service) CompleteLoginAPITwoFactor(ctx context.Context, partialToken, c
 	if s.securityEvent != nil {
 		s.securityEvent("audit.admin_api_login_token_issued", map[string]any{"account_id": security.HashToken("account:admin:" + strconv.FormatInt(account.ID, 10))[:12]})
 	}
+	s.notifyAdminLoginIfNew(ctx, account.ID, "", challenge.IP, challenge.UserAgent)
 	return secret, account, nil
 }
 
@@ -664,7 +1032,7 @@ func (s *Service) CompleteLoginAPIRecovery(ctx context.Context, partialToken, re
 	if err != nil || account.Disabled || (!middleware.IsAllowlisted(ctx) && (account.PermanentlyLocked || account.LockedUntil.After(time.Now().UTC()))) {
 		return "", Admin{}, 0, ErrInvalidCredentials
 	}
-	_, remaining, err := s.store.ConsumeAdminPartialRecovery(ctx, partialToken, account.ID, recoveryKey)
+	claimed, remaining, err := s.store.ConsumeAdminPartialRecovery(ctx, partialToken, account.ID, recoveryKey)
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
 			if err := s.recordAdminFactorFailure(ctx, account.ID); err != nil {
@@ -681,6 +1049,7 @@ func (s *Service) CompleteLoginAPIRecovery(ctx context.Context, partialToken, re
 	if s.securityEvent != nil {
 		s.securityEvent("audit.partial_session_token_consumed", map[string]any{"account_type": "admin", "method": "recovery_key"})
 	}
+	s.notifyAdminLoginIfNew(ctx, account.ID, "", claimed.IP, claimed.UserAgent)
 	return secret, account, remaining, nil
 }
 
@@ -759,18 +1128,51 @@ func (s *Service) recordAdminFactorFailure(ctx context.Context, adminID int64) e
 // DisableAdminTOTP removes TOTP only after checking a current code or a
 // one-time recovery key.
 func (s *Service) DisableAdminTOTP(ctx context.Context, adminID int64, code string) error {
+	before, _ := s.TwoFactorEnabled(ctx, adminID)
 	if err := s.VerifyAdminSecondFactor(ctx, adminID, code); err != nil {
 		return err
 	}
-	return s.store.DeleteAdminTOTP(ctx, adminID)
+	if err := s.store.DeleteAdminTOTP(ctx, adminID); err != nil {
+		return err
+	}
+	stillEnabled, _ := s.TwoFactorEnabled(ctx, adminID)
+	if before && !stillEnabled {
+		s.notifyAdminTwoFactorChanged(ctx, adminID, false)
+	}
+	return nil
 }
 
-// RegenerateAdminRecoveryKeys replaces all old keys after a current second
-// factor has been verified and returns the replacement only once.
+// RegenerateAdminRecoveryKeys replaces old keys after checking the factors
+// enabled for the account and returns the replacement only once.
 func (s *Service) RegenerateAdminRecoveryKeys(ctx context.Context, adminID int64, code string) ([]string, error) {
-	if err := s.VerifyAdminSecondFactor(ctx, adminID, code); err != nil {
+	status, err := s.AdminMFA(ctx, adminID)
+	if err != nil {
 		return nil, err
 	}
+	if status.TOTPEnabled {
+		if err := s.verifyAdminLoginTOTP(ctx, adminID, code); err != nil {
+			return nil, err
+		}
+	} else if status.PasskeyCount > 0 {
+		return nil, ErrInvalidCredentials
+	}
+	return s.replaceAdminRecoveryKeys(ctx, adminID)
+}
+
+// RegenerateAdminRecoveryKeysWithPasskey replaces recovery keys after a
+// password check by the caller and a validated one-use passkey assertion.
+func (s *Service) RegenerateAdminRecoveryKeysWithPasskey(ctx context.Context, adminID int64, challengeID string, assertionJSON []byte) ([]string, error) {
+	status, err := s.AdminMFA(ctx, adminID)
+	if err != nil || status.PasskeyCount == 0 || status.TOTPEnabled {
+		return nil, ErrInvalidCredentials
+	}
+	if err := s.VerifyAdminPasskeyReauthentication(ctx, adminID, challengeID, assertionJSON); err != nil {
+		return nil, err
+	}
+	return s.replaceAdminRecoveryKeys(ctx, adminID)
+}
+
+func (s *Service) replaceAdminRecoveryKeys(ctx context.Context, adminID int64) ([]string, error) {
 	keys, hashes, err := security.GenerateRecoveryKeys()
 	if err != nil {
 		return nil, err

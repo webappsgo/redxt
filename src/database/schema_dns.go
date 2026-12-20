@@ -14,6 +14,16 @@ package database
 // serverDNSTables holds the instance-wide DNS objects, enrolled agents, and
 // agent-reported metrics.
 var serverDNSTables = []string{
+	`CREATE TABLE IF NOT EXISTS dns_client_credentials (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL UNIQUE,
+		doh_token_sha256 TEXT NOT NULL DEFAULT '',
+		dot_certificate_sha256 TEXT NOT NULL DEFAULT '',
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_client_credentials_doh_hash ON dns_client_credentials(doh_token_sha256) WHERE doh_token_sha256 <> ''`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_client_credentials_dot_fingerprint ON dns_client_credentials(dot_certificate_sha256) WHERE dot_certificate_sha256 <> ''`,
 	// Agent credentials live in users.db, so token_id is a logical reference
 	// enforced by the service layer across the two database files.
 	`CREATE TABLE IF NOT EXISTS agents (
@@ -31,8 +41,12 @@ var serverDNSTables = []string{
 		uptime_seconds  INTEGER NOT NULL DEFAULT 0,
 		interval_seconds INTEGER NOT NULL DEFAULT 60,
 		update_available TEXT NOT NULL DEFAULT '',
-		update_required INTEGER NOT NULL DEFAULT 0,
+		update_required_version TEXT NOT NULL DEFAULT '',
+		policy_state TEXT NOT NULL DEFAULT 'ok',
+		instruction_public_key TEXT NOT NULL DEFAULT '',
 		ip_address      TEXT,
+		network_addresses TEXT NOT NULL DEFAULT '[]',
+		public_addresses TEXT NOT NULL DEFAULT '[]',
 		connected_at    TIMESTAMP,
 		last_seen_at    TIMESTAMP,
 		zone_scope      TEXT NOT NULL DEFAULT 'all',
@@ -45,6 +59,24 @@ var serverDNSTables = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_agents_scope_owner ON agents(scope, owner_id)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_token_id ON agents(token_id)`,
+	`CREATE TABLE IF NOT EXISTS agent_policy_state (
+		agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+		seq      BIGINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE TABLE IF NOT EXISTS agent_instructions (
+		agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+		seq        BIGINT NOT NULL,
+		envelope   TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (agent_id, seq)
+	)`,
+	`CREATE TABLE IF NOT EXISTS agent_instruction_state (
+		agent_id        TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+		instruction_type TEXT NOT NULL,
+		desired_hash    TEXT NOT NULL,
+		updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (agent_id, instruction_type)
+	)`,
 	`CREATE TABLE IF NOT EXISTS agent_metrics (
 		id                 INTEGER PRIMARY KEY AUTOINCREMENT,
 		agent_id           TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
@@ -222,6 +254,11 @@ var serverDNSUpdates = []string{
 	`ALTER TABLE agents ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 60`,
 	`ALTER TABLE agents ADD COLUMN update_available TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN update_required INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE agents ADD COLUMN update_required_version TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE agents ADD COLUMN policy_state TEXT NOT NULL DEFAULT 'ok'`,
+	`ALTER TABLE agents ADD COLUMN network_addresses TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE agents ADD COLUMN public_addresses TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE agents ADD COLUMN instruction_public_key TEXT NOT NULL DEFAULT ''`,
 }
 
 // usersDNSTables holds user-owned data, including org-owned DNS resources.
@@ -251,6 +288,8 @@ var usersDNSTables = []string{
 		retry          INTEGER NOT NULL DEFAULT 7200,
 		expire         INTEGER NOT NULL DEFAULT 3600000,
 		minimum_ttl    INTEGER NOT NULL DEFAULT 3600,
+		soa_ttl        INTEGER NOT NULL DEFAULT 3600,
+		soa_comment    TEXT NOT NULL DEFAULT '',
 		default_ttl    INTEGER NOT NULL DEFAULT 3600,
 		primaries      TEXT NOT NULL DEFAULT '[]',
 		also_notify    TEXT NOT NULL DEFAULT '[]',
@@ -333,6 +372,14 @@ var usersDNSTables = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_records_zone_name ON records(zone_id, name, type)`,
 	`CREATE INDEX IF NOT EXISTS idx_records_name ON records(name, type)`,
+	`CREATE TABLE IF NOT EXISTS zone_transfer_state (
+		zone_id         INTEGER PRIMARY KEY REFERENCES zones(id) ON DELETE CASCADE,
+		last_attempt_at TIMESTAMP,
+		last_success_at TIMESTAMP,
+		last_error      TEXT NOT NULL DEFAULT '',
+		refresh_requested INTEGER NOT NULL DEFAULT 0,
+		updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
 
 	// zone_versions is the append-only zone history behind IDEA.md's diff and
 	// rollback. content holds the rendered BIND master file for that version,
@@ -397,6 +444,7 @@ var usersDNSTables = []string{
 	`CREATE TABLE IF NOT EXISTS dnssec_keys (
 		id                    INTEGER PRIMARY KEY,
 		zone_id               INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+		previous_key_id       INTEGER NOT NULL DEFAULT 0,
 		role                  TEXT NOT NULL DEFAULT 'CSK',
 		algorithm             INTEGER NOT NULL,
 		key_tag               INTEGER NOT NULL DEFAULT 0,
@@ -462,6 +510,21 @@ var usersDNSTables = []string{
 		UNIQUE(org_id, principal)
 	)`,
 
+	// sig0_identities binds RFC 2931 public KEY records to organization-scoped
+	// DNS UPDATE grants. The registered material is public; private keys stay
+	// with the signing client.
+	`CREATE TABLE IF NOT EXISTS sig0_identities (
+		id          INTEGER PRIMARY KEY,
+		org_id      INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+		signer_name TEXT NOT NULL,
+		key_rr      TEXT NOT NULL,
+		grants      TEXT NOT NULL DEFAULT '[]',
+		enabled     INTEGER NOT NULL DEFAULT 1,
+		expires_at  TIMESTAMP,
+		created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(org_id, signer_name)
+	)`,
+
 	// ddns_hostnames holds the self-service dynamic hostnames of the provider
 	// mode that replaces DuckDNS, No-IP, DynDNS, and FreeDNS. Each host is
 	// owned by a user inside an organization and updates only itself.
@@ -482,6 +545,8 @@ var usersDNSTables = []string{
 		last_ipv4     TEXT NOT NULL DEFAULT '',
 		last_ipv6     TEXT NOT NULL DEFAULT '',
 		last_txt      TEXT NOT NULL DEFAULT '',
+		mx_exchange   TEXT NOT NULL DEFAULT '',
+		mx_preference INTEGER NOT NULL DEFAULT 0,
 		ttl           INTEGER NOT NULL DEFAULT 60,
 		parked        INTEGER NOT NULL DEFAULT 0,
 		parking_page  TEXT NOT NULL DEFAULT '',
@@ -491,6 +556,34 @@ var usersDNSTables = []string{
 		created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_ddns_hostnames_user ON ddns_hostnames(user_id)`,
+	`CREATE TABLE IF NOT EXISTS ddns_host_records (
+		hostname_id INTEGER NOT NULL REFERENCES ddns_hostnames(id) ON DELETE CASCADE,
+		record_id   INTEGER NOT NULL UNIQUE REFERENCES records(id) ON DELETE CASCADE,
+		record_type TEXT NOT NULL CHECK (record_type IN ('A', 'AAAA', 'TXT')),
+		PRIMARY KEY(hostname_id, record_type)
+	)`,
+	`CREATE TABLE IF NOT EXISTS ddns_host_mx_records (
+		hostname_id INTEGER PRIMARY KEY REFERENCES ddns_hostnames(id) ON DELETE CASCADE,
+		record_id   INTEGER NOT NULL UNIQUE REFERENCES records(id) ON DELETE CASCADE
+	)`,
+	`CREATE TABLE IF NOT EXISTS ddns_host_cname_records (
+		hostname_id  INTEGER PRIMARY KEY REFERENCES ddns_hostnames(id) ON DELETE CASCADE,
+		alias_hostname TEXT NOT NULL UNIQUE,
+		record_id    INTEGER NOT NULL UNIQUE REFERENCES records(id) ON DELETE CASCADE
+	)`,
+	`CREATE TABLE IF NOT EXISTS acme_dns_accounts (
+		username      TEXT PRIMARY KEY,
+		password_hash TEXT NOT NULL,
+		org_id        INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+		zone_id       INTEGER NOT NULL REFERENCES zones(id) ON DELETE CASCADE,
+		subdomain     TEXT NOT NULL UNIQUE,
+		hostname      TEXT NOT NULL UNIQUE,
+		record_id     INTEGER NOT NULL UNIQUE REFERENCES records(id) ON DELETE CASCADE,
+		allowfrom     TEXT NOT NULL DEFAULT '[]',
+		txt_value     TEXT NOT NULL DEFAULT '',
+		created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
 
 	// ddns_updates is the per-host update history IDEA.md requires for audit.
 	//
@@ -558,6 +651,7 @@ var usersDNSTables = []string{
 		qclass          TEXT NOT NULL DEFAULT 'IN',
 		rcode           TEXT NOT NULL DEFAULT 'NOERROR',
 		answer_count    INTEGER NOT NULL DEFAULT 0,
+		answer_json     TEXT NOT NULL DEFAULT '[]',
 		policy_hit      TEXT NOT NULL DEFAULT '',
 		blocklist_id    INTEGER,
 		dnssec_status   TEXT NOT NULL DEFAULT '',
@@ -605,7 +699,11 @@ var usersDNSTables = []string{
 		org_id           INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 		domain           TEXT NOT NULL,
 		rdap_expires_at  TIMESTAMP,
+		rdap_alerted_expiry TIMESTAMP,
+		rdap_last_checked_at TIMESTAMP,
+		rdap_last_error  TEXT NOT NULL DEFAULT '',
 		rrsig_expires_at TIMESTAMP,
+		rrsig_alerted_expiry TIMESTAMP,
 		ds_match         INTEGER NOT NULL DEFAULT 1,
 		last_checked_at  TIMESTAMP,
 		last_error       TEXT NOT NULL DEFAULT '',
@@ -617,6 +715,19 @@ var usersDNSTables = []string{
 
 // usersDNSUpdates holds the additive users.db DNS schema changes.
 var usersDNSUpdates = []string{
+	`ALTER TABLE ddns_hostnames ADD COLUMN mx_exchange TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE ddns_hostnames ADD COLUMN mx_preference INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE zone_transfer_state ADD COLUMN refresh_requested INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE dnssec_keys ADD COLUMN previous_key_id INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE zones ADD COLUMN verification_token_hash TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE zones ADD COLUMN verification_token_encrypted TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE zones ADD COLUMN soa_ttl INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE zones ADD COLUMN soa_comment TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE domain_monitors ADD COLUMN rdap_alerted_expiry TIMESTAMP DEFAULT NULL`,
+	`ALTER TABLE domain_monitors ADD COLUMN rdap_last_checked_at TIMESTAMP DEFAULT NULL`,
+	`ALTER TABLE domain_monitors ADD COLUMN rdap_last_error TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE domain_monitors ADD COLUMN rrsig_alerted_expiry TIMESTAMP DEFAULT NULL`,
+	`ALTER TABLE domain_monitors ADD COLUMN rrsig_last_error TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE query_logs ADD COLUMN answer_json TEXT NOT NULL DEFAULT '[]'`,
+	`UPDATE zones SET soa_ttl = minimum_ttl WHERE soa_ttl = 0`,
 }

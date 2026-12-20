@@ -65,12 +65,16 @@ const nodeIDSuffixBytes = 8
 // reporting a version below the cluster's current version is behind and must
 // re-read before it can be trusted to validate a cookie or a CSRF token.
 type Node struct {
-	// ID is the stable node identifier, hostname plus persisted suffix.
+	// ID is the stable, node-local identifier used for cluster membership.
 	ID string
+	// DisplayName is the node's operator-configured friendly name.
+	DisplayName string
 	// Hostname is the node's OS hostname, for display.
 	Hostname string
 	// Address is the address other nodes reach this one on.
 	Address string
+	// PublicURL is the validated HTTPS origin advertised to cluster clients.
+	PublicURL string
 	// AppVersion is the running redxt version.
 	AppVersion string
 	// CommitHash is the build's commit, for spotting a mixed-build cluster.
@@ -94,6 +98,14 @@ type Node struct {
 	LastSeen time.Time
 	// JoinedAt is when the node first appeared, in UTC.
 	JoinedAt time.Time
+	// UptimeSeconds is the process uptime reported by this node's latest heartbeat.
+	UptimeSeconds int64
+	// SystemInfo, DatabaseInfo and TorInfo are the public-safe monitoring values
+	// carried by the latest heartbeat.
+	SystemInfo   NodeSystemInfo
+	DatabaseInfo NodeDatabaseInfo
+	TorInfo      NodeTorInfo
+	TelemetryAt  time.Time
 }
 
 // NodeState derives a node's liveness from its last heartbeat.
@@ -152,14 +164,17 @@ func Heartbeat(ctx context.Context, db *DB, n Node) error {
 	}
 
 	const q = `INSERT INTO cluster_nodes (
-	               node_id, hostname, address, app_version, commit_hash,
+	               node_id, display_name, hostname, address, public_url, app_version, commit_hash,
 	               installation_secret_version, server_security_encryption_key_version,
 	               cookie_signing_key_version, csrf_token_secret_version,
-	               learned_origins_version, state, last_seen, joined_at)
-	           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	               learned_origins_version, state, last_seen, joined_at,
+	               uptime_seconds, system_info, database_info, tor_info, telemetry_at)
+	           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	           ON CONFLICT (node_id) DO UPDATE SET
+	               display_name = excluded.display_name,
 	               hostname = excluded.hostname,
 	               address = excluded.address,
+	               public_url = excluded.public_url,
 	               app_version = excluded.app_version,
 	               commit_hash = excluded.commit_hash,
 	               installation_secret_version = excluded.installation_secret_version,
@@ -167,6 +182,11 @@ func Heartbeat(ctx context.Context, db *DB, n Node) error {
 	               cookie_signing_key_version = excluded.cookie_signing_key_version,
 	               csrf_token_secret_version = excluded.csrf_token_secret_version,
 	               learned_origins_version = excluded.learned_origins_version,
+	               uptime_seconds = excluded.uptime_seconds,
+	               system_info = excluded.system_info,
+	               database_info = excluded.database_info,
+	               tor_info = excluded.tor_info,
+	               telemetry_at = excluded.telemetry_at,
 	               last_seen = excluded.last_seen`
 
 	now := FormatTime(time.Now())
@@ -174,13 +194,49 @@ func Heartbeat(ctx context.Context, db *DB, n Node) error {
 	if state == "" {
 		state = NodeHealthy
 	}
+	if n.UptimeSeconds < 0 {
+		return fmt.Errorf("database: heartbeat %s: negative process uptime", n.ID)
+	}
+	systemInfo, databaseInfo, torInfo, err := encodeNodeTelemetry(n)
+	if err != nil {
+		return fmt.Errorf("database: heartbeat %s: encode monitoring data: %w", n.ID, err)
+	}
+	if n.TelemetryAt.IsZero() {
+		n.TelemetryAt = time.Now().UTC()
+	}
 
 	if _, err := ExecContext(ctx, db, TimeoutWrite, q,
-		n.ID, n.Hostname, n.Address, n.AppVersion, n.CommitHash,
+		n.ID, n.DisplayName, n.Hostname, n.Address, n.PublicURL, n.AppVersion, n.CommitHash,
 		n.InstallationSecretVersion, n.EncryptionKeyVersion,
-		n.CookieSigningKeyVersion, n.CSRFTokenSecretVersion,
-		n.LearnedOriginsVersion, state, now, now); err != nil {
+		n.CookieSigningKeyVersion, n.CSRFTokenSecretVersion, n.LearnedOriginsVersion,
+		state, now, now, n.UptimeSeconds, systemInfo, databaseInfo, torInfo, FormatTime(n.TelemetryAt)); err != nil {
 		return fmt.Errorf("database: heartbeat %s: %w", n.ID, err)
+	}
+	return nil
+}
+
+// ClusterNodeIDExists reports whether the shared registry already uses id.
+func ClusterNodeIDExists(ctx context.Context, db *DB, id string) (bool, error) {
+	var exists bool
+	err := QueryRowContext(ctx, db, TimeoutSimple, func(row *sql.Row) error {
+		return row.Scan(&exists)
+	}, `SELECT EXISTS (SELECT 1 FROM cluster_nodes WHERE node_id = ?)`, id)
+	if err != nil {
+		return false, fmt.Errorf("database: check cluster node ID: %w", err)
+	}
+	return exists, nil
+}
+
+// UpdateClusterNodeIdentity updates only public identity fields on an existing
+// heartbeat row. A node without a row will publish the new values on its next
+// heartbeat.
+func UpdateClusterNodeIdentity(ctx context.Context, db *DB, id, displayName, publicURL string) error {
+	if id == "" {
+		return fmt.Errorf("database: update cluster node identity: empty ID")
+	}
+	if _, err := ExecContext(ctx, db, TimeoutWrite,
+		`UPDATE cluster_nodes SET display_name = ?, public_url = ? WHERE node_id = ?`, displayName, publicURL, id); err != nil {
+		return fmt.Errorf("database: update cluster node identity: %w", err)
 	}
 	return nil
 }
@@ -195,10 +251,11 @@ func Heartbeat(ctx context.Context, db *DB, n Node) error {
 // EffectiveState, so that one consistent "now" applies across the whole set
 // rather than a slightly different one per row.
 func ListNodes(ctx context.Context, db *DB) ([]Node, error) {
-	const q = `SELECT node_id, hostname, address, app_version, commit_hash,
+	const q = `SELECT node_id, display_name, hostname, address, public_url, app_version, commit_hash,
 	                  installation_secret_version, server_security_encryption_key_version,
 	                  cookie_signing_key_version, csrf_token_secret_version,
-	                  learned_origins_version, state, last_seen, joined_at
+	                  learned_origins_version, state, last_seen, joined_at, uptime_seconds,
+	                  system_info, database_info, tor_info, telemetry_at
 	           FROM cluster_nodes
 	           ORDER BY node_id`
 
@@ -212,15 +269,21 @@ func ListNodes(ctx context.Context, db *DB) ([]Node, error) {
 	var nodes []Node
 	for rows.Next() {
 		var n Node
-		var lastSeen, joinedAt any
-		if err := rows.Scan(&n.ID, &n.Hostname, &n.Address, &n.AppVersion, &n.CommitHash,
+		var lastSeen, joinedAt, telemetryAt any
+		var systemInfo, databaseInfo, torInfo any
+		if err := rows.Scan(&n.ID, &n.DisplayName, &n.Hostname, &n.Address, &n.PublicURL, &n.AppVersion, &n.CommitHash,
 			&n.InstallationSecretVersion, &n.EncryptionKeyVersion,
 			&n.CookieSigningKeyVersion, &n.CSRFTokenSecretVersion,
-			&n.LearnedOriginsVersion, &n.State, &lastSeen, &joinedAt); err != nil {
+			&n.LearnedOriginsVersion, &n.State, &lastSeen, &joinedAt, &n.UptimeSeconds,
+			&systemInfo, &databaseInfo, &torInfo, &telemetryAt); err != nil {
 			return nil, fmt.Errorf("database: list nodes: %w", err)
 		}
 		n.LastSeen = toTime(lastSeen)
 		n.JoinedAt = toTime(joinedAt)
+		n.TelemetryAt = toTime(telemetryAt)
+		if err := decodeNodeTelemetry(&n, systemInfo, databaseInfo, torInfo); err != nil {
+			return nil, fmt.Errorf("database: list nodes: decode monitoring data: %w", err)
+		}
 		nodes = append(nodes, n)
 	}
 	if err := rows.Err(); err != nil {
@@ -229,15 +292,9 @@ func ListNodes(ctx context.Context, db *DB) ([]Node, error) {
 	return nodes, nil
 }
 
-// PrimaryNode elects the cluster primary: the healthy node with the lowest
-// node id.
-//
-// It is pure so every node computes the same result from the same table with
-// no election protocol and no messages. PART 10 specifies no preemption, which
-// falls out of this rule naturally — while the current primary stays healthy
-// it keeps the lowest healthy id, so the answer does not change. Only its
-// failure moves the role, and it moves to exactly one node because the id
-// order is total.
+// PrimaryNode returns the lowest-ID healthy node as the deterministic
+// fallback when no recorded primary is healthy. Cluster processes should use
+// ElectClusterPrimary to preserve the shared primary across healthy joins.
 //
 // Liveness is derived against now rather than trusted from the stored state,
 // so a crashed primary that never got to update its own row is still correctly
@@ -492,7 +549,7 @@ func sanitizeHostname(host string) string {
 	return strings.Trim(b.String(), "-.")
 }
 
-// toTime converts a scanned TIMESTAMP column to a time.Time.
+// toTime converts a scanned timestamp or Unix-seconds value to a time.Time.
 //
 // The column is scanned into an any rather than a concrete type because a SQL
 // driver is free to hand back either the stored text or an already-parsed
@@ -505,6 +562,10 @@ func toTime(v any) time.Time {
 		return time.Time{}
 	case time.Time:
 		return t.UTC()
+	case int64:
+		return time.Unix(t, 0).UTC()
+	case int:
+		return time.Unix(int64(t), 0).UTC()
 	case string:
 		return parseTime(t)
 	case []byte:

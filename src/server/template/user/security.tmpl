@@ -62,8 +62,8 @@
   {{range .Data.Passkeys}}
   <tr>
     <td>{{.Name}}</td>
-    <td>{{.CreatedAt}}</td>
-    <td>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}{{t "tokens.never"}}{{end}}</td>
+    <td><time datetime="{{.CreatedAtView.RFC3339}}">{{.CreatedAtView.Display}}</time></td>
+    <td>{{if .LastUsedAtView.Display}}<time datetime="{{.LastUsedAtView.RFC3339}}">{{.LastUsedAtView.Display}}</time>{{else}}{{t "tokens.never"}}{{end}}</td>
     <td>
       <form method="post" action="{{$.Base}}/users/security/passkeys/{{.ID}}/revoke">
         <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
@@ -88,7 +88,7 @@
   <tr>
     <td>{{.IP}}</td>
     <td>{{.UserAgent}}</td>
-    <td>{{.LastActive}}</td>
+    <td><time datetime="{{.LastActiveView.RFC3339}}">{{.LastActiveView.Display}}</time></td>
     <td>
       <form method="post" action="{{$.Base}}/users/sessions/{{.ID}}/revoke">
         <input type="hidden" name="csrf_token" value="{{$.CSRF}}">

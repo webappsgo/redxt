@@ -1,6 +1,6 @@
 site_name: redxt
 site_url: https://webappsgo-redxt.readthedocs.io
-site_description: "A self-hosted DNS platform with authoritative DNS, server-rendered administration, and companion client and agent binaries."
+site_description: "A self-hosted DNS, DHCP, PXE, and TFTP platform with server-rendered administration and companion client and agent binaries."
 site_author: webappsgo
 
 repo_name: webappsgo/redxt

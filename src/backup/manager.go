@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 )
@@ -116,12 +117,15 @@ func (s *Service) defaultTestFiles() ([]File, error) {
 // RestoreNamed restores a backup selected from this project's backup
 // directory. Resolving the name here prevents callers from restoring an
 // arbitrary filesystem path.
-func (s *Service) RestoreNamed(filename, password, actor string, auth RestoreAuthContext) (*RestoreResult, error) {
+func (s *Service) RestoreNamed(filename, password, scheduledBackupPassword, actor, source string, auth RestoreAuthContext) (*RestoreResult, error) {
 	path, err := s.backupPath(filename)
 	if err != nil {
 		return nil, err
 	}
-	return s.Restore(RestoreOptions{BackupPath: path, Password: password, Auth: auth, RestoredBy: actor})
+	return s.Restore(RestoreOptions{
+		BackupPath: path, Password: password, ScheduledBackupPassword: scheduledBackupPassword,
+		Auth: auth, RestoredBy: actor, AuditSource: source,
+	})
 }
 
 // Open returns a verified-name archive for streaming to an authenticated
@@ -152,9 +156,21 @@ func (s *Service) Open(filename string) (*os.File, BackupFile, error) {
 // it as its restore base. The filename is resolved only among direct children
 // classified as this project's backups, never joined from untrusted input.
 func (s *Service) Delete(filename, actor string) error {
+	_, err := s.DeleteWithDetails(filename, actor)
+	return err
+}
+
+// DeleteWithDetails removes one recognized archive and reports retained
+// incrementals that prevent deleting a required full-backup base.
+func (s *Service) DeleteWithDetails(filename, actor string) ([]string, error) {
+	return s.DeleteWithDetailsSource(filename, actor, "")
+}
+
+// DeleteWithDetailsSource records the transport that initiated deletion.
+func (s *Service) DeleteWithDetailsSource(filename, actor, source string) ([]string, error) {
 	files, err := ScanDir(s.Paths.Backup, s.project())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var target *File
 	for index := range files {
@@ -164,16 +180,56 @@ func (s *Service) Delete(filename, actor string) error {
 		}
 	}
 	if target == nil {
-		return ErrBackupNotFound
+		return nil, ErrBackupNotFound
 	}
 	if s.incrementalBaseProtection(files, "")[target.Name] {
-		return ErrBackupBaseInUse
+		dependents := s.dependentIncrementals(files, target.Name)
+		s.auditFromSource(EventDeleteRejected, LevelWarn, actorOr(actor), map[string]any{
+			"filename": target.Name, "dependent_incrementals": dependents,
+			"actor": actorOr(actor), "reason": "retained incremental backup depends on this base",
+		}, source)
+		return dependents, ErrBackupBaseInUse
 	}
 	if err := os.Remove(target.Path); err != nil {
-		return fmt.Errorf("backup: delete %s: %w", target.Name, err)
+		return nil, fmt.Errorf("backup: delete %s: %w", target.Name, err)
 	}
-	s.audit(EventDeleted, LevelInfo, actorOr(actor), map[string]any{"filename": target.Name})
-	return nil
+	s.auditFromSource(EventDeleted, LevelInfo, actorOr(actor), map[string]any{
+		"filename": target.Name, "deleted_by": actorOr(actor),
+	}, source)
+	return nil, nil
+}
+
+func (s *Service) dependentIncrementals(files []File, base string) []string {
+	dependents := make([]string, 0)
+	for _, file := range files {
+		if file.Class != classIncremental {
+			continue
+		}
+		if filepath.Ext(file.Name) == ".enc" {
+			raw, err := os.ReadFile(file.Path)
+			if err == nil {
+				header, modern, parseErr := parseEncryptionHeader(raw)
+				if parseErr == nil && modern && header.BaseBackup != "" {
+					if header.BaseBackup == base {
+						dependents = append(dependents, file.Name)
+					}
+					continue
+				}
+			}
+			dependents = append(dependents, file.Name)
+			continue
+		}
+		report, err := s.verify(file.Path, "")
+		if err != nil || report.Manifest.Type != "incremental" || report.Manifest.BaseBackup == "" {
+			dependents = append(dependents, file.Name)
+			continue
+		}
+		if report.Manifest.BaseBackup == base {
+			dependents = append(dependents, file.Name)
+		}
+	}
+	sort.Strings(dependents)
+	return dependents
 }
 
 func (s *Service) backupPath(filename string) (string, error) {

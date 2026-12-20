@@ -1,0 +1,12 @@
+Subject: Update Failed - {app_name}
+---
+Hello,
+
+{app_name} could not install version {version} on {fqdn}.
+
+Failure stage: {stage}
+Reason: {reason}
+
+The previous version remains installed.
+
+- {app_name} on {fqdn}

@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/paths"
 )
 
 // Options holds every value the server binary accepts on the command
@@ -43,6 +46,11 @@ type Options struct {
 	// MaintenanceArgs holds the optional file or setting argument that
 	// followed the --maintenance subcommand.
 	MaintenanceArgs []string
+	// Confirm and Reason authorize sensitive maintenance operations.
+	Confirm string
+	Reason  string
+	TokenFile string
+	OverrideIdentity bool
 
 	// Update is the --update subcommand: check, yes, branch, or help.
 	Update string
@@ -100,16 +108,20 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.SetOutput(errOut)
 	// The help layout is fixed by the spec, so the default flag
 	// listing is replaced wholesale.
-	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name)) }
+	fs.Usage = func() { _, _ = fmt.Fprint(errOut, Help(name, helpLanguageArg(args))) }
 
-	fs.BoolVar(&o.Help, "help", false, "Show help")
-	fs.BoolVar(&o.Help, "h", false, "Show help")
-	fs.BoolVar(&o.Version, "version", false, "Show version")
-	fs.BoolVar(&o.Version, "v", false, "Show version")
-	fs.BoolVar(&o.Status, "status", false, "Show server status and health")
+	fs.Var(config.NewBooleanFlagValue(&o.Help, "help"), "help", "Show help")
+	fs.Var(config.NewBooleanFlagValue(&o.Help, "h"), "h", "Show help")
+	fs.Var(config.NewBooleanFlagValue(&o.Version, "version"), "version", "Show version")
+	fs.Var(config.NewBooleanFlagValue(&o.Version, "v"), "v", "Show version")
+	fs.Var(config.NewBooleanFlagValue(&o.Status, "status"), "status", "Show server status and health")
 	fs.StringVar(&o.Shell, "shell", "", "Shell integration: completions, init, help")
 	fs.StringVar(&o.Service, "service", "", "Service management: start, stop, restart, reload, --install, --disable, --uninstall, help")
-	fs.StringVar(&o.Maintenance, "maintenance", "", "Maintenance: backup, restore, update, mode, setup, help")
+	fs.StringVar(&o.Maintenance, "maintenance", "", "Maintenance: backup, restore, update, mode, setup, setup-token, help")
+	fs.StringVar(&o.Confirm, "confirm", "", "Confirm a sensitive maintenance operation")
+	fs.StringVar(&o.Reason, "reason", "", "Reason for a sensitive maintenance operation")
+	fs.StringVar(&o.TokenFile, "token-file", "", "Read sensitive-operation token from a mode-0600 file, or - for stdin")
+	fs.Var(config.NewBooleanFlagValue(&o.OverrideIdentity, "override-identity"), "override-identity", "Accept an imported PGP key identity mismatch")
 	fs.StringVar(&o.Update, "update", "", "Updates: check, yes, branch, help")
 	fs.StringVar(&o.Mode, "mode", "", "Application mode: production, development, debug")
 	fs.StringVar(&o.Config, "config", "", "Config directory")
@@ -121,9 +133,11 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	fs.StringVar(&o.Address, "address", "", "Listen address")
 	fs.StringVar(&o.Port, "port", "", "Listen port, or http,https for a dual-port setup")
 	fs.StringVar(&o.BaseURL, "baseurl", "", "URL path prefix")
-	fs.BoolVar(&o.Daemon, "daemon", false, "Run as daemon")
-	fs.BoolVar(&o.Debug, "debug", false, "Enable debug mode")
-	fs.BoolVar(&o.I2P, "i2p", false, "Enable or disable the I2P eepsite")
+	fs.Var(config.NewBooleanFlagValue(&o.Daemon, "daemon"), "daemon", "Run as daemon")
+	debugFlag := config.NewConfigBooleanFlagValue(&o.Debug, "--debug")
+	fs.Var(debugFlag, "debug", "Enable debug mode")
+	i2pFlag := config.NewConfigBooleanFlagValue(&o.I2P, "--i2p")
+	fs.Var(i2pFlag, "i2p", "Enable or disable the I2P eepsite")
 	fs.StringVar(&o.Color, "color", "auto", "Color output: auto, on, off (or another truthy/falsey value)")
 	fs.StringVar(&o.Lang, "lang", "", "Language for output")
 
@@ -131,14 +145,35 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 		return nil, err
 	}
 
+	visited := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
 		if f.Name == "debug" {
-			o.DebugSet = true
+			o.DebugSet = debugFlag.WasSet()
 		}
 		if f.Name == "i2p" {
-			o.I2PSet = true
+			o.I2PSet = i2pFlag.WasSet()
 		}
 	})
+	for _, directory := range []struct {
+		name  string
+		value *string
+	}{
+		{name: "config", value: &o.Config},
+		{name: "data", value: &o.Data},
+		{name: "cache", value: &o.Cache},
+		{name: "log", value: &o.Log},
+		{name: "backup", value: &o.Backup},
+	} {
+		if !visited[directory.name] {
+			continue
+		}
+		clean, err := paths.SafeDirPath(*directory.value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --%s directory: %w", directory.name, err)
+		}
+		*directory.value = clean
+	}
 
 	// The subcommand flags take optional positional arguments, and
 	// "--shell --help" is spelled "--shell help" once the flag package
@@ -158,6 +193,18 @@ func Parse(name string, args []string, errOut io.Writer) (*Options, error) {
 	}
 
 	return &o, nil
+}
+
+func helpLanguageArg(args []string) string {
+	for index, arg := range args {
+		if strings.HasPrefix(arg, "--lang=") {
+			return strings.TrimPrefix(arg, "--lang=")
+		}
+		if arg == "--lang" && index+1 < len(args) {
+			return args[index+1]
+		}
+	}
+	return ""
 }
 
 // subcommandDefaults maps each subcommand flag to the value a bare

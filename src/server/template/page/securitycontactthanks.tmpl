@@ -1,2 +1,11 @@
 {{define "content"}}
-<h1 id="report-received-title">{{t "public.security.report_received"}}</h1><p>{{t "public.security.report_received_body"}} <strong>{{.Data.TrackingID}}</strong>.</p>{{if .Data.AckSent}}<p>{{t "public.security.confirmation_email_sent"}}</p>{{end}}{{end}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="{{t "public.security.title"}}"><a href="{{.Base}}/server/security">← {{t "public.security.title"}}</a></nav>
+  <h1 class="page-title">{{t "public.security.report_received"}}</h1>
+</header>
+<section class="section-card" aria-labelledby="report-received-details">
+  <h2 id="report-received-details">{{t "common.details"}}</h2>
+  <p>{{t "public.security.report_received_body"}} <strong>{{.Data.TrackingID}}</strong>.</p>
+  {{if .Data.AckSent}}<p>{{t "public.security.confirmation_email_sent"}}</p>{{end}}
+</section>
+{{end}}

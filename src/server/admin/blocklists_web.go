@@ -8,25 +8,29 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/blocklist"
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/health"
 )
 
 type blocklistPageData struct {
-	Enabled       bool
-	AutoUpdate    bool
-	Action        string
-	RejectMessage string
-	LogBlocked    bool
-	TotalRules    int
-	BlockedToday  uint64
-	LastUpdated   string
-	Sources       []blocklistSourceView
-	IPCheck       string
-	IPBlocked     bool
-	IPMatches     []string
-	IPRange       string
-	Error         string
+	Enabled             bool
+	AutoUpdate          bool
+	Action              string
+	RejectMessage       string
+	LogBlocked          bool
+	TotalRules          int
+	TotalRulesDisplay   string
+	BlockedToday        uint64
+	BlockedTodayDisplay string
+	LastUpdated         string
+	LastUpdatedDisplay  string
+	Sources             []blocklistSourceView
+	IPCheck             string
+	IPBlocked           bool
+	IPMatches           []string
+	IPRange             string
+	Error               string
 }
 
 func (h *Handler) blocklistPage(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +130,7 @@ func (h *Handler) saveBlocklistPageSettings(w http.ResponseWriter, r *http.Reque
 		h.renderBlocklistPageError(w, r, http.StatusUnprocessableEntity, "admin_blocklists.save_error")
 		return
 	}
-	h.auditBlocklist("blocklist.settings_updated", apiTokenAuth{}, map[string]any{"enabled": settings.Enabled, "admin": admin.Username})
+	h.auditBlocklistWeb("blocklist.settings_updated", admin.Username, map[string]any{"enabled": settings.Enabled}, true)
 	redirect(w, r, h.config.AdminBasePath()+"/network/blocklists?saved=1")
 }
 
@@ -139,7 +143,7 @@ func (h *Handler) addBlocklistPageSource(w http.ResponseWriter, r *http.Request)
 		h.renderBlocklistPageError(w, r, http.StatusBadRequest, "admin_blocklists.save_error")
 		return
 	}
-	name := strings.TrimSpace(r.PostFormValue("name"))
+	name := strings.TrimSpace(r.PostFormValue("id"))
 	format := strings.TrimSpace(r.PostFormValue("format"))
 	if format == "" {
 		format = blocklist.FormatAuto
@@ -180,7 +184,7 @@ func (h *Handler) addBlocklistPageSource(w http.ResponseWriter, r *http.Request)
 	redirect(w, r, h.config.AdminBasePath()+"/network/blocklists?saved=1")
 }
 
-func (h *Handler) toggleBlocklistPageSource(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) updateBlocklistPageSourceSettings(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.requireAdmin(w, r)
 	if !ok {
 		return
@@ -194,16 +198,32 @@ func (h *Handler) toggleBlocklistPageSource(w http.ResponseWriter, r *http.Reque
 		h.renderBlocklistPageError(w, r, http.StatusForbidden, "admin_blocklists.builtin_read_only")
 		return
 	}
-	enabled, ok := config.ParseBool(r.PostFormValue("enabled"))
-	if !ok {
-		h.renderBlocklistPageError(w, r, http.StatusBadRequest, "admin_blocklists.save_error")
-		return
+	typeValue := strings.TrimSpace(r.PostFormValue("type"))
+	format := strings.TrimSpace(r.PostFormValue("format"))
+	if format == "" {
+		format = blocklist.FormatAuto
 	}
+	enabled := formChecked(r, "enabled")
 	settings := cloneBlocklistSettings(h.config.Server.Security.Blocklists)
-	if !setBlocklistSourceEnabled(&settings, id, enabled) {
+	var source *config.SecurityBlocklistSource
+	for i := range settings.ExtraSources {
+		if settings.ExtraSources[i].ID == id {
+			source = &settings.ExtraSources[i]
+			break
+		}
+	}
+	if source == nil {
 		h.renderBlocklistPageError(w, r, http.StatusNotFound, "admin_blocklists.save_error")
 		return
 	}
+	updated := blocklist.Source{ID: id, Type: typeValue, URL: strings.TrimSpace(r.PostFormValue("url")), Format: format, Enabled: enabled}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if h.blocklists == nil || h.blocklists.ValidateSource(ctx, updated) != nil {
+		h.renderBlocklistPageError(w, r, http.StatusUnprocessableEntity, "admin_blocklists.invalid_source")
+		return
+	}
+	source.Type, source.URL, source.Format, source.Enabled = updated.Type, updated.URL, updated.Format, &updated.Enabled
 	if err := h.saveBlocklistSettings(settings); err != nil {
 		h.renderBlocklistPageError(w, r, http.StatusInternalServerError, "admin_blocklists.save_error")
 		return
@@ -215,6 +235,10 @@ func (h *Handler) toggleBlocklistPageSource(w http.ResponseWriter, r *http.Reque
 func (h *Handler) removeBlocklistPageSource(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.requireAdmin(w, r)
 	if !ok {
+		return
+	}
+	if parseForm(r) != nil || strings.TrimSpace(r.PostFormValue("confirm")) != r.PathValue("id") {
+		h.renderBlocklistPageError(w, r, http.StatusUnprocessableEntity, "admin_blocklists.save_error")
 		return
 	}
 	id := r.PathValue("id")
@@ -314,6 +338,18 @@ func (h *Handler) renderBlocklistPageError(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) renderBlocklistPage(w http.ResponseWriter, r *http.Request, data blocklistPageData, status int) {
+	if admin, ok := h.currentAdmin(r); ok {
+		lang, zone, dateFormat, timeFormat := h.adminDisplaySettings(w, r, admin.ID)
+		data.TotalRulesDisplay = commonformat.CountInLanguage(int64(data.TotalRules), lang)
+		data.BlockedTodayDisplay = commonformat.CountUint64InLanguage(data.BlockedToday, lang)
+		data.LastUpdatedDisplay = blocklistTimestampDisplay(data.LastUpdated, lang, zone, dateFormat, timeFormat)
+		for index := range data.Sources {
+			source := &data.Sources[index]
+			source.RuleCountDisplay = commonformat.CountInLanguage(int64(source.RuleCount), lang)
+			source.FileSizeDisplay = commonformat.SizeInLanguage(source.FileSize, lang)
+			source.LastUpdatedDisplay = blocklistTimestampDisplay(source.LastUpdated, lang, zone, dateFormat, timeFormat)
+		}
+	}
 	if h.templates == nil {
 		http.Error(w, data.Error, status)
 		return
@@ -325,15 +361,21 @@ func (h *Handler) renderBlocklistPage(w http.ResponseWriter, r *http.Request, da
 	}
 }
 
-func formChecked(r *http.Request, name string) bool {
-	value := strings.ToLower(strings.TrimSpace(r.PostFormValue(name)))
-	return value == "1" || value == "on" || value == "true"
+func blocklistTimestampDisplay(value, lang string, zone *time.Location, dateFormat, timeFormat string) string {
+	if value == "" {
+		return ""
+	}
+	timestamp, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return ""
+	}
+	return formatAdminAgentTime(timestamp, lang, zone, dateFormat, timeFormat).Display
 }
 
-func setBlocklistSourceEnabled(settings *config.SecurityBlocklists, id string, enabled bool) bool {
-	for index := range settings.ExtraSources {
-		if settings.ExtraSources[index].ID == id {
-			settings.ExtraSources[index].Enabled = &enabled
+func formChecked(r *http.Request, name string) bool {
+	for _, raw := range r.PostForm[name] {
+		value := strings.ToLower(strings.TrimSpace(raw))
+		if value == "1" || value == "on" || value == "true" {
 			return true
 		}
 	}

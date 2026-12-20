@@ -64,7 +64,7 @@ func (nopLogger) Errorf(string, ...any) {}
 // the caller's server.db handle. A Service with no AuditRecorder still logs
 // every event through its Logger; it just never reaches audit_log.
 type AuditRecorder interface {
-	RecordAudit(event, level, actor string, data map[string]any) error
+	RecordAudit(event, level, actor string, data map[string]any, source string) error
 }
 
 // BackupRecord is one row of the "backups" table schema already defined in

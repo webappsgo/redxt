@@ -35,6 +35,23 @@ func applyConfigNode(node *yaml.Node, value, defaults reflect.Value, prefix, sou
 	if node.Kind == yaml.AliasNode && node.Alias != nil {
 		node = node.Alias
 	}
+	if value.IsValid() && value.Kind() == reflect.Pointer && value.Type().Elem().Kind() == reflect.Bool && node.Kind == yaml.ScalarNode {
+		if node.Tag == "!!null" || strings.TrimSpace(node.Value) == "" {
+			return
+		}
+		fallback := false
+		if !value.IsNil() {
+			fallback = value.Elem().Bool()
+		}
+		parsed, err := ParseBool(node.Value, fallback)
+		if err != nil {
+			*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; using the next lower value", source, node.Line, prefix))
+			return
+		}
+		parsed = ParseBoolOrDefault(prefix, node.Value, fallback)
+		value.Set(reflect.ValueOf(&parsed))
+		return
+	}
 	for value.IsValid() && (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) {
 		if value.IsNil() {
 			return
@@ -61,29 +78,47 @@ func applyConfigNode(node *yaml.Node, value, defaults reflect.Value, prefix, sou
 		return
 	}
 	if node.Tag == "!!null" {
+		if value.Kind() == reflect.Bool {
+			*warnings = append(*warnings, fmt.Sprintf("invalid null in %s at line %d key %s; using the next lower value", source, node.Line, prefix))
+			return
+		}
 		setDefault(value, defaults)
-		*warnings = append(*warnings, fmt.Sprintf("invalid null in %s at line %d key %s; reset to default", source, node.Line, prefix))
+		*warnings = append(*warnings, fmt.Sprintf("invalid null in %s at line %d key %s; using the next lower value", source, node.Line, prefix))
+		return
+	}
+	if value.Kind() == reflect.Bool && node.Kind == yaml.ScalarNode {
+		fallback := value.Bool()
+		parsed, err := ParseBool(node.Value, fallback)
+		if err != nil {
+			*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; using the next lower value", source, node.Line, prefix))
+			return
+		}
+		value.SetBool(ParseBoolOrDefault(prefix, node.Value, parsed))
 		return
 	}
 
 	target := reflect.New(value.Type())
 	if err := node.Decode(target.Interface()); err != nil {
 		setDefault(value, defaults)
-		*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; reset to default: %v", source, node.Line, prefix, err))
+		*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; using the next lower value: %v", source, node.Line, prefix, err))
+		return
+	}
+	if err := validateConfigValue(prefix, target.Elem()); err != nil {
+		*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; using the next lower value: %v", source, node.Line, prefix, err))
 		return
 	}
 	value.Set(target.Elem())
 }
 
 func isNamedProviderPath(path string) bool {
-	return path == "server.auth.ldap.providers" || path == "server.auth.oidc.providers"
+	return path == "server.auth.ldap.providers" || path == "server.auth.oidc.providers" || path == "server.auth.saml.providers"
 }
 
 func applyNamedProviderList(node *yaml.Node, value, defaults reflect.Value, path, source string, warnings *[]string) {
 	var incoming []map[string]any
 	if err := node.Decode(&incoming); err != nil {
 		setDefault(value, defaults)
-		*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; reset to default: %v", source, node.Line, path, err))
+		*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; using the next lower value: %v", source, node.Line, path, err))
 		return
 	}
 	if len(incoming) == 0 {
@@ -159,11 +194,11 @@ func applyStructMapping(node *yaml.Node, value, defaults reflect.Value, prefix, 
 		keyNode, valueNode := node.Content[i], node.Content[i+1]
 		key := keyNode.Value
 		path := joinConfigPath(prefix, key)
-		if first, duplicate := seen[key]; duplicate {
+		if _, duplicate := seen[key]; duplicate {
 			field, defaultField, ok := configField(value, defaults, key)
 			if ok && !warned[key] {
 				setDefault(field, defaultField)
-				*warnings = append(*warnings, fmt.Sprintf("duplicate key in %s at line %d key %s; reset to default", source, node.Content[first].Line, path))
+				*warnings = append(*warnings, fmt.Sprintf("duplicate key in %s at line %d key %s; using the next lower value", source, keyNode.Line, path))
 				warned[key] = true
 			}
 			continue
@@ -195,14 +230,20 @@ func applyMapMapping(node *yaml.Node, value, defaults reflect.Value, prefix, sou
 		}
 		if seen[keyText] {
 			defaultItem := reflect.Value{}
+			foundDefault := false
 			if defaults.IsValid() && defaults.Kind() == reflect.Map {
 				defaultItem = defaults.MapIndex(key)
+				foundDefault = defaultItem.IsValid()
 			}
-			item := reflect.New(value.Type().Elem()).Elem()
-			setDefault(item, defaultItem)
-			value.SetMapIndex(key, item)
+			if foundDefault {
+				item := reflect.New(value.Type().Elem()).Elem()
+				setDefault(item, defaultItem)
+				value.SetMapIndex(key, item)
+			} else {
+				value.SetMapIndex(key, reflect.Value{})
+			}
 			if !warned[keyText] {
-				*warnings = append(*warnings, fmt.Sprintf("duplicate key in %s at line %d key %s; reset to default", source, keyNode.Line, path))
+				*warnings = append(*warnings, fmt.Sprintf("duplicate key in %s at line %d key %s; using the next lower value", source, keyNode.Line, path))
 				warned[keyText] = true
 			}
 			continue

@@ -9,6 +9,10 @@ on:
       - '.claude/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
@@ -29,13 +33,11 @@ jobs:
       options: "--user 0:0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-
+      - name: Configure canonical Go caches
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
+          printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - run: go vet ./...
       - run: staticcheck ./...
 
@@ -49,24 +51,26 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-
+      - name: Configure canonical Go caches
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
+          printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - name: Run tests with coverage
         id: coverage
         run: |
-          mkdir -p "/tmp/${GITHUB_REPOSITORY_OWNER}"
-          COVDIR=$(mktemp -d "/tmp/${GITHUB_REPOSITORY_OWNER}/$(basename "$GITHUB_REPOSITORY")-XXXXXX")
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          mkdir -p "$PROJECT_TMP_DIR/runs"
+          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/redxt-XXXXXX")
           echo "covdir=$COVDIR" >> "$GITHUB_OUTPUT"
-          go test -cover -coverprofile="$COVDIR/coverage.out" ./...
+          echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
+          mkdir -p "$COVDIR/data"
+          TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       - name: Enforce 60 percent coverage threshold
         run: |
-          PCT=$(go tool cover -func="${{ steps.coverage.outputs.covdir }}/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print $3}')
-          if ! awk -v pct="$PCT" 'BEGIN { exit !(pct >= 60) }'; then
+          PCT=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print int($3)}')
+          if [ "$PCT" -lt 60 ]; then
             echo "::error::coverage ${PCT}% is below the required 60% threshold"
             exit 1
           fi
@@ -149,6 +153,10 @@ jobs:
             for name in ci devel docker docker-aio; do
               file="$dir/$name.yml"
               [ -f "$file" ] || continue
+              if [ "$name" = ci ] && [ "$(grep -Fc '    paths-ignore:' "$file")" -lt 2 ]; then
+                echo "::error file=$file::pull_request workflow is missing markdown-only path exclusions"
+                fail=1
+              fi
               for pattern in "'**.md'" 'docs/**' '.claude/**'; do
                 if ! grep -Fq -- "$pattern" "$file"; then
                   echo "::error file=$file::push workflow is missing markdown-only path exclusion $pattern"
@@ -178,13 +186,11 @@ jobs:
       options: "--user 0:0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-
+      - name: Configure canonical Go caches
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
+          printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - run: govulncheck ./...
         if: hashFiles('go.sum') != ''
 

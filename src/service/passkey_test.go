@@ -15,6 +15,8 @@ import (
 
 func TestBeginPasskeyRegistrationBindsOneUseChallenge(t *testing.T) {
 	svc := newTestService(t)
+	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	svc.clock = func() time.Time { return now }
 	account := newUser(t, svc, "passkey-setup")
 	started, err := svc.BeginPasskeyRegistration(context.Background(), account.ID, testPassword, "https://login.example.test")
 	if err != nil {
@@ -25,6 +27,10 @@ func TestBeginPasskeyRegistrationBindsOneUseChallenge(t *testing.T) {
 	}
 	if started.Options.Response.AuthenticatorSelection.UserVerification != "required" || started.Options.Response.AuthenticatorSelection.ResidentKey != "required" {
 		t.Fatalf("authenticator selection = %#v", started.Options.Response.AuthenticatorSelection)
+	}
+	retry, err := svc.BeginPasskeyRegistration(context.Background(), account.ID, testPassword, "https://login.example.test")
+	if err != nil || retry.Options == nil || retry.ChallengeID != started.ChallengeID || retry.Options.Response.Challenge.String() != started.Options.Response.Challenge.String() {
+		t.Fatalf("registration retry = %#v, error = %v; want saved challenge", retry, err)
 	}
 	challenge, err := svc.store.ConsumePasskeyChallenge(context.Background(), account.ID, security.HashToken(started.ChallengeID), svc.now())
 	if err != nil {

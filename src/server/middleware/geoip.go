@@ -20,6 +20,9 @@ type GeoResult struct {
 	ASN string
 	// Organization is the ASN's registered name, or "".
 	Organization string
+	// CountryLookupAvailable is true only when the fresh country database
+	// answered successfully for this request, including an UNKNOWN result.
+	CountryLookupAvailable bool
 }
 
 // GeoIPOptions configures the PART 12 GeoIP stage.

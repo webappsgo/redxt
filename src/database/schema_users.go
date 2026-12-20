@@ -21,34 +21,40 @@ var usersCoreTables = []string{
 		id             INTEGER PRIMARY KEY,
 		username       TEXT NOT NULL UNIQUE,
 		email          TEXT NOT NULL DEFAULT '',
+		email_verified INTEGER NOT NULL DEFAULT 1,
+		notification_email TEXT,
+		notification_email_verified INTEGER NOT NULL DEFAULT 1,
 		password_hash  TEXT NOT NULL,
+		password_changed_at TIMESTAMP DEFAULT NULL,
 		must_change_pw INTEGER NOT NULL DEFAULT 0,
 		disabled       INTEGER NOT NULL DEFAULT 0,
 		failed_logins  INTEGER NOT NULL DEFAULT 0,
 		locked_until   TIMESTAMP,
 		permanent_locked INTEGER NOT NULL DEFAULT 0,
+		source         TEXT NOT NULL DEFAULT 'local',
+		external_id    TEXT NOT NULL DEFAULT '',
+		groups         TEXT NOT NULL DEFAULT '[]',
+		last_sync      TIMESTAMP,
 		last_login_at  TIMESTAMP,
 		created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
-
-	// admin_sessions holds the Server Admin web sessions (PART 17). It lives
-	// alongside admins in users.db rather than in server.db, since a session
-	// cannot outlive the account it authenticates and the two are always
-	// read together. The session id is stored hashed for the same reason
-	// tokens are: a database read must not yield a usable credential.
-	`CREATE TABLE IF NOT EXISTS admin_sessions (
-		id              INTEGER PRIMARY KEY,
-		session_hash    TEXT NOT NULL UNIQUE,
-		admin_id        INTEGER NOT NULL,
-		ip_address      TEXT NOT NULL DEFAULT '',
-		user_agent      TEXT NOT NULL DEFAULT '',
-		two_factor_ok   INTEGER NOT NULL DEFAULT 0,
-		created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		last_active_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		expires_at      TIMESTAMP NOT NULL
+	`CREATE TABLE IF NOT EXISTS admin_setup_state (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		setup_complete INTEGER NOT NULL DEFAULT 0,
+		admin_id INTEGER NOT NULL DEFAULT 0,
+		account_done INTEGER NOT NULL DEFAULT 0,
+		api_token_hash TEXT NOT NULL DEFAULT '',
+		api_token_prefix TEXT NOT NULL DEFAULT '',
+		api_token_last4 TEXT NOT NULL DEFAULT '',
+		token_acknowledged INTEGER NOT NULL DEFAULT 0,
+		config_done INTEGER NOT NULL DEFAULT 0,
+		two_factor_required INTEGER NOT NULL DEFAULT 0,
+		security_done INTEGER NOT NULL DEFAULT 0,
+		services_done INTEGER NOT NULL DEFAULT 0,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
-	`CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at)`,
+
 	// partial_sessions hold only the hash of the short-lived credential used
 	// between password authentication and completion of a second factor. The
 	// account type is explicit because admins and users have separate tables.
@@ -58,6 +64,9 @@ var usersCoreTables = []string{
 		account_id   INTEGER NOT NULL,
 		ip_address   TEXT NOT NULL DEFAULT '',
 		user_agent   TEXT NOT NULL DEFAULT '',
+		source       TEXT NOT NULL DEFAULT 'local',
+		idp_sid      TEXT NOT NULL DEFAULT '',
+		idp_sub      TEXT NOT NULL DEFAULT '',
 		created_at   TIMESTAMP NOT NULL,
 		expires_at   TIMESTAMP NOT NULL
 	)`,
@@ -75,8 +84,9 @@ var usersCoreTables = []string{
 		theme          TEXT NOT NULL DEFAULT 'dark',
 		font_size      TEXT NOT NULL DEFAULT 'medium',
 		reduce_motion  INTEGER NOT NULL DEFAULT 0,
-		date_format    TEXT NOT NULL DEFAULT 'YYYY-MM-DD',
-		time_format    TEXT NOT NULL DEFAULT '24h',
+		date_format    TEXT NOT NULL DEFAULT 'auto',
+		time_format    TEXT NOT NULL DEFAULT 'auto',
+		notifications TEXT NOT NULL DEFAULT '{}',
 		updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE TABLE IF NOT EXISTS admin_notifications (
@@ -91,18 +101,6 @@ var usersCoreTables = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_admin_notifications_owner_created ON admin_notifications(admin_id, created_at DESC, id DESC)`,
 	`CREATE INDEX IF NOT EXISTS idx_admin_notifications_owner_unread ON admin_notifications(admin_id, read_at)`,
-	// Admin second factors are stored separately from Regular User credentials.
-	// TOTP seeds are encrypted with the server encryption key; recovery codes
-	// are stored only as hashes and remain unusable until acknowledged.
-	`CREATE TABLE IF NOT EXISTS admin_totp_secrets (
-		admin_id          INTEGER PRIMARY KEY REFERENCES admins(id) ON DELETE CASCADE,
-		secret_encrypted TEXT NOT NULL,
-		key_version      INTEGER NOT NULL DEFAULT 1,
-		confirmed        INTEGER NOT NULL DEFAULT 0,
-		setup_verified   INTEGER NOT NULL DEFAULT 0,
-		pending_expires_at TIMESTAMP,
-		created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	)`,
 	`CREATE TABLE IF NOT EXISTS admin_passkeys (
 		id                 INTEGER PRIMARY KEY,
 		public_id          TEXT NOT NULL DEFAULT '' UNIQUE,
@@ -133,12 +131,22 @@ var usersCoreTables = []string{
 		admin_id          INTEGER PRIMARY KEY REFERENCES admins(id) ON DELETE CASCADE,
 		challenge         TEXT NOT NULL DEFAULT '',
 		challenge_id_hash TEXT NOT NULL DEFAULT '',
+		challenge_id_encrypted TEXT NOT NULL DEFAULT '',
+		options_json      TEXT NOT NULL DEFAULT '',
 		session_data      TEXT NOT NULL DEFAULT '',
 		origin            TEXT NOT NULL DEFAULT '',
 		rp_id             TEXT NOT NULL DEFAULT '',
 		name              TEXT NOT NULL DEFAULT '',
 		purpose           TEXT NOT NULL DEFAULT 'registration',
 		partial_token_hash TEXT NOT NULL DEFAULT '',
+		created_at        TIMESTAMP NOT NULL,
+		expires_at        TIMESTAMP NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS admin_primary_passkey_challenges (
+		challenge_id_hash TEXT PRIMARY KEY,
+		session_data      TEXT NOT NULL,
+		origin            TEXT NOT NULL,
+		rp_id             TEXT NOT NULL,
 		created_at        TIMESTAMP NOT NULL,
 		expires_at        TIMESTAMP NOT NULL
 	)`,
@@ -170,10 +178,15 @@ var usersCoreTables = []string{
 		visibility         TEXT NOT NULL DEFAULT 'public',
 		org_visibility     INTEGER NOT NULL DEFAULT 1,
 		status             TEXT NOT NULL DEFAULT 'active',
+		account_status     TEXT NOT NULL DEFAULT 'active',
 		failed_logins      INTEGER NOT NULL DEFAULT 0,
 		locked_until       TIMESTAMP,
 		password_changed_at TIMESTAMP,
 		must_change_pw     INTEGER NOT NULL DEFAULT 0,
+		source             TEXT NOT NULL DEFAULT 'local',
+		external_id        TEXT NOT NULL DEFAULT '',
+		groups             TEXT NOT NULL DEFAULT '[]',
+		last_sync          TIMESTAMP,
 		last_login_at      TIMESTAMP,
 		created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -201,13 +214,21 @@ var usersCoreTables = []string{
 		updated_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE TABLE IF NOT EXISTS password_history (
-		id         INTEGER PRIMARY KEY,
-		user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-		hash       TEXT NOT NULL,
-		created_at TIMESTAMP NOT NULL
+		id           INTEGER PRIMARY KEY,
+		account_kind TEXT NOT NULL CHECK(account_kind IN ('admin', 'user')),
+		account_id   INTEGER NOT NULL,
+		hash         TEXT NOT NULL,
+		created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 	)`,
-	`CREATE INDEX IF NOT EXISTS idx_password_history_user_created ON password_history(user_id, created_at DESC, id DESC)`,
+	`CREATE INDEX IF NOT EXISTS idx_password_history_owner ON password_history(account_kind, account_id, created_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
+	`CREATE TABLE IF NOT EXISTS user_activations (
+		token_hash TEXT PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		created_at TIMESTAMP NOT NULL,
+		expires_at TIMESTAMP NOT NULL,
+		used_at TIMESTAMP
+	)`,
 	`CREATE INDEX IF NOT EXISTS idx_users_org_visibility ON users(visibility, org_visibility)`,
 
 	// user_preferences is created lazily on first read, per PART 34's
@@ -227,6 +248,7 @@ var usersCoreTables = []string{
 		reduce_motion  INTEGER NOT NULL DEFAULT 0,
 		date_format    TEXT NOT NULL DEFAULT 'iso',
 		time_format    TEXT NOT NULL DEFAULT '24h',
+		notifications  TEXT NOT NULL DEFAULT '{}',
 		updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE TABLE IF NOT EXISTS user_consents (
@@ -249,6 +271,9 @@ var usersCoreTables = []string{
 		ip_address     TEXT NOT NULL DEFAULT '',
 		user_agent     TEXT NOT NULL DEFAULT '',
 		two_factor_ok  INTEGER NOT NULL DEFAULT 0,
+		source         TEXT NOT NULL DEFAULT 'local',
+		idp_sid        TEXT NOT NULL DEFAULT '',
+		idp_sub        TEXT NOT NULL DEFAULT '',
 		created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		last_active_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		expires_at     TIMESTAMP NOT NULL
@@ -267,40 +292,35 @@ var usersCoreTables = []string{
 		expires_at TIMESTAMP NOT NULL
 	)`,
 
-	// email_verifications holds single-use email confirmation tokens, stored
-	// hashed for the same reason.
+	// email_verifications holds single-use email confirmation tokens for either
+	// account type. user_id is polymorphic because admins and users use
+	// independent ID spaces.
 	`CREATE TABLE IF NOT EXISTS email_verifications (
-		id         INTEGER PRIMARY KEY,
-		user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-		email      TEXT NOT NULL,
-		token_hash TEXT NOT NULL UNIQUE,
-		used_at    TIMESTAMP,
-		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		expires_at TIMESTAMP NOT NULL
+		id          INTEGER PRIMARY KEY,
+		user_type   TEXT NOT NULL CHECK (user_type IN ('admin', 'user')),
+		user_id     INTEGER NOT NULL,
+		email       TEXT NOT NULL,
+		purpose     TEXT NOT NULL DEFAULT 'account' CHECK (purpose IN ('account', 'notification')),
+		token_hash  TEXT NOT NULL UNIQUE,
+		verified_at INTEGER,
+		created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		expires_at  INTEGER NOT NULL
 	)`,
 
-	// totp_secrets holds the TOTP second factor.
-	//
-	// SECURITY: secret_encrypted is the AES-256-GCM ciphertext of the TOTP
-	// secret under server.security.encryption_key, never the plaintext
-	// secret and never a hash. A hash is not an option here because the
-	// server must recover the secret to compute the expected code.
-	// key_version records which encryption key generation produced the
-	// ciphertext so a key rotation can still decrypt during its grace window.
-	//
-	// recovery_codes holds the hashes of the one-time recovery codes; those
-	// are verification-only, so hashing suffices and encryption is not used.
+	// totp_secrets is the shared account-scoped TOTP store for admins and users.
+	// The encrypted value remains recoverable for challenge verification; only
+	// recovery-key hashes are stored in recovery_keys.
 	`CREATE TABLE IF NOT EXISTS totp_secrets (
-		user_id          INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-		secret_encrypted TEXT NOT NULL,
-		key_version      INTEGER NOT NULL DEFAULT 1,
-		confirmed        INTEGER NOT NULL DEFAULT 0,
-		setup_verified   INTEGER NOT NULL DEFAULT 0,
-		pending_expires_at TIMESTAMP,
-		acknowledgement_hash TEXT NOT NULL DEFAULT '',
-		recovery_codes   TEXT NOT NULL DEFAULT '[]',
-		created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		id                 INTEGER PRIMARY KEY,
+		user_type          TEXT NOT NULL CHECK (user_type IN ('admin', 'user')),
+		user_id            INTEGER NOT NULL,
+		secret             TEXT NOT NULL,
+		state              TEXT NOT NULL DEFAULT 'pending_setup' CHECK (state IN ('pending_setup', 'pending_ack', 'active')),
+		pending_expires_at INTEGER,
+		created_at         INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		last_used          INTEGER
 	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_totp_account ON totp_secrets(user_type, user_id)`,
 
 	// passkeys holds WebAuthn/FIDO2 credentials. Only public key material is
 	// stored; the authenticator keeps the private half.
@@ -325,6 +345,8 @@ var usersCoreTables = []string{
 	`CREATE TABLE IF NOT EXISTS passkey_challenges (
 		user_id          INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 		challenge_id_hash TEXT NOT NULL UNIQUE,
+		challenge_id_encrypted TEXT NOT NULL DEFAULT '',
+		options_json     TEXT NOT NULL DEFAULT '',
 		challenge        TEXT NOT NULL,
 		origin           TEXT NOT NULL,
 		rp_id            TEXT NOT NULL,
@@ -387,30 +409,48 @@ var usersCoreTables = []string{
 		used_at         INTEGER
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_recovery_acknowledgements_expires ON recovery_acknowledgements(expires_at)`,
-	`CREATE TABLE IF NOT EXISTS privacy_requests (
-		id                         TEXT PRIMARY KEY,
-		user_id                    INTEGER REFERENCES users(id) ON DELETE NO ACTION,
-		subject_id                 TEXT NOT NULL,
-		kind                       TEXT NOT NULL CHECK (kind IN ('export', 'delete')),
-		status                     TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'ready', 'failed', 'completed', 'cancelled', 'expired')),
-		created_at                 INTEGER NOT NULL,
-		updated_at                 INTEGER NOT NULL,
-		available_at               INTEGER NOT NULL,
-		claimed_at                 INTEGER,
-		claimed_by                 TEXT NOT NULL DEFAULT '',
-		attempts                   INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-		error_code                 TEXT NOT NULL DEFAULT '',
-		export_path                TEXT NOT NULL DEFAULT '',
-		export_size                INTEGER NOT NULL DEFAULT 0 CHECK (export_size >= 0),
-		ready_at                   INTEGER,
-		terminal_at                INTEGER,
-		status_capability_hash     TEXT NOT NULL DEFAULT '',
-		status_capability_expires_at INTEGER,
-		status_capability_used_at  INTEGER
+	`CREATE TABLE IF NOT EXISTS privacy_subjects (
+		subject_ref TEXT PRIMARY KEY,
+		user_id     INTEGER NOT NULL UNIQUE,
+		created_at  INTEGER NOT NULL
 	)`,
-	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_user_kind ON privacy_requests(user_id, kind, status)`,
-	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_queue ON privacy_requests(status, available_at, created_at)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_privacy_requests_active_user_kind ON privacy_requests(user_id, kind) WHERE user_id IS NOT NULL AND status IN ('queued', 'processing')`,
+	`CREATE TABLE IF NOT EXISTS privacy_requests (
+		id             TEXT PRIMARY KEY,
+		kind           TEXT NOT NULL CHECK (kind IN ('export', 'delete')),
+		user_id        INTEGER,
+		subject_ref    TEXT NOT NULL,
+		status         TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'ready', 'completed', 'failed', 'cancelled', 'expired')),
+		active_key     TEXT NOT NULL UNIQUE,
+		attempts       INTEGER NOT NULL DEFAULT 0,
+		claimed_at     INTEGER,
+		claimed_by     TEXT,
+		error_code     TEXT,
+		file_path      TEXT,
+		file_size      INTEGER,
+		run_after      INTEGER NOT NULL,
+		status_hash    TEXT,
+		status_expires_at INTEGER,
+		status_used_at INTEGER,
+		created_at     INTEGER NOT NULL,
+		updated_at     INTEGER NOT NULL,
+		finished_at    INTEGER
+	)`,
+	`CREATE TABLE IF NOT EXISTS privacy_cleanup_outbox (
+		id           INTEGER PRIMARY KEY,
+		request_id   TEXT NOT NULL REFERENCES privacy_requests(id) ON DELETE CASCADE,
+		action       TEXT NOT NULL,
+		owner_id     TEXT NOT NULL,
+		status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'processing', 'completed')),
+		attempts     INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+		available_at INTEGER NOT NULL,
+		claimed_at   INTEGER,
+		claimed_by   TEXT NOT NULL DEFAULT '',
+		created_at   INTEGER NOT NULL,
+		updated_at   INTEGER NOT NULL,
+		completed_at INTEGER,
+		UNIQUE(request_id, action)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_privacy_cleanup_claim ON privacy_cleanup_outbox(status, available_at, claimed_at)`,
 
 	// trusted_devices remembers a device that has already satisfied the
 	// second factor, keyed by a hashed device token.
@@ -553,20 +593,14 @@ var usersCoreTables = []string{
 		expires_at  TIMESTAMP NOT NULL
 	)`,
 
-	// custom_domains holds the PART 36 org-owned hostnames used for DDNS
-	// signup, the redirector, parking pages, and the data gateways.
-	// verification_token is the TXT challenge value proving control.
-	// A domain is owned by an organization rather than by the
-	// owner_type/owner_id pair PART 36 sketches, because IDEA.md is
-	// narrower than the spec here: in redxt every zone, policy, key, and
-	// DDNS host belongs to an organization, and every user has a
-	// personal organization, so org_id expresses both cases with one
-	// foreign key that the database can actually enforce.
-	//
-	// verification_status must reach "verified" before status may become
-	// "active": PART 36 never activates an unverified domain.
+	// custom_domains stores user- or organization-owned hostnames. org_id
+	// remains the serving organization for compatibility with existing rows
+	// and organization-scoped routing; owner_type/owner_id are authoritative
+	// for ownership and authorization.
 	`CREATE TABLE IF NOT EXISTS custom_domains (
 		id                  INTEGER PRIMARY KEY,
+		owner_type          TEXT NOT NULL DEFAULT 'org',
+		owner_id            INTEGER NOT NULL DEFAULT 0,
 		org_id              INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 		domain              TEXT NOT NULL UNIQUE,
 		purpose             TEXT NOT NULL DEFAULT 'ui',
@@ -574,12 +608,17 @@ var usersCoreTables = []string{
 		is_wildcard         INTEGER NOT NULL DEFAULT 0,
 		verification_status TEXT NOT NULL DEFAULT 'pending',
 		verification_token  TEXT NOT NULL DEFAULT '',
+		verification_expires_at TIMESTAMP,
 		verified_at         TIMESTAMP,
 		last_check_at       TIMESTAMP,
 		check_count         INTEGER NOT NULL DEFAULT 0,
 		ssl_enabled         INTEGER NOT NULL DEFAULT 0,
 		ssl_status          TEXT NOT NULL DEFAULT 'none',
 		ssl_challenge       TEXT NOT NULL DEFAULT '',
+		ssl_provider        TEXT NOT NULL DEFAULT '',
+		ssl_credentials     TEXT NOT NULL DEFAULT '',
+		ssl_cert_pem        TEXT NOT NULL DEFAULT '',
+		ssl_key_pem         TEXT NOT NULL DEFAULT '',
 		ssl_issued_at       TIMESTAMP,
 		ssl_expires_at      TIMESTAMP,
 		ssl_last_error      TEXT NOT NULL DEFAULT '',
@@ -589,6 +628,7 @@ var usersCoreTables = []string{
 		updated_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_custom_domains_org ON custom_domains(org_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_custom_domains_owner ON custom_domains(owner_type, owner_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_custom_domains_status ON custom_domains(status)`,
 	`CREATE INDEX IF NOT EXISTS idx_custom_domains_ssl_expires ON custom_domains(ssl_expires_at)`,
 
@@ -603,22 +643,91 @@ var usersCoreTables = []string{
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_domain_audit_domain ON custom_domain_audit(domain_id)`,
+	// custom_domain_audit_history preserves the current PART 36 snapshot and
+	// NO ACTION semantics while the older cascade table remains for additive
+	// compatibility with already-created users databases.
+	`CREATE TABLE IF NOT EXISTS custom_domain_audit_history (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		legacy_id  INTEGER UNIQUE,
+		domain_id  INTEGER REFERENCES custom_domains(id) ON DELETE NO ACTION,
+		domain_name TEXT NOT NULL,
+		action     TEXT NOT NULL,
+		actor_type TEXT NOT NULL,
+		actor_id   INTEGER,
+		details    TEXT NOT NULL DEFAULT '{}',
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_domain_audit_history_domain ON custom_domain_audit_history(domain_id)`,
 }
 
 // usersCoreUpdates holds the additive users.db schema changes.
 var usersCoreUpdates = []string{
+	`ALTER TABLE partial_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE partial_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE partial_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE user_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE user_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE user_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE privacy_requests ADD COLUMN subject_ref TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE privacy_requests ADD COLUMN active_key TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE privacy_requests ADD COLUMN run_after INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE privacy_requests ADD COLUMN file_path TEXT DEFAULT NULL`,
+	`ALTER TABLE privacy_requests ADD COLUMN file_size INTEGER DEFAULT NULL`,
+	`ALTER TABLE privacy_requests ADD COLUMN status_hash TEXT DEFAULT NULL`,
+	`ALTER TABLE privacy_requests ADD COLUMN status_expires_at INTEGER DEFAULT NULL`,
+	`ALTER TABLE privacy_requests ADD COLUMN status_used_at INTEGER DEFAULT NULL`,
+	`ALTER TABLE privacy_requests ADD COLUMN finished_at INTEGER DEFAULT NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status, run_after)`,
+	`ALTER TABLE user_preferences ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE admin_preferences ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE admin_setup_state ADD COLUMN two_factor_required INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE admins ADD COLUMN pgp_public_key TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE admins ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`,
+	`ALTER TABLE admins ADD COLUMN notification_email TEXT DEFAULT NULL`,
+	`ALTER TABLE admins ADD COLUMN notification_email_verified INTEGER NOT NULL DEFAULT 1`,
+	// AI.md PART 34 — stable external identities must not depend on a mutable
+	// username or email address. Empty external_id preserves local accounts.
+	`ALTER TABLE admins ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE admins ADD COLUMN external_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE admins ADD COLUMN groups TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE admins ADD COLUMN last_sync TIMESTAMP DEFAULT NULL`,
+	`UPDATE admins SET source = 'setup_pending' WHERE disabled = 1 AND source = 'local' AND id = (
+		SELECT admin_id FROM admin_setup_state WHERE id = 1 AND setup_complete = 0 AND account_done = 1
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_external_identity ON admins(source, external_id) WHERE source <> 'local' AND external_id <> ''`,
+	`ALTER TABLE users ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE users ADD COLUMN external_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE users ADD COLUMN groups TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE users ADD COLUMN last_sync TIMESTAMP DEFAULT NULL`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_identity ON users(source, external_id) WHERE source <> 'local' AND external_id <> ''`,
 	// AI.md PART 11 — account lockout state introduced 2026-11-27.
 	`ALTER TABLE admins ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE admins ADD COLUMN locked_until TIMESTAMP DEFAULT NULL`,
 	`ALTER TABLE admins ADD COLUMN permanent_locked INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE admins ADD COLUMN password_changed_at TIMESTAMP DEFAULT NULL`,
 	`ALTER TABLE users ADD COLUMN permanent_locked INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN password_changed_at TIMESTAMP DEFAULT NULL`,
 	`ALTER TABLE users ADD COLUMN must_change_pw INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'active'`,
+	`ALTER TABLE custom_domains ADD COLUMN verification_expires_at TIMESTAMP DEFAULT NULL`,
+	`ALTER TABLE custom_domains ADD COLUMN owner_type TEXT NOT NULL DEFAULT 'org'`,
+	`ALTER TABLE custom_domains ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE custom_domains ADD COLUMN ssl_provider TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE custom_domains ADD COLUMN ssl_credentials TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE custom_domains ADD COLUMN ssl_cert_pem TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE custom_domains ADD COLUMN ssl_key_pem TEXT NOT NULL DEFAULT ''`,
+	`UPDATE custom_domains SET ssl_status = 'active' WHERE ssl_status = 'issued'`,
+	`UPDATE custom_domains SET ssl_status = 'error' WHERE ssl_status = 'failed'`,
+	`UPDATE custom_domains SET owner_id = org_id WHERE owner_type = 'org' AND owner_id = 0`,
+	`INSERT INTO custom_domain_audit_history (legacy_id, domain_id, domain_name, action, actor_type, actor_id, details, created_at)
+	 SELECT a.id, a.domain_id, COALESCE(d.domain, 'deleted-domain-' || CAST(a.id AS TEXT)), a.event, a.actor_type, a.actor_id, a.details, a.created_at
+	 FROM custom_domain_audit a LEFT JOIN custom_domains d ON d.id = a.domain_id
+	 WHERE NOT EXISTS (SELECT 1 FROM custom_domain_audit_history h WHERE h.legacy_id = a.id)`,
+	`CREATE INDEX IF NOT EXISTS idx_custom_domains_owner ON custom_domains(owner_type, owner_id)`,
 	`ALTER TABLE users ADD COLUMN avatar_type TEXT NOT NULL DEFAULT 'gravatar' CHECK (avatar_type IN ('gravatar', 'upload'))`,
 	`ALTER TABLE organizations ADD COLUMN avatar_type TEXT NOT NULL DEFAULT 'gravatar' CHECK (avatar_type IN ('gravatar', 'upload'))`,
 	`ALTER TABLE tokens ADD COLUMN token_last4 TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_totp_secrets ADD COLUMN setup_verified INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE admin_passkeys ADD COLUMN acknowledgement_hash TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE admin_passkeys ADD COLUMN recovery_digest TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE admin_passkeys ADD COLUMN recovery_codes TEXT NOT NULL DEFAULT '[]'`,
@@ -626,14 +735,15 @@ var usersCoreUpdates = []string{
 	`UPDATE admin_passkeys SET public_id = lower(printf('%08x-0000-4000-8000-%012x', admin_id, id)) WHERE public_id = ''`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_passkeys_public_id ON admin_passkeys(public_id)`,
 	`ALTER TABLE admin_passkey_challenges ADD COLUMN challenge_id_hash TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE admin_passkey_challenges ADD COLUMN challenge_id_encrypted TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE admin_passkey_challenges ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE passkey_challenges ADD COLUMN challenge_id_encrypted TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE passkey_challenges ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE admin_passkey_challenges ADD COLUMN session_data TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE admin_passkey_challenges ADD COLUMN origin TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE admin_passkey_challenges ADD COLUMN rp_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE admin_passkey_challenges ADD COLUMN purpose TEXT NOT NULL DEFAULT 'registration'`,
 	`ALTER TABLE admin_passkey_challenges ADD COLUMN partial_token_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE totp_secrets ADD COLUMN setup_verified INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE totp_secrets ADD COLUMN pending_expires_at TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE totp_secrets ADD COLUMN acknowledgement_hash TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE passkeys ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1`,
 	`ALTER TABLE passkeys ADD COLUMN setup_verified INTEGER NOT NULL DEFAULT 1`,
 	`ALTER TABLE passkeys ADD COLUMN pending_expires_at TIMESTAMP DEFAULT NULL`,

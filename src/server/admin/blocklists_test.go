@@ -62,12 +62,27 @@ func TestBlocklistAdminAPICreatesAndRemovesSources(t *testing.T) {
 		return response
 	}
 
-	created := request(http.MethodPost, "/sources", `{"name":"operator_feed","type":"ip","url":"`+feed.URL+`"}`)
+	obsoleteName := request(http.MethodPost, "/sources", `{"name":"legacy_feed","type":"ip","url":"`+feed.URL+`"}`)
+	if obsoleteName.Code != http.StatusBadRequest {
+		t.Fatalf("POST source with obsolete name field status=%d body=%s", obsoleteName.Code, obsoleteName.Body.String())
+	}
+	created := request(http.MethodPost, "/sources", `{"id":"operator_feed","type":"ip","url":"`+feed.URL+`"}`)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("POST source status=%d body=%s", created.Code, created.Body.String())
 	}
 	if len(h.config.Server.Security.Blocklists.ExtraSources) != 1 || h.config.Server.Security.Blocklists.ExtraSources[0].Format != blocklist.FormatAuto {
 		t.Fatalf("source config = %+v", h.config.Server.Security.Blocklists.ExtraSources)
+	}
+	var sourceResponse struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &sourceResponse); err != nil || sourceResponse.Data.ID != "operator_feed" {
+		t.Fatalf("source response does not use the canonical id field: %#v err=%v body=%s", sourceResponse, err, created.Body.String())
+	}
+	if strings.Contains(created.Body.String(), `"name"`) {
+		t.Fatalf("source response includes the obsolete name field: %s", created.Body.String())
 	}
 	if requests != 0 {
 		t.Fatalf("source POST unexpectedly fetched the feed: requests=%d", requests)
@@ -215,14 +230,15 @@ func TestBlocklistAdminPageAndNoJavaScriptForms(t *testing.T) {
 	pageResponse := httptest.NewRecorder()
 	h.Web().ServeHTTP(pageResponse, page)
 	for _, expected := range []string{
-		"Blocklists", "network/blocklists/settings", "network/blocklists/sources",
-		"network/blocklists/update", "network/blocklists/check", `name="csrf_token"`,
+		"Blocklists", `action="/server/administration/network/blocklists"`,
+		"network/blocklists/sources", "network/blocklists/update/",
+		"network/blocklists/check", `name="csrf_token"`, `name="id"`,
 	} {
 		if pageResponse.Code != http.StatusOK || !strings.Contains(pageResponse.Body.String(), expected) {
 			t.Fatalf("GET blocklist page is missing %q: status=%d body=%s", expected, pageResponse.Code, pageResponse.Body.String())
 		}
 	}
-	form := url.Values{"name": {"web_feed"}, "type": {blocklist.TypeIP}, "url": {feed.URL}}
+	form := url.Values{"id": {"web_feed"}, "type": {blocklist.TypeIP}, "url": {feed.URL}}
 	add := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/network/blocklists/sources", strings.NewReader(form.Encode()))
 	add.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	add.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
@@ -237,13 +253,54 @@ func TestBlocklistAdminPageAndNoJavaScriptForms(t *testing.T) {
 	if requests != 0 {
 		t.Fatalf("adding source fetched its feed %d times", requests)
 	}
+	sourceForm := url.Values{"type": {blocklist.TypeIP}, "url": {feed.URL}, "format": {blocklist.FormatPlain}, "enabled": {"0", "true"}}
+	updateSource := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/network/blocklists/sources/web_feed", strings.NewReader(sourceForm.Encode()))
+	updateSource.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	updateSource.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	updatedSource := httptest.NewRecorder()
+	h.Web().ServeHTTP(updatedSource, updateSource)
+	if updatedSource.Code != http.StatusSeeOther {
+		t.Fatalf("POST source update status=%d body=%s", updatedSource.Code, updatedSource.Body.String())
+	}
+	updated := h.config.Server.Security.Blocklists.ExtraSources[0]
+	if updated.Type != blocklist.TypeIP || updated.Format != blocklist.FormatPlain || updated.Enabled == nil || !*updated.Enabled {
+		t.Fatalf("source update was not applied: %+v", updated)
+	}
 	settings := url.Values{"action": {"drop"}}
-	save := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/network/blocklists/settings", strings.NewReader(settings.Encode()))
+	save := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/network/blocklists", strings.NewReader(settings.Encode()))
 	save.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	save.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	saved := httptest.NewRecorder()
 	h.Web().ServeHTTP(saved, save)
 	if saved.Code != http.StatusSeeOther || h.config.Server.Security.Blocklists.Enabled || h.config.Server.Security.Blocklists.Action != "drop" {
 		t.Fatalf("POST settings status=%d settings=%+v body=%s", saved.Code, h.config.Server.Security.Blocklists, saved.Body.String())
+	}
+}
+
+func TestBlocklistAdminPageFormatsCountsSizesAndTimesForAdminLocale(t *testing.T) {
+	h, service, setupToken := newTestHandler(t, nil)
+	session := createAdmin(t, service, setupToken)
+	t.Setenv("TZ", "UTC")
+	request := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/network/blocklists?lang=de", nil)
+	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	data := blocklistPageData{
+		TotalRules: 1234567, BlockedToday: 1234567, LastUpdated: "2026-01-05T14:03:07Z",
+		Sources: []blocklistSourceView{{
+			Name: "example", RuleCount: 1234567, FileSize: 1536,
+			LastUpdated: "2026-01-05T14:03:07Z",
+		}},
+	}
+	response := httptest.NewRecorder()
+	h.renderBlocklistPage(response, request, data, http.StatusOK)
+	page := response.Body.String()
+	for _, expected := range []string{
+		"1.234.567", "1,5 Kilobyte", `datetime="2026-01-05T14:03:07Z"`,
+	} {
+		if response.Code != http.StatusOK || !strings.Contains(page, expected) {
+			t.Errorf("German blocklist page lacks %q: status=%d body=%s", expected, response.Code, page)
+		}
+	}
+	if strings.Contains(page, ">2026-01-05T14:03:07Z<") {
+		t.Errorf("blocklist page displays a machine timestamp:\n%s", page)
 	}
 }

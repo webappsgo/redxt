@@ -51,7 +51,7 @@ func TestZoneHistoryWebPagesAndRestore(t *testing.T) {
 	}
 
 	history := ts.do(t, http.MethodGet, historyPath, nil, cookie)
-	if history.Code != http.StatusOK || !strings.Contains(history.Body.String(), "Zone history") {
+	if history.Code != http.StatusOK || !strings.Contains(history.Body.String(), "Zone history") || !strings.Contains(history.Body.String(), `<time datetime="`) {
 		t.Fatalf("history page = %d (%s)", history.Code, history.Body.String())
 	}
 	versionIDs := regexp.MustCompile(`/history/([0-9]+)`).FindAllStringSubmatch(history.Body.String(), -1)
@@ -60,7 +60,7 @@ func TestZoneHistoryWebPagesAndRestore(t *testing.T) {
 	}
 	versionPath := zonePath + "/history/1"
 	detail := ts.do(t, http.MethodGet, versionPath, nil, cookie)
-	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), "$ORIGIN history.example.test.") || !strings.Contains(detail.Body.String(), `name="confirm"`) {
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), "$ORIGIN history.example.test.") || !strings.Contains(detail.Body.String(), `name="confirm"`) || !strings.Contains(detail.Body.String(), `<time datetime="`) {
 		t.Fatalf("version detail page = %d (%s)", detail.Code, detail.Body.String())
 	}
 	csrf := regexp.MustCompile(`name="csrf_token" value="([^\"]+)"`).FindStringSubmatch(detail.Body.String())

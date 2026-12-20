@@ -79,3 +79,19 @@ func TestDomainURL(t *testing.T) {
 		t.Fatal("DomainURL accepted an invalid port")
 	}
 }
+
+func TestResolveWithLanguageSendsAcceptLanguage(t *testing.T) {
+	var gotLanguage string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotLanguage = r.Header.Get("Accept-Language")
+		_, _ = fmt.Fprint(w, `{"ok":true,"data":{"name":"redxt"}}`)
+	}))
+	defer server.Close()
+	got, _, err := ResolveWithLanguage(context.Background(), []Candidate{{URL: server.URL, Source: "test", Explicit: true}}, "redxt", server.Client(), "es")
+	if err != nil || got != server.URL {
+		t.Fatalf("ResolveWithLanguage() = %q, %v; want %q", got, err, server.URL)
+	}
+	if gotLanguage != "es" {
+		t.Fatalf("Accept-Language = %q, want es", gotLanguage)
+	}
+}

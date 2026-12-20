@@ -1,4 +1,49 @@
 {{define "content"}}
+{{if .Data.SessionsOnly}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}">← {{t "public.pages.organization.back"}}</a></nav>
+  <h1 class="page-title">{{t "public.pages.sessions"}}</h1>
+</header>
+<section class="section-card" aria-labelledby="organization-sessions-heading">
+  <h2 id="organization-sessions-heading">{{t "public.pages.sessions"}}</h2>
+  {{if .Data.Sessions}}
+  <div class="table-wrapper">
+    <table class="data-table">
+      <caption>{{tf "public.pages.organization.sessions_caption" "org" .Data.Org.Name}}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{{t "public.pages.organization.user"}}</th>
+          <th scope="col">{{t "tokens.created_column"}}</th>
+          <th scope="col">{{t "public.pages.last_active"}}</th>
+          <th scope="col">{{t "public.pages.address"}}</th>
+          <th scope="col">{{t "public.pages.client"}}</th>
+          <th scope="col">{{t "tokens.actions_column"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Data.Sessions}}
+        <tr>
+          <td>{{.Session.Username}} <span class="muted">(#{{.Session.UserID}})</span></td>
+          <td>{{if .CreatedAt.Display}}<time datetime="{{.CreatedAt.RFC3339}}">{{.CreatedAt.Display}}</time>{{else}}—{{end}}</td>
+          <td>{{if .LastActiveAt.Display}}<time datetime="{{.LastActiveAt.RFC3339}}">{{.LastActiveAt.Display}}</time>{{else}}—{{end}}</td>
+          <td><code class="ip-address long-string">{{.Session.IP}}</code></td>
+          <td><span class="long-string">{{.Session.UserAgent}}</span></td>
+          <td>
+            <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/security/sessions/{{.Session.ID}}/revoke">
+              <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+              <button class="btn btn-danger" type="submit">{{t "tokens.revoke"}}</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <p class="empty-state">{{t "public.pages.organization.sessions_empty"}}</p>
+  {{end}}
+</section>
+{{else}}
 <header class="page-header"><h1 class="page-title">{{.Data.Org.Name}}</h1></header>
 <p class="muted">{{t "public.pages.organization.your_role"}} {{t (printf "public.pages.organization.roles.%s" .Data.Role)}}</p>
 
@@ -26,42 +71,43 @@
   </label>
   <button type="submit">{{t "public.pages.save_settings"}}</button>
 </form>
-<h3>Organization avatar</h3>
-{{if .Data.Org.AvatarURL}}<img src="{{.Data.Org.AvatarURL}}" alt="Organization avatar" width="128" height="128">{{end}}
+<h3>{{t "public.organizations.avatar_title"}}</h3>
+{{if .Data.Org.AvatarURL}}<img src="{{.Data.Org.AvatarURL}}" alt="{{t "public.organizations.avatar_alt"}}" width="128" height="128">{{end}}
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/avatar" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-  <label>Upload a PNG, JPEG, GIF, BMP, WebP, or ICO image (maximum 2 MB)
+  <label>{{t "public.organizations.avatar_upload_instructions"}}
     <input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/x-icon" required>
   </label>
-  <button type="submit">Upload avatar</button>
+  <button type="submit">{{t "public.organizations.avatar_upload"}}</button>
 </form>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/avatar/type">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-  <button type="submit" name="type" value="gravatar">Use Gravatar</button>
-  {{if eq .Data.Org.AvatarType "upload"}}<button type="submit" name="type" value="upload">Keep uploaded avatar</button>{{end}}
+  <button type="submit" name="type" value="gravatar">{{t "public.organizations.avatar_gravatar"}}</button>
+  {{if eq .Data.Org.AvatarType "upload"}}<button type="submit" name="type" value="upload">{{t "public.organizations.avatar_keep_upload"}}</button>{{end}}
 </form>
 {{end}}
 
 <h3>{{t "public.pages.organization.members"}}</h3>
 <table>
-  <tr><th>{{t "public.pages.organization.user"}}</th><th>{{t "public.pages.organization.role"}}</th>{{if .Data.CanManageMembers}}<th></th>{{end}}</tr>
+  <tr><th>{{t "public.pages.organization.user"}}</th><th>{{t "public.pages.organization.role"}}</th><th>{{t "tokens.created_column"}}</th>{{if .Data.CanManageMembers}}<th></th>{{end}}</tr>
   {{range .Data.Members}}
   <tr>
-    <td>{{.Username}}</td>
-    <td>{{.Role}}</td>
+    <td>{{.Member.Username}}</td>
+    <td>{{.Member.Role}}</td>
+    <td>{{if .JoinedAt.Display}}<time datetime="{{.JoinedAt.RFC3339}}">{{.JoinedAt.Display}}</time>{{else}}—{{end}}</td>
     {{if $.Data.CanManageMembers}}
     <td>
-      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.UserID}}">
+      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.Member.UserID}}">
         <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
         <select name="role">
-          <option value="viewer" {{if eq .Role "viewer"}}selected{{end}}>{{t "public.pages.organization.roles.viewer"}}</option>
-          <option value="editor" {{if eq .Role "editor"}}selected{{end}}>{{t "public.pages.organization.roles.editor"}}</option>
-          <option value="admin" {{if eq .Role "admin"}}selected{{end}}>{{t "public.pages.organization.roles.admin"}}</option>
-          <option value="owner" {{if eq .Role "owner"}}selected{{end}}>{{t "public.pages.organization.roles.owner"}}</option>
+          <option value="viewer" {{if eq .Member.Role "viewer"}}selected{{end}}>{{t "public.pages.organization.roles.viewer"}}</option>
+          <option value="editor" {{if eq .Member.Role "editor"}}selected{{end}}>{{t "public.pages.organization.roles.editor"}}</option>
+          <option value="admin" {{if eq .Member.Role "admin"}}selected{{end}}>{{t "public.pages.organization.roles.admin"}}</option>
+          <option value="owner" {{if eq .Member.Role "owner"}}selected{{end}}>{{t "public.pages.organization.roles.owner"}}</option>
         </select>
         <button type="submit">{{t "public.pages.organization.set_role"}}</button>
       </form>
-      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.UserID}}/remove">
+      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.Member.UserID}}/remove">
         <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
         <button type="submit">{{t "public.pages.organization.remove_member"}}</button>
       </form>
@@ -72,17 +118,18 @@
 </table>
 
 {{if .Data.CanManageMembers}}
+<p><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}/security/sessions">{{t "public.pages.sessions"}}</a></p>
 <h3>{{t "public.pages.organization.invitations"}}</h3>
 <table>
   <tr><th>{{t "public.pages.email"}}</th><th>{{t "public.pages.organization.role"}}</th><th>{{t "public.pages.organization.uses"}}</th><th>{{t "public.pages.organization.expires"}}</th><th></th></tr>
   {{range .Data.Invites}}
   <tr>
-    <td>{{.Email}}</td>
-    <td>{{.Role}}</td>
-    <td>{{.UseCount}}/{{.MaxUses}}</td>
-    <td>{{.ExpiresAt}}</td>
+    <td>{{.Invite.Email}}</td>
+    <td>{{.Invite.Role}}</td>
+    <td>{{.Invite.UseCount}}/{{.Invite.MaxUses}}</td>
+    <td>{{if .ExpiresAt.Display}}<time datetime="{{.ExpiresAt.RFC3339}}">{{.ExpiresAt.Display}}</time>{{else}}—{{end}}</td>
     <td>
-      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/invites/{{.ID}}/revoke">
+      <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/invites/{{.Invite.ID}}/revoke">
         <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
         <button type="submit">{{t "public.pages.organization.revoke_invite"}}</button>
       </form>
@@ -110,6 +157,7 @@
 {{end}}
 
 <h3>{{t "public.pages.organization.dns_zones"}}</h3>
+{{if .Data.CanManageZones}}<p><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}/zone-migrations/live-preview">{{t "public.pages.zone.migration.title"}}</a></p>{{end}}
 <table>
   <tr><th>{{t "public.pages.zone.zone"}}</th><th>{{t "public.pages.zone.kind"}}</th><th>{{t "public.pages.zone.status"}}</th><th></th></tr>
   {{range .Data.Zones}}
@@ -131,6 +179,34 @@
       <option value="stub">{{t "public.pages.zone.kinds.stub"}}</option>
     </select>
   </label>
+  <label>{{t "public.pages.zone.primaries"}}
+    <textarea name="primaries" maxlength="8192" rows="3" spellcheck="false"></textarea>
+  </label>
+  <p class="muted">{{t "public.pages.zone.primaries_help"}}</p>
+  <label>{{t "public.pages.zone.also_notify"}}
+    <textarea name="also_notify" maxlength="8192" rows="3" spellcheck="false"></textarea>
+  </label>
+  <p class="muted">{{t "public.pages.zone.also_notify_help"}}</p>
+  {{if .Data.ZoneTemplates}}
+  <label>{{t "public.pages.zone.template"}}
+    <select name="template_id">
+      <option value="">{{t "public.pages.zone.no_template"}}</option>
+      {{range .Data.ZoneTemplates}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+    </select>
+  </label>
+  <details>
+    <summary>{{t "public.pages.zone.template_variables_help"}}</summary>
+    {{range .Data.ZoneTemplates}}
+    <section><h4>{{.Name}}</h4>
+      {{if .Description}}<p>{{.Description}}</p>{{end}}
+      {{if .Variables}}<ul>{{range .Variables}}<li><code>{{printf "${%s}" .Name}}</code>{{if .Default}} — {{t "public.pages.zone.default_value"}}: <code>{{.Default}}</code>{{end}}{{if .Description}} — {{.Description}}{{end}}</li>{{end}}</ul>{{end}}
+    </section>
+    {{end}}
+  </details>
+  <label>{{t "public.pages.zone.template_values"}}
+    <textarea name="variables_json" maxlength="16384" rows="4" spellcheck="false"></textarea>
+  </label>
+  {{end}}
   <button type="submit">{{t "public.pages.zone.create"}}</button>
 </form>
 {{end}}
@@ -169,4 +245,5 @@
 </form>
 {{end}}
 <p><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}/audit">{{t "public.pages.audit.title"}}</a></p>
+{{end}}
 {{end}}

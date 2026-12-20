@@ -63,6 +63,11 @@ func Dashboard(prefix, title string) ([]byte, error) {
 			prefix + "_auth_sessions_active",
 			"sum(rate(" + prefix + "_auth_attempts_total[5m])) by (status)",
 		}},
+		{"DNS Forwarders", "graph", []string{
+			prefix + "_dns_forwarder_healthy",
+			prefix + "_dns_forwarder_active",
+			prefix + "_dns_forwarder_probe_latency_seconds",
+		}},
 	}
 
 	var panels []grafanaPanel

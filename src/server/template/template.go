@@ -19,12 +19,13 @@ import (
 	"strings"
 	"time"
 
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 )
 
 //go:embed layout/*.tmpl page/*.tmpl partial/*.tmpl partial/public/*.tmpl partial/account/*.tmpl partial/admin/*.tmpl
-//go:embed auth/*.tmpl user/*.tmpl org/*.tmpl admin/*.tmpl
+//go:embed auth/*.tmpl user/*.tmpl org/*.tmpl admin/*.tmpl component/*.tmpl
 var templateFiles embed.FS
 
 // Viewer is the signed-in account a page renders navigation for. A nil
@@ -59,19 +60,38 @@ type NotificationItem struct {
 // NotificationCenter is the server-built notification data for the
 // currently authenticated account. URLs are scoped by the caller.
 type NotificationCenter struct {
-	Enabled     bool
-	UnreadCount int
-	Items       []NotificationItem
-	ListURL     string
-	ReadAllURL  string
-	ClearURL    string
-	CSRF        string
+	Enabled      bool
+	ConfirmClear bool
+	UnreadCount  int
+	Items        []NotificationItem
+	ListURL      string
+	ReadAllURL   string
+	ClearURL     string
+	WSURL        string
+	CSRF         string
+}
+
+// AnnouncementView is the sanitized banner data for one active site notice.
+type AnnouncementView struct {
+	ID          string
+	Type        string
+	Title       string
+	Message     string
+	Dismissible bool
+}
+
+// AdminServerStatus carries the health presentation shown in the admin footer.
+type AdminServerStatus struct {
+	Healthy    bool
+	Degraded   bool
+	StatusText string
 }
 
 // Page is the data every template receives.
 type Page struct {
 	// Title names the document.
-	Title string
+	Title        string
+	ServerStatus AdminServerStatus
 	// BuildStamp is the running version and commit used for static assets.
 	BuildStamp          string
 	FooterVersion       string
@@ -84,7 +104,30 @@ type Page struct {
 	I2PEnabled          bool
 	I2PRunning          bool
 	// AppName is the configured application name, shown in the header.
-	AppName string
+	AppName             string
+	BrandTitle          string
+	BrandLogoURL        string
+	BrandLogoMobileURL  string
+	BrandLogoDesktopURL string
+	FaviconURL          string
+	FaviconAppleURL     string
+	FaviconVariants     []FaviconVariantView
+	DocumentTitle       string
+	MetaDescription     string
+	SEOKeywords         string
+	SEOAuthor           string
+	CanonicalURL        string
+	RobotsDirective     string
+	OGImageURL          string
+	OpenGraphEnabled    bool
+	OpenGraphType       string
+	OpenGraphSite       string
+	TwitterEnabled      bool
+	TwitterCard         string
+	TwitterHandle       string
+	TwitterCreator      string
+	ExtraMetaTags       []MetaTagView
+	VerificationTags    []MetaTagView
 	// Language is the document language attribute, an i18n.Supported()
 	// code. Direction() derives dir="ltr"/"rtl" from it.
 	Language string
@@ -108,18 +151,29 @@ type Page struct {
 	MultiUserEnabled   bool
 	RegistrationOpen   bool
 	NotificationCenter NotificationCenter
+	Announcements      []AnnouncementView
 	// Notice is a neutral message shown above the content.
 	Notice string
 	// Error is a failure message shown above the content.
 	Error string
 	// ConsentBanner is true until the visitor stores a cookie choice.
-	ConsentBanner bool
+	ConsentBanner             bool
+	ShowConsentPreferences    bool
+	ConsentPreferencesEnabled bool
+	ConsentAnalyticsEnabled   bool
+	ConsentPreferences        bool
+	ConsentAnalytics          bool
+	IsPreferencesPage         bool
 	// TrackingHead contains consent-gated external provider tags.
 	TrackingHead template.HTML
 	// TrackingNoscript contains the optional Simple Analytics body pixel.
 	TrackingNoscript template.HTML
 	// ConsentMessage is the configured consent notice.
-	ConsentMessage string
+	ConsentMessage         string
+	ConsentPolicyText      string
+	ConsentAcceptText      string
+	ConsentDeclineText     string
+	ConsentPreferencesText string
 	// ConsentPolicyURL links to the configured cookie policy, when set.
 	ConsentPolicyURL     string
 	GlobalPrivacyControl bool
@@ -160,6 +214,18 @@ type Page struct {
 	OperatorContentPresent map[string]bool
 }
 
+type FaviconVariantView struct {
+	Size string
+	URL  string
+}
+
+// MetaTagView is one validated meta name or property rendered by the shared head.
+type MetaTagView struct {
+	Name     string
+	Property string
+	Content  string
+}
+
 // Direction returns "rtl" for a right-to-left language (Arabic) and
 // "ltr" otherwise, for the document's dir="" attribute per PART 31
 // a11y requirements.
@@ -185,7 +251,7 @@ func RelativeTime(lang string, created time.Time) string {
 	case elapsed < 48*time.Hour:
 		return i18n.Translate(lang, "notifications.yesterday")
 	default:
-		return created.Format("2006-01-02")
+		return commonformat.FormatDateWithPreferences(created, lang, "auto")
 	}
 }
 
@@ -251,11 +317,11 @@ func New() (*Set, error) {
 }
 
 func layoutForPage(name string) string {
-	if strings.HasPrefix(name, "admin") && name != "adminmaintenance" {
+	if strings.HasPrefix(name, "admin") {
 		return "admin"
 	}
 	switch name {
-	case "account", "audit", "domain", "notifications", "org", "orgprofile", "orgs", "profile", "secret", "security", "settings", "tokens", "zone", "zonehistory", "zoneversion":
+	case "account", "audit", "bindmigration", "notifications", "notificationsettings", "org", "orgprofile", "orgs", "profile", "secret", "security", "settings", "tokens", "useragents", "zone", "zonehistory", "zoneversion":
 		return "account"
 	default:
 		return "public"
@@ -299,7 +365,6 @@ func (s *Set) Render(w http.ResponseWriter, status int, name string, data Page) 
 	if err := rendered.ExecuteTemplate(buf, "base", data); err != nil {
 		return err
 	}
-
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, err = w.Write(buf.bytes)

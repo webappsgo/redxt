@@ -72,9 +72,10 @@ func TestAdminPasskeyChallengeIsOriginBoundAndSingleUse(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	challenge := AdminPasskeyChallenge{AdminID: account.ID, ChallengeIDHash: security.HashToken("opaque-id"),
+		ChallengeIDEncrypted: "ciphertext", OptionsJSON: `{"publicKey":{"challenge":"challenge"}}`,
 		SessionData: `{"challenge":"opaque"}`, Origin: "https://admin.example.test", RPID: "admin.example.test",
 		Name: "Laptop", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}
-	if err := s.SaveAdminPasskeyChallenge(ctx, challenge); err != nil {
+	if _, err := s.SaveAdminPasskeyChallenge(ctx, challenge); err != nil {
 		t.Fatalf("SaveAdminPasskeyChallenge: %v", err)
 	}
 	got, err := s.ConsumeAdminPasskeyChallenge(ctx, account.ID, challenge.ChallengeIDHash, now.Add(time.Minute))
@@ -109,6 +110,29 @@ func TestAdminPasskeyLoginChallengeBindsPartialSessionAndIsSingleUse(t *testing.
 	}
 	if _, err := s.ConsumeAdminPasskeyLoginChallenge(ctx, account.ID, challenge.PartialTokenHash, challenge.ChallengeIDHash, now.Add(time.Minute)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("replayed login challenge error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAdminPasskeyReauthenticationChallengeIsSingleUse(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	account, err := s.CreateAdmin(ctx, Admin{Username: "passkey-reauth-admin", PasswordHash: "hash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	challenge := AdminPasskeyChallenge{AdminID: account.ID, ChallengeIDHash: security.HashToken("reauth-challenge"),
+		SessionData: `{"challenge":"opaque"}`, Origin: "https://admin.example.test", RPID: "admin.example.test",
+		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)}
+	if err := s.SaveAdminPasskeyReauthChallenge(ctx, challenge); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ConsumeAdminPasskeyReauthChallenge(ctx, account.ID, challenge.ChallengeIDHash, now.Add(time.Minute))
+	if err != nil || got.Origin != challenge.Origin || got.RPID != challenge.RPID || got.SessionData != challenge.SessionData {
+		t.Fatalf("consumed reauthentication challenge = %+v, error = %v", got, err)
+	}
+	if _, err := s.ConsumeAdminPasskeyReauthChallenge(ctx, account.ID, challenge.ChallengeIDHash, now.Add(time.Minute)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("replayed reauthentication challenge error = %v, want ErrNotFound", err)
 	}
 }
 
@@ -240,7 +264,7 @@ func TestAdminMFAStorageDoesNotReadRegularUserTOTP(t *testing.T) {
 		t.Fatalf("insert Regular User: %v", err)
 	}
 	if _, err = database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`INSERT INTO totp_secrets (user_id, secret_encrypted) SELECT id, ? FROM users WHERE username = ?`, "user-ciphertext", "regular"); err != nil {
+		`INSERT INTO totp_secrets (user_type, user_id, secret, state) SELECT 'user', id, ?, 'active' FROM users WHERE username = ?`, "enc:v1:user-ciphertext", "regular"); err != nil {
 		t.Fatalf("insert Regular User TOTP: %v", err)
 	}
 	if _, err := s.AdminTOTP(ctx, admin.ID); !errors.Is(err, ErrNotFound) {

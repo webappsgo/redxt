@@ -26,6 +26,7 @@ func sampleAuditEntry() AuditEntry {
 			"mfa_method": "totp",
 		},
 		Result: ResultSuccess,
+		Source: AuditSourceMCP,
 	}
 }
 
@@ -39,7 +40,7 @@ func TestAuditEntryShape(t *testing.T) {
 	}
 	line := lines[0]
 
-	keys := []string{`"id":`, `"time":`, `"event":`, `"category":`, `"severity":`, `"actor":`, `"target":`, `"details":`, `"result":`, `"node_id":`}
+	keys := []string{`"id":`, `"time":`, `"event":`, `"category":`, `"severity":`, `"actor":`, `"target":`, `"details":`, `"result":`, `"node_id":`, `"source":"mcp"`}
 	previous := -1
 	for _, key := range keys {
 		idx := strings.Index(line, key)
@@ -64,6 +65,9 @@ func TestAuditEntryShape(t *testing.T) {
 	}
 	if decoded.NodeID != "node-1" {
 		t.Errorf("node_id = %q, want node-1", decoded.NodeID)
+	}
+	if decoded.Source != AuditSourceMCP {
+		t.Errorf("source = %q, want %q", decoded.Source, AuditSourceMCP)
 	}
 	if time.Time(decoded.Time).IsZero() {
 		t.Error("audit time was not filled in")

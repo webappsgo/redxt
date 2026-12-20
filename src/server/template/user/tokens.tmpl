@@ -4,6 +4,13 @@
   <h1 class="page-title">{{t "tokens.title"}}</h1>
   <p class="page-lead">{{t "tokens.lead"}}</p>
 </header>
+{{if .Data.CreatedSecret}}
+<section class="section-card" aria-labelledby="created-token-heading">
+  <h2 id="created-token-heading">{{t "tokens.created_title"}}</h2>
+  <p>{{t "tokens.one_time"}}</p>
+  <p class="admin-code-block"><code class="copy-value api-token long-string">{{.Data.CreatedSecret}}</code> <button class="copy-btn" type="button" data-js-copy data-copied-label="{{t "tokens.copied"}}" data-copy-error-label="{{t "tokens.copy_error"}}" aria-label="{{t "tokens.copy_button"}}" hidden><span class="copy-text" aria-live="polite">{{t "tokens.copy_button"}}</span></button></p>
+</section>
+{{end}}
 <section class="section-card" aria-labelledby="token-list-heading">
   <h2 id="token-list-heading">{{t "tokens.yours"}}</h2>
   {{if .Data.Tokens}}
@@ -17,9 +24,9 @@
         <td><code class="api-token">{{.Masked}}</code></td>
         <td>{{.Scope}}</td>
         <td>{{.Role}}</td>
-        <td>{{.CreatedAt}}</td>
-        <td>{{if .LastUsedAt.IsZero}}—{{else}}{{.LastUsedAt}}{{end}}</td>
-        <td>{{if .ExpiresAt.IsZero}}{{t "tokens.never"}}{{else}}{{.ExpiresAt}}{{end}}</td>
+        <td><time datetime="{{.CreatedAtView.RFC3339}}">{{.CreatedAtView.Display}}</time></td>
+        <td>{{if .LastUsedAtView.Display}}<time datetime="{{.LastUsedAtView.RFC3339}}">{{.LastUsedAtView.Display}}</time>{{else}}—{{end}}</td>
+        <td>{{if .HasExpiresAt}}<time datetime="{{.ExpiresAtView.RFC3339}}">{{.ExpiresAtView.Display}}</time>{{else}}{{t "tokens.never"}}{{end}}</td>
         <td>{{if .RevokedAt.IsZero}}<span class="badge badge-success">{{t "tokens.active"}}</span>{{else}}<span class="badge badge-muted">{{t "tokens.revoked"}}</span>{{end}}</td>
         <td>
           {{if .RevokedAt.IsZero}}

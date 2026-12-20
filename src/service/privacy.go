@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"time"
 
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/store"
@@ -78,6 +79,8 @@ func (s *Service) RequestUserData(ctx context.Context, userID int64, binding, ki
 	}
 	if !created {
 		capability = ""
+	} else {
+		s.auditPrivacyRequest(ctx, "compliance.data_request_created", request, "queued")
 	}
 	return PrivacyDataRequest{Request: request, Capability: capability}, nil
 }
@@ -89,6 +92,24 @@ func (s *Service) UserDataRequest(ctx context.Context, userID int64, id string) 
 		return store.PrivacyRequest{}, mapStoreErr(err)
 	}
 	return request, nil
+}
+
+func (s *Service) auditPrivacyRequest(ctx context.Context, event string, request store.PrivacyRequest, state string) {
+	if s.privacyAudit == nil {
+		return
+	}
+	details := map[string]any{
+		"request_id": request.ID,
+		"subject_id": request.SubjectID,
+		"kind":       request.Kind,
+		"state":      state,
+		"created_at": request.CreatedAt.UTC().Format(time.RFC3339),
+		"updated_at": s.now().UTC().Format(time.RFC3339),
+	}
+	if request.ExportSize > 0 {
+		details["export_size"] = request.ExportSize
+	}
+	_ = s.privacyAudit(ctx, event, details)
 }
 
 // CancelUserDataDeletion cancels a queued deletion with a fresh proof bound
@@ -108,6 +129,7 @@ func (s *Service) CancelUserDataDeletion(ctx context.Context, userID int64, bind
 	if err != nil {
 		return store.PrivacyRequest{}, mapStoreErr(err)
 	}
+	s.auditPrivacyRequest(ctx, "compliance.data_request_cancelled", request, "cancelled")
 	return request, nil
 }
 

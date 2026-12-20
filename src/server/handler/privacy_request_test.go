@@ -147,7 +147,7 @@ func TestPrivacyDeletionAPIRequiresConfirmationAndReturnsCapabilityOnce(t *testi
 	if page.Code != http.StatusOK || page.Header().Get("Cache-Control") != "no-store" || page.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(page.Body.String(), `name="capability"`) {
 		t.Fatalf("status capability page = %d %s", page.Code, page.Body.String())
 	}
-	if _, err := ts.db.Exec(`UPDATE privacy_requests SET available_at = ? WHERE id = ?`, time.Now().Add(-time.Second).Unix(), first.Data.RequestID); err != nil {
+	if _, err := ts.db.Exec(`UPDATE privacy_requests SET run_after = ? WHERE id = ?`, time.Now().Add(-time.Second).Unix(), first.Data.RequestID); err != nil {
 		t.Fatal(err)
 	}
 	if processed, err := ts.svc.ProcessPrivacyDeletion(context.Background(), "handler-delete-worker"); err != nil || !processed {

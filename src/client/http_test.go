@@ -9,19 +9,22 @@ import (
 	"testing"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/common/i18n"
 )
 
 func TestHTTPClientGetSendsIdentityHeaders(t *testing.T) {
-	var gotUA, gotAuth string
+	var gotUA, gotAuth, gotLanguage string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUA = r.Header.Get("User-Agent")
 		gotAuth = r.Header.Get("Authorization")
+		gotLanguage = r.Header.Get("Accept-Language")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer srv.Close()
 
 	client := NewHTTPClient(srv.URL, "usr_api_secret")
+	client.Language = "fr"
 	var out map[string]any
 	if _, err := client.Get("/ping", &out); err != nil {
 		t.Fatalf("Get() error: %v", err)
@@ -32,6 +35,9 @@ func TestHTTPClientGetSendsIdentityHeaders(t *testing.T) {
 	if gotAuth != "Bearer usr_api_secret" {
 		t.Errorf("Authorization = %q, want Bearer usr_api_secret", gotAuth)
 	}
+	if gotLanguage != "fr" {
+		t.Errorf("Accept-Language = %q, want fr", gotLanguage)
+	}
 	if out["ok"] != true {
 		t.Errorf("decoded body = %v, want ok:true", out)
 	}
@@ -39,8 +45,11 @@ func TestHTTPClientGetSendsIdentityHeaders(t *testing.T) {
 
 func TestHTTPClientNoServerConfigured(t *testing.T) {
 	client := NewHTTPClient("", "")
+	client.Language = "es"
 	if _, err := client.Get("/ping", nil); err == nil {
 		t.Fatal("Get() expected error when no server is configured")
+	} else if err.Error() != i18n.Translate("es", "cli.client_no_server_configured") {
+		t.Fatalf("Get() error = %q, want localized no-server message", err)
 	}
 }
 

@@ -170,7 +170,7 @@ func HTMLDocument(o Options, p Payload, lang string) string {
 	b.WriteString(`  <link rel="stylesheet" href="/static/css/common.css?v=` + stamp + `">` + "\n")
 	b.WriteString(`  <link rel="stylesheet" href="/static/css/runtime.css?v=` + stamp + `-` + o.Config.ToastRuntimeStamp() + `">` + "\n")
 	b.WriteString(`  <link rel="stylesheet" href="/static/css/components.css?v=` + stamp + `">` + "\n")
-	b.WriteString(`  <link rel="stylesheet" href="/static/css/app.css?v=` + stamp + `">` + "\n")
+	b.WriteString(`  <link rel="stylesheet" href="/static/css/public.css?v=` + stamp + `">` + "\n")
 	b.WriteString(`  <script src="/static/js/app.js?v=` + stamp + `" defer></script>` + "\n")
 	b.WriteString("</head>\n")
 	b.WriteString("<body>\n")

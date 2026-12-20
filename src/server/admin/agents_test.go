@@ -3,7 +3,9 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +42,14 @@ func TestAgentConnectionCommandKeepsTokenOutOfProcessArguments(t *testing.T) {
 	wantPowerShell := `'adm_secret-value' | & 'redxt-agent.exe' --server 'https://agent.example.test/o''neil' --token-file -`
 	if powershell != wantPowerShell || strings.Contains(powershell, "--token adm_secret-value") {
 		t.Fatalf("AgentPowerShellConnectionCommand() = %q, want %q", powershell, wantPowerShell)
+	}
+	orgCommand := OrgAgentConnectionCommand("https://agent.example.test/base", "org_secret", "acme-team")
+	if !strings.HasSuffix(orgCommand, "--org 'acme-team'") || strings.Contains(orgCommand, "--token org_secret") {
+		t.Fatalf("OrgAgentConnectionCommand() = %q", orgCommand)
+	}
+	orgPowerShell := OrgAgentPowerShellConnectionCommand("https://agent.example.test/base", "org_secret", "acme-team")
+	if !strings.HasSuffix(orgPowerShell, "--org 'acme-team'") || strings.Contains(orgPowerShell, "--token org_secret") {
+		t.Fatalf("OrgAgentPowerShellConnectionCommand() = %q", orgPowerShell)
 	}
 }
 
@@ -93,25 +103,53 @@ func TestAdminAgentRegistrationHeartbeatAndReport(t *testing.T) {
 	if _, err := svc.RegisterAdminAgent(ctx, tokenID, registration, "192.0.2.10:4321"); !errors.Is(err, ErrAgentConflict) {
 		t.Fatalf("second registration error = %v, want ErrAgentConflict", err)
 	}
-	updated, err := svc.HeartbeatAdminAgent(ctx, tokenID, AgentHeartbeat{UptimeSeconds: 90, IntervalSeconds: 45, Version: "1.2.4"}, "2001:db8::1")
+	_, encryptionPublicKey, err := security.GenerateAgentEncryptionKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateAgentEncryptionKeyPair: %v", err)
+	}
+	encodedEncryptionPublicKey := base64.RawURLEncoding.EncodeToString(encryptionPublicKey)
+	updated, err := svc.HeartbeatAdminAgent(ctx, tokenID, AgentHeartbeat{UptimeSeconds: 90, IntervalSeconds: 45, Version: "1.2.4", UpdateRequired: "1.3.0", PolicyState: "key_unknown", NetworkAddresses: []string{"192.168.2.10", "fe80::2", "192.168.2.10"}, PublicAddresses: []string{"8.8.8.8", "2606:4700:4700::1111"}, InstructionPublicKey: encodedEncryptionPublicKey}, "2001:db8::1")
 	if err != nil {
 		t.Fatalf("HeartbeatAdminAgent: %v", err)
 	}
-	if updated.UptimeSeconds != 90 || updated.IntervalSeconds != 45 || updated.Version != "1.2.4" || updated.IPAddress != "2001:db8::1" {
+	if updated.UptimeSeconds != 90 || updated.IntervalSeconds != 45 || updated.Version != "1.2.4" || updated.IPAddress != "2001:db8::1" || updated.UpdateRequired != "1.3.0" || updated.PolicyState != "key_unknown" || updated.Health != "warn" || !slices.Equal(updated.NetworkAddresses, []string{"192.168.2.10", "fe80::2"}) || !slices.Equal(updated.PublicAddresses, []string{"2606:4700:4700::1111", "8.8.8.8"}) {
 		t.Fatalf("heartbeat result = %+v", updated)
+	}
+	var storedInstructionKey string
+	if err := database.QueryRowContext(ctx, serverDB, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&storedInstructionKey) },
+		`SELECT instruction_public_key FROM agents WHERE id = ?`, agent.ID); err != nil || storedInstructionKey != encodedEncryptionPublicKey {
+		t.Fatalf("stored agent instruction key = %q, error = %v", storedInstructionKey, err)
+	}
+	if _, err := svc.HeartbeatAdminAgent(ctx, tokenID, AgentHeartbeat{IntervalSeconds: 60, NetworkAddresses: []string{"127.0.0.1"}}, ""); !errors.Is(err, ErrAgentInvalid) {
+		t.Fatalf("loopback network address error = %v, want ErrAgentInvalid", err)
+	}
+	if _, err := svc.HeartbeatAdminAgent(ctx, tokenID, AgentHeartbeat{UptimeSeconds: 90, IntervalSeconds: 45, PolicyState: "invalid"}, ""); !errors.Is(err, ErrAgentInvalid) {
+		t.Fatalf("invalid policy state error = %v, want ErrAgentInvalid", err)
+	}
+	reset, err := svc.HeartbeatAdminAgent(ctx, tokenID, AgentHeartbeat{UptimeSeconds: 90, IntervalSeconds: 45}, "")
+	if err != nil || reset.PolicyState != "ok" || !slices.Equal(reset.NetworkAddresses, []string{"192.168.2.10", "fe80::2"}) {
+		t.Fatalf("omitted policy state = %+v, error = %v; want ok", reset, err)
 	}
 	percent := 12.5
 	used, total := int64(10), int64(100)
 	sample := AgentMetric{RecordedAt: time.Now().UTC(), CPUPercent: &percent, MemoryUsedBytes: &used, MemoryTotalBytes: &total,
 		CustomMetrics: map[string]any{"dns_queries": 42}}
-	if err := svc.ReportAdminAgent(ctx, tokenID, []AgentMetric{sample}, "2001:db8::1"); err != nil {
+	samples := make([]AgentMetric, 101)
+	for i := range samples {
+		samples[i] = sample
+	}
+	if err := svc.ReportAdminAgent(ctx, tokenID, samples, "2001:db8::1"); err != nil {
 		t.Fatalf("ReportAdminAgent: %v", err)
 	}
 	var count int
 	if err := database.QueryRowContext(ctx, serverDB, database.TimeoutSimple,
 		func(row *sql.Row) error { return row.Scan(&count) },
-		`SELECT COUNT(*) FROM agent_metrics WHERE agent_id = ?`, agent.ID); err != nil || count != 1 {
-		t.Fatalf("agent metric count = %d, error = %v", count, err)
+		`SELECT COUNT(*) FROM agent_metrics WHERE agent_id = ?`, agent.ID); err != nil || count != len(samples) {
+		t.Fatalf("agent metric count = %d, want %d, error = %v", count, len(samples), err)
+	}
+	if err := svc.ReportAdminAgent(ctx, tokenID, make([]AgentMetric, maxAgentReportSamples+1), "2001:db8::1"); !errors.Is(err, ErrAgentInvalid) {
+		t.Fatalf("oversized agent report error = %v, want ErrAgentInvalid", err)
 	}
 	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite,
 		`UPDATE agent_metrics SET recorded_at = ? WHERE agent_id = ?`, database.FormatTime(time.Now().UTC().Add(-2*time.Minute)), agent.ID); err != nil {
@@ -139,6 +177,59 @@ func TestAdminAgentRegistrationHeartbeatAndReport(t *testing.T) {
 	}
 }
 
+func TestNormalizeAgentNetworkAddresses(t *testing.T) {
+	got, err := normalizeAgentNetworkAddresses([]string{"fe80::1", "192.168.2.10", "192.168.2.10"})
+	if err != nil {
+		t.Fatalf("normalizeAgentNetworkAddresses: %v", err)
+	}
+	if !slices.Equal(got, []string{"192.168.2.10", "fe80::1"}) {
+		t.Fatalf("normalized addresses = %v", got)
+	}
+	for _, address := range []string{"127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::", "224.0.0.1", "not-an-ip"} {
+		if _, err := normalizeAgentNetworkAddresses([]string{address}); !errors.Is(err, ErrAgentInvalid) {
+			t.Errorf("normalizeAgentNetworkAddresses(%q) error = %v, want ErrAgentInvalid", address, err)
+		}
+	}
+	tooMany := make([]string, maxAgentNetworkAddresses+1)
+	for i := range tooMany {
+		tooMany[i] = "192.168.2.10"
+	}
+	if _, err := normalizeAgentNetworkAddresses(tooMany); !errors.Is(err, ErrAgentInvalid) {
+		t.Fatalf("oversized address list error = %v, want ErrAgentInvalid", err)
+	}
+}
+
+func TestEncodeAgentPublicAddresses(t *testing.T) {
+	for _, address := range []string{"8.8.8.8", "2001:4860:4860::8888"} {
+		if _, err := encodeAgentPublicAddresses([]string{address}); err != nil {
+			t.Fatalf("encodeAgentPublicAddresses(%q): %v", address, err)
+		}
+	}
+	duplicate, err := encodeAgentPublicAddresses([]string{"8.8.8.8", "8.8.8.8"})
+	if err != nil || duplicate != `["8.8.8.8"]` {
+		t.Fatalf("duplicate public IPv4 addresses = %v, error = %v; want one canonical address", duplicate, err)
+	}
+	got, err := encodeAgentPublicAddresses([]string{"8.8.8.8", "2001:4860:4860::8888"})
+	if err != nil {
+		t.Fatalf("encodeAgentPublicAddresses: %v", err)
+	}
+	if got != `["2001:4860:4860::8888","8.8.8.8"]` {
+		t.Fatalf("encoded public addresses = %v", got)
+	}
+	for _, addresses := range [][]string{
+		{"192.168.2.1"},
+		{"127.0.0.1"},
+		{"::1"},
+		{"not-an-ip"},
+		{"8.8.8.8", "1.1.1.1"},
+		{"2001:4860:4860::8888", "2606:4700:4700::1111"},
+	} {
+		if _, err := encodeAgentPublicAddresses(addresses); !errors.Is(err, ErrAgentInvalid) {
+			t.Errorf("encodeAgentPublicAddresses(%v) error = %v, want ErrAgentInvalid", addresses, err)
+		}
+	}
+}
+
 func TestCreateAgentTokenAndRegistrationValidation(t *testing.T) {
 	svc, serverDB := newTestService(t)
 	admin := createTestAdmin(t, svc, serverDB)
@@ -147,6 +238,9 @@ func TestCreateAgentTokenAndRegistrationValidation(t *testing.T) {
 	}
 	if err := validateAgentRegistration(AgentRegistration{Hostname: "bad host", OS: "linux", Arch: "amd64", Version: "1", IntervalSeconds: 60}); !errors.Is(err, ErrAgentInvalid) {
 		t.Fatalf("invalid hostname error = %v, want ErrAgentInvalid", err)
+	}
+	if err := validateAgentRegistration(AgentRegistration{Hostname: "agent.example.test", OS: "linux", Arch: "amd64", Version: "1", IntervalSeconds: 60, InstructionPublicKey: "invalid"}); !errors.Is(err, ErrAgentInvalid) {
+		t.Fatalf("invalid instruction public key error = %v, want ErrAgentInvalid", err)
 	}
 	if err := validateAgentMetric(AgentMetric{RecordedAt: time.Now(), CPUPercent: func() *float64 { value := 101.0; return &value }()}, time.Now()); !errors.Is(err, ErrAgentInvalid) {
 		t.Fatalf("out-of-range metric error = %v, want ErrAgentInvalid", err)

@@ -1,6 +1,7 @@
 const CACHE_VERSION = '__ASSET_STAMP__';
-const CACHE_NAME = `redxt-cache-${CACHE_VERSION}`;
-const STRINGS_CACHE = 'redxt-offline-strings';
+const APP_NAME = __APP_NAME__;
+const CACHE_NAME = `${APP_NAME}-cache-${CACHE_VERSION}`;
+const STRINGS_CACHE = `${APP_NAME}-offline-strings`;
 const PRECACHE_ASSETS = __PRECACHE_ASSETS__;
 const NAV_TIMEOUT_MS = 8000;
 const FETCH_TIMEOUT_MS = 30000;
@@ -21,7 +22,7 @@ self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const names = await caches.keys();
     await Promise.all(names
-      .filter(name => name.startsWith('redxt-cache-') && name !== CACHE_NAME)
+      .filter(name => name.startsWith(`${APP_NAME}-cache-`) && name !== CACHE_NAME)
       .map(name => caches.delete(name)));
     await pruneExpiredStaticAssets();
     await self.clients.claim();

@@ -25,7 +25,8 @@ func TestSecurityKeyFilesAreIncludedAndRestored(t *testing.T) {
 		}
 	}
 	var sourceLock sync.Mutex
-	sourceService := &Service{Project: "redxt", Paths: source, SecurityLock: &sourceLock}
+	sourceService := newTestBackupService(source)
+	sourceService.SecurityLock = &sourceLock
 	created, err := sourceService.CreateManual(CreateOptions{CreatedBy: "test"})
 	if err != nil {
 		t.Fatalf("CreateManual: %v", err)

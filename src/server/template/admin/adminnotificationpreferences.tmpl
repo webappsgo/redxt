@@ -1,0 +1,48 @@
+{{define "content"}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{.Base}}/{{.AdminName}}/notifications">← {{t "notifications.history"}}</a></nav>
+  <h1 class="page-title">{{t "notifications.preferences_title"}}</h1>
+  <p class="page-lead">{{t "notifications.preferences_description"}}</p>
+</header>
+<section class="section-card admin-notification-preferences" aria-labelledby="admin-notification-preferences-title">
+  <h2 id="admin-notification-preferences-title">{{t "notifications.preferences_title"}}</h2>
+  <form method="post" action="{{.Base}}/{{.AdminName}}/notifications/preferences">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <div class="table-wrapper admin-notification-preferences-table">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">{{t "notifications.event"}}</th>
+            <th scope="col">{{t "notifications.channel_webui"}}</th>
+            <th scope="col">{{t "notifications.channel_email"}}</th>
+          </tr>
+        </thead>
+        <tbody>
+        {{range .Data.Rows}}
+          <tr>
+            <th scope="row">
+              <span>{{.Label}}</span>
+              <span class="admin-notification-category">{{.Category}}</span>
+              {{if .Required}}<span class="badge">{{t "notifications.required"}}</span>{{end}}
+            </th>
+            <td>
+              <label class="admin-notification-choice">
+                <input type="checkbox" name="webui.{{.Event}}" value="true" {{if .WebUI}}checked{{end}} {{if .Required}}disabled aria-label="{{.Label}}: {{t "notifications.channel_webui"}} ({{t "notifications.required"}})"{{else}}aria-label="{{.Label}}: {{t "notifications.channel_webui"}}"{{end}}>
+                <span>{{if .WebUI}}{{t "notifications.on"}}{{else}}{{t "notifications.off"}}{{end}}</span>
+              </label>
+            </td>
+            <td>
+              <label class="admin-notification-choice">
+                <input type="checkbox" name="email.{{.Event}}" value="true" {{if .Email}}checked{{end}} {{if .Required}}disabled aria-label="{{.Label}}: {{t "notifications.channel_email"}} ({{t "notifications.required"}})"{{else}}aria-label="{{.Label}}: {{t "notifications.channel_email"}}"{{end}}>
+                <span>{{if .Email}}{{t "notifications.on"}}{{else}}{{t "notifications.off"}}{{end}}</span>
+              </label>
+            </td>
+          </tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+    <button class="btn btn-primary" type="submit">{{t "notifications.save_preferences"}}</button>
+  </form>
+</section>
+{{end}}

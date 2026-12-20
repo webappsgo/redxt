@@ -267,7 +267,7 @@ func (h *Handler) applyGuestPreferences(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	consent := readPrivacyConsent(r)
-	blocked := !h.config.Server.Privacy.Cookies.Preferences.Enabled || !consent.Preferences || h.privacyOptOutSignal(r)
+	blocked := !h.config.Server.Privacy.Cookies.PreferencesEnabled || !consent.Preferences || h.privacyOptOutSignal(r)
 	applied := make([]string, 0, len(valid))
 	if blocked {
 		for key := range valid {

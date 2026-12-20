@@ -12,35 +12,49 @@ import (
 // recorded under one of these names, so the trail can be filtered by
 // what happened rather than by parsing free text.
 const (
-	EventOrgCreated       = "org.created"
-	EventOrgUpdated       = "org.updated"
-	EventOrgDeleted       = "org.deleted"
-	EventOrgTransferred   = "org.transferred"
-	EventMemberInvited    = "member.invited"
-	EventMemberJoined     = "member.joined"
-	EventMemberRoleSet    = "member.role_changed"
-	EventMemberRemoved    = "member.removed"
-	EventInviteRevoked    = "invite.revoked"
-	EventTokenIssued      = "token.created"
-	EventTokenRevoked     = "token.revoked"
-	EventZoneGranted      = "zone.granted"
-	EventZoneRevoked      = "zone.revoked"
-	EventZoneCreated      = "zone.created"
-	EventZoneVerified     = "zone.verified"
-	EventZoneUpdated      = "zone.updated"
-	EventZoneDeleted      = "zone.deleted"
-	EventDNSSECKeyCreated = "dnssec.key_created"
-	EventRecordCreated    = "record.created"
-	EventRecordUpdated    = "record.updated"
-	EventRecordDeleted    = "record.deleted"
-	EventDomainAdded      = "domain.added"
-	EventDomainVerified   = "domain.verified"
-	EventDomainFailed     = "domain.verification_failed"
-	EventDomainActivated  = "domain.activated"
-	EventDomainSuspended  = "domain.suspended"
-	EventDomainRemoved    = "domain.removed"
-	EventDomainSSLIssued  = "domain.ssl_issued"
-	EventDomainSSLFailure = "domain.ssl_failed"
+	EventOrgCreated                      = "org.created"
+	EventOrgUpdated                      = "org.updated"
+	EventOrgDeleted                      = "org.deleted"
+	EventOrgTransferred                  = "org.transferred"
+	EventMemberInvited                   = "member.invited"
+	EventMemberJoined                    = "member.joined"
+	EventMemberRoleSet                   = "member.role_changed"
+	EventMemberRemoved                   = "member.removed"
+	EventInviteRevoked                   = "invite.revoked"
+	EventTokenIssued                     = "token.created"
+	EventTokenRevoked                    = "token.revoked"
+	EventZoneGranted                     = "zone.granted"
+	EventZoneRevoked                     = "zone.revoked"
+	EventZoneCreated                     = "zone.created"
+	EventZoneVerified                    = "zone.verified"
+	EventZoneUpdated                     = "zone.updated"
+	EventZoneDeleted                     = "zone.deleted"
+	EventDNSSECKeyCreated                = "dnssec.key_created"
+	EventDNSSECKeyStateChanged           = "dnssec.key_state_changed"
+	EventDNSSECKeyRotationStarted        = "dnssec.key_rotation_started"
+	EventTSIGKeyCreated                  = "tsig.key_created"
+	EventTSIGKeyUpdated                  = "tsig.key_updated"
+	EventTSIGKeyRevoked                  = "tsig.key_revoked"
+	EventGSSTSIGIdentityCreated          = "gss_tsig.identity_created"
+	EventGSSTSIGIdentityUpdated          = "gss_tsig.identity_updated"
+	EventGSSTSIGIdentityRevoked          = "gss_tsig.identity_revoked"
+	EventSIG0IdentityCreated             = "sig0.identity_created"
+	EventSIG0IdentityUpdated             = "sig0.identity_updated"
+	EventSIG0IdentityRevoked             = "sig0.identity_revoked"
+	EventRecordCreated                   = "record.created"
+	EventRecordUpdated                   = "record.updated"
+	EventRecordDeleted                   = "record.deleted"
+	EventDNSUpdateAttempt                = "dns.update_attempt"
+	EventDomainAdded                     = "domain.added"
+	EventDomainVerificationTokenReissued = "domain.verification_token_reissued"
+	EventDomainVerified                  = "domain.verified"
+	EventDomainFailed                    = "domain.verification_failed"
+	EventDomainActivated                 = "domain.activated"
+	EventDomainSuspended                 = "domain.suspended"
+	EventDomainRemoved                   = "domain.removed"
+	EventDomainDeleted                   = "domain.deleted"
+	EventDomainSSLIssued                 = "domain.ssl_issued"
+	EventDomainSSLFailure                = "domain.ssl_failed"
 )
 
 // RecordOrgAudit appends one organization audit row.
@@ -118,11 +132,17 @@ func (s *Store) RecordDomainAudit(ctx context.Context, e model.AuditEntry) error
 	if details == "" {
 		details = "{}"
 	}
+	var domainName string
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&domainName) },
+		`SELECT domain FROM custom_domains WHERE id = ?`, e.SubjectID); err != nil {
+		return err
+	}
 	_, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`INSERT INTO custom_domain_audit (domain_id, event, actor_type,
+		`INSERT INTO custom_domain_audit_history (domain_id, domain_name, action, actor_type,
 			actor_id, details, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		e.SubjectID, e.Event, e.ActorType, nullInt(e.ActorID), details,
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		e.SubjectID, domainName, e.Event, e.ActorType, nullInt(e.ActorID), details,
 		database.FormatTime(now()))
 	return err
 }
@@ -134,8 +154,8 @@ func (s *Store) ListDomainAudit(ctx context.Context, domainID int64, limit int) 
 	}
 
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
-		`SELECT id, domain_id, event, actor_type, actor_id, details, created_at
-		 FROM custom_domain_audit WHERE domain_id = ?
+		`SELECT id, domain_id, action, actor_type, actor_id, details, created_at
+		 FROM custom_domain_audit_history WHERE domain_id = ?
 		 ORDER BY id DESC LIMIT ?`, domainID, limit)
 	if err != nil {
 		return nil, err

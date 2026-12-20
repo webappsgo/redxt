@@ -157,7 +157,7 @@ func (s *Service) verifyReauthPasskey(ctx context.Context, userID int64, binding
 		return err
 	}
 	credential, err := wa.ValidateLogin(passkeyWebAuthnUser{account: account, credentials: credentials}, session, parsed)
-	if err != nil || credential == nil || !credential.Flags.UserVerified {
+	if err != nil || credential == nil || !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
 		return ErrInvalidCredentials
 	}
 	for _, key := range keys {

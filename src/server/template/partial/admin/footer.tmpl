@@ -2,8 +2,17 @@
   <div class="admin-footer-content">
     <span class="admin-footer-version"><a href="{{.Base}}/info">{{.AppName}} {{.BuildStamp}}</a></span>
     <span class="admin-footer-separator" aria-hidden="true">•</span>
-    <span class="admin-footer-docs"><a href="https://webappsgo-redxt.readthedocs.io" target="_blank" rel="noopener">Docs</a></span>
-    <span class="admin-footer-separator" aria-hidden="true">•</span>
-    <span class="admin-footer-status"><a href="/server/healthz">Status</a></span>
+    <a class="admin-footer-status" href="/server/healthz" title="View server health" aria-label="Server health: {{if .ServerStatus.StatusText}}{{.ServerStatus.StatusText}}{{else}}Issues{{end}}">
+      {{if .ServerStatus.Healthy}}
+        <span class="admin-footer-status-indicator status-ok" aria-hidden="true">●</span>
+        <span>{{if .ServerStatus.StatusText}}{{.ServerStatus.StatusText}}{{else}}Healthy{{end}}</span>
+      {{else if .ServerStatus.Degraded}}
+        <span class="admin-footer-status-indicator status-warning" aria-hidden="true">●</span>
+        <span>{{if .ServerStatus.StatusText}}{{.ServerStatus.StatusText}}{{else}}Degraded{{end}}</span>
+      {{else}}
+        <span class="admin-footer-status-indicator status-error" aria-hidden="true">●</span>
+        <span>{{if .ServerStatus.StatusText}}{{.ServerStatus.StatusText}}{{else}}Issues{{end}}</span>
+      {{end}}
+    </a>
   </div>
 </footer>{{end}}

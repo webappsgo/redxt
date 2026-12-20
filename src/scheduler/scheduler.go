@@ -34,10 +34,11 @@ type Logger interface {
 // entry is the scheduler's in-memory bookkeeping for one registered
 // task, layered on top of the persisted scheduler_tasks row.
 type entry struct {
-	task    Task
-	sched   *schedule
-	next    time.Time
-	running bool
+	task        Task
+	sched       *schedule
+	next        time.Time
+	running     bool
+	pendingTask *Task
 }
 
 // Scheduler is the always-running internal task runner AI.md PART 19
@@ -51,6 +52,7 @@ type Scheduler struct {
 	catchUpWindow time.Duration
 	metrics       MetricsRecorder
 	log           Logger
+	onError       func(context.Context, string, error)
 
 	mu      sync.Mutex
 	entries map[string]*entry
@@ -62,6 +64,14 @@ type Scheduler struct {
 	running      atomic.Bool
 	heartbeat    atomic.Int64
 	healthMaxAge atomic.Int64
+}
+
+// SetErrorHandler installs a callback for tasks that remain failed after
+// their configured retry has completed.
+func (s *Scheduler) SetErrorHandler(handler func(context.Context, string, error)) {
+	s.mu.Lock()
+	s.onError = handler
+	s.mu.Unlock()
 }
 
 // New builds a Scheduler bound to db, identifying itself as nodeID in
@@ -90,6 +100,9 @@ func New(db *database.DB, nodeID string, timezone *time.Location, catchUpWindow 
 // task table, so Register returns the parse error rather than
 // silently dropping the task.
 func (s *Scheduler) Register(t Task) error {
+	if t.Timeout <= 0 {
+		t.Timeout = time.Hour
+	}
 	sched, err := ParseSchedule(t.Schedule)
 	if err != nil {
 		return err
@@ -302,6 +315,11 @@ func (s *Scheduler) runEntry(e *entry) {
 		}
 		s.mu.Lock()
 		e.running = false
+		if e.pendingTask != nil {
+			e.task = *e.pendingTask
+			e.sched, _ = ParseSchedule(e.task.Schedule)
+			e.pendingTask = nil
+		}
 		finished := s.nowFn()
 		next, err := e.sched.Next(finished, s.timezone)
 		if err == nil {
@@ -312,7 +330,7 @@ func (s *Scheduler) runEntry(e *entry) {
 	}()
 
 	if e.task.ClusterAware {
-		got, err := acquireLock(ctx, s.db, "scheduler:"+e.task.Name, s.nodeID, now)
+		got, err := acquireLock(ctx, s.db, "scheduler:"+e.task.Name, s.nodeID, now, e.task.Timeout)
 		if err != nil {
 			s.log.Errorf("scheduler: acquire lock for %s: %v", e.task.Name, err)
 			return
@@ -326,21 +344,43 @@ func (s *Scheduler) runEntry(e *entry) {
 	s.execute(ctx, e.task)
 }
 
-// execute runs one task occurrence, retrying once after RetryDelay
-// when it fails and RetryOnFail is set, and records the outcome to
+// execute runs one task occurrence, applying configured retries when
+// RetryOnFail is set, and records the outcome to
 // scheduler_history and the metrics registry either way.
 func (s *Scheduler) execute(ctx context.Context, t Task) {
+	if t.Timeout <= 0 {
+		t.Timeout = time.Hour
+	}
+	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
+	defer cancel()
 	started := s.nowFn()
 	err := t.Run(ctx)
 
-	if err != nil && t.RetryOnFail {
-		s.log.Warnf("scheduler: task %s failed, retrying in %s: %v", t.Name, t.RetryDelay, err)
-		select {
-		case <-time.After(t.RetryDelay):
-		case <-s.stop:
-			return
+	if err != nil && t.RetryOnFail && (t.RetryIf == nil || t.RetryIf(err)) {
+		delays := t.RetryDelays
+		if len(delays) == 0 {
+			delays = []time.Duration{t.RetryDelay}
 		}
-		err = t.Run(ctx)
+		for _, delay := range delays {
+			s.log.Warnf("scheduler: task %s failed, retrying in %s: %v", t.Name, delay, err)
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-s.stop:
+				timer.Stop()
+				return
+			}
+			err = t.Run(ctx)
+			if err == nil {
+				break
+			}
+			if t.RetryIf != nil && !t.RetryIf(err) {
+				break
+			}
+		}
 	}
 
 	finished := s.nowFn()
@@ -350,6 +390,12 @@ func (s *Scheduler) execute(ctx context.Context, t Task) {
 		status = "failed"
 		message = err.Error()
 		s.log.Errorf("scheduler: task %s failed: %v", t.Name, err)
+		s.mu.Lock()
+		onError := s.onError
+		s.mu.Unlock()
+		if onError != nil {
+			onError(ctx, t.Name, err)
+		}
 	}
 
 	if recErr := recordRun(ctx, s.db, t.Name, s.nodeID, status, message, finished.Sub(started), started, finished); recErr != nil {

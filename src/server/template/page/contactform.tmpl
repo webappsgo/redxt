@@ -1,8 +1,14 @@
 {{define "content"}}
 
-  <h1 id="contact-form-title">{{if eq .Data.Form.Type "abuse"}}{{t "public.security.report_abuse"}}{{else if eq .Data.Form.Type "dmca"}}{{t "public.security.send_dmca"}}{{else}}{{t "public.security.privacy_request"}}{{end}}</h1>
-  <p>{{t "public.security.contact_reports_intro"}}</p>
+  <header class="page-header">
+    <nav class="breadcrumb" aria-label="{{t "public.security.title"}}"><a href="{{.Base}}/server/security">← {{t "public.security.title"}}</a></nav>
+    <h1 class="page-title">{{if eq .Data.Form.Type "abuse"}}{{t "public.security.report_abuse"}}{{else if eq .Data.Form.Type "dmca"}}{{t "public.security.send_dmca"}}{{else}}{{t "public.security.privacy_request"}}{{end}}</h1>
+    <p class="page-lead">{{t "public.security.contact_reports_intro"}}</p>
+  </header>
+  <section class="section-card" aria-labelledby="contact-form-details">
+    <h2 id="contact-form-details">{{t "common.details"}}</h2>
   <form method="post" action="{{.Base}}/server/contact">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
     <input type="hidden" name="type" value="{{.Data.Form.Type}}"><input type="hidden" name="form_token" value="{{.Data.Form.FormToken}}"><input type="hidden" name="step" value="submit">
     <label>{{t "public.security.name"}} <span>{{t "public.security.required"}}</span><input name="name" maxlength="100" required value="{{.Data.Form.Name}}"></label>
     <label>{{t "public.security.email"}} <span>{{t "public.security.required"}}</span><input name="email" type="email" maxlength="254" required value="{{.Data.Form.Email}}"></label>
@@ -25,5 +31,6 @@
     <fieldset><legend>{{t "public.security.captcha"}}</legend><p>{{.Data.CaptchaQuestion}}</p><input type="hidden" name="captcha_id" value="{{.Data.CaptchaID}}"><label>{{t "public.security.answer"}} <input name="captcha_answer" inputmode="numeric" required></label></fieldset>
     <button type="submit">{{t "public.security.review_report"}}</button>
   </form>
+  </section>
   <p>{{t "public.security.security_report_prompt"}} <a href="{{.Base}}/server/security">{{t "public.security.title"}}</a>.</p>
 {{end}}

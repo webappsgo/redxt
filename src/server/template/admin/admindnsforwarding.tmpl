@@ -1,0 +1,18 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_dns_forwarding.title"}}</h1><p class="admin-muted">{{t "admin_dns_forwarding.lead"}}</p></header>
+{{if .Data.Error}}<section class="admin-panel"><p role="alert">{{.Data.Error}}</p></section>{{end}}
+<section class="admin-panel">
+<form method="post" action="{{.Base}}/dns/forwarding" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "admin_dns_forwarding.rules"}}
+    <textarea name="rules_json" rows="22" class="long-string" spellcheck="false" required>{{.Data.RulesJSON}}</textarea>
+    <small>{{t "admin_dns_forwarding.rules_help"}}</small>
+  </label>
+  <label>{{t "admin_dns_forwarding.groups"}}
+    <textarea name="groups_json" rows="14" class="long-string" spellcheck="false" required>{{.Data.GroupsJSON}}</textarea>
+    <small>{{t "admin_dns_forwarding.groups_help"}}</small>
+  </label>
+  <button type="submit">{{t "admin_dns_forwarding.save"}}</button>
+</form>
+</section>
+{{end}}

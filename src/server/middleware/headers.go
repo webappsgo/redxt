@@ -112,6 +112,10 @@ type HeadersOptions struct {
 	// emitted only when the request itself arrived over TLS: sending it
 	// on a plaintext response is meaningless and RFC 6797 forbids it.
 	HSTS config.HSTS
+	// CurrentHSTS returns the live HSTS policy when config reload is enabled.
+	CurrentHSTS func() config.HSTS
+	// CSPEnabled returns the live CSP enforcement switch when config reload is enabled.
+	CSPEnabled func() bool
 
 	// COOP, COEP and CORP override the cross-origin isolation defaults.
 	// Empty values select DefaultCOOP, DefaultCOEP and DefaultCORP.
@@ -149,6 +153,8 @@ func DefaultHeadersOptions(cfg *config.Config) HeadersOptions {
 	apiBase := cfg.APIBasePath()
 	return HeadersOptions{
 		HSTS:                  cfg.Web.HSTS,
+		CurrentHSTS:           func() config.HSTS { return cfg.Web.HSTS },
+		CSPEnabled:            func() bool { return cfg.Web.CSP.Enabled },
 		ContentSecurityPolicy: trackingCSP(DefaultCSP(apiBase, nil), cfg.Server.Tracking),
 		PermissionsPolicy:     DefaultPermissionsPolicy(),
 		ReportURL:             ReportURLFunc(apiBase),
@@ -226,7 +232,10 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 			h.Set(HeaderCOOP, coop)
 			h.Set(HeaderCOEP, coep)
 			h.Set(HeaderCORP, corp)
-			h.Set(cspHeader, csp)
+			cspEnabled := opts.CSPEnabled == nil || opts.CSPEnabled()
+			if cspEnabled {
+				h.Set(cspHeader, csp)
+			}
 			h.Set(HeaderPermissionsPolicy, permissions)
 
 			endpoint := reportURL(req)
@@ -240,7 +249,11 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 				}
 			}
 
-			if value := hstsValue(opts.HSTS); value != "" && req.TLS != nil {
+			hsts := opts.HSTS
+			if opts.CurrentHSTS != nil {
+				hsts = opts.CurrentHSTS()
+			}
+			if value := hstsValue(hsts); value != "" && req.TLS != nil {
 				h.Set(HeaderHSTS, value)
 			}
 			if revokes(req) {

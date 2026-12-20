@@ -7,10 +7,10 @@
   <tr><th>{{t "public.pages.zone.version"}}</th><th>{{t "public.pages.zone.serial"}}</th><th>{{t "public.pages.zone.created"}}</th><th>{{t "public.pages.zone.summary"}}</th></tr>
   {{range .Data.Versions}}
   <tr>
-    <td><a href="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/history/{{.ID}}">{{.ID}}</a></td>
-    <td>{{.Serial}}</td>
-    <td>{{.CreatedAt}}</td>
-    <td class="long-string">{{.Summary}}</td>
+    <td><a href="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/history/{{.Version.ID}}">{{.Version.ID}}</a></td>
+    <td>{{.Version.Serial}}</td>
+    <td>{{if .CreatedAt.Display}}<time datetime="{{.CreatedAt.RFC3339}}">{{.CreatedAt.Display}}</time>{{else}}—{{end}}</td>
+    <td class="long-string">{{.Version.Summary}}</td>
   </tr>
   {{end}}
 </table>

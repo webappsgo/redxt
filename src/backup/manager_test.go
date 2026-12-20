@@ -7,6 +7,23 @@ import (
 	"time"
 )
 
+type backupAuditEntry struct {
+	event  string
+	level  string
+	actor  string
+	source string
+	data   map[string]any
+}
+
+type backupAuditCapture struct {
+	entries []backupAuditEntry
+}
+
+func (capture *backupAuditCapture) RecordAudit(event, level, actor string, data map[string]any, source string) error {
+	capture.entries = append(capture.entries, backupAuditEntry{event: event, level: level, actor: actor, source: source, data: data})
+	return nil
+}
+
 func TestListTestAndDeleteProtectIncrementalBase(t *testing.T) {
 	paths := newTestPaths(t)
 	now := time.Date(2025, time.January, 2, 2, 0, 0, 0, time.UTC)
@@ -77,14 +94,31 @@ func TestListTestAndDeleteProtectIncrementalBase(t *testing.T) {
 			t.Errorf("TestDefault(%s): %v", result.Filename, result.Err)
 		}
 	}
-	if err := service.Delete(first.Full.Filename, "tester"); !errors.Is(err, ErrBackupBaseInUse) {
-		t.Fatalf("Delete retained base error = %v, want ErrBackupBaseInUse", err)
+	audit := &backupAuditCapture{}
+	service.Audit = audit
+	dependents, err := service.DeleteWithDetailsSource(first.Full.Filename, "tester", "mcp")
+	if !errors.Is(err, ErrBackupBaseInUse) || len(dependents) != 1 || dependents[0] != second.DailyIncremental.Filename {
+		t.Fatalf("DeleteWithDetails dependents/error = %v/%v, want %q and ErrBackupBaseInUse", dependents, err, second.DailyIncremental.Filename)
+	}
+	if len(audit.entries) != 1 || audit.entries[0].event != EventDeleteRejected || audit.entries[0].actor != "tester" ||
+		audit.entries[0].data["filename"] != first.Full.Filename || audit.entries[0].source != "mcp" {
+		t.Fatalf("rejected delete audit = %+v", audit.entries)
+	}
+	if audit.entries[0].data["actor"] != "tester" || audit.entries[0].data["reason"] == "" {
+		t.Fatalf("rejected delete audit actor/reason = %+v", audit.entries[0].data)
+	}
+	auditedDependents, ok := audit.entries[0].data["dependent_incrementals"].([]string)
+	if !ok || len(auditedDependents) != 1 || auditedDependents[0] != second.DailyIncremental.Filename {
+		t.Fatalf("rejected delete audit dependents = %#v", audit.entries[0].data["dependent_incrementals"])
 	}
 	if err := service.Delete("../server.yml", "tester"); !errors.Is(err, ErrBackupNotFound) {
 		t.Fatalf("Delete traversal filename error = %v, want ErrBackupNotFound", err)
 	}
 	if err := service.Delete(second.DailyIncremental.Filename, "tester"); err != nil {
 		t.Fatalf("Delete incremental: %v", err)
+	}
+	if len(audit.entries) != 2 || audit.entries[1].event != EventDeleted || audit.entries[1].data["deleted_by"] != "tester" {
+		t.Fatalf("successful delete audit = %+v", audit.entries)
 	}
 	if err := service.Delete(first.Full.Filename, "tester"); err != nil {
 		t.Fatalf("Delete former base after incremental removal: %v", err)
@@ -93,15 +127,15 @@ func TestListTestAndDeleteProtectIncrementalBase(t *testing.T) {
 
 func TestRestoreNamedVerifiesListedArchiveAndRejectsTraversal(t *testing.T) {
 	paths := newTestPaths(t)
-	service := &Service{Project: "redxt", Paths: paths}
+	service := newTestBackupService(paths)
 	created, err := service.CreateManual(CreateOptions{CreatedBy: "tester"})
 	if err != nil {
 		t.Fatalf("CreateManual: %v", err)
 	}
-	if _, err := service.RestoreNamed("../server.yml", "", "tester", RestoreAuthContext{IsRoot: true}); !errors.Is(err, ErrBackupNotFound) {
+	if _, err := service.RestoreNamed("../server.yml", "", "", "tester", "", RestoreAuthContext{IsRoot: true}); !errors.Is(err, ErrBackupNotFound) {
 		t.Fatalf("RestoreNamed traversal error = %v, want ErrBackupNotFound", err)
 	}
-	result, err := service.RestoreNamed(created.Filename, "", "tester", RestoreAuthContext{IsRoot: true})
+	result, err := service.RestoreNamed(created.Filename, "", "", "tester", "", RestoreAuthContext{IsRoot: true})
 	if err != nil {
 		t.Fatalf("RestoreNamed valid archive: %v", err)
 	}

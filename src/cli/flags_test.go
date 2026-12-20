@@ -154,6 +154,16 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseUsageUsesLanguageFlag(t *testing.T) {
+	var output strings.Builder
+	if _, err := Parse("redxt", []string{"--lang", "es", "--unknown"}, &output); err == nil {
+		t.Fatal("Parse succeeded with an unknown flag")
+	}
+	if !strings.Contains(output.String(), "Configuración del servidor:") {
+		t.Fatalf("parse usage did not honor --lang: %q", output.String())
+	}
+}
+
 // TestParseSubcommandFlags covers the PART 8 subcommand forms, including
 // the dash-prefixed --service values and the bare-flag defaults.
 func TestParseSubcommandFlags(t *testing.T) {
@@ -218,6 +228,19 @@ func TestParseSubcommandFlags(t *testing.T) {
 	}
 }
 
+func TestParseMaintenanceSecretRotationFlags(t *testing.T) {
+	parsed, err := Parse("redxt", []string{"--confirm", "encryption_key", "--reason", "scheduled maintenance rotation", "--maintenance", "secret", "rotate", "encryption_key"}, io.Discard)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if parsed.Confirm != "encryption_key" || parsed.Reason != "scheduled maintenance rotation" || parsed.Maintenance != "secret" {
+		t.Fatalf("parsed sensitive maintenance flags = (%q, %q, %q)", parsed.Confirm, parsed.Reason, parsed.Maintenance)
+	}
+	if !reflect.DeepEqual(parsed.MaintenanceArgs, []string{"rotate", "encryption_key"}) {
+		t.Fatalf("MaintenanceArgs = %#v", parsed.MaintenanceArgs)
+	}
+}
+
 // TestParseUnknownFlag confirms an unknown flag is an error the caller
 // handles rather than an os.Exit inside the flag package.
 func TestParseUnknownFlag(t *testing.T) {
@@ -227,6 +250,35 @@ func TestParseUnknownFlag(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Usage:") {
 		t.Fatalf("usage output missing: %q", out.String())
+	}
+}
+
+func TestBooleanFlagsUseSharedAliasesAndConfigFallback(t *testing.T) {
+	var output strings.Builder
+	set, err := Parse("redxt", []string{"--debug=affirmative", "--i2p=aye"}, &output)
+	if err != nil || set.DebugFlag() == nil || !*set.DebugFlag() || !set.I2PSet || !set.I2P {
+		t.Fatalf("extended config boolean flags = %#v, error = %v", set, err)
+	}
+	unset, err := Parse("redxt", []string{"--debug=invalid", "--i2p=invalid"}, &output)
+	if err != nil || unset.DebugSet || unset.I2PSet {
+		t.Fatalf("invalid config flags did not fall through: %#v, error = %v", unset, err)
+	}
+	if _, err := Parse("redxt", []string{"--daemon=none"}, &output); err == nil {
+		t.Fatal("strict daemon flag accepted an invalid boolean")
+	}
+}
+
+func TestParseRejectsUnsafeDirectoryFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"--config", "../outside"},
+		{"--data", "data/../outside"},
+		{"--cache", "cache\npath"},
+		{"--log="},
+		{"--backup", ""},
+	} {
+		if _, err := Parse("redxt", args, io.Discard); err == nil {
+			t.Errorf("Parse(%q) error = nil, want invalid directory path", args)
+		}
 	}
 }
 

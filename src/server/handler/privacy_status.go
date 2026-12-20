@@ -7,7 +7,7 @@ import (
 )
 
 var privacyStatusForm = template.Must(template.New("privacy-status").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Deletion request status</title><link rel="stylesheet" href="/static/css/common.css"><link rel="stylesheet" href="/static/css/runtime.css"><link rel="stylesheet" href="/static/css/components.css"><link rel="stylesheet" href="/static/css/app.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Deletion request status</title><link rel="stylesheet" href="/static/css/common.css"><link rel="stylesheet" href="/static/css/runtime.css"><link rel="stylesheet" href="/static/css/components.css"><link rel="stylesheet" href="/static/css/public.css"></head>
 <body><main><h1>Deletion request status</h1>{{if .Terminal}}<p>Request {{.RequestID}} finished with status: {{.Status}}.</p>{{if .ErrorCode}}<p>Result code: {{.ErrorCode}}</p>{{end}}{{else}}<p>Enter the one-time status capability you received when requesting account deletion.</p><form method="post" action="/users/data/requests/{{.RequestID}}/status"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="capability">Status capability</label><input id="capability" name="capability" type="password" autocomplete="off" required><button type="submit">Check status</button></form>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}{{end}}</main></body></html>`))
 
 type privacyStatusPage struct {

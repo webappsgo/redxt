@@ -50,6 +50,8 @@ jobs:
 
       - name: Set build info
         id: metadata
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
           IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
@@ -61,6 +63,13 @@ jobs:
           COMMIT_ID=$(git rev-parse --short=7 HEAD)
           echo "COMMIT_ID=$COMMIT_ID" >> "$GITHUB_ENV"
           echo "commit_id=$COMMIT_ID" >> "$GITHUB_OUTPUT"
+          # site.txt takes precedence; otherwise use the provider secret or an empty value.
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="$SECRET_OFFICIAL_SITE"; fi
+          if [ "$SITE" != "$(printf '%s' "$SITE" | tr -d '\n')" ]; then echo "::error::OFFICIAL_SITE must be one line"; exit 1; fi
+          case "$SITE" in ''|http://*|https://*) ;; *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;; esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
+          echo "OFFICIAL_SITE=$SITE" >> "$GITHUB_ENV"
+          echo "official_site=$SITE" >> "$GITHUB_OUTPUT"
           YYMM=$(date +"%y%m")
           echo "YYMM=$YYMM" >> "$GITHUB_ENV"
           echo "yymm=$YYMM" >> "$GITHUB_OUTPUT"
@@ -128,6 +137,7 @@ jobs:
             BUILD_DATE=${{ steps.metadata.outputs.build_date }}
             BUILD_EPOCH=${{ steps.metadata.outputs.build_epoch }}
             COMMIT_ID=${{ steps.metadata.outputs.commit_id }}
+            OFFICIAL_SITE=${{ steps.metadata.outputs.official_site }}
           labels: |
             org.opencontainers.image.vendor=${{ github.repository_owner }}
             org.opencontainers.image.authors=${{ github.repository_owner }}
@@ -216,6 +226,7 @@ jobs:
             BUILD_DATE=${{ steps.metadata.outputs.build_date }}
             BUILD_EPOCH=${{ steps.metadata.outputs.build_epoch }}
             COMMIT_ID=${{ steps.metadata.outputs.commit_id }}
+            OFFICIAL_SITE=${{ steps.metadata.outputs.official_site }}
           labels: |
             org.opencontainers.image.vendor=${{ github.repository_owner }}
             org.opencontainers.image.authors=${{ github.repository_owner }}

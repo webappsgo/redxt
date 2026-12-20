@@ -9,8 +9,7 @@ import (
 )
 
 // defaultTemplates embeds every built-in email template listed in AI.md
-// PART 18 "Default Templates": the welcome template's admin and user
-// variants plus the other 22 named templates, one file per name.
+// PART 18 "Default Templates", with a separate file for each name.
 //
 //go:embed templates/*.txt
 var defaultTemplates embed.FS
@@ -28,6 +27,8 @@ var TemplateNames = []string{
 	"2fa_enabled",
 	"2fa_disabled",
 	"password_changed",
+	"recovery_key_used",
+	"recovery_keys_low",
 	"token_regenerated",
 	"backup_complete",
 	"backup_failed",
@@ -39,6 +40,7 @@ var TemplateNames = []string{
 	"shutdown",
 	"update_available",
 	"update_installed",
+	"update_failed",
 	"breach_notification",
 	"breach_admin_alert",
 	"test",

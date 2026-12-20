@@ -136,9 +136,9 @@ func printUpdateCheckStatus(ctx context.Context, streams IO, resolved paths.Path
 	}
 	if taskStatus == "failed" {
 		if state == nil {
-			_, _ = fmt.Fprintln(streams.Out, "Update check task: failed; no successful result is available")
+			streams.diagnostic("Warning: update check task failed; no successful result is available")
 		} else {
-			_, _ = fmt.Fprintln(streams.Out, "Update check task: failed; showing last successful result")
+			streams.diagnostic("Warning: update check task failed; showing last successful result")
 		}
 	}
 	if state == nil {
@@ -160,6 +160,7 @@ func printUpdateCheckStatus(ctx context.Context, streams IO, resolved paths.Path
 // updateCommand runs the PART 8 --update subcommands, which print and
 // exit without starting a server.
 func updateCommand(ctx context.Context, opts *cli.Options, name string, streams IO) int {
+	streams.Program = name
 	resolved := paths.ResolveWith(overridesFrom(opts))
 	if updateRequiresServiceUser(opts) && paths.StartedElevated() && runtime.GOOS != "windows" {
 		identity, err := ensureServiceIdentity(resolved)
@@ -179,13 +180,13 @@ func updateCommand(ctx context.Context, opts *cli.Options, name string, streams 
 			err = svcmgr.DropPrivileges(identity.UID, identity.GID)
 		}
 		if err != nil {
-			_, _ = fmt.Fprintf(streams.Err, "update: prepare service user: %v\n", err)
+			streams.diagnostic("update: prepare service user: %v", err)
 			return ExitFailure
 		}
 	}
 	cfg, err := config.Load(resolved)
 	if err != nil {
-		_, _ = fmt.Fprintf(streams.Err, "update: %v\n", err)
+		streams.diagnostic("update: %v", err)
 		return ExitFailure
 	}
 
@@ -199,17 +200,17 @@ func updateCommand(ctx context.Context, opts *cli.Options, name string, streams 
 		if release, err := client.CheckLatest(ctx, current, branch); err == nil && release != nil {
 			latest = release.TagName
 		}
-		_, _ = fmt.Fprint(streams.Out, cli.UpdateHelp(name, current, branch, latest))
+		_, _ = fmt.Fprint(streams.Out, cli.UpdateHelp(name, current, branch, latest, opts.Lang))
 		return ExitOK
 
 	case "check":
 		release, err := client.CheckLatest(ctx, current, branch)
 		if err != nil {
-			_, _ = fmt.Fprintf(streams.Err, "update: %v\n", err)
+			streams.diagnostic("update: %v", err)
 			return ExitFailure
 		}
 		if err := saveUpdateCheckState(ctx, resolved, cfg.Server.Database, branch, current, release, time.Now().UTC()); err != nil {
-			_, _ = fmt.Fprintf(streams.Err, "update: save check result: %v\n", err)
+			streams.diagnostic("update: save check result: %v", err)
 			return ExitFailure
 		}
 		if release == nil {
@@ -221,9 +222,41 @@ func updateCommand(ctx context.Context, opts *cli.Options, name string, streams 
 		return ExitOK
 
 	case "yes":
-		release, err := client.UpdateWithDataDir(ctx, current, branch, resolved.Data, resolved.Binary, paths.ProjectName())
+		logConfig := cfg.Server.Logs
+		logConfig.Audit.Enabled = true
+		auditLog, err := logging.New(logConfig, resolved.Logs, logging.Options{Version: current})
 		if err != nil {
-			_, _ = fmt.Fprintf(streams.Err, "update: %v\n", err)
+			streams.diagnostic("update: open audit log: %v", err)
+			return ExitFailure
+		}
+		defer func() { _ = auditLog.Close() }()
+		audit := func(event update.ManualUpdateAuditEvent) {
+			severity, result := logging.SeverityInfo, logging.ResultSuccess
+			if event.Event == "update.rollback_started" || event.Event == "update.rolled_back" || event.Event == "update.rollback_completed" {
+				severity = logging.SeverityWarn
+			}
+			if event.Event == "update.rollback_failed" {
+				severity, result = logging.SeverityError, logging.ResultFailure
+			}
+			details := map[string]any{
+				"previous_version":  event.PreviousVersion,
+				"attempted_version": event.AttemptedVersion,
+			}
+			if event.FailureStage != "" {
+				details["failure_stage"] = event.FailureStage
+			}
+			if event.Reason != "" {
+				details["reason"] = event.Reason
+			}
+			auditLog.Audit(logging.AuditEntry{
+				Event: event.Event, Category: logging.CategoryServer, Severity: severity,
+				Actor:   logging.AuditActor{Type: logging.ActorSystem, ID: "update"},
+				Details: details, Result: result,
+			})
+		}
+		release, err := client.UpdateWithDataDirAudited(ctx, current, branch, resolved.Data, resolved.Binary, paths.ProjectName(), audit)
+		if err != nil {
+			streams.diagnostic("update: %v", err)
 			return ExitFailure
 		}
 		if release == nil {
@@ -235,19 +268,19 @@ func updateCommand(ctx context.Context, opts *cli.Options, name string, streams 
 
 	case "branch":
 		if len(opts.UpdateArgs) == 0 {
-			_, _ = fmt.Fprintf(streams.Err, "update: branch requires a name (stable, beta, or daily)\n")
+			streams.diagnostic("update: branch requires a name (stable, beta, or daily)")
 			return ExitUsage
 		}
 		if err := update.SetBranch(cfg, opts.UpdateArgs[0]); err != nil {
-			_, _ = fmt.Fprintf(streams.Err, "update: %v\n", err)
+			streams.diagnostic("update: %v", err)
 			return ExitUsage
 		}
 		_, _ = fmt.Fprintf(streams.Out, "Update branch set to %s\n", opts.UpdateArgs[0])
 		return ExitOK
 	}
 
-	_, _ = fmt.Fprintf(streams.Err, "update: unknown command %q\n", opts.Update)
-	_, _ = fmt.Fprint(streams.Err, cli.UpdateHelp(name, current, branch, ""))
+	streams.diagnostic("update: unknown command %q", opts.Update)
+	_, _ = fmt.Fprint(streams.Err, cli.UpdateHelp(name, current, branch, "", opts.Lang))
 	return ExitUsage
 }
 

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/common/i18n"
 )
 
 func TestInlineSetupWizardChecksAndSavesServer(t *testing.T) {
@@ -21,14 +23,14 @@ func TestInlineSetupWizardChecksAndSavesServer(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cli.yml")
 	var out strings.Builder
-	result, err := inlineSetupWizard(strings.NewReader(server.URL+"\n\n\n"), &out, &strings.Builder{}, path, path, false, DefaultConfig())
+	result, err := inlineSetupWizard(strings.NewReader(server.URL+"\n\n\n"), &out, &strings.Builder{}, path, path, false, DefaultConfig(), "en")
 	if err != nil {
 		t.Fatalf("inlineSetupWizard() error = %v", err)
 	}
 	if result.server != server.URL || result.token != "" {
 		t.Fatalf("setup result = %#v", result)
 	}
-	if !strings.Contains(out.String(), "Connected to redxt 1.2.3") {
+	if !strings.Contains(out.String(), i18n.TranslateFormat("en", "client_setup.connected", map[string]string{"name": "redxt", "version": "1.2.3"})) {
 		t.Fatalf("setup output = %q", out.String())
 	}
 	data, err := os.ReadFile(path)
@@ -58,7 +60,7 @@ func TestInlineSetupWizardChecksSuppliedToken(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	var out strings.Builder
-	result, err := inlineSetupWizard(strings.NewReader(server.URL+"\nuser-token\ny\n"), &out, &strings.Builder{}, filepath.Join(dir, "cli.yml"), filepath.Join(dir, "cli.yml"), false, DefaultConfig())
+	result, err := inlineSetupWizard(strings.NewReader(server.URL+"\nuser-token\ny\n"), &out, &strings.Builder{}, filepath.Join(dir, "cli.yml"), filepath.Join(dir, "cli.yml"), false, DefaultConfig(), "en")
 	if err != nil {
 		t.Fatalf("inlineSetupWizard() error = %v", err)
 	}
@@ -67,5 +69,30 @@ func TestInlineSetupWizardChecksSuppliedToken(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "user-token") {
 		t.Fatalf("wizard output exposed the token: %q", out.String())
+	}
+}
+
+func TestInlineSetupWizardUsesSelectedLanguage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"ok":true,"data":{"api":{"current_version":"v1"},"name":"redxt","version":"1.2.3"}}`)
+	}))
+	defer server.Close()
+	var out strings.Builder
+	dir := t.TempDir()
+	_, err := inlineSetupWizard(strings.NewReader(server.URL+"\n\n\n"), &out, &strings.Builder{}, filepath.Join(dir, "cli.yml"), filepath.Join(dir, "cli.yml"), false, DefaultConfig(), "es")
+	if err != nil {
+		t.Fatalf("inlineSetupWizard() error = %v", err)
+	}
+	for _, key := range []string{"intro", "server_url_prompt", "api_token_prompt", "save_config_prompt"} {
+		if message := i18n.Translate("es", "client_setup."+key); !strings.Contains(out.String(), message) {
+			t.Errorf("Spanish setup output is missing %q: %q", message, out.String())
+		}
+	}
+	connected := i18n.TranslateFormat("es", "client_setup.connected", map[string]string{"name": "redxt", "version": "1.2.3"})
+	if !strings.Contains(out.String(), connected) {
+		t.Errorf("Spanish setup output is missing %q: %q", connected, out.String())
+	}
+	if !isSetupAffirmative("sí", "es") || !isSetupAffirmative("ja", "de") || !isSetupAffirmative("はい", "ja") || isSetupAffirmative("nein", "de") {
+		t.Fatal("localized setup confirmation parsing is incorrect")
 	}
 }

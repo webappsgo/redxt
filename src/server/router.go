@@ -11,6 +11,7 @@ import (
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/offline"
 	"github.com/webappsgo/redxt/src/ssl"
+	"github.com/webappsgo/redxt/src/swagger"
 )
 
 // Routes carries the handlers the router mounts. A nil field means the
@@ -18,8 +19,12 @@ import (
 // does not mount its paths; the routes that PART 14 itself owns (the
 // index, health, and autodiscover) fall back to handlers built here.
 type Routes struct {
+	// APIRegistry is the validated route contract shared by discovery documents.
+	APIRegistry *swagger.Registry
 	// Index answers GET / with the web interface.
 	Index http.Handler
+	// DebugComponents serves the operator-authenticated component gallery.
+	DebugComponents http.Handler
 	// DNSQuery serves DNS wire messages over HTTPS at /dns-query.
 	DNSQuery http.Handler
 	// Health answers the frontend health routes with content
@@ -37,6 +42,12 @@ type Routes struct {
 	CLIBinaries http.Handler
 	// AgentBinaries streams operator-provisioned agent release assets.
 	AgentBinaries http.Handler
+	// UserAgentBinaries streams agent releases through a user-scoped route.
+	UserAgentBinaries http.Handler
+	// OrgAgentBinaries streams agent releases through an organization-scoped route.
+	OrgAgentBinaries http.Handler
+	// AgentInstaller serves the POSIX bootstrap script.
+	AgentInstaller http.Handler
 	// SwaggerUI serves the interactive REST explorer (PART 14).
 	SwaggerUI http.Handler
 	// SwaggerSpec serves the OpenAPI JSON document (PART 14).
@@ -74,6 +85,8 @@ type Routes struct {
 	SecurityAPI http.Handler
 	// MCP exposes the authenticated API operations through Streamable HTTP.
 	MCP http.Handler
+	// PublicHost dispatches public virtual-host paths not claimed by the main router.
+	PublicHost func(http.ResponseWriter, *http.Request) bool
 }
 
 // NewRouter builds the complete route tree from the endpoint table in
@@ -103,6 +116,15 @@ func NewRouter(o Options) *http.ServeMux {
 	if routes.AgentBinaries == nil {
 		routes.AgentBinaries = NewAgentBinaryHandler(o)
 	}
+	if routes.UsersAPI != nil && routes.UserAgentBinaries == nil {
+		routes.UserAgentBinaries = NewUserAgentBinaryHandler(o)
+	}
+	if routes.UsersAPI != nil && o.Config != nil && o.Config.Server.Users.Enabled && o.Config.Server.Orgs.Enabled && routes.OrgAgentBinaries == nil {
+		routes.OrgAgentBinaries = NewOrgAgentBinaryHandler(o)
+	}
+	if routes.AgentInstaller == nil {
+		routes.AgentInstaller = NewAgentInstallerHandler()
+	}
 	if routes.Index == nil {
 		routes.Index = newIndexHandler(o)
 	}
@@ -111,20 +133,26 @@ func NewRouter(o Options) *http.ServeMux {
 		mux.Handle("GET /sw.js", routes.PWA)
 		mux.Handle("GET /static/", routes.PWA)
 	}
+	mux.Handle("GET /branding-assets/{name}", brandingAssetHandler(o.Paths.Data))
+	mux.Handle("GET /branding-cache/{name}", brandingCacheHandler(o.Paths.Cache))
 	if routes.ACME == nil && o.TLS != nil {
 		routes.ACME = o.TLS.HTTP01Handler()
 	}
 
 	api := o.Config.APIBasePath()
-	adminSegment := strings.TrimPrefix(o.Config.AdminBasePath(), "/server/")
-	publicFiles := newPublicFiles(o.Config, o.URLVars, routes.SitemapPages, routes.SwaggerUI != nil, routes.GraphQLUI != nil)
+	publicFiles := newPublicFiles(o.Config, o.URLVars, routes.SitemapPages, routes.SwaggerUI != nil, routes.GraphQLUI != nil, routes.APIRegistry, o.Paths.Data)
 	mux.Handle("/robots.txt", http.HandlerFunc(publicFiles.robots))
+	mux.Handle("/.well-known/llms.txt", http.HandlerFunc(publicFiles.llms))
+	mux.Handle("/llms.txt", http.HandlerFunc(publicFiles.llms))
 	mux.Handle("/sitemap.xml", http.HandlerFunc(publicFiles.sitemap))
 	mux.Handle("/feed.xml", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, true) }))
 	mux.Handle("/rss.xml", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, false) }))
 
 	// The frontend surface.
 	mux.Handle("GET /{$}", routes.Index)
+	if o.Debug && routes.DebugComponents != nil {
+		mux.Handle("GET /debug/components", routes.DebugComponents)
+	}
 	if routes.DNSQuery != nil {
 		mount(mux, "GET", routes.DNSQuery, "/dns-query")
 		mount(mux, "POST", routes.DNSQuery, "/dns-query")
@@ -164,11 +192,27 @@ func NewRouter(o Options) *http.ServeMux {
 	}
 
 	if routes.Admin != nil {
-		mux.Handle("/server/"+adminSegment, routes.Admin)
-		mux.Handle("/server/"+adminSegment+"/", routes.Admin)
+		adminWeb := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			base := o.Config.AdminBasePath()
+			if r.URL.Path != base && !strings.HasPrefix(r.URL.Path, base+"/") {
+				http.NotFound(w, r)
+				return
+			}
+			routes.Admin.ServeHTTP(w, r)
+		})
+		mux.Handle("/server/{adminSegment}", adminWeb)
+		mux.Handle("/server/{adminSegment}/", adminWeb)
 	}
 	if routes.AdminAPI != nil {
-		mux.Handle(api+"/server/"+adminSegment+"/", routes.AdminAPI)
+		adminAPI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			base := api + "/server/" + strings.TrimPrefix(o.Config.AdminBasePath(), "/server/") + "/"
+			if !strings.HasPrefix(r.URL.Path, base) {
+				_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+				return
+			}
+			routes.AdminAPI.ServeHTTP(w, r)
+		})
+		mux.Handle(api+"/server/{adminSegment}/", adminAPI)
 	}
 
 	// The Regular User surfaces (PART 34, 35, 36). Both are mounted on
@@ -181,7 +225,7 @@ func NewRouter(o Options) *http.ServeMux {
 		mountPrefixes(mux, routes.UsersAPI, routes.UsersAPIPrefixes)
 	}
 	if routes.SecurityWeb != nil {
-		mountPrefixes(mux, routes.SecurityWeb, []string{"/.well-known/security.txt", "/server/security", "/server/security/"})
+		mountPrefixes(mux, routes.SecurityWeb, []string{"/.well-known/security.txt", "/server/security", "/server/security/", "/server/contact"})
 	}
 	if routes.SecurityAPI != nil {
 		mountPrefixes(mux, routes.SecurityAPI, []string{
@@ -203,6 +247,13 @@ func NewRouter(o Options) *http.ServeMux {
 	}
 	mux.Handle("GET "+api+"/cli/binaries/{filename}", routes.CLIBinaries)
 	mux.Handle("GET "+api+"/agent/binaries/{filename}", routes.AgentBinaries)
+	if routes.UsersAPI != nil {
+		mux.Handle("GET "+api+"/users/agents/agent/binaries/{filename}", routes.UserAgentBinaries)
+	}
+	if routes.OrgAgentBinaries != nil && routes.UsersAPI != nil && o.Config != nil && o.Config.Server.Users.Enabled && o.Config.Server.Orgs.Enabled {
+		mux.Handle("GET "+api+"/orgs/{slug}/agents/agent/binaries/{filename}", routes.OrgAgentBinaries)
+	}
+	mux.Handle("GET /install-agent", routes.AgentInstaller)
 	mount(mux, "GET", routes.HealthAPI,
 		"/api/healthz", "/api/healthz.txt",
 		api+"/server/healthz", api+"/server/healthz.txt",
@@ -251,6 +302,9 @@ func mountPrefixes(mux *http.ServeMux, h http.Handler, patterns []string) {
 // asked for, so a missing API route never returns an HTML error page.
 func notFoundHandler(o Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o.Routes.PublicHost != nil && o.Routes.PublicHost(w, r) {
+			return
+		}
 		WriteError(w, r, o, apierror.New(apierror.CodeNotFound))
 	})
 }

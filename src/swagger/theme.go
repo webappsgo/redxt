@@ -188,6 +188,13 @@ const swaggerCSS = `
       text-decoration: underline;
     }
 
+    .topbar .links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.75rem;
+      padding: 0.5rem;
+    }
+
     .content {
       padding: 1rem;
       max-width: 60rem;

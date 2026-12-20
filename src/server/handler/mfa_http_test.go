@@ -147,6 +147,28 @@ func TestSecurityPageAndAPIExposeMFAState(t *testing.T) {
 	}
 }
 
+func TestSharedSignInOffersPrimaryPasskeyFlow(t *testing.T) {
+	ts := newTestServer(t)
+	page := ts.do(t, http.MethodGet, "/server/auth/login", nil)
+	if page.Code != http.StatusOK {
+		t.Fatalf("sign-in page status = %d, want %d", page.Code, http.StatusOK)
+	}
+	for _, want := range []string{
+		`id="primary-passkey-login"`,
+		`action="/server/auth/passkey/primary/challenge"`,
+		`/server/auth/primary-passkey.js`,
+		`Sign in with a passkey`,
+	} {
+		if !strings.Contains(page.Body.String(), want) {
+			t.Errorf("sign-in page is missing primary passkey markup %q", want)
+		}
+	}
+	script := ts.do(t, http.MethodGet, "/server/auth/primary-passkey.js", nil)
+	if script.Code != http.StatusOK || !strings.Contains(script.Body.String(), "navigator.credentials.get") {
+		t.Fatalf("primary passkey script response = %d %s", script.Code, script.Body.String())
+	}
+}
+
 func TestAPILoginUsesOneTimeChallengesAndBearerTokens(t *testing.T) {
 	ts := newTestServer(t)
 	session := ts.account(t, "mfa-api-login")

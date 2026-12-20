@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/serverresolve"
 	"github.com/webappsgo/redxt/src/paths"
 	"golang.org/x/term"
@@ -22,30 +23,30 @@ type setupResult struct {
 	token  string
 }
 
-func inlineSetupWizard(in io.Reader, out, errOut io.Writer, configPath, defaultConfigPath string, namedProfile bool, current *Config) (setupResult, error) {
+func inlineSetupWizard(in io.Reader, out, errOut io.Writer, configPath, defaultConfigPath string, namedProfile bool, current *Config, lang string) (setupResult, error) {
 	reader := bufio.NewReaderSize(in, 1)
-	if _, err := fmt.Fprintln(out, "No redxt server is configured. Set up a connection."); err != nil {
+	if _, err := fmt.Fprintln(out, i18n.Translate(lang, "client_setup.intro")); err != nil {
 		return setupResult{}, err
 	}
-	if _, err := fmt.Fprint(out, "Server URL: "); err != nil {
+	if _, err := fmt.Fprint(out, i18n.Translate(lang, "client_setup.server_url_prompt")); err != nil {
 		return setupResult{}, err
 	}
 	server, err := readSetupLine(reader)
 	if err != nil || strings.TrimSpace(server) == "" {
-		return setupResult{}, errors.New("a server URL is required")
+		return setupResult{}, errors.New(i18n.Translate(lang, "client_setup.server_url_required"))
 	}
 	server = strings.TrimSpace(server)
-	token, err := readSetupToken(in, reader, out)
+	token, err := readSetupToken(in, reader, out, lang)
 	if err != nil {
 		return setupResult{}, err
 	}
-	save, err := askSetupYesNo(reader, out, "Save to configuration [Y/n]: ", true)
+	save, err := askSetupYesNo(reader, out, i18n.Translate(lang, "client_setup.save_config_prompt"), true, lang)
 	if err != nil {
 		return setupResult{}, err
 	}
 	setDefault := false
 	if namedProfile {
-		setDefault, err = askSetupYesNo(reader, out, "Set as default server [y/N]: ", false)
+		setDefault, err = askSetupYesNo(reader, out, i18n.Translate(lang, "client_setup.default_server_prompt"), false, lang)
 		if err != nil {
 			return setupResult{}, err
 		}
@@ -54,10 +55,10 @@ func inlineSetupWizard(in io.Reader, out, errOut io.Writer, configPath, defaultC
 	base, discovery, err := serverresolve.Discover(ctx, server, paths.ProjectName(), nil)
 	if err != nil {
 		cancel()
-		return setupResult{}, fmt.Errorf("server connection failed: %w", err)
+		return setupResult{}, setupLocalizedWrappedError(lang, "client_setup.connection_failed", err)
 	}
 	if token != "" {
-		if err := checkSetupToken(ctx, base, discovery.APIVersion, token); err != nil {
+		if err := checkSetupToken(ctx, base, discovery.APIVersion, token, lang); err != nil {
 			cancel()
 			return setupResult{}, err
 		}
@@ -65,20 +66,20 @@ func inlineSetupWizard(in io.Reader, out, errOut io.Writer, configPath, defaultC
 	cancel()
 	if save {
 		if err := saveWizardConfig(configPath, base, token, current); err != nil {
-			return setupResult{}, fmt.Errorf("save CLI configuration: %w", err)
+			return setupResult{}, setupLocalizedWrappedError(lang, "client_setup.save_config_failed", err)
 		}
 		if setDefault && defaultConfigPath != configPath {
 			if err := saveWizardConfig(defaultConfigPath, base, token, current); err != nil {
-				return setupResult{}, fmt.Errorf("save default CLI configuration: %w", err)
+				return setupResult{}, setupLocalizedWrappedError(lang, "client_setup.save_default_failed", err)
 			}
 		}
 	}
-	_, _ = fmt.Fprintf(out, "Connected to %s %s\n", discovery.Name, discovery.Version)
+	_, _ = fmt.Fprintln(out, i18n.TranslateFormat(lang, "client_setup.connected", map[string]string{"name": discovery.Name, "version": discovery.Version}))
 	return setupResult{server: base, token: token}, nil
 }
 
-func readSetupToken(in io.Reader, reader *bufio.Reader, out io.Writer) (string, error) {
-	if _, err := fmt.Fprint(out, "API token (optional): "); err != nil {
+func readSetupToken(in io.Reader, reader *bufio.Reader, out io.Writer, lang string) (string, error) {
+	if _, err := fmt.Fprint(out, i18n.Translate(lang, "client_setup.api_token_prompt")); err != nil {
 		return "", err
 	}
 	if file, ok := in.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
@@ -97,7 +98,7 @@ func readSetupLine(reader *bufio.Reader) (string, error) {
 	return strings.TrimRight(value, "\r\n"), nil
 }
 
-func askSetupYesNo(reader *bufio.Reader, out io.Writer, prompt string, defaultYes bool) (bool, error) {
+func askSetupYesNo(reader *bufio.Reader, out io.Writer, prompt string, defaultYes bool, lang string) (bool, error) {
 	if _, err := fmt.Fprint(out, prompt); err != nil {
 		return false, err
 	}
@@ -109,12 +110,43 @@ func askSetupYesNo(reader *bufio.Reader, out io.Writer, prompt string, defaultYe
 	if answer == "" {
 		return defaultYes, nil
 	}
-	return answer == "y" || answer == "yes", nil
+	return isSetupAffirmative(answer, lang), nil
 }
 
-func checkSetupToken(ctx context.Context, base, apiVersion, token string) error {
+func isSetupAffirmative(answer, lang string) bool {
+	answer = strings.TrimSpace(strings.ToLower(answer))
+	if answer == "y" || answer == "yes" {
+		return true
+	}
+	localized := map[string][]string{
+		"ar": {"نعم"},
+		"de": {"j", "ja"},
+		"es": {"s", "si", "sí"},
+		"fr": {"o", "oui"},
+		"it": {"s", "si", "sì"},
+		"ja": {"はい"},
+		"zh": {"是"},
+	}
+	for _, affirmative := range localized[lang] {
+		if answer == affirmative {
+			return true
+		}
+	}
+	return false
+}
+
+func setupLocalizedWrappedError(lang, key string, cause error) error {
+	message := i18n.Translate(lang, key)
+	parts := strings.SplitN(message, "{error}", 2)
+	if len(parts) != 2 {
+		return errors.New(message)
+	}
+	return fmt.Errorf("%s%w%s", parts[0], cause, parts[1])
+}
+
+func checkSetupToken(ctx context.Context, base, apiVersion, token, lang string) error {
 	if apiVersion == "" || strings.ContainsAny(apiVersion, "/\\?#") {
-		return errors.New("server returned an invalid API version")
+		return errors.New(i18n.Translate(lang, "client_setup.invalid_api_version"))
 	}
 	client := NewHTTPClient(base, token)
 	var envelope struct {
@@ -126,7 +158,7 @@ func checkSetupToken(ctx context.Context, base, apiVersion, token string) error 
 	}
 	response, err := client.GetContext(ctx, "/api/"+apiVersion+"/server/auth/check", &envelope)
 	if err != nil || response == nil || response.StatusCode != http.StatusOK || !envelope.OK {
-		return errors.New("the supplied API token was rejected")
+		return errors.New(i18n.Translate(lang, "client_setup.token_rejected"))
 	}
 	return nil
 }

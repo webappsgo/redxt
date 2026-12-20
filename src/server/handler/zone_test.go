@@ -97,6 +97,128 @@ func TestZoneAndRecordAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestSecondaryZoneAPIStoresPrimaryEndpoints(t *testing.T) {
+	ts := newTestServer(t)
+	cookie := ts.account(t, "dnssecondary")
+	request := httptest.NewRequest(http.MethodPost, ts.base+"/orgs/dnssecondary/zones",
+		strings.NewReader(`{"name":"secondary.example.test","kind":"secondary","primaries":["192.0.2.53"]}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	ts.mux.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("create secondary zone: status = %d (%s)", response.Code, response.Body.String())
+	}
+	var created struct {
+		Data struct {
+			Zone struct {
+				ID        int64    `json:"id"`
+				Kind      string   `json:"kind"`
+				Primaries []string `json:"primaries"`
+			} `json:"zone"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode secondary zone: %v (%s)", err, response.Body.String())
+	}
+	if created.Data.Zone.ID < 1 || created.Data.Zone.Kind != "secondary" || len(created.Data.Zone.Primaries) != 1 || created.Data.Zone.Primaries[0] != "192.0.2.53:53" {
+		t.Fatalf("created secondary zone = %+v", created.Data.Zone)
+	}
+	update := httptest.NewRequest(http.MethodPatch,
+		fmt.Sprintf("%s/orgs/dnssecondary/zones/%d", ts.base, created.Data.Zone.ID), strings.NewReader(`{"view":"internal"}`))
+	update.Header.Set("Content-Type", "application/json")
+	update.AddCookie(cookie)
+	updated := httptest.NewRecorder()
+	ts.mux.ServeHTTP(updated, update)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update secondary zone: status = %d (%s)", updated.Code, updated.Body.String())
+	}
+	var result struct {
+		Data struct {
+			Primaries []string `json:"primaries"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(updated.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode updated secondary zone: %v (%s)", err, updated.Body.String())
+	}
+	if len(result.Data.Primaries) != 1 || result.Data.Primaries[0] != "192.0.2.53:53" {
+		t.Fatalf("updated secondary zone primaries = %#v", result.Data.Primaries)
+	}
+}
+
+func TestZoneImportCreatesSecondaryWithoutImportingStaleMasterFile(t *testing.T) {
+	ts := newTestServer(t)
+	cookie := ts.account(t, "secondaryimport")
+	request := httptest.NewRequest(http.MethodPost, ts.base+"/orgs/secondaryimport/zones/import",
+		strings.NewReader(`{"name":"secondary.example.test","kind":"secondary","primaries":["192.0.2.53"]}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	ts.mux.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("import secondary zone: status = %d (%s)", response.Code, response.Body.String())
+	}
+	var imported struct {
+		Data struct {
+			Zone struct {
+				Kind      string   `json:"kind"`
+				Primaries []string `json:"primaries"`
+				Status    string   `json:"status"`
+			} `json:"zone"`
+			RecordCount int `json:"record_count"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &imported); err != nil {
+		t.Fatalf("decode imported secondary zone: %v (%s)", err, response.Body.String())
+	}
+	if imported.Data.Zone.Kind != "secondary" || imported.Data.Zone.Status != "pending" ||
+		len(imported.Data.Zone.Primaries) != 1 || imported.Data.Zone.Primaries[0] != "192.0.2.53:53" || imported.Data.RecordCount != 0 {
+		t.Fatalf("imported secondary zone = %+v, record count %d", imported.Data.Zone, imported.Data.RecordCount)
+	}
+	unsafe := httptest.NewRequest(http.MethodPost, ts.base+"/orgs/secondaryimport/zones/import",
+		strings.NewReader(`{"name":"stale.example.test","kind":"secondary","primaries":["192.0.2.53"],"master_file":"stale zone data"}`))
+	unsafe.Header.Set("Content-Type", "application/json")
+	unsafe.AddCookie(cookie)
+	rejected := httptest.NewRecorder()
+	ts.mux.ServeHTTP(rejected, unsafe)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("secondary import with stale master-file data = %d (%s), want 400", rejected.Code, rejected.Body.String())
+	}
+}
+
+func TestZoneAPIStoresAdditionalNotifyTargets(t *testing.T) {
+	ts := newTestServer(t)
+	cookie := ts.account(t, "dnsnotifytarget")
+	request := httptest.NewRequest(http.MethodPost, ts.base+"/orgs/dnsnotifytarget/zones",
+		strings.NewReader(`{"name":"notify.example.test","also_notify":["192.168.4.10","[2001:db8::10]:5300"]}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	ts.mux.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("create zone: status = %d (%s)", response.Code, response.Body.String())
+	}
+	var created struct {
+		Data struct {
+			Zone struct {
+				AlsoNotify []string `json:"also_notify"`
+			} `json:"zone"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode zone: %v (%s)", err, response.Body.String())
+	}
+	want := []string{"192.168.4.10:53", "[2001:db8::10]:5300"}
+	if len(created.Data.Zone.AlsoNotify) != len(want) {
+		t.Fatalf("also_notify = %#v, want %#v", created.Data.Zone.AlsoNotify, want)
+	}
+	for index := range want {
+		if created.Data.Zone.AlsoNotify[index] != want[index] {
+			t.Fatalf("also_notify = %#v, want %#v", created.Data.Zone.AlsoNotify, want)
+		}
+	}
+}
+
 func TestZoneImportCreatesPendingZoneAndRecordsAtomically(t *testing.T) {
 	ts := newTestServer(t)
 	cookie := ts.account(t, "zoneimport")
@@ -232,5 +354,95 @@ func TestZoneWebWorkflowShowsRecoverableVerificationInstructions(t *testing.T) {
 	}
 	if strings.Contains(textPage.Body.String(), "<html") || !strings.Contains(textPage.Body.String(), "_verify.web.example.test.") {
 		t.Fatalf("zone text detail = %s, want converted page text", textPage.Body.String())
+	}
+}
+
+func TestZoneDNSSECPageDisplaysAndExportsKSKCSKDSRecords(t *testing.T) {
+	ts := newTestServer(t)
+	cookie := ts.account(t, "dnssecui")
+	createRequest := httptest.NewRequest(http.MethodPost, ts.base+"/orgs/dnssecui/zones",
+		strings.NewReader(`{"name":"ds.example.test"}`))
+	createRequest.Header.Set("Content-Type", "application/json")
+	createRequest.AddCookie(cookie)
+	created := httptest.NewRecorder()
+	ts.mux.ServeHTTP(created, createRequest)
+	if created.Code != http.StatusOK {
+		t.Fatalf("create zone: status = %d: %s", created.Code, created.Body.String())
+	}
+	var createResult struct {
+		Data struct {
+			Zone struct {
+				ID int64 `json:"id"`
+			} `json:"zone"`
+			Verification struct {
+				Value string `json:"value"`
+			} `json:"verification"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &createResult); err != nil {
+		t.Fatalf("decode zone response: %v", err)
+	}
+	ts.svc.SetResolver(fixedTXTResolver{"_verify.ds.example.test.": {createResult.Data.Verification.Value}})
+	verifyRequest := httptest.NewRequest(http.MethodPost,
+		fmt.Sprintf("%s/orgs/dnssecui/zones/%d/verification", ts.base, createResult.Data.Zone.ID), nil)
+	verifyRequest.AddCookie(cookie)
+	verified := httptest.NewRecorder()
+	ts.mux.ServeHTTP(verified, verifyRequest)
+	if verified.Code != http.StatusOK {
+		t.Fatalf("verify zone: status = %d: %s", verified.Code, verified.Body.String())
+	}
+
+	zskRequest := httptest.NewRequest(http.MethodPost,
+		fmt.Sprintf("%s/orgs/dnssecui/zones/%d/dnssec/keys", ts.base, createResult.Data.Zone.ID),
+		strings.NewReader(`{"role":"zsk","algorithm":15}`))
+	zskRequest.Header.Set("Content-Type", "application/json")
+	zskRequest.AddCookie(cookie)
+	zskCreated := httptest.NewRecorder()
+	ts.mux.ServeHTTP(zskCreated, zskRequest)
+	if zskCreated.Code != http.StatusOK {
+		t.Fatalf("create ZSK: status = %d: %s", zskCreated.Code, zskCreated.Body.String())
+	}
+	var zskResult struct {
+		Data struct {
+			KeyTag uint16 `json:"key_tag"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(zskCreated.Body.Bytes(), &zskResult); err != nil {
+		t.Fatalf("decode ZSK response: %v", err)
+	}
+
+	zonePath := fmt.Sprintf("/orgs/dnssecui/zones/%d", createResult.Data.Zone.ID)
+	pageRequest := httptest.NewRequest(http.MethodGet, zonePath, nil)
+	pageRequest.Header.Set("Accept", "text/html")
+	pageRequest.AddCookie(cookie)
+	page := httptest.NewRecorder()
+	ts.mux.ServeHTTP(page, pageRequest)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "DNSSEC delegation") ||
+		!strings.Contains(page.Body.String(), "Download DS records") {
+		t.Fatalf("zone DNSSEC section: status = %d: %s", page.Code, page.Body.String())
+	}
+
+	exportPath := zonePath + "/dnssec/export"
+	exportRequest := httptest.NewRequest(http.MethodGet, exportPath, nil)
+	exportRequest.AddCookie(cookie)
+	export := httptest.NewRecorder()
+	ts.mux.ServeHTTP(export, exportRequest)
+	if export.Code != http.StatusOK || export.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
+		export.Header().Get("Content-Disposition") != `attachment; filename="dnssec-ds.txt"` {
+		t.Fatalf("DS export: status = %d, headers = %v, body = %s", export.Code, export.Header(), export.Body.String())
+	}
+	lines := strings.Split(strings.TrimSpace(export.Body.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("DS export has %d records, want only the default CSK DS: %q", len(lines), export.Body.String())
+	}
+	fields := strings.Fields(lines[0])
+	if len(fields) < 7 || fields[3] != "DS" || fields[4] == fmt.Sprint(zskResult.Data.KeyTag) {
+		t.Fatalf("DS export record = %q, want a KSK/CSK DS and no ZSK DS", lines[0])
+	}
+
+	unauthenticated := httptest.NewRecorder()
+	ts.mux.ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodGet, exportPath, nil))
+	if unauthenticated.Code == http.StatusOK || strings.Contains(unauthenticated.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("unauthenticated DS export returned status %d and headers %v", unauthenticated.Code, unauthenticated.Header())
 	}
 }

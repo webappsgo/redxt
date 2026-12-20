@@ -147,15 +147,14 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (model.User, e
 	}
 
 	created, err := s.store.CreateUser(ctx, model.User{
-		Username:           username,
-		Email:              email,
-		PasswordHash:       hash,
-		DisplayName:        username,
-		Role:               string(user.RoleViewer),
-		Visibility:         s.defaultUserVisibility(),
-		OrgVisibility:      true,
-		Status:             status,
-		MustChangePassword: in.InviteCode != "",
+		Username:      username,
+		Email:         email,
+		PasswordHash:  hash,
+		DisplayName:   username,
+		Role:          string(user.RoleViewer),
+		Visibility:    s.defaultUserVisibility(),
+		OrgVisibility: true,
+		Status:        status,
 	})
 	if err != nil {
 		return model.User{}, mapStoreErr(err)
@@ -282,7 +281,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 	// A suspended or unverified account is rejected only after the
 	// password has been checked, so the rejection cannot be used to
 	// discover which accounts exist in which state.
-	if !account.Active() {
+	if !account.Active() || account.AccountStatus == model.StatusPendingActivation || account.PasswordHash == "" {
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if s.passwordExpired(account) && !account.MustChangePassword {
@@ -331,6 +330,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 	if err != nil {
 		return LoginResult{}, err
 	}
+	s.notifyUserLoginIfNew(ctx, account.ID, session.ID, in.IP, in.UserAgent)
 
 	return LoginResult{
 		User:         account,
@@ -398,13 +398,28 @@ func (s *Service) lookupIdentifier(ctx context.Context, raw string) (model.User,
 
 // openSession issues a session token and stores its hash.
 func (s *Service) openSession(ctx context.Context, userID int64, ip, agent string, twoFactorOK bool) (string, model.Session, error) {
+	return s.openSessionWithIdentity(ctx, userID, ip, agent, twoFactorOK, "local", "", "")
+}
+
+// OpenExternalSession creates a Regular User session attributed to its provider.
+func (s *Service) OpenExternalSession(ctx context.Context, userID int64, ip, agent, source, idpSID, idpSub string, twoFactorOK bool) (string, model.Session, error) {
+	if source == "" || source == "local" || userID < 1 {
+		return "", model.Session{}, ErrInvalidCredentials
+	}
+	return s.openSessionWithIdentity(ctx, userID, ip, agent, twoFactorOK, source, idpSID, idpSub)
+}
+
+func (s *Service) openSessionWithIdentity(ctx context.Context, userID int64, ip, agent string, twoFactorOK bool, source, idpSID, idpSub string) (string, model.Session, error) {
 	token, err := security.RandomString(security.RandomLength)
 	if err != nil {
 		return "", model.Session{}, err
 	}
 
 	now := s.now()
-	lifetime := s.users().Auth.SessionDuration.Duration()
+	lifetime := s.config.Server.Session.User.MaxAge.Duration()
+	if lifetime <= 0 {
+		lifetime = s.users().Auth.SessionDuration.Duration()
+	}
 	if lifetime <= 0 {
 		lifetime = 7 * 24 * time.Hour
 	}
@@ -414,6 +429,9 @@ func (s *Service) openSession(ctx context.Context, userID int64, ip, agent strin
 		Hash:        security.HashToken(token),
 		IP:          ip,
 		UserAgent:   agent,
+		Source:      source,
+		IDPSID:      idpSID,
+		IDPSub:      idpSub,
 		TwoFactorOK: twoFactorOK,
 		CreatedAt:   now,
 		LastActive:  now,
@@ -460,18 +478,33 @@ func (s *Service) RevokeSession(ctx context.Context, userID, sessionID int64) er
 	return ErrNotFound
 }
 
-// ResolveSession returns the account behind a session token, refreshing
-// the activity stamp. An expired session is deleted rather than merely
-// refused, so the row does not linger until the next purge.
+// ResolveSession returns the account behind a session token and refreshes
+// activity only when the configured policy allows it. Expired sessions
+// are refused here and removed by the scheduled purge.
 func (s *Service) ResolveSession(ctx context.Context, token string) (model.User, model.Session, error) {
+	return s.resolveSession(ctx, token, s.config.Server.Session.ExtendOnActivity)
+}
+
+// ResolveSessionReadOnly validates a session without changing activity,
+// expiry, or cleanup metadata.
+func (s *Service) ResolveSessionReadOnly(ctx context.Context, token string) (model.User, model.Session, error) {
+	return s.resolveSession(ctx, token, false)
+}
+
+func (s *Service) resolveSession(ctx context.Context, token string, touch bool) (model.User, model.Session, error) {
 	hash := security.HashToken(token)
 
 	session, err := s.store.SessionByHash(ctx, hash)
 	if err != nil {
 		return model.User{}, model.Session{}, mapStoreErr(err)
 	}
-	if session.Expired(s.now()) {
-		_ = s.store.DeleteSession(ctx, hash)
+	now := s.now()
+	idleTimeout := s.config.Server.Session.User.IdleTimeout.Duration()
+	lastActive := session.LastActive
+	if lastActive.IsZero() {
+		lastActive = session.CreatedAt
+	}
+	if session.Expired(now) || (idleTimeout > 0 && now.Sub(lastActive) >= idleTimeout) {
 		return model.User{}, model.Session{}, ErrInvalidCredentials
 	}
 
@@ -483,8 +516,10 @@ func (s *Service) ResolveSession(ctx context.Context, token string) (model.User,
 		return model.User{}, model.Session{}, ErrInvalidCredentials
 	}
 
-	if err = s.store.TouchSession(ctx, hash); err != nil {
-		return model.User{}, model.Session{}, err
+	if touch {
+		if err = s.store.TouchSession(ctx, hash); err != nil {
+			return model.User{}, model.Session{}, err
+		}
 	}
 	return account, session, nil
 }

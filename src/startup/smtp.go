@@ -18,6 +18,11 @@ func (s *Server) configureSMTP(ctx context.Context) {
 		fqdn = s.SSL.FQDN()
 	}
 	configureSMTP(ctx, s.Config, s.FirstRun, fqdn, s.Log, notify.Autodetect, notify.TestConnection)
+	var warnf func(string, ...any)
+	if s.Log != nil {
+		warnf = s.Log.Warnf
+	}
+	registerSMTPHealth(s.Config, notify.TestConnection, warnf)
 }
 
 type smtpAutodetector func(string, time.Duration) (notify.AutodetectResult, bool)
@@ -32,14 +37,14 @@ func configureSMTP(ctx context.Context, cfg *config.Config, firstRun bool, fqdn 
 		if test == nil {
 			test = notify.TestConnection
 		}
-		if err := test(smtp.Host, smtp.Port, 2*time.Second); err != nil && logger != nil {
+		err := test(smtp.Host, smtp.Port, 2*time.Second)
+		cfg.SetSMTPRuntime(smtp.Host, smtp.Port, err == nil)
+		if err != nil && logger != nil {
 			logger.Warnf("Configured SMTP connection test failed for %s:%d; email sending may be unavailable: %v", smtp.Host, smtp.Port, err)
 		}
 		return
 	}
-	if !firstRun {
-		return
-	}
+	cfg.SetSMTPRuntime("", 0, false)
 	if detect == nil {
 		detect = notify.Autodetect
 	}
@@ -47,11 +52,7 @@ func configureSMTP(ctx context.Context, cfg *config.Config, firstRun bool, fqdn 
 	if !found {
 		return
 	}
-	smtp.Host = result.Host
-	smtp.Port = result.Port
-	if err := cfg.Save(); err != nil && logger != nil {
-		logger.Warnf("Detected SMTP server %s:%d but could not persist it: %v", result.Host, result.Port, err)
-	}
+	cfg.SetSMTPRuntime(result.Host, result.Port, true)
 	if logger != nil {
 		logger.Infof("Detected SMTP server %s:%d (%s)", result.Host, result.Port, result.Source)
 	}

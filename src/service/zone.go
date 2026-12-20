@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
+	"unicode"
 
 	mdns "github.com/miekg/dns"
 	"github.com/webappsgo/redxt/src/security"
@@ -17,18 +20,23 @@ import (
 
 // ZoneInput contains the settings accepted when an organization creates a zone.
 type ZoneInput struct {
-	Name         string
-	Kind         string
-	View         string
-	Serial       uint32
-	SerialPolicy string
-	MName        string
-	RName        string
-	Refresh      uint32
-	Retry        uint32
-	Expire       uint32
-	MinimumTTL   uint32
-	DefaultTTL   uint32
+	Name          string
+	Kind          string
+	Primaries     []string
+	AlsoNotify    []string
+	AllowTransfer []string
+	View          string
+	Serial        uint32
+	SerialPolicy  string
+	MName         string
+	RName         string
+	Refresh       uint32
+	Retry         uint32
+	Expire        uint32
+	MinimumTTL    uint32
+	SOATTL        uint32
+	SOAComment    string
+	DefaultTTL    uint32
 }
 
 // RecordInput contains one resource record in DNS presentation format.
@@ -44,6 +52,19 @@ type RecordInput struct {
 	Healthy  *bool
 	Disabled *bool
 	Comment  string
+}
+
+// NormalizeBINDComment removes control characters and the BIND delimiter from
+// parser comments before they are persisted or rendered into a zone file.
+func NormalizeBINDComment(comment string) string {
+	comment = strings.Map(func(character rune) rune {
+		if unicode.IsControl(character) {
+			return ' '
+		}
+		return character
+	}, comment)
+	comment = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(comment), ";"))
+	return comment
 }
 
 func normalizeZoneName(raw string) (string, error) {
@@ -89,10 +110,27 @@ func zoneDefaults(in ZoneInput) (model.Zone, error) {
 	if view == "" {
 		view = "default"
 	}
+	primaries, err := normalizeZonePrimaries(in.Primaries)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	alsoNotify, err := normalizeZoneEndpoints(in.AlsoNotify, "notification targets")
+	if err != nil {
+		return model.Zone{}, err
+	}
+	allowTransfer, err := normalizeZoneTransferNetworks(in.AllowTransfer)
+	if err != nil {
+		return model.Zone{}, err
+	}
+	if kind == "secondary" && len(primaries) == 0 {
+		return model.Zone{}, validationError("secondary zones require at least one primary server")
+	}
 	zone := model.Zone{
 		Name: name, Kind: kind, View: view, Serial: in.Serial, SerialPolicy: serialPolicy,
+		Primaries: primaries, AlsoNotify: alsoNotify, AllowTransfer: allowTransfer,
 		MName: in.MName, RName: in.RName, Refresh: in.Refresh,
-		Retry: in.Retry, Expire: in.Expire, MinimumTTL: in.MinimumTTL,
+		Retry: in.Retry, Expire: in.Expire, MinimumTTL: in.MinimumTTL, SOATTL: in.SOATTL,
+		SOAComment: NormalizeBINDComment(in.SOAComment),
 		DefaultTTL: in.DefaultTTL, DNSSECEnabled: true, NSEC3: true,
 	}
 	if zone.Refresh == 0 {
@@ -107,10 +145,106 @@ func zoneDefaults(in ZoneInput) (model.Zone, error) {
 	if zone.MinimumTTL == 0 {
 		zone.MinimumTTL = 3600
 	}
+	if zone.SOATTL == 0 {
+		zone.SOATTL = zone.MinimumTTL
+	}
 	if zone.DefaultTTL == 0 {
 		zone.DefaultTTL = 3600
 	}
 	return zone, nil
+}
+
+func normalizeZoneTransferNetworks(values []string) ([]string, error) {
+	if len(values) > 256 {
+		return nil, validationError("a zone may have at most 256 transfer networks")
+	}
+	networks := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			address, addressErr := netip.ParseAddr(value)
+			if addressErr != nil {
+				return nil, validationError("transfer networks must be IP addresses or CIDR prefixes")
+			}
+			address = address.Unmap()
+			prefix = netip.PrefixFrom(address, address.BitLen())
+		} else if prefix.Addr().Is4In6() {
+			if prefix.Bits() < 96 {
+				return nil, validationError("IPv4-mapped transfer prefixes must have at least 96 prefix bits")
+			}
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		prefix = prefix.Masked()
+		if prefix.Bits() == 0 {
+			return nil, validationError("unrestricted transfer networks are not allowed")
+		}
+		canonical := prefix.String()
+		if _, exists := seen[canonical]; exists {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		networks = append(networks, canonical)
+	}
+	return networks, nil
+}
+
+func normalizeZonePrimaries(values []string) ([]string, error) {
+	return normalizeZoneEndpoints(values, "primary servers")
+}
+
+func normalizeZoneEndpoints(values []string, description string) ([]string, error) {
+	if len(values) > 16 {
+		return nil, validationError("a zone may have at most 16 " + description)
+	}
+	endpoints := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		host, port := value, "53"
+		if address, err := netip.ParseAddr(value); err == nil {
+			host = address.String()
+		} else if strings.Contains(value, ":") {
+			parsedHost, parsedPort, err := net.SplitHostPort(value)
+			if err != nil {
+				return nil, validationError(description + " must be host, IP, or host:port values")
+			}
+			host, port = parsedHost, parsedPort
+		}
+		parsedPort, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || parsedPort == 0 {
+			return nil, validationError(description + " ports must be between 1 and 65535")
+		}
+		if address, err := netip.ParseAddr(host); err == nil {
+			host = address.String()
+		} else {
+			ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(host, "."))
+			if err != nil || ascii == "" {
+				return nil, validationError(description + " host is invalid")
+			}
+			if _, valid := mdns.IsDomainName(mdns.Fqdn(ascii)); !valid {
+				return nil, validationError(description + " host is invalid")
+			}
+			host = strings.ToLower(mdns.Fqdn(ascii))
+		}
+		endpoint := net.JoinHostPort(host, strconv.FormatUint(parsedPort, 10))
+		if _, exists := seen[endpoint]; exists {
+			continue
+		}
+		seen[endpoint] = struct{}{}
+		endpoints = append(endpoints, endpoint)
+	}
+	if len(endpoints) > 16 {
+		return nil, validationError("a zone may have at most 16 " + description)
+	}
+	return endpoints, nil
 }
 
 // ImportZone validates a complete BIND zone before atomically creating its
@@ -267,6 +401,9 @@ func (s *Service) VerifyZone(ctx context.Context, orgID, actorID, zoneID int64) 
 	if !verified {
 		return model.Zone{}, validationError("ownership TXT record does not match the challenge")
 	}
+	if err := s.ensureDefaultDNSSECKey(ctx, orgID, actorID, zone); err != nil {
+		return model.Zone{}, err
+	}
 	if err := s.store.VerifyZone(ctx, orgID, zoneID); err != nil {
 		return model.Zone{}, mapStoreErr(err)
 	}
@@ -319,8 +456,20 @@ func (s *Service) UpdateZone(ctx context.Context, orgID, actorID, zoneID int64, 
 	if in.MinimumTTL == 0 {
 		in.MinimumTTL = current.MinimumTTL
 	}
+	if in.SOATTL == 0 {
+		in.SOATTL = current.SOATTL
+	}
+	if in.SOAComment == "" {
+		in.SOAComment = current.SOAComment
+	}
 	if in.DefaultTTL == 0 {
 		in.DefaultTTL = current.DefaultTTL
+	}
+	if in.Primaries == nil {
+		in.Primaries = append([]string(nil), current.Primaries...)
+	}
+	if in.AlsoNotify == nil {
+		in.AlsoNotify = append([]string(nil), current.AlsoNotify...)
 	}
 	updated, err := zoneDefaults(in)
 	if err != nil {
@@ -628,6 +777,8 @@ func parseZoneVersion(current model.Zone, content string) (model.Zone, []model.R
 			restored.MName, restored.RName = soa.Ns, soa.Mbox
 			restored.Refresh, restored.Retry, restored.Expire = soa.Refresh, soa.Retry, soa.Expire
 			restored.MinimumTTL = soa.Minttl
+			restored.SOATTL = soa.Hdr.Ttl
+			restored.SOAComment = NormalizeBINDComment(parser.Comment())
 			continue
 		}
 		fields := splitBindFields(rr.String())
@@ -640,7 +791,7 @@ func parseZoneVersion(current model.Zone, content string) (model.Zone, []model.R
 		}
 		input := RecordInput{
 			Name: header.Name, Type: typeName, Class: mdns.ClassToString[header.Class],
-			TTL: header.Ttl, RData: strings.Join(fields[4:], " "),
+			TTL: header.Ttl, RData: strings.Join(fields[4:], " "), Comment: NormalizeBINDComment(parser.Comment()),
 		}
 		record, validateErr := validateRecord(restored, input)
 		if validateErr != nil {

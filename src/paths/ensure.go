@@ -15,13 +15,19 @@ type PermissionRepairOptions struct {
 	AuditGroupEnabled bool
 	AuditFilename     string
 	OnRepair          func(path string, oldMode, newMode os.FileMode)
+	OnACLRepair       func(path string)
 	OnWarning         func(path string, mode os.FileMode, err error)
 }
 
 // RepairAllPermissions enforces the every-start modes from AI.md PART 8
-// over resolved application paths. Windows ACL enforcement is separate.
+// over resolved application paths, including Windows private ACLs.
 func RepairAllPermissions(p Paths, options PermissionRepairOptions) error {
 	return repairAllPermissions(p, options)
+}
+
+// EnforcePrivateFileACL protects a newly created private file before it receives content.
+func EnforcePrivateFileACL(path string) error {
+	return enforcePrivateFileACL(path)
 }
 
 // Directory and file permissions. Root-owned system directories are
@@ -74,29 +80,55 @@ type Overrides struct {
 // the OS default, which is the order AI.md PART 8 prescribes.
 func ResolveWith(o Overrides) Paths {
 	p := Resolve()
-	if o.Config != "" {
-		p.Config = o.Config
-		p.ConfigFile = filepath.Join(o.Config, "server.yml")
-		p.SSL = filepath.Join(o.Config, "ssl")
+	if configDir, ok := resolvedDirectory(o.Config); ok {
+		p.Config = configDir
+		p.ConfigFile = filepath.Join(configDir, "server.yml")
+		p.SSL = filepath.Join(configDir, "ssl")
 	}
-	if o.Data != "" {
-		p.Data = o.Data
-		p.Security = filepath.Join(o.Data, "security")
+	directories := readDirectorySettings(p.Config)
+	if os.Getenv("DATA_DIR") == "" && directories.data != "" {
+		p.Data = directories.data
+		p.Security = filepath.Join(p.Data, "security")
 		if os.Getenv("DATABASE_DIR") == "" {
-			p.DB = filepath.Join(o.Data, "db")
+			p.DB = filepath.Join(p.Data, "db")
 		}
 	}
-	if o.Cache != "" {
-		p.Cache = o.Cache
+	if os.Getenv("CACHE_DIR") == "" && directories.cache != "" {
+		p.Cache = directories.cache
 	}
-	if o.Logs != "" {
-		p.Logs = o.Logs
-		p.LogFile = filepath.Join(o.Logs, "server.log")
+	if os.Getenv("LOG_DIR") == "" && directories.log != "" {
+		p.Logs = directories.log
+		p.LogFile = filepath.Join(p.Logs, "server.log")
+	}
+	if dataDir, ok := resolvedDirectory(o.Data); ok {
+		p.Data = dataDir
+		p.Security = filepath.Join(dataDir, "security")
+		if os.Getenv("DATABASE_DIR") == "" {
+			p.DB = filepath.Join(dataDir, "db")
+		}
+	}
+	if cacheDir, ok := resolvedDirectory(o.Cache); ok {
+		p.Cache = cacheDir
+	}
+	if logDir, ok := resolvedDirectory(o.Logs); ok {
+		p.Logs = logDir
+		p.LogFile = filepath.Join(logDir, "server.log")
 	}
 	if o.PIDFile != "" {
 		p.PIDFile = o.PIDFile
 	}
-	p.Backup = ResolveBackupDir(o.Backup, p.Data)
+	switch {
+	case o.Backup != "":
+		if backupDir, ok := resolvedDirectory(o.Backup); ok {
+			p.Backup = backupDir
+		}
+	case os.Getenv("BACKUP_DIR") != "":
+		p.Backup = ResolveBackupDir("", p.Data)
+	case directories.backup != "":
+		p.Backup = directories.backup
+	default:
+		p.Backup = ResolveBackupDir("", p.Data)
+	}
 	return p
 }
 
@@ -116,7 +148,7 @@ func ResolveBackupDir(flagValue, dataDir string) string {
 	if sys := SystemBackupDir(); isWritable(sys) {
 		return sys
 	}
-	if startedElevated {
+	if StartedSystemMode() {
 		return filepath.Join(dataDir, "backup")
 	}
 	return UserBackupDir()
@@ -172,7 +204,7 @@ func isWritable(path string) bool {
 
 // DirMode returns the directory mode for the locked-in privilege level.
 func DirMode() os.FileMode {
-	if startedElevated {
+	if StartedSystemMode() {
 		return DirModeSystem
 	}
 	return DirModeUser
@@ -181,7 +213,7 @@ func DirMode() os.FileMode {
 // PIDFileMode returns the PID file mode for the locked-in privilege
 // level, per the AI.md PART 8 "Directory Validation Rules" table.
 func PIDFileMode() os.FileMode {
-	if startedElevated {
+	if StartedSystemMode() {
 		return PIDFileModeSystem
 	}
 	return PIDFileModeUser
@@ -227,8 +259,21 @@ func EnsureAll(p Paths) error {
 			return err
 		}
 	}
-	sensitive := []string{p.SSL, p.Security}
-	for _, dir := range sensitive {
+	private := []string{p.SSL, p.Security}
+	if p.Config != "" {
+		for _, child := range []string{"server.d", "ssl", "tor", "i2p"} {
+			private = append(private, filepath.Join(p.Config, child))
+		}
+	}
+	if p.Data != "" {
+		for _, child := range []string{
+			"assets", "security", "tor", filepath.Join("tor", "site"),
+			"i2p", filepath.Join("i2p", "site"),
+		} {
+			private = append(private, filepath.Join(p.Data, child))
+		}
+	}
+	for _, dir := range private {
 		if dir == "" {
 			continue
 		}

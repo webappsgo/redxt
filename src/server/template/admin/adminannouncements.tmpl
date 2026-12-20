@@ -1,0 +1,22 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_announcements.title"}}</h1><p>{{t "admin_announcements.description"}}</p></header>
+{{if .Data.ErrorKey}}<p class="notice" role="alert">{{t .Data.ErrorKey}}</p>{{end}}
+<form method="post" action="{{.Base}}/announcements" class="admin-form">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label><input type="checkbox" name="enabled" {{if .Data.Enabled}}checked{{end}}> {{t "admin_announcements.enabled"}}</label>
+  {{range $index, $message := .Data.Messages}}
+  <fieldset><legend>{{t "admin_announcements.announcement"}}</legend>
+    <label>{{t "admin_announcements.id"}}<input name="id" value="{{$message.ID}}"></label>
+    <label>{{t "admin_announcements.type"}}<select name="type"><option value="warning" {{if eq $message.Type "warning"}}selected{{end}}>{{t "admin_announcements.types.warning"}}</option><option value="info" {{if eq $message.Type "info"}}selected{{end}}>{{t "admin_announcements.types.info"}}</option><option value="error" {{if eq $message.Type "error"}}selected{{end}}>{{t "admin_announcements.types.error"}}</option><option value="success" {{if eq $message.Type "success"}}selected{{end}}>{{t "admin_announcements.types.success"}}</option></select></label>
+    <label>{{t "admin_announcements.title_label"}}<input name="title" value="{{$message.Title}}"></label>
+    <label>{{t "admin_announcements.message"}}<textarea name="message">{{$message.Message}}</textarea></label>
+    <label>{{t "admin_announcements.start_utc"}}<input name="start" type="datetime-local" value="{{$message.Start}}"></label>
+    <label>{{t "admin_announcements.end_utc"}}<input name="end" type="datetime-local" value="{{$message.End}}"></label>
+    <label><input type="checkbox" name="dismissible_{{$index}}" {{if $message.Dismissible}}checked{{end}}> {{t "admin_announcements.dismissible"}}</label>
+    <button type="submit" name="delete" value="{{$index}}" formnovalidate>{{t "admin_announcements.delete"}}</button>
+  </fieldset>
+  {{end}}
+  <button type="submit" name="add" value="1">{{t "admin_announcements.add"}}</button>
+  <button type="submit">{{t "admin_announcements.save"}}</button>
+</form>
+{{end}}

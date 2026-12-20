@@ -1,0 +1,28 @@
+{{define "content"}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{.Base}}/users/settings">← {{t "nav.settings"}}</a></nav>
+  <h1 class="page-title">{{t "notifications.preferences_title"}}</h1>
+  <p class="page-lead">{{t "notifications.preferences_description"}}</p>
+</header>
+<section class="section-card" aria-labelledby="notification-preferences-heading">
+  <h2 id="notification-preferences-heading">{{t "notifications.preferences_title"}}</h2>
+  <form method="post" action="{{.Base}}/users/settings/notifications">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <div class="table-wrapper">
+      <table class="data-table">
+        <thead><tr><th scope="col">{{t "notifications.event"}}</th><th scope="col">{{t "notifications.channel_webui"}}</th>{{if .Data.EmailReady}}<th scope="col">{{t "notifications.channel_email"}}</th>{{end}}</tr></thead>
+        <tbody>
+        {{range .Data.Rows}}
+        <tr>
+          <th scope="row">{{.Label}}{{if .Required}} <span class="badge">{{t "notifications.required"}}</span>{{end}}</th>
+          <td><label><input type="checkbox" {{if .Required}}checked disabled aria-label="{{.Label}}: {{t "notifications.required"}}"{{else}}name="webui.{{.Event}}" value="true" {{if .WebUI}}checked{{end}}{{end}}> {{if .WebUI}}{{t "notifications.on"}}{{else}}{{t "notifications.off"}}{{end}}</label></td>
+          {{if $.Data.EmailReady}}<td>{{if .HasEmail}}<label><input type="checkbox" checked disabled aria-label="{{.Label}}: {{t "notifications.required"}}"> {{t "notifications.on"}}</label>{{else}}—{{end}}</td>{{end}}
+        </tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+    <button class="btn btn-primary" type="submit">{{t "notifications.save_preferences"}}</button>
+  </form>
+</section>
+{{end}}

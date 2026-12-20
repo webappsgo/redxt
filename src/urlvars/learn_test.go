@@ -90,8 +90,31 @@ func TestLearnedHostsReturnsDistinctRecentHosts(t *testing.T) {
 	}
 
 	clock = clock.Add(2 * time.Minute)
-	if got := r.LearnedHosts(); len(got) != 0 {
-		t.Errorf("LearnedHosts() after window expiry = %v, want empty", got)
+	if got := r.LearnedHosts(); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("LearnedHosts() after inference window expiry = %v, want retained hosts %v", got, want)
+	}
+}
+
+func TestTrustedOriginCallbackPersistsOnlyTrustedNormalizedHosts(t *testing.T) {
+	isolateEnv(t)
+	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r := learningResolver(t, &clock, nil)
+	var observed []string
+	r.onTrustedOrigin = func(host, scheme string) {
+		observed = append(observed, scheme+"://"+host)
+	}
+	visit(r, "Edge.Example.com", trustedPeer)
+	visit(r, "Edge.Example.com", trustedPeer)
+	visit(r, "Untrusted.Example.com", "192.0.2.1:1234")
+	if len(observed) != 1 || observed[0] != "http://edge.example.com" {
+		t.Fatalf("trusted-origin callback values = %v", observed)
+	}
+	if got := r.LearnedHosts(); len(got) != 1 || got[0] != "edge.example.com" {
+		t.Fatalf("LearnedHosts() = %v", got)
+	}
+	r.SetLearnedHosts([]string{"Restored.Example.com", "192.0.2.1", "invalid..example.com"})
+	if got := r.LearnedHosts(); len(got) != 2 || got[0] != "edge.example.com" || got[1] != "restored.example.com" {
+		t.Fatalf("LearnedHosts() after restore = %v", got)
 	}
 }
 

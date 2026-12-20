@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/config"
 )
 
 // listRequest builds a request from the given TCP peer.
@@ -191,6 +193,22 @@ func TestAllowlistMarksWithoutBlocking(t *testing.T) {
 				t.Errorf("IsAllowlisted = %v, want %v: %s", marked, tc.wantHit, tc.reason)
 			}
 		})
+	}
+}
+
+func TestDefaultOptionsWireConfiguredAllowlist(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Security.Allowlist = []config.AllowlistEntry{{CIDR: "203.0.113.0/24"}}
+	options := DefaultOptions(cfg, nil)
+	marked := false
+	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		marked = IsAllowlisted(req.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+	recorder := httptest.NewRecorder()
+	Allowlist(options.Allowlist)(handler).ServeHTTP(recorder, listRequest("203.0.113.9"))
+	if recorder.Code != http.StatusOK || !marked {
+		t.Fatalf("configured allowlist response = %d, marked = %v; want 200 and trusted context", recorder.Code, marked)
 	}
 }
 

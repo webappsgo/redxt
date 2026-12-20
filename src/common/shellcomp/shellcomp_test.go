@@ -55,7 +55,7 @@ func TestDetectShell(t *testing.T) {
 
 func TestCompletionsSupportedShells(t *testing.T) {
 	spec := testSpec()
-	for _, shell := range Shells() {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell", "pwsh"} {
 		t.Run(shell, func(t *testing.T) {
 			script, err := Completions(spec, shell, "mycli")
 			if err != nil {
@@ -63,6 +63,16 @@ func TestCompletionsSupportedShells(t *testing.T) {
 			}
 			if !strings.Contains(script, "mycli") {
 				t.Errorf("Completions(%q) output does not mention binary name", shell)
+			}
+		})
+	}
+}
+
+func TestCompletionsRejectPOSIXShells(t *testing.T) {
+	for _, shell := range []string{"sh", "dash", "ksh"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := Completions(testSpec(), shell, "mycli"); err == nil {
+				t.Fatalf("Completions(%q) expected unsupported-shell error", shell)
 			}
 		})
 	}
@@ -98,7 +108,9 @@ func TestInit(t *testing.T) {
 		{"bash", "source <(mycli --shell completions bash)\n", false},
 		{"zsh", "source <(mycli --shell completions zsh)\n", false},
 		{"fish", "mycli --shell completions fish | source\n", false},
-		{"sh", "eval \"$(mycli --shell completions sh)\"\n", false},
+		{"sh", "# sh has no programmable completions.\n", false},
+		{"dash", "# dash has no programmable completions.\n", false},
+		{"ksh", "# ksh has no programmable completions.\n", false},
 		{"powershell", "Invoke-Expression (& mycli --shell completions powershell)\n", false},
 		{"nushell", "", true},
 	}

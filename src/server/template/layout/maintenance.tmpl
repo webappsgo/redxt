@@ -1,0 +1,15 @@
+{{define "base"}}<!doctype html>
+<html lang="{{.Language}}" dir="{{.Direction}}"{{if .Theme}} data-theme="{{.Theme}}"{{end}}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{.Title}}</title>
+  <link rel="stylesheet" href="{{asset "/static/css/maintenance.css"}}">
+</head>
+<body>
+  <main id="main-content" class="maintenance-shell" aria-labelledby="maintenance-title">
+    {{block "content" .}}{{end}}
+  </main>
+</body>
+</html>{{end}}

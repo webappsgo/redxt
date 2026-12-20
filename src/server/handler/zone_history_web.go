@@ -13,15 +13,21 @@ import (
 type zoneHistoryPageData struct {
 	Slug       string
 	Zone       model.Zone
-	Versions   []model.ZoneVersion
+	Versions   []zoneHistoryPageRow
 	CanRestore bool
 	Restored   bool
+}
+
+type zoneHistoryPageRow struct {
+	Version   model.ZoneVersion
+	CreatedAt tokenPageTimeView
 }
 
 type zoneVersionPageData struct {
 	Slug       string
 	Zone       model.Zone
 	Version    model.ZoneVersion
+	CreatedAt  tokenPageTimeView
 	CanRestore bool
 }
 
@@ -45,8 +51,21 @@ func (h *Handler) webZoneHistoryPage(w http.ResponseWriter, r *http.Request) {
 		h.orgError(w, r, access, err)
 		return
 	}
+	lang, displayZone := h.userAgentDisplaySettings(w, r, c.UserID)
+	prefs, err := h.svc.Preferences(r.Context(), c.UserID)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	rows := make([]zoneHistoryPageRow, 0, len(versions))
+	for _, version := range versions {
+		rows = append(rows, zoneHistoryPageRow{
+			Version:   version,
+			CreatedAt: userDateTimeView(version.CreatedAt, lang, displayZone, prefs.DateFormat, prefs.TimeFormat),
+		})
+	}
 	h.render(w, r, http.StatusOK, "zonehistory", i18n.Translate(h.requestLanguage(w, r), "public.pages.zone.history"), zoneHistoryPageData{
-		Slug: access.Org.Slug, Zone: zone, Versions: versions,
+		Slug: access.Org.Slug, Zone: zone, Versions: rows,
 		CanRestore: access.Can(user.PermZonesManage), Restored: r.URL.Query().Get("restored") == "1",
 	})
 }
@@ -72,8 +91,15 @@ func (h *Handler) webZoneVersionPage(w http.ResponseWriter, r *http.Request) {
 		h.orgError(w, r, access, err)
 		return
 	}
+	lang, displayZone := h.userAgentDisplaySettings(w, r, c.UserID)
+	prefs, err := h.svc.Preferences(r.Context(), c.UserID)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
 	h.render(w, r, http.StatusOK, "zoneversion", i18n.Translate(h.requestLanguage(w, r), "public.pages.zone.version"), zoneVersionPageData{
 		Slug: access.Org.Slug, Zone: zone, Version: version,
+		CreatedAt:  userDateTimeView(version.CreatedAt, lang, displayZone, prefs.DateFormat, prefs.TimeFormat),
 		CanRestore: access.Can(user.PermZonesManage),
 	})
 }

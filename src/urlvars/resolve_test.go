@@ -3,9 +3,11 @@ package urlvars
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/webappsgo/redxt/src/config"
@@ -177,6 +179,44 @@ func TestURLVars(t *testing.T) {
 			wantPort:  "8080",
 		},
 		{
+			name: "valid request host is used when DOMAIN is empty",
+			mutate: func(o *Options) {
+				o.Domain = ""
+			},
+			host:      "other.example.org:9443",
+			remote:    untrustedPeer,
+			wantProto: ProtoHTTP,
+			wantFQDN:  "other.example.org",
+			wantPort:  "9443",
+		},
+		{
+			name:      "unlisted request host falls back to primary DOMAIN",
+			host:      "attacker.example.net:9443",
+			remote:    untrustedPeer,
+			wantProto: ProtoHTTP,
+			wantFQDN:  "example.com",
+			wantPort:  "9443",
+		},
+		{
+			name: "inferred DOMAIN wildcard accepts request subdomain",
+			mutate: func(o *Options) {
+				o.Domain = "example.com,www.example.com"
+			},
+			host:      "api.example.com:9443",
+			remote:    untrustedPeer,
+			wantProto: ProtoHTTP,
+			wantFQDN:  "api.example.com",
+			wantPort:  "9443",
+		},
+		{
+			name:      "malformed request host falls back to primary DOMAIN",
+			host:      "bad_host.example.com:9443",
+			remote:    untrustedPeer,
+			wantProto: ProtoHTTP,
+			wantFQDN:  "example.com",
+			wantPort:  "9443",
+		},
+		{
 			name:      "port embedded in forwarded host is used",
 			host:      "internal",
 			remote:    trustedPeer,
@@ -318,7 +358,7 @@ func TestURLVars(t *testing.T) {
 			wantPort:  "8080",
 		},
 		{
-			name: "localhost is the last resort",
+			name: "unresolved host remains empty",
 			mutate: func(o *Options) {
 				o.Domain = ""
 				o.Hostname = "singlelabel"
@@ -327,8 +367,8 @@ func TestURLVars(t *testing.T) {
 			host:      "internal",
 			remote:    untrustedPeer,
 			wantProto: ProtoHTTP,
-			wantFQDN:  FallbackFQDN,
-			wantPort:  "8080",
+			wantFQDN:  "",
+			wantPort:  "",
 		},
 		{
 			name: "development mode accepts a dev tld hostname",
@@ -377,6 +417,54 @@ func TestURLVars(t *testing.T) {
 	}
 }
 
+func TestDomainEntriesAreNormalizedForResolution(t *testing.T) {
+	isolateEnv(t)
+	var logs []string
+	opts := baseOptions()
+	opts.Domain = "https://MyApp.com:8443/path, myapp.com., ftp://invalid.example, https://user@invalid.example"
+	opts.Logf = func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+	resolver := New(opts)
+	if got := resolver.staticFQDN(); got != "myapp.com" {
+		t.Fatalf("staticFQDN() = %q, want myapp.com", got)
+	}
+	if len(resolver.domains) != 1 {
+		t.Fatalf("domains = %#v, want one cleaned host", resolver.domains)
+	}
+	if len(logs) != 2 {
+		t.Fatalf("normalization logs = %#v, want one line for each changed entry", logs)
+	}
+}
+
+func TestInvalidEnvironmentHostsWarnOnceAndAreSkipped(t *testing.T) {
+	isolateEnv(t)
+	t.Setenv("HOSTNAME", "invalid host")
+	var warnings []string
+	opts := baseOptions()
+	opts.Domain = "ftp://bad.example,example.com,node.onion"
+	opts.ShellHostname = ""
+	opts.Warnf = func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	}
+	resolver := New(opts)
+	if len(resolver.domains) != 1 || resolver.domains[0] != "example.com" {
+		t.Fatalf("domains = %#v, want only example.com", resolver.domains)
+	}
+	if resolver.shellHostname != "" {
+		t.Fatalf("invalid HOSTNAME was retained: %q", resolver.shellHostname)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("warnings = %#v, want one each for DOMAIN and HOSTNAME", warnings)
+	}
+	if !strings.Contains(warnings[0], "DOMAIN") || !strings.Contains(warnings[0], "ftp://bad.example") || !strings.Contains(warnings[0], "node.onion") {
+		t.Fatalf("DOMAIN warning does not identify skipped entries: %q", warnings[0])
+	}
+	if !strings.Contains(warnings[1], "HOSTNAME") || !strings.Contains(warnings[1], "invalid host") {
+		t.Fatalf("HOSTNAME warning does not identify the skipped value: %q", warnings[1])
+	}
+}
+
 func TestURLVarsNilRequest(t *testing.T) {
 	isolateEnv(t)
 
@@ -384,6 +472,49 @@ func TestURLVarsNilRequest(t *testing.T) {
 	proto, fqdn, port := r.URLVars(nil)
 	if proto != ProtoHTTP || fqdn != "example.com" || port != "" {
 		t.Fatalf("URLVars(nil) = (%q, %q, %q), want (http, example.com, )", proto, fqdn, port)
+	}
+}
+
+func TestTrustedProxySchemeIsRememberedAndUntrustedHeaderIsIgnored(t *testing.T) {
+	isolateEnv(t)
+	var reported string
+	options := baseOptions()
+	options.LearnedProxyScheme = ProtoHTTPS
+	options.OnTrustedScheme = func(scheme string) { reported = scheme }
+	resolver := New(options)
+
+	request := newRequest("internal", trustedPeer, map[string]string{HeaderForwardedProto: ProtoHTTP})
+	if proto, _, _ := resolver.URLVars(request); proto != ProtoHTTP {
+		t.Fatalf("trusted request scheme = %q, want http", proto)
+	}
+	if proto, _, _ := resolver.URLVars(nil); proto != ProtoHTTP || reported != ProtoHTTP {
+		t.Fatalf("remembered scheme = %q, callback = %q, want http", proto, reported)
+	}
+
+	untrusted := newRequest("internal", untrustedPeer, map[string]string{HeaderForwardedProto: ProtoHTTPS})
+	if proto, _, _ := resolver.URLVars(untrusted); proto != ProtoHTTP {
+		t.Fatalf("untrusted request scheme = %q, want http", proto)
+	}
+	if reported != ProtoHTTP {
+		t.Fatalf("untrusted request changed persisted scheme to %q", reported)
+	}
+}
+
+func TestTrustedForwardedSSLOffRemembersHTTP(t *testing.T) {
+	isolateEnv(t)
+	options := baseOptions()
+	options.OnTrustedScheme = func(scheme string) {
+		if scheme != ProtoHTTP {
+			t.Errorf("reported scheme = %q, want http", scheme)
+		}
+	}
+	resolver := New(options)
+	request := newRequest("internal", trustedPeer, map[string]string{HeaderForwardedSsl: "off"})
+	if proto, _, _ := resolver.URLVars(request); proto != ProtoHTTP {
+		t.Fatalf("X-Forwarded-Ssl off resolved to %q, want http", proto)
+	}
+	if proto, _, _ := resolver.URLVars(nil); proto != ProtoHTTP {
+		t.Fatalf("URLVars(nil) scheme = %q after X-Forwarded-Ssl off, want http", proto)
 	}
 }
 
@@ -398,8 +529,69 @@ func TestStartupFQDNDoesNotInventALocalhostHost(t *testing.T) {
 		t.Fatalf("StartupFQDN() = %q, want unresolved empty host", got)
 	}
 	proto, fqdn, port := r.URLVars(nil)
-	if proto != ProtoHTTP || fqdn != FallbackFQDN || port != "" {
-		t.Fatalf("request-facing fallback changed: URLVars(nil) = (%q, %q, %q)", proto, fqdn, port)
+	if proto != ProtoHTTP || fqdn != "" || port != "" {
+		t.Fatalf("URLVars(nil) = (%q, %q, %q), want an empty unresolved host", proto, fqdn, port)
+	}
+}
+
+func TestSetPublicIPsUpdatesFallbackAndPrefersIPv6(t *testing.T) {
+	isolateEnv(t)
+	options := baseOptions()
+	options.Domain = ""
+	options.Hostname = ""
+	options.ShellHostname = ""
+	r := New(options)
+	r.SetPublicIPs("203.0.113.9", "2001:db8::9")
+	ipv4, ipv6 := r.PublicIPs()
+	if ipv4 != "203.0.113.9" || ipv6 != "2001:db8::9" {
+		t.Fatalf("PublicIPs() = (%q, %q), want the refreshed public addresses", ipv4, ipv6)
+	}
+	if got := r.StartupFQDN(); got != "2001:db8::9" {
+		t.Fatalf("StartupFQDN() = %q, want IPv6 address", got)
+	}
+	r.SetPublicIPs("203.0.113.10", "")
+	if got := r.StartupFQDN(); got != "203.0.113.10" {
+		t.Fatalf("StartupFQDN() after refresh = %q, want IPv4 address", got)
+	}
+}
+
+func TestBuildStartupURLUsesNoRequestSchemeAndConfiguredListeners(t *testing.T) {
+	isolateEnv(t)
+	opts := baseOptions()
+	opts.PublicOrigin = "https://public.example.com"
+	opts.HTTPSServing = true
+	opts.HTTPSPort = 8443
+	r := New(opts)
+	if got, ok := r.BuildStartupURL("setup"); !ok || got != "https://example.com:8443/setup" {
+		t.Fatalf("BuildStartupURL() = (%q, %v), want (https://example.com:8443/setup, true)", got, ok)
+	}
+	r.SetPublicOrigin("")
+	if proto, _, _ := r.URLVars(nil); proto != ProtoHTTPS {
+		t.Fatalf("URLVars(nil) scheme after clearing public origin = %q, want https from listener", proto)
+	}
+}
+
+func TestBuildStartupURLOmitsUnresolvedHost(t *testing.T) {
+	isolateEnv(t)
+	opts := baseOptions()
+	opts.Domain = ""
+	opts.Hostname = ""
+	opts.ShellHostname = ""
+	r := New(opts)
+	if got, ok := r.BuildStartupURL("/setup"); ok || got != "" {
+		t.Fatalf("BuildStartupURL() = (%q, %v), want unresolved", got, ok)
+	}
+}
+
+func TestBuildURLOmitsUnresolvedHost(t *testing.T) {
+	isolateEnv(t)
+	opts := baseOptions()
+	opts.Domain = ""
+	opts.Hostname = ""
+	opts.ShellHostname = ""
+	r := New(opts)
+	if got := r.BuildURL(newRequest("internal", untrustedPeer, nil), "/setup"); got != "" {
+		t.Fatalf("BuildURL() = %q, want no URL for an unresolved host", got)
 	}
 }
 

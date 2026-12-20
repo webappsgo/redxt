@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/notify"
 )
 
@@ -103,7 +104,7 @@ func (h *Handler) previewEmailTemplate(w http.ResponseWriter, r *http.Request) {
 	data.Errors = h.localizeTemplateFindings(w, r, validation.Errors)
 	data.Warnings = h.localizeTemplateFindings(w, r, validation.Warnings)
 	if validation.OK() {
-		rendered := notify.RenderTemplate(original, h.templateSampleValues(r))
+		rendered := notify.RenderTemplate(original, h.templateSampleValues(w, r))
 		data.Preview = &rendered
 	}
 	h.renderEmailTemplateError(w, r, http.StatusOK, data, "")
@@ -117,8 +118,8 @@ func (h *Handler) resetEmailTemplate(w http.ResponseWriter, r *http.Request) {
 		h.renderEmailTemplateError(w, r, http.StatusBadRequest, emailTemplatePageData{}, "admin_panel.form_error")
 		return
 	}
-	name := formValue(r, "name")
-	if formValue(r, "confirm_reset") != "1" {
+	name := r.PathValue("name")
+	if strings.TrimSpace(formValue(r, "confirm")) != name {
 		h.renderEmailTemplateError(w, r, http.StatusBadRequest, emailTemplatePageData{Name: name}, "admin_email.reset_confirm")
 		return
 	}
@@ -181,12 +182,18 @@ func (h *Handler) sendTemplateTest(w http.ResponseWriter, r *http.Request) {
 		h.renderEmailTemplateError(w, r, http.StatusBadRequest, data, "")
 		return
 	}
-	rendered := notify.RenderTemplate(template, h.templateSampleValues(r))
+	rendered := notify.RenderTemplate(template, h.templateSampleValues(w, r))
 	rendered.Subject = "[TEST] " + rendered.Subject
 	from := (&mail.Address{Name: fromName, Address: fromEmail.Address}).String()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	err = notify.Send(ctx, notify.SMTPConfig{Host: settings.SMTP.Host, Port: settings.SMTP.Port, Username: settings.SMTP.Username, Password: settings.SMTP.Password, TLS: settings.SMTP.TLS}, from, recipient.Address, rendered.Subject, rendered.Body)
+	smtp, available := h.config.SMTPTransport()
+	if !available {
+		data.Errors = []string{h.translate(w, r, "admin_email.template_test_error")}
+		h.renderEmailTemplateError(w, r, http.StatusBadGateway, data, "")
+		return
+	}
+	err = notify.Send(ctx, notify.SMTPConfig{Host: smtp.Host, Port: smtp.Port, Username: smtp.Username, Password: smtp.Password, TLS: smtp.TLS}, from, recipient.Address, rendered.Subject, rendered.Body)
 	if err != nil {
 		if h.audit != nil {
 			h.audit("email.template_test", admin.Username, map[string]any{"template": name, "recipient": recipient.Address, "subject": rendered.Subject}, false)
@@ -227,8 +234,8 @@ func (h *Handler) renderEmailTemplateError(w http.ResponseWriter, r *http.Reques
 }
 
 func emailTemplateForm(r *http.Request) emailTemplatePageData {
-	name := strings.TrimSpace(formValue(r, "name"))
-	return emailTemplatePageData{Name: name, Subject: formValue(r, "subject"), Body: formValue(r, "body"), Variables: templateVariables(name), Recipient: strings.TrimSpace(formValue(r, "recipient"))}
+	name := r.PathValue("name")
+	return emailTemplatePageData{Name: name, Subject: formValue(r, "subject"), Body: formValue(r, "body"), Variables: templateVariables(name), Recipient: strings.TrimSpace(formValue(r, "to"))}
 }
 
 func templateVariables(name string) []string {
@@ -277,7 +284,7 @@ func (h *Handler) localizeTemplateFindings(w http.ResponseWriter, r *http.Reques
 	return localized
 }
 
-func (h *Handler) templateSampleValues(r *http.Request) map[string]string {
+func (h *Handler) templateSampleValues(w http.ResponseWriter, r *http.Request) map[string]string {
 	protocol := "http"
 	if h.isHTTPS != nil && h.isHTTPS(r) {
 		protocol = "https"
@@ -291,6 +298,9 @@ func (h *Handler) templateSampleValues(r *http.Request) map[string]string {
 	origin := protocol + "://" + host
 	admin, _ := h.currentAdmin(r)
 	now := time.Now().UTC()
-	values := map[string]string{"app_name": h.config.Server.ApplicationName, "app_url": origin + h.config.Server.BaseURL, "fqdn": host, "onion_url": "https://sample.onion", "onion_address": "sample.onion", "i2p_url": "http://sample.b32.i2p", "i2p_address": "sample.b32.i2p", "admin_email": admin.Email, "recipient_email": "user@example.com", "recipient_username": "sampleuser", "timestamp": now.Format(time.RFC3339), "year": now.Format("2006"), "admin_url": origin + h.config.AdminBasePath(), "login_url": origin + "/server/auth/login", "profile_url": origin + "/users/settings", "reset_link": origin + "/server/auth/reset/sample-token", "verify_link": origin + "/server/auth/verify/sample-token", "expires": "24 hours", "ip": "192.168.1.100", "location": "Sample location", "device": "Sample device", "time": now.Format(time.RFC3339), "event": "Sample security event", "details": "Sample details", "setup_url": origin + "/users/settings/mfa", "dismiss_url": origin + "/users/settings", "method": "TOTP", "token_name": "sample token", "filename": "backup.tar.gz", "size": "1 MB", "expires_in": "14 days", "expiry_date": "2030-01-01", "valid_until": "2030-01-01", "next_retry": "in one hour", "task_name": "database_check", "error": "Sample error", "next_run": "in one hour", "version": "1.0.0", "mode": "production", "reason": "planned maintenance", "uptime": "1 day", "current_version": "1.0.0", "new_version": "1.0.1", "channel": "stable", "previous_version": "1.0.0", "breach_id": "sample", "breach_date": "2030-01-01", "breach_type": "sample", "affected_data": "sample data", "breach_summary": "Sample summary", "recommended_actions": "Review account security", "contact_email": admin.Email, "contact_phone": "+1 555 0100", "dpo_contact": admin.Email, "regulatory_notice": "Sample notice", "notification_deadline": "30 days", "severity": "medium", "detection_method": "Sample method", "trigger": "Sample trigger", "source_ip": "192.168.1.100", "affected_scope": "Sample scope", "affected_users": "1", "auto_actions": "None", "compliance_requirements": "Sample requirements", "notify_deadline": "30 days"}
+	lang, zone, dateFormat, timeFormat := h.adminDisplaySettings(w, r, admin.ID)
+	timestamp := commonformat.FormatTimeWithPreferences(now, lang, zone, dateFormat, timeFormat)
+	year := commonformat.YearInLanguage(now.In(zone).Year(), lang)
+	values := map[string]string{"app_name": h.config.Server.ApplicationName, "app_url": origin + h.config.Server.BaseURL, "fqdn": host, "onion_url": "https://sample.onion", "onion_address": "sample.onion", "i2p_url": "http://sample.b32.i2p", "i2p_address": "sample.b32.i2p", "admin_email": admin.Email, "recipient_email": "user@example.com", "recipient_username": "sampleuser", "timestamp": timestamp, "year": year, "admin_url": origin + h.config.AdminBasePath(), "login_url": origin + "/server/auth/login", "profile_url": origin + "/users/settings", "reset_link": origin + "/server/auth/reset/sample-token", "verify_link": origin + "/server/auth/verify/sample-token", "expires": "24 hours", "ip": "192.168.1.100", "location": "Sample location", "device": "Sample device", "time": timestamp, "event": "Sample security event", "details": "Sample details", "setup_url": origin + "/users/settings/mfa", "dismiss_url": origin + "/users/settings", "method": "TOTP", "token_name": "sample token", "filename": "backup.tar.gz", "size": "1 MB", "expires_in": "14 days", "expiry_date": "2030-01-01", "valid_until": "2030-01-01", "next_retry": "in one hour", "task_name": "database_check", "error": "Sample error", "next_run": "in one hour", "version": "1.0.0", "mode": "production", "reason": "planned maintenance", "uptime": "1 day", "current_version": "1.0.0", "new_version": "1.0.1", "channel": "stable", "previous_version": "1.0.0", "breach_id": "sample", "breach_date": "2030-01-01", "breach_type": "sample", "affected_data": "sample data", "breach_summary": "Sample summary", "recommended_actions": "Review account security", "contact_email": admin.Email, "contact_phone": "+1 555 0100", "dpo_contact": admin.Email, "regulatory_notice": "Sample notice", "notification_deadline": "30 days", "severity": "medium", "detection_method": "Sample method", "trigger": "Sample trigger", "source_ip": "192.168.1.100", "affected_scope": "Sample scope", "affected_users": "1", "auto_actions": "None", "compliance_requirements": "Sample requirements", "notify_deadline": "30 days"}
 	return values
 }

@@ -1,14 +1,14 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "admin_security.auth_settings"}}</h1></header>
-<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/reports">{{t "admin_security.reports"}}</a> · <a href="{{.Base}}/security/locked-accounts">{{t "admin_security.locked_accounts"}}</a> · <a href="{{.Base}}/security/auth" aria-current="page">{{t "admin_security.auth_settings"}}</a></nav>
+<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/settings">{{t "admin_security.settings_title"}}</a> · <a href="{{.Base}}/security/reports">{{t "admin_security.reports"}}</a> · <a href="{{.Base}}/security/firewall">{{t "admin_firewall.title"}}</a> · <a href="{{.Base}}/security/locked-accounts">{{t "admin_security.locked_accounts"}}</a> · <a href="{{.Base}}/security/auth" aria-current="page">{{t "admin_security.auth_settings"}}</a></nav>
 <form method="post" action="{{.Base}}/security/auth" class="admin-form">
 <input type="hidden" name="csrf_token" value="{{.CSRF}}">
 <section class="admin-card"><h2>{{t "admin_security.password_policy"}}</h2>
 <label>{{t "admin_security.min_length"}} <input type="number" name="min_length" min="8" max="1024" value="{{.Data.Password.MinLength}}" required></label>
-<label><input type="checkbox" name="require_uppercase" value="1" {{if .Data.Password.RequireUppercase}}checked{{end}}> {{t "admin_security.require_uppercase"}}</label>
-<label><input type="checkbox" name="require_lowercase" value="1" {{if .Data.Password.RequireLowercase}}checked{{end}}> {{t "admin_security.require_lowercase"}}</label>
-<label><input type="checkbox" name="require_number" value="1" {{if .Data.Password.RequireNumber}}checked{{end}}> {{t "admin_security.require_number"}}</label>
-<label><input type="checkbox" name="require_special" value="1" {{if .Data.Password.RequireSpecial}}checked{{end}}> {{t "admin_security.require_special"}}</label>
+<label><input type="hidden" name="require_uppercase" value="0"><input type="checkbox" name="require_uppercase" value="1" {{if .Data.Password.RequireUppercase}}checked{{end}}> {{t "admin_security.require_uppercase"}}</label>
+<label><input type="hidden" name="require_lowercase" value="0"><input type="checkbox" name="require_lowercase" value="1" {{if .Data.Password.RequireLowercase}}checked{{end}}> {{t "admin_security.require_lowercase"}}</label>
+<label><input type="hidden" name="require_number" value="0"><input type="checkbox" name="require_number" value="1" {{if .Data.Password.RequireNumber}}checked{{end}}> {{t "admin_security.require_number"}}</label>
+<label><input type="hidden" name="require_special" value="0"><input type="checkbox" name="require_special" value="1" {{if .Data.Password.RequireSpecial}}checked{{end}}> {{t "admin_security.require_special"}}</label>
 <label>{{t "admin_security.max_age_days"}} <input type="number" name="max_age_days" min="0" value="{{.Data.Password.MaxAgeDays}}" required></label>
 <label>{{t "admin_security.history_count"}} <input type="number" name="history_count" min="0" value="{{.Data.Password.HistoryCount}}" required></label></section>
 <section class="admin-card"><h2>{{t "admin_security.account_lockout"}}</h2>
@@ -20,5 +20,18 @@
 <label>{{t "admin_security.hard_lock_duration"}} <input name="hard_lock_duration" value="{{.Data.AccountLockout.HardLockDuration}}" required></label>
 <label>{{t "admin_security.permanent_lock_attempts"}} <input type="number" name="permanent_lock_attempts" min="3" value="{{.Data.AccountLockout.PermanentLockAttempts}}" required></label>
 <label>{{t "admin_security.permanent_lock_window"}} <input name="permanent_lock_window" value="{{.Data.AccountLockout.PermanentLockWindow}}" required></label></section>
+<section class="admin-card"><h2>{{t "admin_security.sessions"}}</h2>
+<label>{{t "admin_security.admin_idle_timeout"}} <input name="session.admin.idle_timeout" value="{{.Data.Sessions.Admin.IdleTimeout}}" required></label>
+<label>{{t "admin_security.user_idle_timeout"}} <input name="session.user.idle_timeout" value="{{.Data.Sessions.User.IdleTimeout}}" required></label>
+<label><input type="hidden" name="session.extend_on_activity" value="0"><input type="checkbox" name="session.extend_on_activity" value="1" {{if .Data.ExtendOnActivity}}checked{{end}}> {{t "admin_security.extend_on_activity"}}</label></section>
+<section class="admin-card"><h2>{{t "admin_security.mfa_policy"}}</h2>
+<label><input type="hidden" name="mfa.enabled" value="0"><input type="checkbox" name="mfa.enabled" value="1" {{if .Data.MFA.Enabled}}checked{{end}}> {{t "admin_security.mfa_required"}}</label>
+<fieldset><legend>{{t "admin_security.mfa_methods"}}</legend>
+<label><input type="checkbox" name="mfa.methods" value="totp" {{if .Data.TOTPAllowed}}checked{{end}}> {{t "admin_security.mfa_totp"}}</label>
+<label><input type="checkbox" name="mfa.methods" value="passkey" {{if .Data.PasskeyAllowed}}checked{{end}}> {{t "admin_security.mfa_passkey"}}</label>
+</fieldset></section>
 <button type="submit">{{t "admin_security.save_settings"}}</button></form>
+<section class="admin-card"><h2>OIDC · LDAP · SAML</h2>
+<ul><li><a href="{{.Base}}/security/auth/oidc">OIDC</a></li><li><a href="{{.Base}}/security/auth/ldap">LDAP</a></li><li><a href="{{.Base}}/security/auth/saml">SAML</a></li></ul>
+</section>
 {{end}}

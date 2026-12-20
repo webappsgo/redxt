@@ -1,6 +1,6 @@
 // Package color implements AI.md PART 8 "NO_COLOR Support" and the PART 11
-// emoji fallback table. Resolution priority is: CLI flag, config value,
-// NO_COLOR environment variable, then TTY and TERM auto-detection.
+// emoji fallback table. Stdout capability and NO_COLOR gates come first,
+// followed by the CLI override, TERM guard, configured preference and default.
 package color
 
 import (
@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/webappsgo/redxt/src/common/display"
+	"github.com/webappsgo/redxt/src/config"
 )
 
 // ANSI SGR codes used by the color wrappers.
@@ -33,9 +34,8 @@ const (
 	CodeReset = "0"
 )
 
-// ColorEnabled resolves whether ANSI colors should be emitted. A non-nil
-// forceColor is the resolved CLI flag or config value and wins over
-// everything else; otherwise NO_COLOR, then auto-detection, decide.
+// ColorEnabled resolves whether ANSI colors should be emitted using the
+// process TTY, environment and terminal settings.
 func ColorEnabled(forceColor *bool) bool {
 	return ColorEnabledWithConfig(forceColor, nil)
 }
@@ -47,9 +47,8 @@ func ColorEnabledWithConfig(forceColor, configured *bool) bool {
 	return resolveColor(forceColor, configured, env.IsTerminal, env.TerminalType, os.Getenv("NO_COLOR"))
 }
 
-// EmojiEnabled resolves whether emojis should be emitted. A non-nil
-// forceEmoji is the `output.emoji` config override, which keeps emojis on
-// even when NO_COLOR is set; otherwise the color rules apply unchanged.
+// EmojiEnabled resolves whether emojis should be emitted. A configured
+// preference applies only when stdout and the environment allow emojis.
 func EmojiEnabled(forceEmoji *bool) bool {
 	env := display.DetectDisplayEnv()
 	return resolveEmoji(forceEmoji, env.IsTerminal, env.TerminalType, os.Getenv("NO_COLOR"))
@@ -88,8 +87,8 @@ func ParseOutputColor(value string) (*bool, error) {
 	case "", "auto":
 		return nil, nil
 	}
-	enabled, ok := parseBoolean(value)
-	if !ok {
+	enabled, err := config.ParseBool(value, false)
+	if err != nil {
 		return nil, fmt.Errorf("invalid output.color %q (want auto or a truthy/falsey value)", value)
 	}
 	return &enabled, nil
@@ -102,30 +101,11 @@ func ParseColorFlag(v string) (*bool, error) {
 	case "", "auto":
 		return nil, nil
 	}
-	enabled, ok := parseBoolean(v)
-	if !ok {
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "always":
-			enabled, ok = true, true
-		case "never":
-			enabled, ok = false, true
-		}
-	}
-	if !ok {
+	enabled, err := config.ParseBool(v, false)
+	if err != nil {
 		return nil, fmt.Errorf("invalid --color value %q (want auto, on, off, or another truthy/falsey value)", v)
 	}
 	return &enabled, nil
-}
-
-func parseBoolean(value string) (bool, bool) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "true", "yes", "on", "1", "enable", "enabled":
-		return true, true
-	case "false", "no", "off", "0", "disable", "disabled", "none":
-		return false, true
-	default:
-		return false, false
-	}
 }
 
 // StatusOK returns the success prefix, falling back to plain text when emojis are off.
@@ -163,10 +143,14 @@ func StatusInfo(emoji bool) string {
 // StatusLabel styles a health status and appends its plain-text emoji fallback
 // label when emojis are enabled.
 func StatusLabel(status string, colorEnabled, emojiEnabled bool) string {
-	label := strings.ToLower(strings.TrimSpace(status))
+	return StatusLabelText(status, status, colorEnabled, emojiEnabled)
+}
+
+// StatusLabelText styles a translated label using the canonical status value.
+func StatusLabelText(status, text string, colorEnabled, emojiEnabled bool) string {
 	code := CodeRed
 	icon := StatusError(emojiEnabled)
-	switch label {
+	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "healthy", "restart_required":
 		code = CodeGreen
 		icon = StatusOK(emojiEnabled)
@@ -174,7 +158,7 @@ func StatusLabel(status string, colorEnabled, emojiEnabled bool) string {
 		code = CodeYellow
 		icon = StatusWarn(emojiEnabled)
 	}
-	styled := Colorize(colorEnabled, code, status)
+	styled := Colorize(colorEnabled, code, text)
 	if emojiEnabled {
 		return icon + " " + styled
 	}

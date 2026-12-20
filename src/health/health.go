@@ -70,6 +70,8 @@ type Response struct {
 	PendingRestart bool `json:"pending_restart,omitempty"`
 	// RestartReason names the settings that changed.
 	RestartReason []string `json:"restart_reason,omitempty"`
+	// DegradedReasons explains credential problems outside component checks.
+	DegradedReasons []string `json:"degraded_reasons,omitempty"`
 	// Maintenance carries public-safe recovery state only while the service
 	// is in maintenance mode.
 	Maintenance *MaintenanceInfo `json:"maintenance,omitempty"`
@@ -81,7 +83,7 @@ type Response struct {
 	// Build carries the build-time stamps.
 	Build BuildInfo `json:"build"`
 
-	// Uptime is human readable, for example "2d 5h 30m".
+	// Uptime is compact for machine clients, for example "2d 5h 30m".
 	Uptime string `json:"uptime"`
 	// Mode is the resolved application mode.
 	Mode string `json:"mode"`
@@ -289,13 +291,13 @@ type StatsInfo struct {
 	QueriesTotal int64 `json:"queries_total"`
 	// Queries24h counts DNS queries in the last 24 hours.
 	Queries24h int64 `json:"queries_24h"`
-	// Blocked24h counts filtered DNS queries in the last 24 hours.
+	// Blocked24h counts requests rejected by security blocklists in the last 24 hours.
 	Blocked24h int64 `json:"blocked_24h"`
 	// ZonesTotal counts zones served authoritatively.
 	ZonesTotal int64 `json:"zones_total"`
 	// RecordsTotal counts resource records across all served zones.
 	RecordsTotal int64 `json:"records_total"`
-	// CacheHitRatio is the resolver cache hit rate from 0 to 1,
-	// rounded to four decimal places.
+	// CacheHitRatio is the process-lifetime application cache hit rate from 0
+	// to 1, rounded to four decimal places. It is zero before cache reads occur.
 	CacheHitRatio float64 `json:"cache_hit_ratio"`
 }

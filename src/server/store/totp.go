@@ -31,78 +31,89 @@ type TOTP struct {
 	CreatedAt     time.Time
 }
 
-// SaveTOTP writes an enrollment, replacing any earlier one. Update runs
-// first so the primary key is not violated and no driver-specific upsert
-// syntax is needed.
+// SaveTOTP begins an enrollment and preserves an unexpired pending seed.
 func (s *Store) SaveTOTP(ctx context.Context, t TOTP) error {
 	if t.UserID < 1 || t.SecretEncrypted == "" || t.KeyVersion < 1 || t.Confirmed || t.SetupVerified || t.PendingExpiresAt.IsZero() {
 		return errors.New("store: invalid pending TOTP enrollment")
 	}
+	at := now().UTC().Truncate(time.Second)
 	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_challenges WHERE user_id = ?`, t.UserID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND used_at IS NULL`, t.UserID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ? AND state = 'pending_ack'`, t.UserID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE user_id = ? AND confirmed = 0`, t.UserID); err != nil {
+		clearOtherPendingFactors := func() error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_challenges WHERE user_id = ?`, t.UserID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND used_at IS NULL`, t.UserID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ? AND state = 'pending_ack'`, t.UserID); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE user_id = ? AND confirmed = 0`, t.UserID)
 			return err
 		}
 		res, err := tx.ExecContext(ctx,
-			`UPDATE totp_secrets SET secret_encrypted = ?, key_version = ?,
-				confirmed = 0, setup_verified = 0, pending_expires_at = ?, acknowledgement_hash = '', recovery_codes = '[]'
-			 WHERE user_id = ? AND confirmed = 0`,
-			t.SecretEncrypted, t.KeyVersion, database.FormatTime(t.PendingExpiresAt), t.UserID)
+			`UPDATE totp_secrets SET secret = ?, state = 'pending_setup', pending_expires_at = ?, created_at = ?
+			 WHERE user_type = 'user' AND user_id = ? AND state = 'pending_setup' AND pending_expires_at <= ?`,
+			database.EncodeTOTPSecret(t.SecretEncrypted), t.PendingExpiresAt.Unix(), at.Unix(), t.UserID, at.Unix())
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil {
 			return err
 		} else if n > 0 {
-			return nil
+			return clearOtherPendingFactors()
 		}
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM totp_secrets WHERE user_id = ?`, t.UserID).Scan(&count); err != nil {
+		inserted, err := tx.ExecContext(ctx,
+			`INSERT INTO totp_secrets (user_type, user_id, secret, state, pending_expires_at, created_at)
+			 VALUES ('user', ?, ?, 'pending_setup', ?, ?) ON CONFLICT(user_type, user_id) DO NOTHING`,
+			t.UserID, database.EncodeTOTPSecret(t.SecretEncrypted), t.PendingExpiresAt.Unix(), at.Unix())
+		if err != nil {
 			return err
 		}
-		if count != 0 {
-			return ErrConflict
+		if n, err := inserted.RowsAffected(); err != nil {
+			return err
+		} else if n > 0 {
+			return clearOtherPendingFactors()
 		}
-		_, err = tx.ExecContext(ctx,
-			`INSERT INTO totp_secrets (user_id, secret_encrypted, key_version,
-				confirmed, setup_verified, pending_expires_at, acknowledgement_hash, recovery_codes, created_at)
-			 VALUES (?, ?, ?, 0, 0, ?, '', '[]', ?)`,
-			t.UserID, t.SecretEncrypted, t.KeyVersion,
-			database.FormatTime(t.PendingExpiresAt), database.FormatTime(now()))
-		return err
+		var state string
+		var pending sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT state, pending_expires_at FROM totp_secrets WHERE user_type = 'user' AND user_id = ?`, t.UserID).Scan(&state, &pending); err != nil {
+			return err
+		}
+		if state == "pending_setup" && pending.Valid && pending.Int64 > at.Unix() {
+			return nil
+		}
+		return ErrConflict
 	})
 }
 
 // TOTPForUser reads a user's enrollment.
 func (s *Store) TOTPForUser(ctx context.Context, userID int64) (TOTP, error) {
 	var (
-		t                   TOTP
-		confirmed, verified int
-		pending, created    any
+		t                TOTP
+		state            string
+		pending, created sql.NullInt64
 	)
 	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
 		func(row *sql.Row) error {
-			return row.Scan(&t.UserID, &t.SecretEncrypted, &t.KeyVersion,
-				&confirmed, &verified, &pending, &t.RecoveryCodes, &created)
+			return row.Scan(&t.UserID, &t.SecretEncrypted, &state, &pending, &created)
 		},
-		`SELECT user_id, secret_encrypted, key_version, confirmed, setup_verified,
-			pending_expires_at, recovery_codes, created_at
-		 FROM totp_secrets WHERE user_id = ?`, userID)
+		`SELECT user_id, secret, state, pending_expires_at, created_at
+		 FROM totp_secrets WHERE user_type = 'user' AND user_id = ?`, userID)
 	if err != nil {
 		return TOTP{}, notFound(err)
 	}
-	t.Confirmed = confirmed != 0
-	t.SetupVerified = verified != 0
-	t.PendingExpiresAt = database.ScanTime(pending)
-	t.CreatedAt = database.ScanTime(created)
+	t.SecretEncrypted = database.DecodeTOTPSecret(t.SecretEncrypted)
+	t.KeyVersion = database.TOTPSecretKeyVersion(t.SecretEncrypted)
+	t.Confirmed = state == "active"
+	t.SetupVerified = state == "pending_ack"
+	if pending.Valid && pending.Int64 > 0 {
+		t.PendingExpiresAt = time.Unix(pending.Int64, 0).UTC()
+	}
+	if created.Valid && created.Int64 > 0 {
+		t.CreatedAt = time.Unix(created.Int64, 0).UTC()
+	}
+	t.RecoveryCodes = "[]"
 	return t, nil
 }
 
@@ -115,16 +126,15 @@ func (s *Store) ConfirmTOTP(ctx context.Context, userID int64, codes, acknowledg
 	}
 	at = at.UTC().Truncate(time.Second)
 	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
-		var expires any
+		var expires sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT pending_expires_at FROM totp_secrets
-			WHERE user_id = ? AND confirmed = 0 AND setup_verified = 0 AND pending_expires_at > ?`,
-			userID, database.FormatTime(at)).Scan(&expires); err != nil {
+			WHERE user_type = 'user' AND user_id = ? AND state = 'pending_setup' AND pending_expires_at > ?`,
+			userID, at.Unix()).Scan(&expires); err != nil {
 			return notFound(err)
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE totp_secrets SET setup_verified = 1,
-			recovery_codes = '[]', acknowledgement_hash = ?
-			WHERE user_id = ? AND confirmed = 0 AND setup_verified = 0 AND pending_expires_at > ?`,
-			acknowledgementHash, userID, database.FormatTime(at))
+		result, err := tx.ExecContext(ctx, `UPDATE totp_secrets SET state = 'pending_ack'
+			WHERE user_type = 'user' AND user_id = ? AND state = 'pending_setup' AND pending_expires_at > ?`,
+			userID, at.Unix())
 		if err != nil {
 			return err
 		}
@@ -137,7 +147,7 @@ func (s *Store) ConfirmTOTP(ctx context.Context, userID int64, codes, acknowledg
 		_, err = tx.ExecContext(ctx, `INSERT INTO recovery_acknowledgements
 			(id_hash, user_type, user_id, credential_kind, credential_id, set_id, expires_at)
 			VALUES (?, 'user', ?, 'totp', ?, ?, ?)`, acknowledgementHash, userID,
-			strconv.FormatInt(userID, 10), acknowledgementHash, database.ScanTime(expires).Unix())
+			strconv.FormatInt(userID, 10), acknowledgementHash, expires.Int64)
 		return err
 	})
 }
@@ -162,9 +172,9 @@ func (s *Store) AcknowledgeTOTP(ctx context.Context, userID int64, acknowledgeme
 			return ErrNotFound
 		}
 		res, err := tx.ExecContext(ctx,
-			`UPDATE totp_secrets SET confirmed = 1, pending_expires_at = NULL, acknowledgement_hash = ''
-			 WHERE user_id = ? AND confirmed = 0 AND setup_verified = 1 AND pending_expires_at > ?`,
-			userID, database.FormatTime(at))
+			`UPDATE totp_secrets SET state = 'active', pending_expires_at = NULL
+			 WHERE user_type = 'user' AND user_id = ? AND state = 'pending_ack' AND pending_expires_at > ?`,
+			userID, at.Unix())
 		if err != nil {
 			return err
 		}
@@ -186,10 +196,11 @@ func (s *Store) AcknowledgeTOTP(ctx context.Context, userID int64, acknowledgeme
 // SetRecoveryCodes replaces the stored recovery code set, which
 // consuming one code must do.
 func (s *Store) SetRecoveryCodes(ctx context.Context, userID int64, codes string) error {
-	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE totp_secrets SET recovery_codes = ? WHERE user_id = ?`,
-		codes, userID)
-	return affected(res, err)
+	var hashes []string
+	if json.Unmarshal([]byte(codes), &hashes) != nil || len(hashes) != 10 {
+		return errors.New("store: invalid recovery keys")
+	}
+	return s.ReplaceRecoveryCodes(ctx, userID, "", codes)
 }
 
 // ReplaceRecoveryCodes changes an active recovery-key set only if it still
@@ -203,20 +214,17 @@ func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID int64, current,
 	at := now()
 	setID := recoverySetDigest(hashes)
 	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
-		var confirmed int
-		if err := tx.QueryRowContext(ctx, `SELECT confirmed FROM totp_secrets WHERE user_id = ?`, userID).Scan(&confirmed); err != nil {
+		var state string
+		if err := tx.QueryRowContext(ctx, `SELECT state FROM totp_secrets WHERE user_type = 'user' AND user_id = ?`, userID).Scan(&state); err != nil {
 			return notFound(err)
 		}
-		if confirmed != 1 {
+		if state != "active" {
 			return ErrNotFound
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ?`, userID); err != nil {
 			return err
 		}
 		if err := insertRecoveryKeysTx(ctx, tx, "user", userID, setID, hashes, "active", at); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE totp_secrets SET recovery_codes = '[]' WHERE user_id = ?`, userID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE passkeys SET recovery_codes = '[]', recovery_digest = ''
@@ -228,7 +236,7 @@ func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID int64, current,
 // DeleteTOTP removes an enrollment, disabling the second factor.
 func (s *Store) DeleteTOTP(ctx context.Context, userID int64) error {
 	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_id = ?`, userID)
+		result, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_type = 'user' AND user_id = ?`, userID)
 		if err != nil {
 			return err
 		}

@@ -86,6 +86,9 @@ func (s *Server) generateSecurityPGP(ctx context.Context, fqdn string) error {
 		_ = security.DeletePGPKeyPair(configDir)
 		return err
 	}
+	if err := s.publishClusterPGP(ctx); err != nil {
+		return fmt.Errorf("publish cluster PGP keypair: %w", err)
+	}
 	if err := s.publishSecurityKeyservers(ctx); err != nil {
 		s.Log.Security("security.keyserver_publish_failed", slog.String("fingerprint", keypair.Fingerprint), slog.String("error", err.Error()))
 	}
@@ -188,6 +191,9 @@ func (s *Server) rotateSecurityPGPWithPair(ctx context.Context, pair security.PG
 	if err := security.RecoverPGPStagedKeyPair(s.Paths.Config, pair.Fingerprint); err != nil {
 		return err
 	}
+	if err := s.publishClusterPGP(ctx); err != nil {
+		return fmt.Errorf("publish rotated cluster PGP keypair: %w", err)
+	}
 	if err := s.publishSecurityKeyservers(ctx); err != nil {
 		s.Log.Security("security.keyserver_publish_failed", slog.String("fingerprint", pair.Fingerprint), slog.String("error", err.Error()))
 	}
@@ -269,6 +275,9 @@ func (s *Server) importSecurityPGP(ctx context.Context, armoredPrivate, fqdn str
 		_ = security.DeletePGPKeyPair(s.Paths.Config)
 		return false, err
 	}
+	if err := s.publishClusterPGP(ctx); err != nil {
+		return false, fmt.Errorf("publish imported cluster PGP keypair: %w", err)
+	}
 	if err := s.publishSecurityKeyservers(ctx); err != nil {
 		s.Log.Security("security.keyserver_publish_failed", slog.String("fingerprint", pair.Fingerprint), slog.String("error", err.Error()))
 	}
@@ -332,6 +341,9 @@ func (s *Server) deleteSecurityPGP(ctx context.Context) error {
 	}
 	if changed == 0 {
 		return fmt.Errorf("security keypair metadata is unavailable")
+	}
+	if err := s.deleteClusterPGP(ctx); err != nil {
+		return err
 	}
 	return security.DeletePGPKeyPair(s.Paths.Config)
 }

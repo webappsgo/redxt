@@ -17,6 +17,10 @@ var globalTasks = map[string]bool{
 	"update_check":           true,
 	"privacy_request_worker": true,
 	"cluster_prune":          true,
+	"dhcp_lease_expiry":      true,
+	"dns_secondary_sync":     true,
+	"dns_root_hints_refresh": true,
+	"dnssec_integrity":       true,
 }
 
 // IsGlobalTask reports whether a built-in task runs on one cluster node

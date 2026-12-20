@@ -3,8 +3,8 @@
 ## Access
 
 The admin panel is isolated under `/server/{admin_path}` — the path
-segment defaults to `administration` but is fully configurable in
-`server.d/accounts.yml` (or a merged configuration drop-in).
+segment defaults to `administration` and is configurable through the merged
+configuration in `server.yml` or a `server.d/` drop-in.
 
 The path segment must be 2–32 lowercase letters, numbers, or interior
 hyphens. Server routes such as `api`, `health`, `about`, `privacy`,
@@ -59,7 +59,8 @@ Privacy, Terms, and footer branding. Each editor supports save, sanitized
 preview, and reset to built-in content; footer content accepts strictly
 sanitized HTML. The Pages → Help editor at
 `/server/{admin_path}/pages/help` updates the public MCP project guide stored
-in `server.pages.help.mcp` under `server.d/pages.yml`. The Bearer API provides
+in `server.pages.help.mcp`; the save updates the file that supplies the key.
+The Bearer API provides
 page GET/PATCH operations, reset, and sanitizer preview; CAPTCHA secrets are
 omitted from every response. See [the API reference](api.md) for methods and
 access scopes.
@@ -138,6 +139,9 @@ enable or disable a task, inspect its recent run history, and trigger it
 immediately. Schedule edits update the live scheduler and persist for the next
 restart. Manual runs are started asynchronously and remain available when a
 task's regular schedule is disabled.
+Task timeout is configured in the merged server configuration, defaults to
+`1h`, and bounds the complete run including retries. A cluster lock remains
+held for twice that timeout, with a 10-minute minimum lease.
 
 The Updates page is available at `/server/{admin_path}/updates`; the singular
 `/update` route is an alias. It stores the release channel, scheduled install

@@ -12,8 +12,8 @@ registration when it is enabled and account pages after sign-in.
 The Help hub links to `/server/help/mcp`, which documents the resolved
 Streamable HTTP endpoint, token setup, client connection examples, and the
 live tools available to a standard token. The project-specific examples and
-tool guidance are stored in `server.pages.help.mcp` in `server.d/pages.yml` and
-can be edited by a Server Admin under Pages → Help.
+tool guidance are stored in `server.pages.help.mcp` in the merged configuration
+and can be edited by a Server Admin under Pages → Help.
 
 ## Preferences, consent, and sync
 

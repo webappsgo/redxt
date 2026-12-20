@@ -75,8 +75,8 @@ settings intact, and cannot be reused.
 
 ## Retention
 
-The policy lives at `server.backup.retention` in the merged configuration
-(stored in `server.d/maintenance.yml` after area migration):
+The policy lives at `server.backup.retention` in the merged configuration and
+can be set in `server.yml` or a `server.d/` drop-in:
 
 ```yaml
 server:

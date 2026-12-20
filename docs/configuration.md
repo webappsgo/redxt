@@ -20,9 +20,9 @@ file, atomically replace `server.yml`, and sync the directory where the
 operating system supports directory syncing.
 
 Settings resolve in priority order: CLI flag > environment variable >
-`secrets.yml` > `server.d/` area files in filename order > `server.yml` >
-built-in default. Maps merge by key; a later scalar or list replaces the
-earlier value.
+`secrets.yml` > `server.d/cluster.yml` in Cluster Mode > other `server.d/`
+drop-ins in byte-wise filename order > `server.yml` > built-in default. Maps
+merge by key; a later scalar or list replaces the earlier value.
 
 ## DNS migration network access
 
@@ -72,29 +72,17 @@ duplicate keys, and unknown keys are handled independently with a warning
 that names the source file, line, and key, so valid neighboring settings
 remain active.
 
-`server.yml` stores node-local settings. Shared settings belong in the area file
-for their section:
-
-| File | Sections |
-|---|---|
-| `branding.yml` | `server.branding`, `server.seo`, `web.ui` |
-| `web.yml` | `web.*` except `web.ui`; `server.cors`, `server.csrf`, `server.url_detection`, `server.compression`, `server.healthz`, `server.i18n` |
-| `pages.yml` | `server.pages` |
-| `contact.yml` | `server.contact` |
-| `privacy.yml` | `server.privacy`, `server.compliance`, `server.tracking` |
-| `security.yml` | `server.security`, `server.rate_limit`, `server.geoip`, `server.limits`, `server.tokens`, `data.*` |
-| `logs.yml` | `server.logs` |
-| `metrics.yml` | `server.metrics` |
-| `notifications.yml` | `server.notifications` |
+Operators may keep settings in `server.yml` or split them across any named
+`server.d/*.yml` or `server.d/*.yaml` drop-ins. Drop-ins override `server.yml`
+in byte-wise filename order; `secrets.yml` is applied after them. The server
+does not assign settings to files, create area files, or move settings between
+`server.yml` and drop-ins. In Cluster Mode it creates only the generated
+`server.d/cluster.yml` file.
 
 `server.pages.help.mcp` stores the Markdown expansion shown in the public MCP
-help page. Server Admins can edit it in Pages → Help; saving writes the
-canonical `server.d/pages.yml` area file.
-| `tor.yml` | `server.tor` and legacy top-level `tor` |
-| `i2p.yml` | `server.i2p` |
-| `maintenance.yml` | `server.maintenance`, `server.scheduler`, `server.update`, `server.auto_update`, `server.backup`, `server.restore`, top-level `cli` |
-| `accounts.yml` | `server.auth`, `server.users`, `server.orgs`, `server.session`, `server.admin`, `server.admin_path` |
-| `app.yml` | Other project-defined sections |
+help page. Server Admins can edit it in Pages → Help; saving writes the key to
+the file that currently supplies it, or to `server.yml` when no file overrides
+the built-in default.
 
 `server.auth.partial_session_ttl` controls how long a password-verified login
 may wait for its second-factor challenge. It defaults to `5m`; a non-positive
@@ -121,13 +109,11 @@ API use `server.contact.general.email`; the server admin email is never shown
 there. If neither public address is configured, the page links to the public
 security contact information.
 
-On startup, legacy `server.yml` and drop-in settings in the wrong owner file
-are moved to their canonical area file. Existing canonical owner values win
-collisions. The original `server.yml` is copied to `server.yml.bak` (mode
-`0600`) before area files are atomically written; then `server.yml` is
-rewritten with its fixed node-local header. Migration does not change or
-revalidate values. If the configuration directory cannot be written, the
-migration is skipped and the merged settings remain active.
+The server never moves a setting between `server.yml` and `server.d/`, and
+never merges drop-ins into new files. Renamed legacy keys are updated in place
+in the file where they were found. When only legacy `yaml.d/` exists, a
+writable configuration directory renames it to `server.d/`; read-only
+configuration keeps and reads `yaml.d/` as the drop-in directory.
 
 `server.restore` limits untrusted backup extraction:
 
@@ -169,7 +155,8 @@ invalid value falls back to `audit.log`.
 
 ## Maintenance Recovery
 
-`server.maintenance` is stored in `server.d/maintenance.yml`.
+`server.maintenance` is read from the merged configuration and can be set in
+`server.yml` or any drop-in.
 
 | Setting | Default | Purpose |
 |---|---:|---|
@@ -186,7 +173,7 @@ defaults and recorded as configuration warnings.
 CLI and agent releases are operator-provisioned in `{data_dir}/cli/`. The
 directory contains the platform binaries, `version.txt`, and `sha256.txt`;
 the server publishes and streams only binaries whose checksum matches. The
-`cli.binary_download.dir` setting in `server.d/maintenance.yml` overrides this
+`cli.binary_download.dir` setting in the merged configuration overrides this
 directory, and `cli.binary_download.require_auth` defaults to `false` for CLI
 downloads. Agent binary downloads always require an agent-scoped Bearer token.
 
@@ -211,7 +198,7 @@ protocol routes are outside CSRF validation.
 
 ## Web Policy
 
-`web.cors` is stored in `server.d/web.yml`. Its default `"*"` allows the CORS
+`web.cors` is read from the merged configuration. Its default `"*"` allows the CORS
 resolution order to use `DOMAIN` and trusted-proxy-learned origins; an explicit
 comma-separated origin list takes precedence, while an empty value disables
 CORS. Credentials are not allowed with the wildcard fallback.
@@ -381,8 +368,8 @@ Regular User username blocklist. Values are trimmed, lowercased, and
 Unicode NFKC-normalized at load time. The list only adds restrictions; it
 does not replace built-in entries or affect organization slugs, Server
 Admin usernames, or the shared reserved-name rules.
-It can be set in `server.yml` or `server.d/accounts.yml`; the later file
-replaces the whole configured list.
+It can be set in `server.yml` or a drop-in; the later file replaces the whole
+configured list.
 
 ```yaml
 server:

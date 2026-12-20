@@ -87,7 +87,7 @@ always redirect with `303` and no response body. API save returns
 session, CSRF, and other credential cookies are never exported or imported.
 
 MCP help is also available as HTML at `GET /server/help/mcp`. Its project
-expansion is configured at `server.pages.help.mcp` in `server.d/pages.yml`.
+expansion is configured at `server.pages.help.mcp` in the merged configuration.
 
 MCP accepts only `POST` and requires `Authorization: Bearer ...` on every
 request. It has no session state or `initialize` handshake. Each request
@@ -98,8 +98,8 @@ supplies `MCP-Protocol-Version`, `Mcp-Method`, and the matching JSON-RPC
 the request's own public origin or an explicit CORS origin; a wildcard CORS
 default does not authorize MCP origins.
 
-The privacy response is derived from `server.d/privacy.yml` (the effective
-`server.privacy` configuration). The `ccpa` object is present only when
+The privacy response is derived from the effective `server.privacy`
+configuration. The `ccpa` object is present only when
 `data.sold` is true and reports the current request's `ccpa_opt_out` cookie.
 The `content.data_usage` field switches between the built-in sold and not-sold
 Markdown text.

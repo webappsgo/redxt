@@ -21,13 +21,19 @@ func Start(ctx context.Context, listener net.PacketConn, server *Server) (*Servi
 	}
 	serviceCtx, cancel := context.WithCancel(ctx)
 	service := &Service{Errors: make(chan error, 1), cancel: cancel, done: make(chan struct{})}
+	ready := make(chan error, 1)
 	go func() {
-		service.err = server.Serve(serviceCtx, listener)
+		service.err = server.serve(serviceCtx, listener, ready)
 		if service.err != nil {
 			service.Errors <- service.err
 		}
 		close(service.done)
 	}()
+	if err := <-ready; err != nil {
+		cancel()
+		<-service.done
+		return nil, err
+	}
 	return service, nil
 }
 

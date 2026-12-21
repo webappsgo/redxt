@@ -312,7 +312,7 @@ func TestTLSConfigNegotiatesHybridAndClassicalGroups(t *testing.T) {
 					accepted <- err
 					return
 				}
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				accepted <- conn.(*tls.Conn).Handshake()
 			}()
 

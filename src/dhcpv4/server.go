@@ -47,8 +47,21 @@ type Server struct {
 // Serve handles DHCPv4 packets until the context is cancelled or the socket
 // fails. The socket is closed when Serve returns.
 func (s *Server) Serve(ctx context.Context, conn net.PacketConn) error {
+	return s.serve(ctx, conn, nil)
+}
+
+func (s *Server) serve(ctx context.Context, conn net.PacketConn, ready chan<- error) error {
+	signalReady := func(err error) {
+		if ready == nil {
+			return
+		}
+		ready <- err
+		ready = nil
+	}
 	if s == nil || s.Handler == nil || ctx == nil || conn == nil {
-		return errors.New("dhcpv4: context, packet connection, and handler are required")
+		err := errors.New("dhcpv4: context, packet connection, and handler are required")
+		signalReady(err)
+		return err
 	}
 	serveCtx, cancel := context.WithCancel(ctx)
 	stopClose := context.AfterFunc(serveCtx, func() { _ = conn.Close() })
@@ -60,14 +73,19 @@ func (s *Server) Serve(ctx context.Context, conn net.PacketConn) error {
 	if _, ok := conn.(*net.UDPConn); ok {
 		if err := enableDHCPv4Broadcast(conn); err != nil {
 			cancel()
-			return fmt.Errorf("dhcpv4: enable broadcast replies: %w", err)
+			serveErr := fmt.Errorf("dhcpv4: enable broadcast replies: %w", err)
+			signalReady(serveErr)
+			return serveErr
 		}
 		packetInfo = ipv4.NewPacketConn(conn)
 		if err := packetInfo.SetControlMessage(ipv4.FlagDst|ipv4.FlagInterface, true); err != nil {
 			cancel()
-			return fmt.Errorf("dhcpv4: enable destination and interface metadata: %w", err)
+			serveErr := fmt.Errorf("dhcpv4: enable destination and interface metadata: %w", err)
+			signalReady(serveErr)
+			return serveErr
 		}
 	}
+	signalReady(nil)
 	workerCount := s.MaxConcurrent
 	if workerCount < 1 {
 		workerCount = 32

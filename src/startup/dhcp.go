@@ -28,87 +28,111 @@ func (s *Server) startDHCP(ctx context.Context) error {
 	if !s.Config.DHCPv4.Enabled {
 		s.closeDHCPv4Prebound()
 	} else if s.DHCPv4 == nil {
-		listener := s.privilegedListeners.dhcpv4
-		var err error
-		if listener == nil {
-			listener, err = net.ListenPacket("udp", net.JoinHostPort(s.Config.DHCPv4Address(), strconv.Itoa(s.Config.DHCPv4.Port)))
-			if err != nil {
-				return fmt.Errorf("startup: bind DHCPv4 listener: %w", err)
-			}
+		if err := s.startDHCPv4(ctx); err != nil {
+			s.closeDHCPv4Prebound()
+			s.dhcpv4HealthReady.Store(false)
+			s.warnDHCPListenerUnavailable("DHCPv4", err)
 		}
-		nodeID, err := s.nodeIdentityID(ctx)
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		serverID := configuredDHCPServerAddress(s.Config.DHCPv4.AdvertiseAddress, "ipv4")
-		resolver := newOrgDHCPv4ScopeResolver(s.ServerDB, s.UsersDB, nodeID, serverID, dhcpLeaseSeconds)
-		policy, err := service.New(service.Options{
-			Store: store.New(s.UsersDB), ServerDB: s.ServerDB, Config: s.Config,
-			BuildURL: s.pxePublicURL,
-		})
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		running, err := dhcpv4.Start(ctx, listener, &dhcpv4.Server{Handler: policy.OrgDHCPv4PacketHandler(resolver)})
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		s.privilegedListeners.dhcpv4 = nil
-		s.DHCPv4 = running
-		s.dhcpv4HealthReady.Store(true)
 	}
 	if !s.Config.DHCPv6.Enabled {
 		s.closeDHCPv6Prebound()
 	} else if s.DHCPv6 == nil {
-		listener := s.privilegedListeners.dhcpv6
-		var err error
-		if listener == nil {
-			listener, err = net.ListenPacket("udp", net.JoinHostPort(s.Config.DHCPv6Address(), strconv.Itoa(s.Config.DHCPv6.Port)))
-			if err != nil {
-				return fmt.Errorf("startup: bind DHCPv6 listener: %w", err)
-			}
+		if err := s.startDHCPv6(ctx); err != nil {
+			s.closeDHCPv6Prebound()
+			s.dhcpv6HealthReady.Store(false)
+			s.warnDHCPListenerUnavailable("DHCPv6", err)
 		}
-		nodeID, err := s.nodeIdentityID(ctx)
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		serverDUID, err := configuredDHCPServerDUID(s.Config.DHCPv6.ServerDUID, nodeID)
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		if s.Config.DHCPv6.ServerDUID == "" {
-			s.Config.DHCPv6.ServerDUID = hex.EncodeToString(serverDUID)
-			if err := s.Config.Save(); err != nil {
-				_ = listener.Close()
-				return fmt.Errorf("startup: persist DHCPv6 server DUID: %w", err)
-			}
-		}
-		serverAddress := configuredDHCPServerAddress(s.Config.DHCPv6.AdvertiseAddress, "ipv6")
-		resolver := newOrgDHCPv6ScopeResolverWithServerAddress(s.ServerDB, s.UsersDB, nodeID,
-			serverDUID, serverAddress, dhcpLeaseSeconds)
-		policy, err := service.New(service.Options{
-			Store: store.New(s.UsersDB), ServerDB: s.ServerDB, Config: s.Config,
-			BuildURL: s.pxePublicURL,
-		})
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		running, err := dhcpv6.Start(ctx, listener, &dhcpv6.Server{Handler: policy.OrgDHCPv6PacketHandler(resolver)})
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		s.privilegedListeners.dhcpv6 = nil
-		s.DHCPv6 = running
-		s.dhcpv6HealthReady.Store(true)
 	}
 	return nil
+}
+
+func (s *Server) startDHCPv4(ctx context.Context) error {
+	listener := s.privilegedListeners.dhcpv4
+	var err error
+	if listener == nil {
+		listener, err = net.ListenPacket("udp", net.JoinHostPort(s.Config.DHCPv4Address(), strconv.Itoa(s.Config.DHCPv4.Port)))
+		if err != nil {
+			return fmt.Errorf("startup: bind DHCPv4 listener: %w", err)
+		}
+	}
+	nodeID, err := s.nodeIdentityID(ctx)
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	serverID := configuredDHCPServerAddress(s.Config.DHCPv4.AdvertiseAddress, "ipv4")
+	resolver := newOrgDHCPv4ScopeResolver(s.ServerDB, s.UsersDB, nodeID, serverID, dhcpLeaseSeconds)
+	policy, err := service.New(service.Options{
+		Store: store.New(s.UsersDB), ServerDB: s.ServerDB, Config: s.Config,
+		BuildURL: s.pxePublicURL,
+	})
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	running, err := dhcpv4.Start(ctx, listener, &dhcpv4.Server{Handler: policy.OrgDHCPv4PacketHandler(resolver)})
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	s.privilegedListeners.dhcpv4 = nil
+	s.DHCPv4 = running
+	s.dhcpv4HealthReady.Store(true)
+	return nil
+}
+
+func (s *Server) startDHCPv6(ctx context.Context) error {
+	listener := s.privilegedListeners.dhcpv6
+	var err error
+	if listener == nil {
+		listener, err = net.ListenPacket("udp", net.JoinHostPort(s.Config.DHCPv6Address(), strconv.Itoa(s.Config.DHCPv6.Port)))
+		if err != nil {
+			return fmt.Errorf("startup: bind DHCPv6 listener: %w", err)
+		}
+	}
+	nodeID, err := s.nodeIdentityID(ctx)
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	serverDUID, err := configuredDHCPServerDUID(s.Config.DHCPv6.ServerDUID, nodeID)
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	if s.Config.DHCPv6.ServerDUID == "" {
+		s.Config.DHCPv6.ServerDUID = hex.EncodeToString(serverDUID)
+		if err := s.Config.Save(); err != nil {
+			_ = listener.Close()
+			return fmt.Errorf("startup: persist DHCPv6 server DUID: %w", err)
+		}
+	}
+	serverAddress := configuredDHCPServerAddress(s.Config.DHCPv6.AdvertiseAddress, "ipv6")
+	resolver := newOrgDHCPv6ScopeResolverWithServerAddress(s.ServerDB, s.UsersDB, nodeID,
+		serverDUID, serverAddress, dhcpLeaseSeconds)
+	policy, err := service.New(service.Options{
+		Store: store.New(s.UsersDB), ServerDB: s.ServerDB, Config: s.Config,
+		BuildURL: s.pxePublicURL,
+	})
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	running, err := dhcpv6.Start(ctx, listener, &dhcpv6.Server{Handler: policy.OrgDHCPv6PacketHandler(resolver)})
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	s.privilegedListeners.dhcpv6 = nil
+	s.DHCPv6 = running
+	s.dhcpv6HealthReady.Store(true)
+	return nil
+}
+
+func (s *Server) warnDHCPListenerUnavailable(family string, err error) {
+	if s.Log != nil {
+		s.Log.Warnf("%s listener is unavailable for this run: %v", family, err)
+	}
 }
 
 func (s *Server) pxePublicURL(path string) string {

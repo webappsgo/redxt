@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/webappsgo/redxt/src/common/credfile"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/retry"
 	"gopkg.in/yaml.v3"
 )
 
@@ -39,8 +41,21 @@ type ServerConfig struct {
 	// URL is the server this CLI talks to.
 	URL string `yaml:"primary"`
 	// Cluster contains failover nodes learned from the server health API.
-	Cluster []string `yaml:"cluster,omitempty"`
-	Timeout string   `yaml:"timeout"`
+	Cluster    []string `yaml:"cluster,omitempty"`
+	Timeout    string   `yaml:"timeout"`
+	Retry      int      `yaml:"retry"`
+	RetryDelay string   `yaml:"retry_delay"`
+}
+
+func (server ServerConfig) retryPolicy() retry.Policy {
+	policy := retry.DefaultPolicy()
+	if server.Retry >= 0 {
+		policy.Retries = server.Retry
+	}
+	if delay, err := time.ParseDuration(server.RetryDelay); err == nil && delay > 0 {
+		policy.Delay = delay
+	}
+	return policy
 }
 
 // OutputConfig contains the client's terminal output preferences.
@@ -77,6 +92,7 @@ type DefaultsConfig struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Lang:     "auto",
+		Server:   ServerConfig{Retry: 3, RetryDelay: "1s"},
 		Defaults: DefaultsConfig{Color: "auto"},
 		Output:   OutputConfig{Format: "table", Color: "auto"},
 		TUI:      TUIConfig{Enabled: true, Theme: "dark", Mouse: true, Unicode: true},

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,6 +12,15 @@ import (
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/common/i18n"
 )
+
+type failingRoundTripper struct {
+	calls int
+}
+
+func (transport *failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	transport.calls++
+	return nil, fmt.Errorf("connection reset")
+}
 
 func TestHTTPClientGetSendsIdentityHeaders(t *testing.T) {
 	var gotUA, gotAuth, gotLanguage string
@@ -69,6 +79,20 @@ func TestHTTPClientPostJSON(t *testing.T) {
 	}
 	if gotBody["hostname"] != "web-01" {
 		t.Errorf("server received body %v, want hostname web-01", gotBody)
+	}
+}
+
+func TestHTTPClientPostJSONDoesNotBlindlyRetry(t *testing.T) {
+	transport := &failingRoundTripper{}
+	client := NewHTTPClient("https://server.example.test", "")
+	client.client.Transport = transport
+	client.retryPolicy.Retries = 3
+	client.retryPolicy.Delay = 0
+	if _, err := client.PostJSON("/notify", map[string]string{"message": "hello"}, nil); err == nil {
+		t.Fatal("PostJSON() error = nil, want transport failure")
+	}
+	if transport.calls != 1 {
+		t.Fatalf("POST attempts = %d, want one because delivery is not idempotent", transport.calls)
 	}
 }
 

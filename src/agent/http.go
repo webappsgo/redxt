@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 // HTTPClient wraps net/http with the identity and timeout rules AI.md
@@ -17,10 +19,11 @@ import (
 // never the (possibly renamed) binary, and every request carries the
 // resolved bearer token.
 type HTTPClient struct {
-	BaseURL  string
-	Token    string
-	Language string
-	client   *http.Client
+	BaseURL     string
+	Token       string
+	Language    string
+	client      *http.Client
+	retryPolicy retry.Policy
 }
 
 func (c *HTTPClient) outputLanguage() string {
@@ -62,10 +65,11 @@ func (c *HTTPClient) PostJSON(ctx context.Context, path string, body, out any) (
 // slash so path joins never produce a double slash.
 func NewHTTPClient(baseURL, token string) *HTTPClient {
 	return &HTTPClient{
-		BaseURL:  strings.TrimRight(baseURL, "/"),
-		Token:    token,
-		Language: i18n.ResolveOutputLanguage("", ""),
-		client:   &http.Client{Timeout: 30 * time.Second},
+		BaseURL:     strings.TrimRight(baseURL, "/"),
+		Token:       token,
+		Language:    i18n.ResolveOutputLanguage("", ""),
+		client:      &http.Client{Timeout: 30 * time.Second},
+		retryPolicy: retry.DefaultPolicy(),
 	}
 }
 
@@ -82,17 +86,7 @@ func (c *HTTPClient) GetContext(ctx context.Context, path string, out any) (*htt
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Language", c.outputLanguage())
 	req.Header.Set("Authorization", "Bearer "+c.Token)
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return resp, fmt.Errorf("decode response: %w", err)
-		}
-	}
-	return resp, nil
+	return c.sendGet(req, out)
 }
 
 // Get issues a GET request against path (which must start with "/") and
@@ -113,16 +107,39 @@ func (c *HTTPClient) Get(path string, out any) (*http.Response, error) {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 
-	resp, err := c.client.Do(req)
-	if err != nil {
+	return c.sendGet(req, out)
+}
+
+func (c *HTTPClient) sendGet(req *http.Request, out any) (*http.Response, error) {
+	var response *http.Response
+	var body []byte
+	err := retry.DoWithPolicy(req.Context(), c.retryPolicy, func() error {
+		attempt := req.Clone(req.Context())
+		resp, err := c.client.Do(attempt)
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return fmt.Errorf("read response: %w", err)
+		}
+		response, body = resp, data
+		switch resp.StatusCode {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return retry.HTTPError(resp)
+		}
+		return nil
+	})
+	if response == nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	defer func() { _ = response.Body.Close() }()
 	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return resp, fmt.Errorf("decode response: %w", err)
+		if decodeErr := json.NewDecoder(response.Body).Decode(out); decodeErr != nil {
+			return response, fmt.Errorf("decode response: %w", decodeErr)
 		}
 	}
-	return resp, nil
+	return response, nil
 }

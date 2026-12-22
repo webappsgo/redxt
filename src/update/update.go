@@ -77,6 +77,8 @@ type Client struct {
 	// HTTPClient overrides the client used for API and asset requests.
 	// Nil uses http.DefaultClient.
 	HTTPClient *http.Client
+	// RetryPolicy overrides the PART 9 retry policy. Nil uses the defaults.
+	RetryPolicy *retry.Policy
 }
 
 // NewClient returns a Client configured against the real GitHub API.
@@ -98,6 +100,13 @@ func (c *Client) httpClient() *http.Client {
 	return c.HTTPClient
 }
 
+func (c *Client) retryPolicy() retry.Policy {
+	if c.RetryPolicy != nil {
+		return *c.RetryPolicy
+	}
+	return retry.DefaultPolicy()
+}
+
 // listReleases fetches every release from the GitHub Releases API. A 404
 // response (no releases exist yet) returns (nil, nil), per AI.md PART 23
 // "HTTP 404 from GitHub API means no updates available".
@@ -106,7 +115,7 @@ func (c *Client) listReleases(ctx context.Context) ([]Release, error) {
 
 	var body []byte
 	var status int
-	err := retry.Do(ctx, func() error {
+	err := retry.DoWithPolicy(ctx, c.retryPolicy(), func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return err
@@ -121,6 +130,9 @@ func (c *Client) listReleases(ctx context.Context) ([]Release, error) {
 		defer func() { _ = resp.Body.Close() }()
 
 		status = resp.StatusCode
+		if status != http.StatusOK && status != http.StatusNotFound {
+			return retry.HTTPError(resp)
+		}
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
 			return err
@@ -360,29 +372,62 @@ func (c *Client) fetchChecksum(ctx context.Context, url, assetName string) (stri
 	if !validReleaseAssetURL(c.apiBase(), url) {
 		return "", fmt.Errorf("update: checksum asset URL is not trusted")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", version.UserAgent())
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
-		return "", fmt.Errorf("update: checksum redirect is not trusted")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("update: checksum download failed: %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var body []byte
+	err := retry.DoWithPolicy(ctx, c.retryPolicy(), func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("User-Agent", version.UserAgent())
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
+			return fmt.Errorf("update: checksum redirect is not trusted")
+		}
+		if resp.StatusCode != http.StatusOK {
+			return retry.HTTPError(resp)
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
 	return parseChecksum(body, assetName)
+}
+
+func (c *Client) downloadAsset(ctx context.Context, url string, target *os.File, operation string) error {
+	return retry.DoWithPolicy(ctx, c.retryPolicy(), func() error {
+		if err := target.Truncate(0); err != nil {
+			return fmt.Errorf("update: reset %s: %w", operation, err)
+		}
+		if _, err := target.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("update: reset %s: %w", operation, err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("User-Agent", version.UserAgent())
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
+			return fmt.Errorf("update: %s redirect is not trusted", operation)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return retry.HTTPError(resp)
+		}
+		if _, err := io.Copy(target, resp.Body); err != nil {
+			return fmt.Errorf("update: %s: %w", operation, err)
+		}
+		return nil
+	})
 }
 
 // parseChecksum scans standard "sha256sum" output for the hex digest of
@@ -450,28 +495,10 @@ func (c *Client) DoUpdate(ctx context.Context, release *Release, currentPath str
 	tmpPath := tmpFile.Name()
 	defer func() { _ = os.Remove(tmpPath) }()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
-	if err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	req.Header.Set("User-Agent", version.UserAgent())
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		_ = tmpFile.Close()
-		return err
-	}
-	if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
-		_ = resp.Body.Close()
-		_ = tmpFile.Close()
-		return fmt.Errorf("update: binary redirect is not trusted")
-	}
-	_, copyErr := io.Copy(tmpFile, resp.Body)
-	_ = resp.Body.Close()
+	err = c.downloadAsset(ctx, downloadURL, tmpFile, "download binary")
 	_ = tmpFile.Close()
-	if copyErr != nil {
-		return fmt.Errorf("update: download: %w", copyErr)
+	if err != nil {
+		return err
 	}
 
 	expectedHash, err := c.fetchChecksum(ctx, checksumURL, assetName)
@@ -550,32 +577,7 @@ func (c *Client) StageUpdate(ctx context.Context, release *Release, dataDir, cur
 		_ = tmp.Close()
 		return fmt.Errorf("update: set staged file permissions: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
-	if err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	req.Header.Set("User-Agent", version.UserAgent())
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("update: download staged binary: %w", err)
-	}
-	if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
-		_ = resp.Body.Close()
-		_ = tmp.Close()
-		return fmt.Errorf("update: staged binary redirect is not trusted")
-	}
-	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		_ = tmp.Close()
-		return fmt.Errorf("update: binary download failed: %d", resp.StatusCode)
-	}
-	_, copyErr := io.Copy(tmp, resp.Body)
-	closeBodyErr := resp.Body.Close()
-	if copyErr == nil {
-		copyErr = closeBodyErr
-	}
+	copyErr := c.downloadAsset(ctx, downloadURL, tmp, "download staged binary")
 	if copyErr == nil {
 		copyErr = tmp.Sync()
 	}

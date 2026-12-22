@@ -1051,37 +1051,27 @@ func failoverAgent(ctx context.Context, client *HTTPClient, cfg *Config, cfgPath
 	if err != nil {
 		retryDelay = 5 * time.Second
 	}
-	attempts := cfg.Server.Retry
-	if attempts < 1 {
-		attempts = 1
-	}
-	if attempts > 10 {
-		attempts = 10
-	}
+	client.retryPolicy.Retries = cfg.Server.Retry
+	client.retryPolicy.Delay = retryDelay
 	for _, candidate := range cfg.Server.Cluster {
 		node, err := agentClusterOrigin(candidate)
 		if err != nil || node == client.BaseURL {
 			continue
 		}
-		for attempt := 0; attempt < attempts; attempt++ {
-			previous := client.BaseURL
+		previous := client.BaseURL
+		client.BaseURL = node
+		response, requestErr := client.GetContext(ctx, healthPath, nil)
+		if requestErr == nil && response != nil && response.StatusCode == http.StatusOK {
 			client.BaseURL = node
-			var health agentHealthResponse
-			response, err := client.Get(healthPath, &health)
-			if err == nil && response.StatusCode == http.StatusOK {
-				cfg.Server.Primary = node
-				if err := SaveConfig(cfgPath, cfg); err != nil {
-					client.BaseURL = previous
-					return fmt.Errorf("save failover server: %w", err)
-				}
-				return nil
+			cfg.Server.Primary = node
+			if err := SaveConfig(cfgPath, cfg); err != nil {
+				return fmt.Errorf("save failover server: %w", err)
 			}
-			client.BaseURL = previous
-			if attempt+1 < attempts {
-				if err := waitAgentRetry(ctx, retryDelay); err != nil {
-					return err
-				}
-			}
+			return nil
+		}
+		client.BaseURL = previous
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 	return fmt.Errorf("no healthy cluster node available")

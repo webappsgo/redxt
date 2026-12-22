@@ -12,6 +12,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/common/i18n"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 // ErrTokenRevoked is returned by Get/PostJSON when the server answers a
@@ -32,10 +33,11 @@ var ErrTokenExpired = errors.New("api: token has expired")
 // the compiled project, never the (possibly renamed) binary, and every
 // request carries the resolved bearer token.
 type HTTPClient struct {
-	BaseURL  string
-	Token    string
-	Language string
-	client   *http.Client
+	BaseURL     string
+	Token       string
+	Language    string
+	client      *http.Client
+	retryPolicy retry.Policy
 
 	// ConfigPath is the cli.yml path to clear a cached token from when
 	// the server reports it revoked. Left empty (as in most tests),
@@ -47,10 +49,11 @@ type HTTPClient struct {
 // slash so path joins never produce a double slash.
 func NewHTTPClient(baseURL, token string) *HTTPClient {
 	return &HTTPClient{
-		BaseURL:  strings.TrimRight(baseURL, "/"),
-		Token:    token,
-		Language: i18n.ResolveOutputLanguage("", ""),
-		client:   &http.Client{Timeout: 30 * time.Second},
+		BaseURL:     strings.TrimRight(baseURL, "/"),
+		Token:       token,
+		Language:    i18n.ResolveOutputLanguage("", ""),
+		client:      &http.Client{Timeout: 30 * time.Second},
+		retryPolicy: retry.DefaultPolicy(),
 	}
 }
 
@@ -113,16 +116,37 @@ func (c *HTTPClient) send(req *http.Request, out any) (*http.Response, error) {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 
-	resp, err := c.client.Do(req)
-	if err != nil {
+	var resp *http.Response
+	var body []byte
+	policy := c.retryPolicy
+	if req.Method == http.MethodPost {
+		policy.Retryable = func(error) bool { return false }
+	}
+	err := retry.DoWithPolicy(req.Context(), policy, func() error {
+		attempt := req.Clone(req.Context())
+		response, requestErr := c.client.Do(attempt)
+		if requestErr != nil {
+			return requestErr
+		}
+		responseBody, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if readErr != nil {
+			return fmt.Errorf("read response: %w", readErr)
+		}
+		resp = response
+		body = responseBody
+		if req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodPut || req.Method == http.MethodDelete {
+			switch response.StatusCode {
+			case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				return retry.HTTPError(response)
+			}
+		}
+		return nil
+	})
+	if resp == nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return resp, fmt.Errorf("read response: %w", err)
-	}
+	resp.Body = io.NopCloser(strings.NewReader(string(body)))
 
 	// AI.md PART 33 "CLI Token Revocation Handling": on 401 TOKEN_REVOKED
 	// the cached token must be dropped and the caller told to re-auth,

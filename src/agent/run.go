@@ -173,6 +173,10 @@ func RunContext(ctx context.Context, args []string, io IO) int {
 
 	client := NewHTTPClient(server, token)
 	client.Language = lang
+	client.retryPolicy.Retries = cfg.Server.Retry
+	if retryDelay, parseErr := time.ParseDuration(cfg.Server.RetryDelay); parseErr == nil && retryDelay > 0 {
+		client.retryPolicy.Delay = retryDelay
+	}
 
 	if opts.Status {
 		return RunStatusWithOutputPolicy(client, io.Out, io.Err, forceColor, configuredColor, cfg.Output.Emoji, lang)

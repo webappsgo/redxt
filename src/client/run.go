@@ -169,6 +169,7 @@ func Run(args []string, io IO) int {
 
 	client := NewHTTPClient(server, token)
 	client.Language = lang
+	client.retryPolicy = cfg.Server.retryPolicy()
 	if timeout, parseErr := time.ParseDuration(cfg.Server.Timeout); parseErr == nil && timeout > 0 {
 		client.client.Timeout = timeout
 	}

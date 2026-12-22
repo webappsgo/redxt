@@ -1,6 +1,8 @@
 # redxt implementation backlog
 Tasks below are current gaps found while comparing the repository with AI.md and IDEA.md. Remove each item after its implementation and required verification are complete.
 
+- [ ] Complete PART 14 pagination across every REST list route and keep OpenAPI/GraphQL and IDEA.md synchronized. Custom-domain, organization DHCP/boot-profile, organization-session, zone query-log, and user-session routes now use `page`/`limit` and the `{page, limit, total, pages}` envelope. Remaining routes still return bare or route-specific lists, including public dataset search, organization audit and dataset records, and registered admin/org lists; inventory each route against AI.md before changing it. The user-session API fields and paths now match PART 34/36, but the storage still uses legacy integer IDs and `last_active_at`; migrate it to the current `user_sessions.id`/`last_active` contract with a data-preserving startup migration.
+
 - [ ] Apply the PART 9 retry contract to remaining outbound HTTP integrations and implement the webhook delivery schedule. The shared helper now enforces retry classification, jitter, Retry-After, and deadline behavior in update downloads/checksums, CLI safe-method requests, and agent GET/failover requests. Remaining clients include CVE, blocklist, GeoIP, RDAP, URL-variable, startup/cluster discovery, security key fetch, and webhook delivery paths; audit each caller for method idempotency before wiring retries.
 
 

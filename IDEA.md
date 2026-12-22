@@ -370,7 +370,7 @@ Native management routes use the versioned REST API. Organization routes require
 
 | Method | Path | Authentication; purpose; request and response |
 |---|---|---|
-| GET | `/api/{api_version}/users/domains` | Authenticated user; list only personal domains; accepts `page` and `per_page`, returns domains with pagination metadata. |
+| GET | `/api/{api_version}/users/domains` | Authenticated user; list only personal domains; accepts `page` and `limit` (default and maximum 250), returns domains with the standard pagination object. |
 | POST | `/api/{api_version}/users/domains` | Authenticated user; claim a personal domain; accepts `domain`, returns a pending claim and DNS verification/routing instructions. |
 | GET | `/api/{api_version}/users/domains/{domain}` | Owning user; read domain details and status. |
 | DELETE | `/api/{api_version}/users/domains/{domain}` | Owning user; release the domain and return a removal result. |
@@ -379,7 +379,9 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/users/domains/{domain}/ssl` | Owning user; read certificate status without credentials or private keys. |
 | POST | `/api/{api_version}/users/domains/{domain}/ssl` | Owning user; configure ACME challenge and optional DNS provider credentials; returns certificate status. |
 | POST | `/api/{api_version}/users/domains/{domain}/ssl/renew` | Owning user; force renewal of an enabled certificate; returns certificate status. |
-| GET | `/api/{api_version}/orgs/{slug}/domains` | Organization Owner/Admin; list only that organization's domains; accepts `page` and `per_page`, returns domains with pagination metadata. |
+| GET | `/api/{api_version}/users/security/sessions` | Signed-in user; list only the caller's active sessions with the standard `page`/`limit` pagination and exact session view fields. |
+| DELETE | `/api/{api_version}/users/security/sessions/{session_id}` | Signed-in user; revoke one of the caller's sessions by its opaque row identifier. |
+| GET | `/api/{api_version}/orgs/{slug}/domains` | Organization Owner/Admin; list only that organization's domains; accepts `page` and `limit` (default and maximum 250), returns domains with the standard pagination object. |
 | POST | `/api/{api_version}/orgs/{slug}/domains` | Organization Owner/Admin; claim a domain; accepts the user-domain create request and returns a pending claim with DNS instructions. |
 | GET | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Organization Owner/Admin; read a domain owned by that organization. |
 | PATCH | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Organization Owner/Admin; change the domain's serving purpose; accepts `purpose` and returns the updated purpose. |

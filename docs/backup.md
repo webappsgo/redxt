@@ -17,11 +17,13 @@ as `enc:v1:` AES-256-GCM ciphertext under the server encryption key and is
 decrypted only in memory when a scheduled backup runs.
 
 The archive includes `server.yml`, local `server.db` and `users.db` files,
-`app_secrets.json`, `secrets.yml`, `server.d/`, `assets/`, and configured template and theme files
-when present. The copy of `server.token` is blanked. Database files are
-snapshotted with SQLite `VACUUM INTO`; `app_secrets.json` is exported from the
-same server database snapshot and restores the allowlisted cryptographic keys,
-including available previous versions and their expiry timestamps. Referenced database and cache TLS files
+`app_secrets.json`, `secrets.yml`, `server.d/`, `assets/`, and configured
+template and theme files when present. The copy of `server.token` is blanked.
+SQLite database files are snapshotted with `VACUUM INTO`; with a remote SQL
+driver, the remote database is left to its provider and `app_secrets.json` is
+exported from the live server database. Every manifest records the normalized
+`source_driver`. Remote-driver backups also log which driver the provider must
+back up. Referenced database and cache TLS files
 are always included. Manually configured certificate and key files outside
 the SSL directory are stored under `ssl-external/`; restore moves them into
 the target SSL directory and rewrites `server.ssl.cert` and `server.ssl.key`.
@@ -54,6 +56,13 @@ An incremental restore requires its named full base in the same directory;
 the base hash is checked before any restore writes begin. The restore applies
 the changed files over the base and then removes the paths listed in the
 incremental manifest.
+
+With a remote SQL driver, restore leaves an existing remote database's
+application rows untouched. An archive recorded as SQLite seeds an empty
+remote database from its `server.db` and `users.db` snapshots. Older manifests
+without `source_driver` are treated as SQLite only when both database files
+are listed in `contents`. App secrets follow an independent rule: the archive
+replaces them only when the remote `app_secrets` table has no rows.
 
 Archive verification and restore enforce `server.restore` limits before and
 during extraction. Defaults are a 1 GiB archive, 4 GiB expanded content,

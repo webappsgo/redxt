@@ -176,9 +176,13 @@ DNS zone and DHCP relay assignments. Agents have no web UI of their own.
 The Security → Auth page at `/server/{admin_path}/security/auth` enables or
 disables the OIDC, LDAP, and SAML provider families. Provider lists and
 create/edit pages are under `/security/auth/{kind}`; `{kind}` is `oidc`,
-`ldap`, or `saml`. LDAP and SAML configuration can be saved and managed here,
-but those settings do not provide sign-in flows. Configured OIDC providers
-are used by the public login and callback routes; see
+`ldap`, or `saml`. Configured OIDC and LDAP providers are used by the public
+sign-in routes; LDAP validates user credentials over its configured TLS
+transport and applies the external account mapping. The LDAP provider page
+includes a credentialed live bind and group lookup that does not create a
+session. SAML providers support
+browser and native-client sign-in, public SP metadata, and configured single
+logout. See
 [Integrations](integrations.md#identity-and-account-security) for the
 implemented identity flows. An enabled SAML provider with
 `auto_generate_cert` creates its self-signed SP keypair when first saved. The

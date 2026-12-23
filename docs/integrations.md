@@ -13,14 +13,36 @@ its one-time callback code for a bearer token. Regular User and Server Admin
 accounts remain separate records.
 
 Server Admins manage OIDC, LDAP, and SAML provider settings through the admin
-API and no-JavaScript admin pages. LDAP and SAML settings are administrable,
-but this server does not currently provide LDAP sign-in or SAML login, ACS,
-single logout, or SP metadata endpoints. SAML provider administration can
-generate a self-signed SP pair or import matching PEM certificate/key files;
-the private key is stored encrypted when generated and as a private file when
-imported. Do not treat creating a provider configuration as enabling an
-implemented login flow. Provider secrets are stored as credentials and are
-omitted from admin API responses.
+API and no-JavaScript admin pages. SAML login starts at
+`GET /server/auth/saml/{provider}` and posts the IdP response to
+`POST /server/auth/saml/{provider}/acs`; SP metadata is public at
+`GET /server/auth/saml/{provider}/metadata`. The native API flow starts at
+`GET /api/{api_version}/server/auth/saml/{provider}` and exchanges the
+browser-completed login at
+`POST /api/{api_version}/server/auth/saml/{provider}/exchange`. SAML
+assertions are verified against IdP metadata and replay checked before
+account mapping. LDAP sign-in is available at `GET/POST
+/server/auth/ldap/{provider}`. The provider chooser is at
+`GET /server/auth/ldap`. Native clients list providers at
+`GET /api/{api_version}/server/auth/ldap`, authenticate at
+`POST /api/{api_version}/server/auth/ldap/{provider}`, and finish first-login
+username confirmation through `/server/auth/external/username` followed by
+`POST /api/{api_version}/server/auth/ldap/{provider}/exchange`. SAML single
+logout is available for configured providers.
+LDAP referrals remain disabled unless explicitly enabled; enabled referrals
+use the provider's configured TLS mode and service-account bind policy. Group
+searches use RFC 2696 paging, nested membership can be enabled per provider,
+and repeated failed user binds are throttled per identity. Administrators can
+run a credentialed live bind and group lookup from the LDAP provider page or
+`POST /api/{api_version}/server/{admin_path}/security/auth/ldap/providers/{provider}/test`;
+the check does not create a session and reports the configured TLS mode, bind
+and user-lookup results, and at most 20 resolved groups.
+The served OpenAPI document includes external sign-in operations only while
+their provider family has an enabled provider.
+SAML provider administration can generate a self-signed SP pair or import
+matching PEM certificate/key files; the private key is stored encrypted when
+generated and as a private file when imported. Provider secrets are stored as
+credentials and are omitted from admin API responses.
 
 ## DNS protocols and clients
 

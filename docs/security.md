@@ -8,8 +8,9 @@
 
 Configured OIDC providers can authenticate both account types through the
 server-rendered sign-in flow; native clients have a one-time-code exchange
-flow. LDAP and SAML settings can be managed by Server Admins, but LDAP
-authentication and SAML sign-in endpoints are not implemented. See
+flow. SAML providers support SP-initiated browser and native-client login,
+signed assertion validation, public SP metadata, and signed single logout.
+LDAP authentication uses validated TLS and external account mapping. See
 [Integrations](integrations.md#identity-and-account-security) for the
 supported flows and provider-management limits.
 

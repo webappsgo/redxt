@@ -4,10 +4,20 @@
 
 Server Admins and Regular Users authenticate as separate account types. Local
 passwords use Argon2id. Accounts can enroll TOTP and WebAuthn passkeys, with
-recovery keys for second-factor recovery. Server Admins can manage OIDC, LDAP,
-and SAML provider settings through the admin API and no-JavaScript admin
-pages. External-provider login callbacks, live connection tests, SAML
-metadata, and certificate lifecycle are not available yet.
+recovery keys for second-factor recovery. The browser sign-in page supports
+configured OIDC providers for both account types. OIDC login starts at
+`GET /server/auth/oidc/{provider}` and returns through the provider-specific
+callback at `/server/auth/oidc/{provider}/callback`; configured RP-initiated
+logout is also supported. Native clients can use the OIDC API flow and exchange
+its one-time callback code for a bearer token. Regular User and Server Admin
+accounts remain separate records.
+
+Server Admins manage OIDC, LDAP, and SAML provider settings through the admin
+API and no-JavaScript admin pages. LDAP and SAML settings are administrable,
+but this server does not currently provide LDAP sign-in or SAML login, ACS,
+single logout, SP metadata, or certificate lifecycle endpoints. Do not treat
+creating a provider configuration as enabling a login flow. Provider secrets
+are stored as credentials and are omitted from admin API responses.
 
 ## DNS protocols and clients
 

@@ -171,6 +171,28 @@ members manage organization-scoped agents on the organization pages. These
 management surfaces issue scoped enrollment credentials and configure signed
 DNS zone and DHCP relay assignments. Agents have no web UI of their own.
 
+### External identity provider settings
+
+The Security → Auth page at `/server/{admin_path}/security/auth` enables or
+disables the OIDC, LDAP, and SAML provider families. Provider lists and
+create/edit pages are under `/security/auth/{kind}`; `{kind}` is `oidc`,
+`ldap`, or `saml`. LDAP and SAML configuration can be saved and managed here,
+but those settings do not provide sign-in flows. Configured OIDC providers
+are used by the public login and callback routes; see
+[Integrations](integrations.md#identity-and-account-security) for the
+implemented identity flows. An enabled SAML provider with
+`auto_generate_cert` creates its self-signed SP keypair when first saved. The
+public certificate is kept with the provider configuration and the private
+key is written to the encrypted secrets store. Providers using an operator
+certificate set `auto_generate_cert` to false and configure `sp_cert_path`
+and `sp_key_path`.
+
+The bearer API exposes provider settings at
+`/api/{api_version}/server/{admin_path}/security/auth/{kind}/providers` and
+the provider-specific item route below it. Responses redact stored secrets;
+PATCH changes provider settings and DELETE removes a provider. These routes
+require an authenticated Server Admin token.
+
 ## DHCP and PXE
 
 Organization DHCP pages manage IPv4 and IPv6 scopes, address pools,

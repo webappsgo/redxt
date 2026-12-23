@@ -6,6 +6,13 @@
 - Server Admins and Regular Users remain separate identities and database records.
 - Credentials and cryptographic secrets are not returned by APIs or written to logs.
 
+Configured OIDC providers can authenticate both account types through the
+server-rendered sign-in flow; native clients have a one-time-code exchange
+flow. LDAP and SAML settings can be managed by Server Admins, but LDAP
+authentication and SAML sign-in endpoints are not implemented. See
+[Integrations](integrations.md#identity-and-account-security) for the
+supported flows and provider-management limits.
+
 ## Public health and discovery
 
 `GET /server/healthz` and its API aliases return the configured health

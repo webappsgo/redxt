@@ -187,6 +187,14 @@ key is written to the encrypted secrets store. Providers using an operator
 certificate set `auto_generate_cert` to false and configure `sp_cert_path`
 and `sp_key_path`.
 
+The SAML provider detail page can regenerate its self-signed pair or accept a
+matching PEM certificate/private-key upload. Uploads are stored below the
+configured SSL directory, with the private-key file restricted to the server
+owner. The bearer route is
+`POST /api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/certificate`;
+it accepts JSON `{ "mode": "generate" }` or multipart `mode=upload` with
+`certificate` and `private_key` file parts. A mismatched pair is rejected.
+
 The bearer API exposes provider settings at
 `/api/{api_version}/server/{admin_path}/security/auth/{kind}/providers` and
 the provider-specific item route below it. Responses redact stored secrets;

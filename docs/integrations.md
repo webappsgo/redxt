@@ -15,9 +15,12 @@ accounts remain separate records.
 Server Admins manage OIDC, LDAP, and SAML provider settings through the admin
 API and no-JavaScript admin pages. LDAP and SAML settings are administrable,
 but this server does not currently provide LDAP sign-in or SAML login, ACS,
-single logout, SP metadata, or certificate lifecycle endpoints. Do not treat
-creating a provider configuration as enabling a login flow. Provider secrets
-are stored as credentials and are omitted from admin API responses.
+single logout, or SP metadata endpoints. SAML provider administration can
+generate a self-signed SP pair or import matching PEM certificate/key files;
+the private key is stored encrypted when generated and as a private file when
+imported. Do not treat creating a provider configuration as enabling an
+implemented login flow. Provider secrets are stored as credentials and are
+omitted from admin API responses.
 
 ## DNS protocols and clients
 

@@ -391,15 +391,16 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | Organization Owner/Admin; read certificate status without credentials or private keys. |
 | POST | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | Organization Owner/Admin; configure ACME challenge and optional DNS provider credentials; returns certificate status. |
 | POST | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl/renew` | Organization Owner/Admin; force renewal of an enabled certificate; returns certificate status. |
-| GET | `/api/{api_version}/server/{admin_path}/domains` | Global Server Admin; list all domains with bounded `limit`/`offset` pagination and safe metadata. |
+| GET | `/api/{api_version}/server/{admin_path}/users` | Global Server Admin; list regular users with standard `page`/`limit` pagination; masks unverified or private email metadata. |
+| GET | `/api/{api_version}/server/{admin_path}/domains` | Global Server Admin; list all domains with standard `page`/`limit` pagination and safe metadata. |
 | GET | `/api/{api_version}/server/{admin_path}/domains/{domain}` | Global Server Admin; read safe domain details and recent audit history. |
 | DELETE | `/api/{api_version}/server/{admin_path}/domains/{domain}` | Global Server Admin; force-delete after exact typed-name confirmation; retain the audit snapshot. |
 | POST | `/api/{api_version}/server/{admin_path}/domains/{domain}/suspend` | Global Server Admin; suspend a domain; accepts an optional reason and returns the action result. |
 | POST | `/api/{api_version}/server/{admin_path}/domains/{domain}/unsuspend` | Global Server Admin; restore a verified domain and return the action result. |
 | POST | `/api/{api_version}/server/{admin_path}/domains/{domain}/ssl/renew` | Global Server Admin; force certificate renewal and return safe domain metadata. |
-| GET | `/api/{api_version}/orgs/{slug}/security/sessions` | Org Owner/Admin; list active member sessions with pagination. |
+| GET | `/api/{api_version}/orgs/{slug}/security/sessions` | Org Owner/Admin; list active member sessions with `page`/`limit` (default 25, maximum 100) and the standard `{page, limit, total, pages}` pagination object. |
 | DELETE | `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | Org Owner/Admin; revoke a member session; an Admin cannot revoke the owner's session. |
-| GET | `/api/{api_version}/orgs/{slug}/zones` | Org member; list zones; no body, returns zone summaries. |
+| GET | `/api/{api_version}/orgs/{slug}/zones` | Org member; list zone summaries with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/zones` | Org Admin/Owner; create a zone; accepts zone name and role settings, including `primaries` (one or more hostname, IP, or `host:port` master endpoints for secondary zones; default port 53) and `also_notify` (additional primary-zone NOTIFY endpoints), plus optional `template_id` and `variables` (a map of declared template variable names to values), applies the org-owned template's records using supplied values or declared defaults, and returns the new zone and ownership challenge. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org member; read a zone; returns zone details. |
 | PATCH | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Org Admin/Owner; update zone settings, including `primaries` and `also_notify`; a secondary zone must retain at least one valid master endpoint; returns the updated zone. |
@@ -411,25 +412,25 @@ Native management routes use the versioned REST API. Organization routes require
 | POST | `/api/{api_version}/orgs/{slug}/zone-migrations/axfr-preview` | Org member with `zones:manage`; AXFR one named zone from a validated `endpoint`, optionally authenticated with request-only TSIG fields, and return the validated BIND master file and record summary; private RFC 1918/ULA targets require the operator's default-off `dns.migration.allow_private_targets` setting. |
 | POST | `/api/{api_version}/orgs/{slug}/zone-migrations/live-preview` | Org member with `zones:manage`; analyze supplied `named.conf` and attempt a bounded AXFR for every explicitly typed zone; primary zones use the supplied server endpoint, secondary zones try their configured masters in order until one transfer succeeds and retain role, primaries, and aligned TSIG key names in the report; matched inline TSIG secrets remain in memory for the request and are never stored or returned, includes are never read from server files, and no zones or keys are created. |
 | POST | `/api/{api_version}/orgs/{slug}/zone-migrations/apply` | Org member with `zones:manage`; explicitly run the live migration against supplied `named.conf`; perform bounded AXFRs and create only zones and referenced TSIG keys whose settings can be recreated safely, never overwrite existing zones or keys, report unsupported mappings per zone, and return one-time TXT ownership challenges for imported zones. Request TSIG secrets are never stored or returned. |
-| GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records` | Org member; list records in a zone; returns record summaries. |
+| GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records` | Org member; list record summaries in one zone with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records` | Org Editor/Admin/Owner; create a record; accepts record owner, type, TTL, and data, returns the record. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Org member; read a record; returns record details. |
 | PATCH | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Org Editor/Admin/Owner; update a record; accepts changed record fields, returns the record. |
 | DELETE | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Org Admin/Owner; delete a record; returns a deletion result. |
-| GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history` | Org member; list zone versions; returns version identifiers and change summaries. |
+| GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history` | Org member; list zone versions and change summaries with standard `page`/`limit` pagination. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}` | Org member; read a historical zone version; returns the version's zone data and diff. |
 | POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` | Org Admin/Owner; restore a zone version; returns the restored current zone. |
-| GET | `/api/{api_version}/orgs/{slug}/keys/tsig` | Org member with key-read scope; list TSIG keys; returns public key metadata, never secret material. |
+| GET | `/api/{api_version}/orgs/{slug}/keys/tsig` | Org member with key-read scope; list public TSIG key metadata with standard `page`/`limit` pagination; never returns secret material. |
 | POST | `/api/{api_version}/orgs/{slug}/keys/tsig` | Org Admin/Owner; create a TSIG key; accepts name, algorithm, and grants, returns key metadata and the secret once. |
 | GET | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Org member with key-read scope; read TSIG key metadata; returns grants and status, never secret material. |
 | PATCH | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Org Admin/Owner; change TSIG grants or lifecycle; returns updated key metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Org Admin/Owner; revoke a TSIG key; returns a revocation result. |
-| GET | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | Org member with key-read scope; list Kerberos identities and update grants; never returns Kerberos credentials. |
+| GET | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | Org member with key-read scope; list Kerberos identities and update grants with standard `page`/`limit` pagination; never returns Kerberos credentials. |
 | POST | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | Org Admin/Owner; map a Kerberos principal and realm to update-only zone grants; returns identity metadata. |
 | GET | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Org member with key-read scope; read one identity and its update grants. |
 | PATCH | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Org Admin/Owner; change realm, update grants, or enabled state; returns updated metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Org Admin/Owner; disable an identity while retaining its audit history; returns a revocation result. |
-| GET | `/api/{api_version}/orgs/{slug}/keys/sig0` | Org member with key-read scope; list registered public KEY RRs and update grants. |
+| GET | `/api/{api_version}/orgs/{slug}/keys/sig0` | Org member with key-read scope; list registered public KEY RRs and update grants with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/keys/sig0` | Org Admin/Owner; register a public KEY RR, update-only grants, and optional expiry. |
 | GET | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Org member with key-read scope; read one registered KEY RR and its grants. |
 | PATCH | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Org Admin/Owner; change the public KEY RR, update grants, expiry, or enabled state. |
@@ -437,7 +438,7 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec` | Org member; read DNSSEC status and public signing material; returns status and public DNSKEY/DS data. |
 | POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys` | Org Admin/Owner; generate or rotate signing keys; accepts key role and algorithm, returns public key metadata. |
 | POST | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/rollovers` | Org Admin/Owner; schedule a signing-key rollover; accepts rollover parameters, returns rollover status. |
-| GET | `/api/{api_version}/orgs/{slug}/policies` | Org member; list DNS policies; returns policy summaries. |
+| GET | `/api/{api_version}/orgs/{slug}/policies` | Org member; list DNS policy summaries with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/policies` | Org Admin/Owner; create a DNS policy; accepts policy rules and scope, returns the policy. |
 | GET | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Org member; read a DNS policy; returns policy details. |
 | PATCH | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Org Admin/Owner; update a DNS policy; accepts changed fields, returns the policy. |
@@ -447,13 +448,13 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Org member; read a scope and its effective client and boot options. |
 | PATCH | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Org Admin/Owner; change pool, direct server assignments, relay assignments, options, DNS-update, or boot-profile settings. |
 | DELETE | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Org Admin/Owner; disable and remove a scope subject to active-lease safeguards. |
-| GET | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Org member; list reservations with client match criteria and reserved addresses. |
+| GET | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Org member; list reservations with client match criteria and reserved addresses using standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Org Admin/Owner; create a reservation from a validated client identifier, address, and optional settings. |
 | PATCH | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Org Admin/Owner; update a reservation. |
 | DELETE | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Org Admin/Owner; remove a reservation. |
 | GET | `/api/{api_version}/orgs/{slug}/dhcp/leases` | Org member with lease-read scope; bearer tokens must be narrowed to `dhcp:leases:read`; list only that organization's leases with bounded filters and pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/dhcp/leases/{lease_id}/release` | Org Admin/Owner; release a lease and apply configured DNS cleanup behavior. |
-| GET | `/api/{api_version}/orgs/{slug}/boot-profiles` | Org member; list boot profiles available to the organization. |
+| GET | `/api/{api_version}/orgs/{slug}/boot-profiles` | Org member; list boot profiles available to the organization with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/boot-profiles` | Org Admin/Owner; create a profile from instance-published assets; accepts architecture/firmware matches and boot selections. |
 | GET | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Org member; read an authorized boot profile. |
 | PATCH | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Org Admin/Owner; update profile selections and scope. |
@@ -476,7 +477,7 @@ Native management routes use the versioned REST API. Organization routes require
 | POST | `/api/{api_version}/server/{admin_path}/dns/client-credentials` | Global Server Admin; create a credential with a name, enabled DoH Bearer authentication, and/or a registered DoT client-certificate SHA-256 fingerprint. Returns the stable credential ID and any new DoH secret once; stores only its SHA-256 digest. |
 | POST | `/api/{api_version}/server/{admin_path}/dns/client-credentials/{credential_id}/rotate` | Global Server Admin; rotate the DoH secret for one credential and return the replacement once; the old secret stops working immediately and any DoT certificate binding remains unchanged. |
 | DELETE | `/api/{api_version}/server/{admin_path}/dns/client-credentials/{credential_id}` | Global Server Admin; revoke a credential, which removes its DoH digest, DoT fingerprint, and client-group references atomically. |
-| GET | `/api/{api_version}/orgs/{slug}/ddns/hosts` | Org member; list dynamic-DNS hosts; returns host metadata. |
+| GET | `/api/{api_version}/orgs/{slug}/ddns/hosts` | Org member; list dynamic-DNS host metadata with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/ddns/hosts` | Org Editor/Admin/Owner; create a dynamic-DNS host; accepts hostname and record options, returns host metadata and its update credential once. |
 | GET | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Org member; read host status and history; returns host metadata and update history. |
 | PATCH | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Org Editor/Admin/Owner; change host settings; accepts changed fields, returns host metadata. |
@@ -487,18 +488,18 @@ Native management routes use the versioned REST API. Organization routes require
 | GET | `/update.php` on the `ddns` host | FreeDNS-compatible update credential and hostname token; updates the assigned host and returns provider-compatible status text. |
 | POST | `/register` on the `ddns` host | ACME-DNS registration; accepts account registration data, returns account credentials and update hostname. |
 | POST | `/update` on the `ddns` host | ACME-DNS account credentials; accepts the ACME challenge TXT value, returns update status. |
-| GET | `/api/{api_version}/orgs/{slug}/data-zones` | Org member; list published datasets; returns dataset summaries. |
+| GET | `/api/{api_version}/orgs/{slug}/data-zones` | Org member; list published dataset summaries with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/data-zones` | Org Admin/Owner; publish a dataset; accepts dataset metadata and source settings, returns dataset metadata. |
 | GET | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Org member; read dataset details and status; returns dataset metadata. |
 | PATCH | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Org Admin/Owner; update dataset settings; accepts changed fields, returns dataset metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Org Admin/Owner; unpublish a dataset; returns a deletion result. |
-| GET | `/api/{api_version}/orgs/{slug}/agents` | Org member; list assigned agents; returns agent status and scope. |
+| GET | `/api/{api_version}/orgs/{slug}/agents` | Org member; list assigned agent status and scope with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/agents` | Org Admin/Owner; enroll or assign an agent; accepts enrollment and scope settings, returns agent metadata. |
 | GET | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org member; read agent status; returns assigned zones, policies, and health. |
 | PATCH | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; change agent assignments; accepts changed scope and policy assignments, returns agent metadata. |
 | DELETE | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Org Admin/Owner; revoke agent enrollment; returns a revocation result. |
 | GET | `/api/{api_version}/orgs/{slug}/agents/agent/binaries/{filename}` | Org-owned agent token scoped to `{slug}`; download the verified agent release binary for self-update. |
-| GET | `/api/{api_version}/users/agents` | Regular User; list personal agents; returns agent status and assignments. |
+| GET | `/api/{api_version}/users/agents` | Regular User; list personal agent status and assignments with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/users/agents` | Regular User; enroll a personal agent; accepts name, tags, personal-zone and policy assignments, and registration expiry; returns metadata and a one-time credential/connection command. |
 | GET | `/api/{api_version}/users/agents/{agent_id}` | Owning Regular User; read personal agent details, health, and assignments. |
 | PATCH | `/api/{api_version}/users/agents/{agent_id}` | Owning Regular User; change agent name, tags, and personal-zone/policy assignments. |
@@ -510,12 +511,12 @@ Native management routes use the versioned REST API. Organization routes require
 | POST | `/api/{api_version}/users/agents/report` | User-owned agent token; submit up to 1,000 metric samples for that agent. |
 | GET | `/api/{api_version}/users/agents/policy` | User-owned agent token; poll that agent's signed instructions after `after_seq`, oldest first. |
 | GET | `/api/{api_version}/users/agents/agent/binaries/{filename}` | User-owned agent token; download the verified agent release binary for self-update. |
-| GET | `/api/{api_version}/orgs/{slug}/zone-templates` | Org member; list reusable zone templates; returns template summaries with declared variables and record blueprints. |
+| GET | `/api/{api_version}/orgs/{slug}/zone-templates` | Org member; list reusable zone-template summaries, declared variables, and record blueprints with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/zone-templates` | Org Admin/Owner; create a reusable zone template; accepts `name`, `description`, `variables` (`[{name, default?, description?}]`) and `records` (`[{name, type, ttl, rdata}]`), returns the template. |
 | GET | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org member; read a template; returns its fields, variables, and record blueprints. |
 | PATCH | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org Admin/Owner; update a template; accepts any subset of `name`, `description`, `variables` and `records`, returns the template. |
 | DELETE | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Org Admin/Owner; delete a template; returns `{ "deleted": true }`. |
-| GET | `/api/{api_version}/orgs/{slug}/blocklists` | Org member; list blocklist feeds; returns feed status and policy scope. |
+| GET | `/api/{api_version}/orgs/{slug}/blocklists` | Org member; list blocklist feed status and policy scope with standard `page`/`limit` pagination. |
 | POST | `/api/{api_version}/orgs/{slug}/blocklists` | Org Admin/Owner; subscribe to a blocklist feed; accepts feed URL, format, and policy scope, returns feed status. |
 | GET | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Org member; read feed status and counts; returns feed metadata. |
 | PATCH | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Org Admin/Owner; update feed settings; accepts changed fields, returns feed metadata. |

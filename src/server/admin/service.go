@@ -12,6 +12,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/notify"
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	serverstore "github.com/webappsgo/redxt/src/server/store"
@@ -67,6 +68,7 @@ type Service struct {
 	mfaCipher                 *security.KeyRing
 	securityEvent             func(string, map[string]any)
 	notificationEmail         func(context.Context, string, string, map[string]string) error
+	notificationWebhook       func(context.Context, notify.WebhookEvent) error
 	emailVerificationRequired func() bool
 	smtpAvailable             func(context.Context) bool
 	notificationDefaults      map[string]bool
@@ -233,6 +235,7 @@ func (s *Service) ChangePassword(ctx context.Context, adminID int64, current, ne
 	if err := s.store.UpdateAdminPassword(ctx, adminID, hash, s.password.HistoryCount, keepSessionHash...); err != nil {
 		return err
 	}
+	s.notifyAdminWebhook(ctx, "password_changed", "Admin password changed", "The password for an admin account was changed.", "warning", "")
 	s.notifyAdminEvent(ctx, adminID, "password_changed", "Admin password changed", "The password for your admin account was changed.", "/security", "password_changed", map[string]string{
 		"method": "password", "timestamp": time.Now().UTC().Format(time.RFC1123),
 	})
@@ -309,6 +312,11 @@ func (s *Service) SetNotificationDelivery(basePath string, retention int, defaul
 	s.notificationRetention = retention
 	s.notificationDefaults = cloneBoolMap(defaults)
 	s.notificationEmail = email
+}
+
+// SetWebhookDelivery configures the durable summary-only webhook enqueue path.
+func (s *Service) SetWebhookDelivery(deliver func(context.Context, notify.WebhookEvent) error) {
+	s.notificationWebhook = deliver
 }
 
 // NeedsSetup reports whether no Server Admin exists yet, meaning the

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/webappsgo/redxt/src/common/urlutil"
 	"github.com/webappsgo/redxt/src/common/version"
 )
 
@@ -137,7 +138,7 @@ func deliverWebhook(ctx context.Context, delivery WebhookDelivery, testClient *h
 	req.Header.Set("X-Webhook-Timestamp", strconv.FormatInt(time.Now().Unix(), 10))
 	req.Header.Set("X-Webhook-ID", delivery.ID)
 	req.Header.Set("X-Webhook-Event", delivery.Event.Event)
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := urlutil.NewPublicHTTPSClient(30 * time.Second)
 	if testClient != nil {
 		*client = *testClient
 	}

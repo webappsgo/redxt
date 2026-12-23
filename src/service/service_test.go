@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -382,6 +383,32 @@ func TestZoneOwnershipVerificationAndRecordLifecycle(t *testing.T) {
 	}
 	if _, err := svc.ZoneRecord(ctx, org.ID, owner.ID, zone.ID, record.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ZoneRecord after delete error = %v, want %v", err, ErrNotFound)
+	}
+}
+
+func TestZoneAndRecordMutationsQueueSummaryEvents(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	var events []string
+	svc.webhookEvent = func(_ context.Context, event string, details map[string]any) error {
+		if _, ok := details["name"].(string); !ok {
+			t.Errorf("event %q has no safe resource name: %#v", event, details)
+		}
+		events = append(events, event)
+		return nil
+	}
+	owner := newUser(t, svc, "webhookowner")
+	org := newOrg(t, svc, owner.ID, "webhookorg")
+	zone, err := svc.CreateZone(ctx, org.ID, owner.ID, ZoneInput{Name: "events.example.test"})
+	if err != nil {
+		t.Fatalf("CreateZone: %v", err)
+	}
+	if _, err := svc.CreateZoneRecord(ctx, org.ID, owner.ID, zone.ID, RecordInput{Name: "www", Type: "A", RData: "192.0.2.7"}); err != nil {
+		t.Fatalf("CreateZoneRecord: %v", err)
+	}
+	want := []string{"zone.created", "record.created"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("webhook events = %#v, want %#v", events, want)
 	}
 }
 

@@ -64,6 +64,18 @@ func (s *Server) openUsers(adminSvc *admin.Service) (*handler.Handler, error) {
 		KeyRing:      keys,
 		DataDir:      s.Paths.Data,
 		PrivacyAudit: s.recordPrivacyAudit,
+		WebhookEvent: func(ctx context.Context, event string, details map[string]any) error {
+			name, _ := details["name"].(string)
+			subject := "DNS configuration changed"
+			if name != "" {
+				subject += ": " + name
+			}
+			return s.queueWebhookEvent(ctx, notify.WebhookEvent{
+				Role: "admin", Event: event, Subject: subject,
+				Body: "A DNS zone or record configuration changed. Review the audit log in the administration panel.",
+				Severity: "info", Timestamp: time.Now().UTC(),
+			})
+		},
 		SecurityEvent: func(_ context.Context, event string, details map[string]any) error {
 			attrs := make([]slog.Attr, 0, len(details))
 			for key, value := range details {
@@ -407,7 +419,18 @@ func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityRepo
 		report.TrackingID, report.IDWindow, report.Severity, report.Component, bodyEnc, bodyAlgorithm, contactEnc, creditPref, creditName, report.CVERequested, report.TokenHash, database.FormatTime(time.Now().UTC()), database.FormatTime(time.Now().UTC())); err != nil {
 		return "", false, false, err
 	}
-	notified := false
+	webhookSeverity := "info"
+	switch strings.ToLower(report.Severity) {
+	case "critical", "high":
+		webhookSeverity = "critical"
+	case "medium":
+		webhookSeverity = "warning"
+	}
+	notified := s.queueWebhookEvent(ctx, notify.WebhookEvent{
+		Role: "security", Event: "security.report_received", Subject: "Security report received",
+		Body:     "A security report was received. Review Security -> Reports in the admin panel or export it with redxt --maintenance security export " + report.TrackingID + " --output FILE.",
+		Severity: webhookSeverity, Tracking: report.TrackingID, Timestamp: time.Now().UTC(),
+	}) == nil && s.hasWebhookForRole("security")
 	type adminSecurityRecipient struct{ Email, PublicKey string }
 	adminRecipients := make([]adminSecurityRecipient, 0)
 	recipientsLoaded := s.UsersDB != nil
@@ -497,6 +520,19 @@ func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityRepo
 func (s *Server) contactDeliver(ctx context.Context, kind, recipient, subject, body, replyTo string) error {
 	if strings.TrimSpace(recipient) == "" {
 		return fmt.Errorf("contact recipient is not configured")
+	}
+	role := "general"
+	if kind == "abuse" || kind == "dmca" {
+		role = "abuse"
+	}
+	if s.hasWebhookForRole(role) {
+		if err := s.queueWebhookEvent(ctx, notify.WebhookEvent{
+			Role: role, Event: "contact." + kind + ".received", Subject: "Contact submission received",
+			Body:     "A " + kind + " contact submission was received. Review it in the configured contact mailbox.",
+			Severity: "info", Timestamp: time.Now().UTC(),
+		}); err != nil {
+			return err
+		}
 	}
 	return s.sendContactMail(ctx, recipient, "["+s.Config.Server.ApplicationName+" contact] "+subject, body, replyTo)
 }

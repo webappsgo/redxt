@@ -83,6 +83,22 @@ func TestDeliverWebhookRejectsInvalidConfigAndDoesNotFollowRedirect(t *testing.T
 	}
 }
 
+func TestDeliverWebhookRejectsPrivateDestination(t *testing.T) {
+	called := false
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer server.Close()
+	_, err := DeliverWebhook(context.Background(), WebhookDelivery{
+		Transport: "generic", URL: server.URL, Secret: "s", ID: "0194f4e0-7c00-7abc-8def-0123456789ab",
+		Event: WebhookEvent{Role: "admin", Event: "test", Timestamp: time.Now()},
+	})
+	if err == nil {
+		t.Fatal("DeliverWebhook reached a private destination")
+	}
+	if called {
+		t.Fatal("webhook request reached a private destination")
+	}
+}
+
 func TestTelegramWebhookAddsEncodedText(t *testing.T) {
 	target, _ := url.Parse("https://api.telegram.org/bot123/sendMessage?chat_id=456&parse_mode=HTML")
 	body, rawURL, contentType, err := webhookBody("telegram", target, WebhookEvent{Subject: "hello & goodbye"}, "redxt")

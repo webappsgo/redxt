@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 var bootAssetBlockedNetworks = []netip.Prefix{
@@ -86,7 +88,9 @@ func openBootAssetImport(ctx context.Context, rawURL string, maxBytes int64) (*h
 	if err != nil {
 		return nil, "", errors.New("admin: create import request")
 	}
-	response, err := client.Do(request)
+	response, err := retry.DoHTTP(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return request.Clone(ctx), nil
+	})
 	if err != nil {
 		return nil, "", fmt.Errorf("admin: boot asset import failed: %w", err)
 	}

@@ -361,6 +361,19 @@ var serverCoreTables = []string{
 		enabled       INTEGER NOT NULL DEFAULT 1,
 		created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
+	`CREATE TABLE IF NOT EXISTS outbound_webhook_deliveries (
+		id              TEXT PRIMARY KEY,
+		role            TEXT NOT NULL,
+		transport       TEXT NOT NULL,
+		payload         TEXT NOT NULL,
+		attempt_count   INTEGER NOT NULL DEFAULT 0,
+		next_attempt_at INTEGER NOT NULL,
+		last_attempt_at INTEGER,
+		last_status     INTEGER,
+		claim_until     INTEGER NOT NULL DEFAULT 0,
+		created_at      INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_outbound_webhook_due ON outbound_webhook_deliveries(next_attempt_at, claim_until, created_at)`,
 
 	// Security reports contain only ciphertext and public triage metadata. The
 	// researcher identity is separately encrypted under the server AES key.

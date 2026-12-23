@@ -259,6 +259,8 @@ type Server struct {
 	clusterFileSynced         bool
 	clusterNodeID             string
 	clusterSecretsMu          sync.Mutex
+	webhookFailureMu          sync.Mutex
+	webhookFailureLast        map[string]time.Time
 	clusterSecretVersion      int64
 	clusterSecretKeys         []string
 	clusterSecretStateMu      sync.Mutex

@@ -158,6 +158,7 @@ func (h *Handler) issueProfileTokenPage(w http.ResponseWriter, r *http.Request) 
 	if h.clientIP != nil {
 		ip = h.clientIP(r)
 	}
+	h.svc.notifyAdminWebhook(r.Context(), "token_regenerated", "Admin API token regenerated", "An administrator regenerated an API token.", "warning", "")
 	h.svc.notifyAdminEvent(r.Context(), admin.ID, "token_regenerated", h.translate(w, r, "admin_profile.token.notification_title"), h.translate(w, r, "admin_profile.token.notification_body"), "/profile", "token_regenerated", map[string]string{
 		"token_name": "profile", "ip": ip, "timestamp": time.Now().UTC().Format(time.RFC1123),
 	})

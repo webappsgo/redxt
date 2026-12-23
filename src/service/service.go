@@ -97,6 +97,8 @@ type Options struct {
 	SecurityEvent func(context.Context, string, map[string]any) error
 	// PrivacyAudit records data-request lifecycle events in the append-only audit log.
 	PrivacyAudit func(context.Context, string, map[string]any) error
+	// WebhookEvent queues summary-only organization events for outbound delivery.
+	WebhookEvent func(context.Context, string, map[string]any) error
 	// UserNotificationEmail sends one rendered notification template when SMTP is available.
 	UserNotificationEmail func(context.Context, string, string, map[string]string) error
 	// BuildURL constructs an absolute URL for a requestless service response, such as DHCP PXE boot data.
@@ -113,6 +115,7 @@ type Service struct {
 	clock                 func() time.Time
 	securityEvent         func(context.Context, string, map[string]any) error
 	privacyAudit          func(context.Context, string, map[string]any) error
+	webhookEvent          func(context.Context, string, map[string]any) error
 	userNotificationEmail func(context.Context, string, string, map[string]string) error
 	buildURL              func(string) string
 	// resolver performs the DNS lookups custom-domain ownership
@@ -154,6 +157,7 @@ func New(opts Options) (*Service, error) {
 		clock:                 clock,
 		securityEvent:         opts.SecurityEvent,
 		privacyAudit:          opts.PrivacyAudit,
+		webhookEvent:          opts.WebhookEvent,
 		userNotificationEmail: opts.UserNotificationEmail,
 		buildURL:              opts.BuildURL,
 		resolver:              net.DefaultResolver,

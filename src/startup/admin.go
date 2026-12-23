@@ -73,6 +73,7 @@ func (s *Server) openAdminService() *admin.Service {
 		rendered := notify.RenderTemplate(message, notify.Merge(base, values))
 		return s.sendContactMail(ctx, recipient, rendered.Subject, rendered.Body, "")
 	})
+	svc.SetWebhookDelivery(s.queueWebhookEvent)
 	svc.SetSecurityEvent(func(event string, details map[string]any) {
 		attrs := make([]slog.Attr, 0, len(details))
 		for key, value := range details {

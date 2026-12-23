@@ -1,9 +1,12 @@
 package urlutil
 
 import (
+	"context"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"testing"
+	"time"
 )
 
 func TestValidateImageURL(t *testing.T) {
@@ -29,6 +32,17 @@ func TestValidateImageURL(t *testing.T) {
 		if err := validateImageURL(u); err == nil {
 			t.Errorf("validateImageURL(%q) succeeded", raw)
 		}
+	}
+}
+
+func TestPublicHTTPSClientRejectsRestrictedDestination(t *testing.T) {
+	client := NewPublicHTTPSClient(time.Second)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("NewPublicHTTPSClient did not use an HTTP transport")
+	}
+	if _, err := transport.DialContext(context.Background(), "tcp", "127.0.0.1:443"); err == nil {
+		t.Fatal("public HTTPS client accepted a loopback destination")
 	}
 }
 

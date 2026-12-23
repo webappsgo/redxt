@@ -1289,6 +1289,7 @@ func (h *Handler) apiRegenerateAdminToken(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		slog.Error("admin API token regeneration audit write failed", "error", err)
 	}
+	h.svc.notifyAdminWebhook(r.Context(), "token_regenerated", "Admin API token regenerated", "An administrator regenerated an API token.", "warning", "")
 	h.svc.notifyAdminEvent(r.Context(), adminID, "token_regenerated", "Admin API token regenerated", "Your profile API token was regenerated.", "/profile", "token_regenerated", map[string]string{
 		"token_name": "profile", "ip": ip, "timestamp": time.Now().UTC().Format(time.RFC1123),
 	})

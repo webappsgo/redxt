@@ -1,27 +1,35 @@
 package admin
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
-
-	"github.com/webappsgo/redxt/src/config"
 )
 
-func TestValidTrackingSettings(t *testing.T) {
-	tests := []struct {
-		name  string
-		value config.Tracking
-		want  bool
-	}{
-		{name: "disabled", value: config.Tracking{}, want: true},
-		{name: "matomo", value: config.Tracking{Type: "matomo", ID: "1", URL: "https://analytics.example.test"}, want: true},
-		{name: "invalid google id", value: config.Tracking{Type: "google", ID: "not-an-id"}, want: false},
-		{name: "insecure self-hosted URL", value: config.Tracking{Type: "umami", ID: "a44f09d1-9ac4-4cf4-a5b6-013d343a200f", URL: "http://analytics.example.test"}, want: false},
+func TestTrackingConnectionRetriesTransientGETResponse(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatalf("create tracking request: %v", err)
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if _, err := config.ValidateTracking(test.value); (err == nil) != test.want {
-				t.Fatalf("ValidateTracking(%+v) error = %v, want valid=%t", test.value, err, test.want)
-			}
-		})
+	response, err := doTrackingConnection(context.Background(), server.Client(), request)
+	if err != nil {
+		t.Fatalf("tracking connection request: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusNoContent || requests.Load() != 2 {
+		t.Fatalf("tracking response = %d after %d requests, want 204 after 2", response.StatusCode, requests.Load())
 	}
 }

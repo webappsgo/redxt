@@ -729,4 +729,7 @@ func (s *Service) audit(ctx context.Context, orgID int64, event, actorType strin
 		TargetID:  targetID,
 		Details:   encodeDetails(details),
 	})
+	if s.webhookEvent != nil && (strings.HasPrefix(event, "zone.") || strings.HasPrefix(event, "record.")) {
+		_ = s.webhookEvent(ctx, event, details)
+	}
 }

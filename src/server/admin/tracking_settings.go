@@ -9,6 +9,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/common/tracking"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 type trackingSettingsData struct {
@@ -92,7 +93,7 @@ func (h *Handler) testTrackingConnection(w http.ResponseWriter, r *http.Request)
 		h.renderTrackingSettings(w, r, http.StatusBadRequest, candidate, "", h.translate(w, r, "admin_tracking.request_error"))
 		return
 	}
-	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	response, err := doTrackingConnection(ctx, &http.Client{Timeout: 5 * time.Second}, req)
 	if err != nil {
 		h.renderTrackingSettings(w, r, http.StatusOK, candidate, "", h.translate(w, r, "admin_tracking.connection_failed")+" "+err.Error())
 		return
@@ -103,6 +104,12 @@ func (h *Handler) testTrackingConnection(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.renderTrackingSettings(w, r, http.StatusOK, candidate, h.translate(w, r, "admin_tracking.connection_succeeded"), "")
+}
+
+func doTrackingConnection(ctx context.Context, client *http.Client, request *http.Request) (*http.Response, error) {
+	return retry.DoHTTP(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return request.Clone(ctx), nil
+	})
 }
 
 func (h *Handler) renderTrackingSettings(w http.ResponseWriter, r *http.Request, status int, value config.Tracking, notice, errorText string) {

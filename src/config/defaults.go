@@ -653,6 +653,7 @@ func defaultSchedulerTasks() map[string]SchedulerTask {
 		"cve_update":                 {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: Duration(time.Hour)},
 		"update_check":               {Schedule: "0 6 * * *", Enabled: true},
 		"session_cleanup":            {Schedule: "@every 15m", Enabled: true},
+		"webhook_delivery":           {Schedule: "@every 1m", Enabled: true, Description: "Deliver queued outbound notifications"},
 		"token_cleanup":              {Schedule: "@every 15m", Enabled: true},
 		"dhcp_lease_expiry":          {Schedule: "@every 1m", Enabled: true, Description: "Expire DHCP leases and remove owned DNS records"},
 		"privacy_request_worker":     {Schedule: "@every 1m", Enabled: true},

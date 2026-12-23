@@ -64,6 +64,11 @@ func (s *Server) startScheduler(ctx context.Context) error {
 			return err
 		}
 	}
+	if def, ok := tasks["webhook_delivery"]; ok {
+		if err := sched.Register(configuredTask("webhook_delivery", def, s.deliverQueuedWebhooks)); err != nil {
+			return err
+		}
+	}
 	if def, ok := tasks["token_cleanup"]; ok {
 		if err := sched.Register(configuredTask("token_cleanup", def, s.cleanupExpiredTokens)); err != nil {
 			return err

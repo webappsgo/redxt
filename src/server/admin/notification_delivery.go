@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webappsgo/redxt/src/notify"
 	"github.com/webappsgo/redxt/src/server/model"
 	serverstore "github.com/webappsgo/redxt/src/server/store"
 )
@@ -79,12 +80,14 @@ func (s *Service) notifyAdminLoginIfNew(ctx context.Context, adminID int64, curr
 	if seenIP && seenDevice {
 		return
 	}
+	s.notifyAdminWebhook(ctx, "login_alert", "New admin login detected", "An administrator signed in from a new IP address or device.", "warning", "")
 	s.notifyAdminEvent(ctx, adminID, "login_alert", "New admin login detected", "Your admin account was accessed from a new IP address or device.", "/security", "login_alert", map[string]string{
 		"ip": ip, "device": agent, "location": "", "time": time.Now().UTC().Format(time.RFC1123),
 	})
 }
 
 func (s *Service) notifyOtherAdmins(ctx context.Context, actorID int64, event, title, body string) {
+	s.notifyAdminWebhook(ctx, event, title, body, "info", "")
 	ids, err := s.store.EnabledAdminIDs(ctx)
 	if err != nil {
 		return
@@ -97,6 +100,16 @@ func (s *Service) notifyOtherAdmins(ctx context.Context, actorID int64, event, t
 	}
 }
 
+func (s *Service) notifyAdminWebhook(ctx context.Context, event, subject, body, severity, trackingID string) {
+	if s == nil || s.notificationWebhook == nil {
+		return
+	}
+	_ = s.notificationWebhook(ctx, notify.WebhookEvent{
+		Role: "admin", Event: event, Subject: subject, Body: body, Severity: severity,
+		Timestamp: time.Now().UTC(), Tracking: trackingID,
+	})
+}
+
 // NotifyBackupResult delivers one backup completion or failure to enabled
 // administrators using each administrator's saved channel preferences.
 func (s *Service) NotifyBackupResult(ctx context.Context, succeeded bool, filename string) {
@@ -107,6 +120,15 @@ func (s *Service) NotifyBackupResult(ctx context.Context, succeeded bool, filena
 	if filename != "" {
 		body += " File: " + filename
 	}
+	severity := "critical"
+	if succeeded {
+		severity = "info"
+	}
+	webhookBody := "A backup operation failed. Review backup status in the admin panel."
+	if succeeded {
+		webhookBody = "A backup operation completed successfully."
+	}
+	s.notifyAdminWebhook(ctx, event, title, webhookBody, severity, "")
 	ids, err := s.store.EnabledAdminIDs(ctx)
 	if err != nil {
 		return
@@ -125,6 +147,7 @@ func (s *Service) NotifyUpdateFailure(ctx context.Context, previousVersion, atte
 	}
 	version := previousVersion + " -> " + attemptedVersion
 	body := fmt.Sprintf("Update from %s to %s failed during %s: %s. The previous version remains installed.", previousVersion, attemptedVersion, failureStage, reason)
+	s.notifyAdminWebhook(ctx, "update_failed", "Update failed", "An update attempt failed and the previous version remains installed.", "critical", "")
 	values := map[string]string{"version": version, "stage": failureStage, "reason": reason}
 	for _, adminID := range ids {
 		s.notifyAdminEvent(ctx, adminID, "update_failed", "Update failed", body, "/notifications", "update_failed", values)
@@ -155,12 +178,13 @@ func (s *Service) NotifySecurityAlert(ctx context.Context, detection string, det
 	}
 	values["event"] = detection
 	values["details"] = strings.Join(lines, "\n")
-	ip := valuesOr(values, "ip", valuesOr(values, "source_ip", "Unknown"))
 	title := "Automated security alert: " + detection
-	body := "The server detected " + detection + ". Source IP: " + ip + "."
-	if values["details"] != "" {
-		body += "\n\nDetails:\n" + values["details"]
+	body := "The server detected a security condition. Review Security in the admin panel."
+	webhookBody := body
+	if len(lines) > 0 {
+		body += "\n\n" + strings.Join(lines, "\n")
 	}
+	s.notifyAdminWebhook(ctx, "security_alert", title, webhookBody, "critical", "")
 	for _, adminID := range ids {
 		s.notifyAdminEvent(ctx, adminID, "security_alert", title, body, "/security", "security_alert", values)
 	}
@@ -173,6 +197,11 @@ func (s *Service) NotifyServerLifecycle(ctx context.Context, started bool) {
 	if started {
 		event, title, body = "startup", "Server started", "The server has started."
 	}
+	severity := "warning"
+	if started {
+		severity = "info"
+	}
+	s.notifyAdminWebhook(ctx, event, title, body, severity, "")
 	ids, err := s.store.EnabledAdminIDs(ctx)
 	if err != nil {
 		return
@@ -198,6 +227,7 @@ func (s *Service) NotifySchedulerFailure(ctx context.Context, taskName string) {
 	if taskName != "" {
 		body = "Scheduled task " + taskName + " failed. Review the scheduler history and server logs."
 	}
+	s.notifyAdminWebhook(ctx, "scheduler_error", "Scheduled task failed", body, "critical", "")
 	ids, err := s.store.EnabledAdminIDs(ctx)
 	if err != nil {
 		return
@@ -211,6 +241,7 @@ func (s *Service) NotifySchedulerFailure(ctx context.Context, taskName string) {
 
 // NotifyDatabaseFailure sends a redacted database outage notification to all enabled administrators.
 func (s *Service) NotifyDatabaseFailure(ctx context.Context, since time.Time, message string) {
+	s.notifyAdminWebhook(ctx, "database_error", "Database connection problem", "The server cannot reach a configured database.", "critical", "")
 	ids, err := s.store.EnabledAdminIDs(ctx)
 	if err != nil {
 		return
@@ -230,6 +261,7 @@ func (s *Service) NotifyDiskLow(ctx context.Context, path string, used int, free
 	}
 	freeText := formatBytes(free)
 	body := "Disk space is low on " + path + ": " + strconv.Itoa(used) + "% used."
+	s.notifyAdminWebhook(ctx, "disk_low", "Disk space low", "The configured data volume is low on free space.", "warning", "")
 	for _, adminID := range ids {
 		s.notifyAdminEvent(ctx, adminID, "disk_low", "Disk space low", body, "/health", "disk_low", map[string]string{
 			"path": path, "used_percent": strconv.Itoa(used), "free": freeText, "threshold_percent": strconv.Itoa(threshold),
@@ -255,6 +287,8 @@ func (s *Service) notifyAdminTwoFactorChanged(ctx context.Context, adminID int64
 	if enabled {
 		state, templateName = "enabled", "2fa_enabled"
 	}
+	s.notifyAdminWebhook(ctx, "two_factor_changed", "Admin two-factor authentication "+state,
+		"Two-factor authentication was "+state+" for an admin account.", "info", "")
 	s.notifyAdminEvent(ctx, adminID, "two_factor_changed", "Admin two-factor authentication "+state,
 		"Two-factor authentication was "+state+" for your admin account.", "/security", templateName, map[string]string{
 			"method": state, "timestamp": time.Now().UTC().Format(time.RFC1123),

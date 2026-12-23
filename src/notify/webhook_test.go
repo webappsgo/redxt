@@ -61,7 +61,8 @@ func TestDeliverWebhookSignsStableBodyAndReportsRetry(t *testing.T) {
 }
 
 func TestDeliverWebhookRejectsInvalidConfigAndDoesNotFollowRedirect(t *testing.T) {
-	for _, raw := range []string{"http://example.test/hook", "https://user:pass@example.test/hook", "https://example.test/hook#fragment"} {
+	credentialURL := (&url.URL{Scheme: "https", User: url.UserPassword("user", "pass"), Host: "example.test", Path: "/hook"}).String()
+	for _, raw := range []string{"http://example.test/hook", credentialURL, "https://example.test/hook#fragment"} {
 		if _, err := DeliverWebhook(context.Background(), WebhookDelivery{Transport: "generic", URL: raw, Secret: "s", ID: "0194f4e0-7c00-7abc-8def-0123456789ab", Event: WebhookEvent{Role: "admin", Event: "test"}}); err == nil {
 			t.Errorf("DeliverWebhook accepted %q", raw)
 		}

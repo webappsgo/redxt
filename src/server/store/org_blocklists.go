@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/webappsgo/redxt/src/database"
@@ -75,6 +76,38 @@ func (s *Store) OrgBlocklists(ctx context.Context, orgID int64) ([]OrgBlocklist,
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// OrgBlocklistsPage returns one organization-scoped feed page and its total.
+func (s *Store) OrgBlocklistsPage(ctx context.Context, orgID int64, limit, offset int) ([]OrgBlocklist, int, error) {
+	if orgID < 1 {
+		return nil, 0, ErrNotFound
+	}
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid blocklist page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM org_blocklists WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT `+orgBlocklistColumns+` FROM org_blocklists WHERE org_id = ? ORDER BY id LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	items := make([]OrgBlocklist, 0, limit)
+	for rows.Next() {
+		item, scanErr := scanOrgBlocklist(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, total, rows.Err()
 }
 
 // OrgBlocklistByID reads a feed only when it belongs to the requested org.

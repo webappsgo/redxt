@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -14,6 +16,36 @@ import (
 
 	"github.com/webappsgo/redxt/src/common/version"
 )
+
+func TestDownloadAgentBinaryRetriesRateLimitAndReplacesPartialData(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if r.Header.Get("Authorization") != "Bearer update-token" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		if attempts == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte("complete-binary"))
+	}))
+	defer server.Close()
+
+	destination := filepath.Join(t.TempDir(), "agent.bin")
+	client := NewHTTPClient(server.URL, "update-token")
+	if err := downloadAgentBinary(context.Background(), client, "v1", "redxt-agent-linux-amd64", destination); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || string(data) != "complete-binary" {
+		t.Fatalf("attempts = %d, downloaded bytes = %q", attempts, data)
+	}
+}
 
 func TestAgentVersionNewer(t *testing.T) {
 	tests := []struct {

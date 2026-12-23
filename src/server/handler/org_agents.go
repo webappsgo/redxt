@@ -27,12 +27,17 @@ func (h *Handler) apiOrgAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		items, err := h.admin.ListOrgAgents(r.Context(), access.Org.ID)
+		page, limit, valid := domainListPage(r)
+		if !valid || page-1 > int(^uint(0)>>1)/limit {
+			badRequest(w)
+			return
+		}
+		items, total, err := h.admin.ListOrgAgentsPage(r.Context(), access.Org.ID, limit, (page-1)*limit)
 		if err != nil {
 			sendOrgAgentError(w, err)
 			return
 		}
-		sendOK(w, items)
+		_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 	case http.MethodPost:
 		if _, err := h.svc.Require(r.Context(), access.Org.ID, c.UserID, user.PermOrgSettings); err != nil {
 			sendErr(w, err)

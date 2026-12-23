@@ -37,7 +37,7 @@ func TestGeoIPContentRestrictionsCoverCVEEntryAndSearch(t *testing.T) {
 	if entry.Code != http.StatusForbidden {
 		t.Fatalf("restricted CVE entry status = %d, want 403: %s", entry.Code, entry.Body.String())
 	}
-	search := request(ts.base + "/data/cve/search?query=remote+code&limit=10&offset=0")
+	search := request(ts.base + "/data/cve/search?query=remote+code&limit=10&page=1")
 	if search.Code != http.StatusOK || strings.Contains(search.Body.String(), "CVE-2025-0001") || !strings.Contains(search.Body.String(), "CVE-2025-0002") || !strings.Contains(search.Body.String(), `"total": 1`) {
 		t.Fatalf("restricted CVE search status = %d, body = %s", search.Code, search.Body.String())
 	}
@@ -144,7 +144,7 @@ func TestGeoIPContentRestrictionsFilterGatewaySearchByImmutableRecordID(t *testi
 	if entry.Code != http.StatusForbidden {
 		t.Fatalf("restricted dataset entry status = %d, want 403: %s", entry.Code, entry.Body.String())
 	}
-	search := request(ts.base + "/data/inventory/search?limit=1&offset=0")
+	search := request(ts.base + "/data/inventory/search?limit=1&page=1")
 	if search.Code != http.StatusOK || strings.Contains(search.Body.String(), "restricted") || !strings.Contains(search.Body.String(), `"key": "beta"`) || !strings.Contains(search.Body.String(), `"total": 1`) {
 		t.Fatalf("filtered gateway search status = %d, body = %s", search.Code, search.Body.String())
 	}
@@ -190,7 +190,7 @@ func TestGeoIPContentRestrictionsFilterGenericPublicDatasetByImmutableRecordID(t
 	if entry.Code != http.StatusForbidden {
 		t.Fatalf("restricted generic dataset entry status = %d, want 403: %s", entry.Code, entry.Body.String())
 	}
-	search := request("/data/inventory/search?limit=1&offset=0")
+	search := request("/data/inventory/search?limit=1&page=1")
 	if search.Code != http.StatusOK || strings.Contains(search.Body.String(), "restricted") || !strings.Contains(search.Body.String(), `"key": "beta"`) || !strings.Contains(search.Body.String(), `"total": 1`) {
 		t.Fatalf("filtered generic dataset search status = %d, body = %s", search.Code, search.Body.String())
 	}

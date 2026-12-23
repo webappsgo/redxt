@@ -435,7 +435,7 @@ func (s *Server) cleanupExpiredSessions(ctx context.Context) error {
 	}
 	if s.UsersDB != nil {
 		_, err := database.ExecContext(ctx, s.UsersDB, database.TimeoutWrite,
-			`DELETE FROM user_sessions WHERE expires_at < ?`, now)
+			`DELETE FROM user_sessions WHERE expires_at < ?`, now.UTC().Unix())
 		return err
 	}
 	return nil

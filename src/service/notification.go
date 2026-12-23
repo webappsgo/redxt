@@ -47,7 +47,7 @@ func recoveryNotificationText(remaining int) string {
 	return fmt.Sprintf("%d recovery keys remain.", remaining)
 }
 
-func (s *Service) notifyUserLoginIfNew(ctx context.Context, userID, currentSessionID int64, ip, userAgent string) {
+func (s *Service) notifyUserLoginIfNew(ctx context.Context, userID int64, currentSessionID, ip, userAgent string) {
 	sessions, err := s.store.ListSessions(ctx, userID)
 	if err != nil {
 		return
@@ -72,7 +72,7 @@ func (s *Service) notifyUserLoginIfNew(ctx context.Context, userID, currentSessi
 // successfully authenticated API login, which does not create a browser
 // session row.
 func (s *Service) NotifyUserAPILoginIfNew(ctx context.Context, userID int64, ip, userAgent string) {
-	s.notifyUserLoginIfNew(ctx, userID, 0, ip, userAgent)
+	s.notifyUserLoginIfNew(ctx, userID, "", ip, userAgent)
 }
 
 // NotifyUser persists an in-app notification for one regular user.
@@ -84,6 +84,11 @@ func (s *Service) NotifyUser(ctx context.Context, userID int64, n model.Notifica
 // UserNotifications returns one regular user's notification history.
 func (s *Service) UserNotifications(ctx context.Context, userID int64, unreadOnly bool) ([]model.Notification, error) {
 	return s.store.ListNotifications(ctx, store.AccountUser, userID, unreadOnly)
+}
+
+// UserNotificationsPage returns a bounded notification page with its filtered total.
+func (s *Service) UserNotificationsPage(ctx context.Context, userID int64, unreadOnly bool, limit, offset int) ([]model.Notification, int, error) {
+	return s.store.ListNotificationsPage(ctx, store.AccountUser, userID, unreadOnly, limit, offset)
 }
 
 // UserUnreadNotificationCount returns the unread center count for one user.

@@ -14,12 +14,12 @@ func (h *Handler) apiListDomains(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, perPage, ok := domainListPage(r)
-	if !ok || page > int(^uint(0)>>1)/perPage {
+	page, limit, ok := domainListPage(r)
+	if !ok || page > int(^uint(0)>>1)/limit {
 		badRequest(w)
 		return
 	}
-	domains, total, err := h.svc.ListOrgDomainsPage(r.Context(), access.Org.ID, c.UserID, perPage, (page-1)*perPage)
+	domains, total, err := h.svc.ListOrgDomainsPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -30,7 +30,7 @@ func (h *Handler) apiListDomains(w http.ResponseWriter, r *http.Request) {
 		out = append(out, newDomainView(d))
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, PerPage: perPage, Total: total, TotalPages: (total + perPage - 1) / perPage})
+	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiAddDomain claims a custom domain for an organization.

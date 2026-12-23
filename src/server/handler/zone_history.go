@@ -2,6 +2,8 @@ package handler
 
 import (
 	"net/http"
+
+	"github.com/webappsgo/redxt/src/apierror"
 )
 
 func (h *Handler) apiListZoneHistory(w http.ResponseWriter, r *http.Request) {
@@ -14,12 +16,17 @@ func (h *Handler) apiListZoneHistory(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	versions, err := h.svc.ZoneHistory(r.Context(), access.Org.ID, c.UserID, zoneID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	versions, total, err := h.svc.ZoneHistoryPage(r.Context(), access.Org.ID, c.UserID, zoneID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, versions)
+	_ = apierror.SendOKWithPagination(w, versions, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiReadZoneVersion(w http.ResponseWriter, r *http.Request) {

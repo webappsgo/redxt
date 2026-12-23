@@ -20,7 +20,7 @@ import (
 
 const (
 	maxOrgDHCPJSONBytes             = 64 << 10
-	maxOrgDHCPPageSize              = 200
+	maxOrgDHCPPageSize              = 250
 	maxOrgDHCPOffset                = 1_000_000
 	maxOrgDHCPClientIdentifierBytes = 514
 )
@@ -667,7 +667,7 @@ func normalizeOrgDHCPPaging(limit, offset int) (int, int, error) {
 		limit = 100
 	}
 	if limit < 1 || limit > maxOrgDHCPPageSize {
-		return 0, 0, validationError("limit must be between 1 and 200")
+		return 0, 0, validationError("limit must be between 1 and 250")
 	}
 	if offset < 0 || offset > maxOrgDHCPOffset {
 		return 0, 0, validationError("offset must be between 0 and 1000000")

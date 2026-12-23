@@ -316,7 +316,7 @@ func TestExpiredSessionsArePurged(t *testing.T) {
 	if _, err = s.SessionByHash(ctx, "live"); err != nil {
 		t.Errorf("the live session was purged: %v", err)
 	}
-	if stale.ID == 0 {
+	if stale.ID == "" {
 		t.Error("the stale session was never assigned an id")
 	}
 }

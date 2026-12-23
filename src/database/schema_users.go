@@ -262,21 +262,20 @@ var usersCoreTables = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_user_consents_history ON user_consents(user_id, category, created_at DESC, id DESC)`,
 
-	// user_sessions holds the end-user web sessions, storing only the hash of
-	// the session identifier.
+	// user_sessions stores an opaque revocation ID and only the token hash.
 	`CREATE TABLE IF NOT EXISTS user_sessions (
-		id             INTEGER PRIMARY KEY,
-		session_hash   TEXT NOT NULL UNIQUE,
+		id             TEXT PRIMARY KEY,
+		token_hash     TEXT NOT NULL UNIQUE,
 		user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-		ip_address     TEXT NOT NULL DEFAULT '',
-		user_agent     TEXT NOT NULL DEFAULT '',
-		two_factor_ok  INTEGER NOT NULL DEFAULT 0,
 		source         TEXT NOT NULL DEFAULT 'local',
-		idp_sid        TEXT NOT NULL DEFAULT '',
-		idp_sub        TEXT NOT NULL DEFAULT '',
-		created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		last_active_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		expires_at     TIMESTAMP NOT NULL
+		idp_sid        TEXT,
+		idp_sub        TEXT,
+		ip_address     TEXT NOT NULL DEFAULT '',
+		user_agent     TEXT,
+		created_at     INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		expires_at     INTEGER NOT NULL,
+		last_active    INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+		two_factor_ok  INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at)`,
@@ -666,8 +665,10 @@ var usersCoreUpdates = []string{
 	`ALTER TABLE partial_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE partial_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE user_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`CREATE INDEX IF NOT EXISTS idx_user_sessions_source ON user_sessions(source)`,
 	`ALTER TABLE user_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE user_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS idx_user_sessions_idp ON user_sessions(source, idp_sid, idp_sub)`,
 	`ALTER TABLE privacy_requests ADD COLUMN subject_ref TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE privacy_requests ADD COLUMN active_key TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE privacy_requests ADD COLUMN run_after INTEGER NOT NULL DEFAULT 0`,

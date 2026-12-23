@@ -74,6 +74,24 @@ func TestPeekAuditPermissionsReadsOnlyMergedAuditFields(t *testing.T) {
 	}
 }
 
+func TestPeekStartupSettingsReadsDNSUpdateFileFromLastDropIn(t *testing.T) {
+	p := testPaths(t)
+	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        DNSUPDATE_TSIG_FILE: first.key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(p.Config, "server.d")
+	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropInDir, "10-dns.yml"), []byte("server:\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        DNSUPDATE_TSIG_FILE: keys/current.conf\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := PeekStartupSettings(p, nil, "")
+	if settings.DNSUpdateTSIGFile != "keys/current.conf" {
+		t.Fatalf("DNSUPDATE_TSIG_FILE = %q", settings.DNSUpdateTSIGFile)
+	}
+}
+
 func TestPeekStartupSettingsAppliesEnvironmentThenCLI(t *testing.T) {
 	p := testPaths(t)
 	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  port: 8080\n  listen: 127.0.0.1\ndns:\n  port: 5353\n"), 0o600); err != nil {

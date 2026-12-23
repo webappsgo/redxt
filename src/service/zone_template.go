@@ -77,6 +77,15 @@ func (s *Service) ZoneTemplates(ctx context.Context, orgID, actorID int64) ([]mo
 	return items, mapStoreErr(err)
 }
 
+// ZoneTemplatesPage returns a bounded page after checking organization membership.
+func (s *Service) ZoneTemplatesPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.ZoneTemplate, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	items, total, err := s.store.ZoneTemplatesPage(ctx, orgID, limit, offset)
+	return items, total, mapStoreErr(err)
+}
+
 // ZoneTemplate reads a blueprint after checking organization membership.
 func (s *Service) ZoneTemplate(ctx context.Context, orgID, actorID, templateID int64) (model.ZoneTemplate, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {

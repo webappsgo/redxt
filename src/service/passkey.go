@@ -484,6 +484,19 @@ func (s *Service) ListPasskeys(ctx context.Context, userID int64) ([]PasskeyInfo
 	if err != nil {
 		return nil, err
 	}
+	return passkeyInfos(keys), nil
+}
+
+// ListPasskeysPage returns one bounded safe passkey page and its total.
+func (s *Service) ListPasskeysPage(ctx context.Context, userID int64, limit, offset int) ([]PasskeyInfo, int, error) {
+	keys, total, err := s.store.UserPasskeysPage(ctx, userID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	return passkeyInfos(keys), total, nil
+}
+
+func passkeyInfos(keys []store.Passkey) []PasskeyInfo {
 	result := make([]PasskeyInfo, 0, len(keys))
 	for _, key := range keys {
 		var lastUsed *time.Time
@@ -494,7 +507,7 @@ func (s *Service) ListPasskeys(ctx context.Context, userID int64) ([]PasskeyInfo
 			ID: key.ID, Name: key.Name, CreatedAt: key.CreatedAt, LastUsedAt: lastUsed,
 		})
 	}
-	return result, nil
+	return result
 }
 
 // RevokePasskey verifies the account password before removing one of the

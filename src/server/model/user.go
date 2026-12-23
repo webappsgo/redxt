@@ -145,7 +145,7 @@ func DefaultPreferences(userID int64) Preferences {
 // Session is one user_sessions row. The cookie value itself is never
 // persisted; the row is found by the SHA-256 hash of that value.
 type Session struct {
-	ID     int64
+	ID     string
 	UserID int64
 	// Hash is the SHA-256 of the session identifier handed to the
 	// browser, which is the only form of it the server keeps.

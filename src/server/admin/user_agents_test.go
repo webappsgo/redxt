@@ -108,6 +108,14 @@ func TestUserAgentLifecycleIsScopedToPersonalOrganization(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ZoneIDs[0] != zoneID {
 		t.Fatalf("ListUserAgents = %#v, error = %v", items, err)
 	}
+	page, total, err := svc.ListUserAgentsPage(ctx, userID, 1, 0)
+	if err != nil || len(page) != 1 || total != 1 || page[0].ID != created.Agent.ID {
+		t.Fatalf("ListUserAgentsPage first page = %#v, total = %d, error = %v", page, total, err)
+	}
+	page, total, err = svc.ListUserAgentsPage(ctx, userID, 1, 1)
+	if err != nil || len(page) != 0 || total != 1 {
+		t.Fatalf("ListUserAgentsPage empty page = %#v, total = %d, error = %v", page, total, err)
+	}
 	updated, err := svc.UpdateUserAgent(ctx, userID, created.Agent.ID, OrgAgentPatch{Name: stringPointer("edge-dns-2"), ZoneScope: stringPointer("all"), ZoneIDs: &[]int64{}})
 	if err != nil || updated.Name != "edge-dns-2" || updated.ZoneScope != "all" || len(updated.ZoneIDs) != 0 {
 		t.Fatalf("UpdateUserAgent = %#v, error = %v", updated, err)

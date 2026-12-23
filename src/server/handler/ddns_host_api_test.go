@@ -63,6 +63,16 @@ func TestDDNSHostAPIManagesCNAMEAlias(t *testing.T) {
 		t.Fatalf("created host response = %#v", created)
 	}
 
+	list := httptest.NewRequest(http.MethodGet, ts.base+"/orgs/"+org.Slug+"/ddns/hosts?page=1&limit=1", nil)
+	list.Header.Set("Authorization", "Bearer "+issued.Secret)
+	listResponse := httptest.NewRecorder()
+	ts.mux.ServeHTTP(listResponse, list)
+	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), `"page": 1`) ||
+		!strings.Contains(listResponse.Body.String(), `"limit": 1`) || !strings.Contains(listResponse.Body.String(), `"total": 1`) ||
+		!strings.Contains(listResponse.Body.String(), `"pages": 1`) {
+		t.Fatalf("list response = %d, body=%s", listResponse.Code, listResponse.Body.String())
+	}
+
 	patch := httptest.NewRequest(http.MethodPatch,
 		ts.base+"/orgs/"+org.Slug+"/ddns/hosts/"+strconv.FormatInt(created.Data.Host.ID, 10),
 		strings.NewReader(`{"cname_alias":"edge.api.example.test"}`))

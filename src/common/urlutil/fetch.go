@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 const DefaultMaxSize int64 = 256 << 10
@@ -83,29 +85,38 @@ func fetchRemoteImage(ctx context.Context, rawURL string, resolver *net.Resolver
 		return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(dialCtx, network, net.JoinHostPort(ips[0].String(), port))
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	var mediaType string
+	var data []byte
+	err = retry.DoHTTPRead(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		req, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if requestErr != nil {
+			return nil, requestErr
+		}
+		req.Header.Set("Accept", "image/png, image/jpeg, image/webp, image/x-icon, image/vnd.microsoft.icon, image/svg+xml")
+		return req, nil
+	}, func(resp *http.Response) error {
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("remote image returned HTTP %d", resp.StatusCode)
+		}
+		mediaType = strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+		if _, ok := allowedImageTypes[mediaType]; !ok {
+			return fmt.Errorf("remote image content type is not allowed")
+		}
+		var readErr error
+		data, readErr = io.ReadAll(io.LimitReader(resp.Body, DefaultMaxSize+1))
+		if readErr != nil {
+			return fmt.Errorf("remote image response could not be read: %w", readErr)
+		}
+		if int64(len(data)) > DefaultMaxSize {
+			return fmt.Errorf("remote image exceeds the size limit")
+		}
+		if !imagePayloadMatches(mediaType, data) {
+			return fmt.Errorf("remote image content does not match its declared type")
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, "", fmt.Errorf("remote image request could not be created")
-	}
-	req.Header.Set("Accept", "image/png, image/jpeg, image/webp, image/x-icon, image/vnd.microsoft.icon, image/svg+xml")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, "", fmt.Errorf("remote image fetch failed")
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("remote image returned HTTP %d", resp.StatusCode)
-	}
-	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	if _, ok := allowedImageTypes[mediaType]; !ok {
-		return nil, "", fmt.Errorf("remote image content type is not allowed")
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, DefaultMaxSize+1))
-	if err != nil || int64(len(data)) > DefaultMaxSize {
-		return nil, "", fmt.Errorf("remote image exceeds the size limit or could not be read")
-	}
-	if !imagePayloadMatches(mediaType, data) {
-		return nil, "", fmt.Errorf("remote image content does not match its declared type")
+		return nil, "", fmt.Errorf("remote image fetch failed: %w", err)
 	}
 	return data, mediaType, nil
 }

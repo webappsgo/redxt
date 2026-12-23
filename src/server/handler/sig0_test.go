@@ -61,11 +61,13 @@ func TestSIG0IdentityAPILifecycleIsOrganizationScoped(t *testing.T) {
 	if foreignResponse.Code != http.StatusNotFound {
 		t.Fatalf("cross-organization SIG(0) identity read status = %d, want %d: %s", foreignResponse.Code, http.StatusNotFound, foreignResponse.Body.String())
 	}
-	list := httptest.NewRequest(http.MethodGet, ts.base+"/orgs/sig0api/keys/sig0", nil)
+	list := httptest.NewRequest(http.MethodGet, ts.base+"/orgs/sig0api/keys/sig0?page=1&limit=1", nil)
 	list.AddCookie(cookie)
 	listResponse := httptest.NewRecorder()
 	ts.mux.ServeHTTP(listResponse, list)
-	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), created.Data.SignerName) {
+	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), created.Data.SignerName) ||
+		!strings.Contains(listResponse.Body.String(), `"page": 1`) || !strings.Contains(listResponse.Body.String(), `"limit": 1`) ||
+		!strings.Contains(listResponse.Body.String(), `"total": 1`) || !strings.Contains(listResponse.Body.String(), `"pages": 1`) {
 		t.Fatalf("list SIG(0) identities status = %d: %s", listResponse.Code, listResponse.Body.String())
 	}
 	patch := httptest.NewRequest(http.MethodPatch, identityURL, strings.NewReader(`{"enabled":false,"expires_at":null}`))

@@ -396,14 +396,27 @@ func successSchema(op Operation) Schema {
 		item := data
 		data = Schema{Type: "array", Items: &item}
 	}
-	return Schema{
-		Type:     "object",
-		Required: []string{"ok"},
-		Properties: map[string]Schema{
-			"ok":   {Type: "boolean", Description: "Always true on a success response."},
-			"data": data,
-		},
+	properties := map[string]Schema{
+		"ok":   {Type: "boolean", Description: "Always true on a success response."},
+		"data": data,
 	}
+	required := []string{"ok", "data"}
+	if op.Paginated {
+		integer := Schema{Type: "integer", Format: "int64"}
+		properties["pagination"] = Schema{
+			Type:        "object",
+			Description: "PART 14 page, limit, total, and page count metadata.",
+			Required:    []string{"page", "limit", "total", "pages"},
+			Properties: map[string]Schema{
+				"page":  integer,
+				"limit": integer,
+				"total": integer,
+				"pages": integer,
+			},
+		}
+		required = append(required, "pagination")
+	}
+	return Schema{Type: "object", Required: required, Properties: properties}
 }
 
 // operationObject renders one registered operation.

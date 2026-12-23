@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 const (
@@ -505,77 +507,80 @@ func (m *Manager) downloadAndValidate(ctx context.Context, source Source) (Parse
 		}
 		return nil
 	}
-	response, err := client.Do(request)
+	var parsedResult ParseResult
+	err = retry.DoHTTPRead(ctx, &client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return request.Clone(ctx), nil
+	}, func(response *http.Response) error {
+		if response.StatusCode != http.StatusOK {
+			if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
+				return sourceGoneError{status: response.StatusCode}
+			}
+			return fmt.Errorf("blocklist returned HTTP %d", response.StatusCode)
+		}
+		var body io.Reader = &limitedCounter{reader: response.Body, limit: MaxTransferredBytes + 1}
+		counted := body.(*limitedCounter)
+		switch strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Encoding"))) {
+		case "", "identity":
+		case "gzip":
+			gzipReader, gzipErr := gzip.NewReader(body)
+			if gzipErr != nil {
+				return errors.New("invalid gzip blocklist")
+			}
+			defer func() { _ = gzipReader.Close() }()
+			body = gzipReader
+		default:
+			return errors.New("unsupported blocklist content encoding")
+		}
+
+		if err := m.ensureDirectory(); err != nil {
+			return err
+		}
+		temporary, err := os.CreateTemp(m.directory, ".blocklist-download-")
+		if err != nil {
+			return fmt.Errorf("create blocklist temporary file: %w", err)
+		}
+		temporaryName := temporary.Name()
+		defer func() { _ = os.Remove(temporaryName) }()
+		if err := temporary.Chmod(0o600); err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("secure blocklist temporary file: %w", err)
+		}
+		written, err := io.Copy(temporary, io.LimitReader(body, MaxExpandedBytes+1))
+		if err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("read blocklist: %w", err)
+		}
+		if counted.count > MaxTransferredBytes {
+			_ = temporary.Close()
+			return errors.New("blocklist transfer exceeds size limit")
+		}
+		if written > MaxExpandedBytes {
+			_ = temporary.Close()
+			return errors.New("expanded blocklist exceeds size limit")
+		}
+		if err := temporary.Sync(); err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("sync blocklist temporary file: %w", err)
+		}
+		if _, err := temporary.Seek(0, io.SeekStart); err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("rewind blocklist temporary file: %w", err)
+		}
+		parsed, parseErr := Parse(temporary, m.parseOptions(source))
+		closeErr := temporary.Close()
+		if parseErr != nil {
+			return parseErr
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close blocklist temporary file: %w", closeErr)
+		}
+		parsedResult = parsed
+		return nil
+	})
 	if err != nil {
 		return ParseResult{}, fmt.Errorf("fetch blocklist: %w", err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
-			return ParseResult{}, sourceGoneError{status: response.StatusCode}
-		}
-		return ParseResult{}, fmt.Errorf("blocklist returned HTTP %d", response.StatusCode)
-	}
-	var body io.Reader = &limitedCounter{reader: response.Body, limit: MaxTransferredBytes + 1}
-	counted := body.(*limitedCounter)
-	switch strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Encoding"))) {
-	case "", "identity":
-	case "gzip":
-		gzipReader, gzipErr := gzip.NewReader(body)
-		if gzipErr != nil {
-			return ParseResult{}, errors.New("invalid gzip blocklist")
-		}
-		defer func() { _ = gzipReader.Close() }()
-		body = gzipReader
-	default:
-		return ParseResult{}, errors.New("unsupported blocklist content encoding")
-	}
-
-	if err := m.ensureDirectory(); err != nil {
-		return ParseResult{}, err
-	}
-	temporary, err := os.CreateTemp(m.directory, ".blocklist-download-")
-	if err != nil {
-		return ParseResult{}, fmt.Errorf("create blocklist temporary file: %w", err)
-	}
-	temporaryName := temporary.Name()
-	defer func() { _ = os.Remove(temporaryName) }()
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		return ParseResult{}, fmt.Errorf("secure blocklist temporary file: %w", err)
-	}
-	written, err := io.Copy(temporary, io.LimitReader(body, MaxExpandedBytes+1))
-	if err != nil {
-		_ = temporary.Close()
-		return ParseResult{}, fmt.Errorf("read blocklist: %w", err)
-	}
-	if counted.count > MaxTransferredBytes {
-		_ = temporary.Close()
-		return ParseResult{}, errors.New("blocklist transfer exceeds size limit")
-	}
-	if written > MaxExpandedBytes {
-		_ = temporary.Close()
-		return ParseResult{}, errors.New("expanded blocklist exceeds size limit")
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return ParseResult{}, fmt.Errorf("sync blocklist temporary file: %w", err)
-	}
-	if _, err := temporary.Seek(0, io.SeekStart); err != nil {
-		_ = temporary.Close()
-		return ParseResult{}, fmt.Errorf("rewind blocklist temporary file: %w", err)
-	}
-	parsed, parseErr := Parse(temporary, m.parseOptions(source))
-	closeErr := temporary.Close()
-	if parseErr != nil {
-		return ParseResult{}, parseErr
-	}
-	if closeErr != nil {
-		return ParseResult{}, fmt.Errorf("close blocklist temporary file: %w", closeErr)
-	}
-	// Keep the validated path for install; parsing has already completed and
-	// install performs its own same-directory atomic copy below.
-	return parsed, nil
+	return parsedResult, nil
 }
 
 func (m *Manager) install(source Source, parsed ParseResult, updatedAt time.Time) error {

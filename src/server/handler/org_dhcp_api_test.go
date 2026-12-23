@@ -38,7 +38,7 @@ func TestOrgDHCPScopeAPIIsScopedValidatedAndPaginated(t *testing.T) {
 		t.Fatalf("created server assignments = %s (error %v)", scopeResponse.Data.ServerAssignments, err)
 	}
 
-	list := doOrgDHCPJSON(ts, http.MethodGet, base+"?page=1&per_page=10", "", owner)
+	list := doOrgDHCPJSON(ts, http.MethodGet, base+"?page=1&limit=10", "", owner)
 	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"total": 1`) {
 		t.Fatalf("list scopes status/body = %d/%s", list.Code, list.Body.String())
 	}

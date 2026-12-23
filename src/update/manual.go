@@ -3,12 +3,9 @@ package update
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 
-	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/paths"
 )
 
@@ -105,32 +102,7 @@ func (c *Client) downloadVerifiedCandidate(ctx context.Context, release *Release
 		_ = tmp.Close()
 		return "", fmt.Errorf("update: set candidate permissions: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, binaryURL, nil)
-	if err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	req.Header.Set("User-Agent", version.UserAgent())
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("update: download binary: %w", err)
-	}
-	if resp.Request == nil || !validReleaseAssetURL(c.apiBase(), resp.Request.URL.String()) {
-		_ = resp.Body.Close()
-		_ = tmp.Close()
-		return "", fmt.Errorf("update: binary redirect is not trusted")
-	}
-	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		_ = tmp.Close()
-		return "", fmt.Errorf("update: binary download failed: %d", resp.StatusCode)
-	}
-	_, copyErr := io.Copy(tmp, resp.Body)
-	closeBodyErr := resp.Body.Close()
-	if copyErr == nil {
-		copyErr = closeBodyErr
-	}
+	copyErr := c.downloadAsset(ctx, binaryURL, tmp, "binary download")
 	if copyErr == nil {
 		copyErr = tmp.Sync()
 	}

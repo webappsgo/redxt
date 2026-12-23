@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/server/model"
@@ -97,6 +98,36 @@ func (s *Store) ListOrgInvites(ctx context.Context, orgID int64) ([]model.Invite
 		out = append(out, i)
 	}
 	return out, rows.Err()
+}
+
+// ListOrgInvitesPage returns one organization-scoped invite page and its total.
+func (s *Store) ListOrgInvitesPage(ctx context.Context, orgID int64, limit, offset int) ([]model.Invite, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid invitation page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM invitations WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT `+inviteColumns+` FROM invitations WHERE org_id = ?
+		 ORDER BY id DESC LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	out := make([]model.Invite, 0, limit)
+	for rows.Next() {
+		invite, scanErr := scanInvite(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		out = append(out, invite)
+	}
+	return out, total, rows.Err()
 }
 
 // ListServerInvites returns the server-level registration invitations,

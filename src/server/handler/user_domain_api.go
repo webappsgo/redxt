@@ -11,11 +11,11 @@ import (
 	"github.com/webappsgo/redxt/src/service"
 )
 
-const maxDomainListPage = 100
+const maxDomainListPage = 250
 
 func domainListPage(r *http.Request) (int, int, bool) {
-	page, perPage := 1, 25
-	for key, target := range map[string]*int{"page": &page, "per_page": &perPage} {
+	page, limit := 1, 250
+	for key, target := range map[string]*int{"page": &page, "limit": &limit} {
 		values, exists := r.URL.Query()[key]
 		if !exists {
 			continue
@@ -29,10 +29,10 @@ func domainListPage(r *http.Request) (int, int, bool) {
 		}
 		*target = value
 	}
-	if perPage > maxDomainListPage {
-		perPage = maxDomainListPage
+	if limit > maxDomainListPage {
+		limit = maxDomainListPage
 	}
-	return page, perPage, true
+	return page, limit, true
 }
 
 type domainDNSInstructions struct {
@@ -77,12 +77,12 @@ func (h *Handler) apiListUserDomains(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, perPage, ok := domainListPage(r)
-	if !ok || page > int(^uint(0)>>1)/perPage {
+	page, limit, ok := domainListPage(r)
+	if !ok || page > int(^uint(0)>>1)/limit {
 		badRequest(w)
 		return
 	}
-	domains, total, err := h.svc.ListUserDomainsPage(r.Context(), c.UserID, perPage, (page-1)*perPage)
+	domains, total, err := h.svc.ListUserDomainsPage(r.Context(), c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -92,7 +92,7 @@ func (h *Handler) apiListUserDomains(w http.ResponseWriter, r *http.Request) {
 		out = append(out, newDomainView(domain))
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, PerPage: perPage, Total: total, TotalPages: (total + perPage - 1) / perPage})
+	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiAddUserDomain(w http.ResponseWriter, r *http.Request) {

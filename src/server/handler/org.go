@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/service"
 	"github.com/webappsgo/redxt/src/user"
 )
@@ -19,12 +20,17 @@ func (h *Handler) apiListOrgs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	orgs, err := h.svc.OrgsForUser(r.Context(), c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	orgs, total, err := h.svc.OrgsForUserPage(r.Context(), c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, orgViews(orgs))
+	_ = apierror.SendOKWithPagination(w, orgViews(orgs), listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiCreateOrg starts a shared organization owned by the caller.
@@ -232,7 +238,12 @@ func (h *Handler) apiMembers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	members, err := h.svc.Members(r.Context(), access.Org.ID, c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	members, total, err := h.svc.MembersPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -247,7 +258,7 @@ func (h *Handler) apiMembers(w http.ResponseWriter, r *http.Request) {
 			JoinedAt: m.CreatedAt,
 		})
 	}
-	sendOK(w, out)
+	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiSetMemberRole changes a member's role.
@@ -305,7 +316,12 @@ func (h *Handler) apiListInvites(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	invites, err := h.svc.ListInvites(r.Context(), access.Org.ID, c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	invites, total, err := h.svc.ListInvitesPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -315,7 +331,7 @@ func (h *Handler) apiListInvites(w http.ResponseWriter, r *http.Request) {
 	for _, inv := range invites {
 		out = append(out, newInviteView(inv))
 	}
-	sendOK(w, out)
+	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiCreateInvite issues an invitation into an organization.
@@ -384,16 +400,12 @@ func (h *Handler) apiOrgAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit := queryInt(r, "limit", 50)
-	if limit <= 0 || limit > maxAuditPage {
-		limit = maxAuditPage
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
 	}
-	offset := queryInt(r, "offset", 0)
-	if offset < 0 {
-		offset = 0
-	}
-
-	entries, err := h.svc.OrgAudit(r.Context(), access.Org.ID, c.UserID, limit, offset)
+	entries, total, err := h.svc.OrgAuditPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -411,21 +423,7 @@ func (h *Handler) apiOrgAudit(w http.ResponseWriter, r *http.Request) {
 			"created_at": e.CreatedAt,
 		})
 	}
-	sendOK(w, out)
-}
-
-// queryInt reads a numeric query parameter, falling back to a default
-// when it is absent or unparsable.
-func queryInt(r *http.Request, name string, fallback int) int {
-	raw := r.URL.Query().Get(name)
-	if raw == "" {
-		return fallback
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil {
-		return fallback
-	}
-	return value
+	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiListOrgTokens lists the tokens issued inside an organization.
@@ -434,12 +432,17 @@ func (h *Handler) apiListOrgTokens(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tokens, err := h.svc.ListOrgTokens(r.Context(), access.Org.ID, c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	tokens, total, err := h.svc.ListOrgTokensPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, tokenViews(tokens))
+	_ = apierror.SendOKWithPagination(w, tokenViews(tokens), listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiRevokeOrgToken revokes a token issued inside an organization.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oschwald/maxminddb-golang"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 // Filenames the databases are written to under Service.Dir(), matching
@@ -103,36 +104,31 @@ func (s *Service) Refresh(ctx context.Context) error {
 func (s *Service) downloadOne(ctx context.Context, t downloadTarget) error {
 	dest := filepath.Join(s.dir, t.file)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.url, nil)
-	if err != nil {
-		return fmt.Errorf("geoip: build request for %s: %w", t.url, err)
-	}
-
-	resp, err := s.client.Do(req)
+	var tmpPath string
+	err := retry.DoHTTPRead(ctx, s.client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return http.NewRequestWithContext(ctx, http.MethodGet, t.url, nil)
+	}, func(resp *http.Response) error {
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("geoip: fetch %s: unexpected status %s", t.url, resp.Status)
+		}
+		tmp, createErr := os.CreateTemp(s.dir, t.file+".download-*")
+		if createErr != nil {
+			return fmt.Errorf("geoip: create temp file for %s: %w", t.file, createErr)
+		}
+		attemptPath := tmp.Name()
+		_, copyErr := io.Copy(tmp, resp.Body)
+		closeErr := tmp.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(attemptPath)
+			return fmt.Errorf("geoip: write %s: %w", t.file, errors.Join(copyErr, closeErr))
+		}
+		tmpPath = attemptPath
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("geoip: fetch %s: %w", t.url, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("geoip: fetch %s: unexpected status %s", t.url, resp.Status)
-	}
-
-	tmp, err := os.CreateTemp(s.dir, t.file+".download-*")
-	if err != nil {
-		return fmt.Errorf("geoip: create temp file for %s: %w", t.file, err)
-	}
-	tmpPath := tmp.Name()
-
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("geoip: write %s: %w", t.file, err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("geoip: close %s: %w", t.file, err)
-	}
+	defer func() { _ = os.Remove(tmpPath) }()
 	validated, err := openValidated(tmpPath, t.id)
 	if err != nil {
 		_ = os.Remove(tmpPath)

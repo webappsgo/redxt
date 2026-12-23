@@ -29,8 +29,9 @@ func EnsureServerSchema(ctx context.Context, db *DB) error {
 
 // EnsureUsersSchema creates and updates every users.db table.
 //
-// Same contract as EnsureServerSchema: idempotent, add-only, and safe to run
-// from every node on every start.
+// It is idempotent and safe to run from every node on every start. The
+// user_sessions migration transactionally rebuilds legacy tables after
+// verifying that every preservable session row has been copied.
 func EnsureUsersSchema(ctx context.Context, db *DB, legacyTOTPEncryptors ...func(string) (string, int, error)) error {
 	if err := prepareLegacyPasswordHistory(ctx, db); err != nil {
 		return err
@@ -42,6 +43,9 @@ func EnsureUsersSchema(ctx context.Context, db *DB, legacyTOTPEncryptors ...func
 		return err
 	}
 	if err := ensureSchema(ctx, db, "users", usersTables, usersUpdates); err != nil {
+		return err
+	}
+	if err := migrateUserSessions(ctx, db); err != nil {
 		return err
 	}
 	if err := migrateLegacyEmailVerifications(ctx, db); err != nil {

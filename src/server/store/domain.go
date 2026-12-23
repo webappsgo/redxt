@@ -227,8 +227,8 @@ func (s *Store) ListAllDomains(ctx context.Context, limit, offset int) ([]model.
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 200 {
-		limit = 200
+	if limit > 250 {
+		limit = 250
 	}
 	if offset < 0 {
 		offset = 0

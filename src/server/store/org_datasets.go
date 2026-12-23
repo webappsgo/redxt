@@ -58,10 +58,14 @@ func scanOrgDatasetRecord(scan func(...any) error) (OrgDatasetRecord, error) {
 	return item, err
 }
 
-func (s *Store) OrgDataZones(ctx context.Context, orgID int64) ([]OrgDataZone, error) {
-	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex, `SELECT `+orgDatasetColumns+` FROM org_data_zones WHERE org_id = ? ORDER BY dataset, id`, orgID)
+func (s *Store) OrgDataZones(ctx context.Context, orgID int64, limit, offset int) ([]OrgDataZone, int, error) {
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) }, `SELECT COUNT(*) FROM org_data_zones WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex, `SELECT `+orgDatasetColumns+` FROM org_data_zones WHERE org_id = ? ORDER BY dataset, id LIMIT ? OFFSET ?`, orgID, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer cancel()
 	defer func() { _ = rows.Close() }()
@@ -69,11 +73,11 @@ func (s *Store) OrgDataZones(ctx context.Context, orgID int64) ([]OrgDataZone, e
 	for rows.Next() {
 		item, e := scanOrgDataZone(rows.Scan)
 		if e != nil {
-			return nil, e
+			return nil, 0, e
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, total, rows.Err()
 }
 
 func (s *Store) OrgDataZoneByID(ctx context.Context, orgID, id int64) (OrgDataZone, error) {
@@ -149,10 +153,14 @@ func (s *Store) DeleteOrgDataZone(ctx context.Context, orgID, id int64) error {
 	return affected(res, err)
 }
 
-func (s *Store) OrgDatasetRecords(ctx context.Context, orgID, datasetID int64, limit, offset int) ([]OrgDatasetRecord, error) {
+func (s *Store) OrgDatasetRecords(ctx context.Context, orgID, datasetID int64, limit, offset int) ([]OrgDatasetRecord, int, error) {
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) }, `SELECT COUNT(*) FROM org_dataset_records WHERE org_id = ? AND dataset_id = ?`, orgID, datasetID); err != nil {
+		return nil, 0, err
+	}
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex, `SELECT `+orgDatasetRecordColumns+` FROM org_dataset_records WHERE org_id=? AND dataset_id=? ORDER BY key,id LIMIT ? OFFSET ?`, orgID, datasetID, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer cancel()
 	defer func() { _ = rows.Close() }()
@@ -160,11 +168,11 @@ func (s *Store) OrgDatasetRecords(ctx context.Context, orgID, datasetID int64, l
 	for rows.Next() {
 		item, e := scanOrgDatasetRecord(rows.Scan)
 		if e != nil {
-			return nil, e
+			return nil, 0, e
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, total, rows.Err()
 }
 
 func (s *Store) OrgDatasetRecordByID(ctx context.Context, orgID, datasetID, id int64) (OrgDatasetRecord, error) {

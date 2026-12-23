@@ -5,11 +5,42 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return fn(request)
+}
+
+func TestTrivyAttemptTransportPreservesRetryAfterAndUserAgent(t *testing.T) {
+	transport := &trivyAttemptTransport{inner: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if !strings.HasPrefix(request.Header.Get("User-Agent"), "redxt/") {
+			t.Errorf("User-Agent = %q", request.Header.Get("User-Agent"))
+		}
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": []string{"120"}}, Body: io.NopCloser(strings.NewReader("")), Request: request}, nil
+	})}
+	request, err := http.NewRequest(http.MethodGet, "https://registry.example.test/v2/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := transport.RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	statusErr := transport.retryError()
+	if statusErr == nil || statusErr.Status != http.StatusTooManyRequests || statusErr.RetryAfter != 2*time.Minute {
+		t.Fatalf("captured retry error = %#v", statusErr)
+	}
+}
 
 func TestInstallTrivyLayerReplacesDatabaseAndWritesFreshness(t *testing.T) {
 	parent := t.TempDir()

@@ -62,19 +62,17 @@ func (s *Store) RecordDNSQuery(ctx context.Context, event dnsdata.QueryAuditEven
 
 // ListZoneQueryLogs returns only unexpired rows belonging to the requested
 // organization and zone. Stored client addresses are already anonymized.
-func (s *Store) ListZoneQueryLogs(ctx context.Context, orgID, zoneID int64, filter QueryLogFilter) ([]model.QueryLog, error) {
+func (s *Store) ListZoneQueryLogs(ctx context.Context, orgID, zoneID int64, filter QueryLogFilter) ([]model.QueryLog, int, error) {
 	if orgID < 1 || zoneID < 1 {
-		return nil, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
-	if filter.Limit <= 0 || filter.Limit > 100 {
-		filter.Limit = 50
+	if filter.Limit <= 0 || filter.Limit > 250 {
+		filter.Limit = 250
 	}
 	if filter.Offset < 0 {
 		filter.Offset = 0
 	}
-	query := `SELECT id, zone_id, client_ip, transport, qname, qtype, rcode,
-		answer_count, answer_json, policy_hit, dnssec_status, cache_hit, latency_us, created_at
-		FROM query_logs WHERE org_id = ? AND zone_id = ? AND retention_until > CURRENT_TIMESTAMP`
+	query := `FROM query_logs WHERE org_id = ? AND zone_id = ? AND retention_until > CURRENT_TIMESTAMP`
 	args := []any{orgID, zoneID}
 	if filter.QName != "" {
 		query += ` AND qname = ?`
@@ -100,11 +98,19 @@ func (s *Store) ListZoneQueryLogs(ctx context.Context, orgID, zoneID int64, filt
 		query += ` AND created_at < ?`
 		args = append(args, database.FormatTime(filter.Until.UTC()))
 	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutReport, func(row *sql.Row) error {
+		return row.Scan(&total)
+	}, `SELECT COUNT(*) `+query, args...); err != nil {
+		return nil, 0, err
+	}
+	query = `SELECT id, zone_id, client_ip, transport, qname, qtype, rcode,
+		answer_count, answer_json, policy_hit, dnssec_status, cache_hit, latency_us, created_at ` + query
 	query += ` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, filter.Limit, filter.Offset)
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutReport, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer cancel()
 	defer func() { _ = rows.Close() }()
@@ -117,10 +123,10 @@ func (s *Store) ListZoneQueryLogs(ctx context.Context, orgID, zoneID int64, filt
 		if err := rows.Scan(&item.ID, &item.ZoneID, &item.ClientIP, &item.Transport, &item.QName,
 			&item.QType, &item.RCode, &item.AnswerCount, &answerJSON, &item.PolicyHit, &item.DNSSECStatus,
 			&cacheHit, &item.LatencyUS, &createdAt); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if err := json.Unmarshal([]byte(answerJSON), &item.Answer); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if item.Answer == nil {
 			item.Answer = []string{}
@@ -129,7 +135,7 @@ func (s *Store) ListZoneQueryLogs(ctx context.Context, orgID, zoneID int64, filt
 		item.CreatedAt = database.ScanTime(createdAt)
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, total, rows.Err()
 }
 
 // OrganizationQueryAnalytics summarizes only retained rows owned by the

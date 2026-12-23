@@ -174,6 +174,50 @@ func (s *Store) ListLockedAccounts(ctx context.Context, now time.Time) ([]Locked
 	return accounts, rows.Err()
 }
 
+// ListLockedAccountsPage returns one bounded page of active account locks and its total.
+func (s *Store) ListLockedAccountsPage(ctx context.Context, now time.Time, limit, offset int) ([]LockedAccount, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid locked-account page")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	stamp := database.FormatTime(now)
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM (
+			SELECT id FROM users WHERE permanent_locked = 1 OR locked_until > ?
+			UNION ALL
+			SELECT id FROM admins WHERE permanent_locked = 1 OR locked_until > ?
+		)`, stamp, stamp); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT 'user', id, locked_until, permanent_locked FROM users WHERE permanent_locked = 1 OR locked_until > ?
+		 UNION ALL
+		 SELECT 'admin', id, locked_until, permanent_locked FROM admins WHERE permanent_locked = 1 OR locked_until > ?
+		 ORDER BY 1, 2 LIMIT ? OFFSET ?`, stamp, stamp, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	accounts := make([]LockedAccount, 0, limit)
+	for rows.Next() {
+		var account LockedAccount
+		var lockedUntil any
+		var permanent int
+		if err := rows.Scan(&account.Kind, &account.ID, &lockedUntil, &permanent); err != nil {
+			return nil, 0, err
+		}
+		account.LockedUntil = database.ScanTime(lockedUntil)
+		account.Permanent = permanent != 0
+		accounts = append(accounts, account)
+	}
+	return accounts, total, rows.Err()
+}
+
 func (s *Store) UnlockAccount(ctx context.Context, kind string, id int64, now time.Time) error {
 	table, err := accountTable(kind)
 	if err != nil {

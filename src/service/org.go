@@ -263,6 +263,12 @@ func (s *Service) OrgsForUser(ctx context.Context, userID int64) ([]model.Org, e
 	return orgs, mapStoreErr(err)
 }
 
+// OrgsForUserPage returns a bounded page of organizations the caller belongs to.
+func (s *Service) OrgsForUserPage(ctx context.Context, userID int64, limit, offset int) ([]model.Org, int, error) {
+	orgs, total, err := s.store.OrgsForUserPage(ctx, userID, limit, offset)
+	return orgs, total, mapStoreErr(err)
+}
+
 // UpdateOrg writes the editable organization profile.
 func (s *Service) UpdateOrg(ctx context.Context, orgID, actorID int64, in CreateOrgInput) (model.Org, error) {
 	access, err := s.require(ctx, orgID, actorID, user.PermOrgSettings)
@@ -361,6 +367,15 @@ func (s *Service) Members(ctx context.Context, orgID, actorID int64) ([]model.Me
 	}
 	members, err := s.store.ListMembers(ctx, orgID)
 	return members, mapStoreErr(err)
+}
+
+// MembersPage returns a bounded member page after checking organization access.
+func (s *Service) MembersPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.Member, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	members, total, err := s.store.ListMembersPage(ctx, orgID, limit, offset)
+	return members, total, mapStoreErr(err)
 }
 
 // SetMemberRole changes a member's role.
@@ -564,6 +579,15 @@ func (s *Service) ListInvites(ctx context.Context, orgID, actorID int64) ([]mode
 	return invites, mapStoreErr(err)
 }
 
+// ListInvitesPage returns a bounded page of outstanding organization invitations.
+func (s *Service) ListInvitesPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.Invite, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermMembersManage); err != nil {
+		return nil, 0, err
+	}
+	invites, total, err := s.store.ListOrgInvitesPage(ctx, orgID, limit, offset)
+	return invites, total, mapStoreErr(err)
+}
+
 // RevokeInvite withdraws an invitation.
 func (s *Service) RevokeInvite(ctx context.Context, orgID, actorID, inviteID int64) error {
 	if _, err := s.require(ctx, orgID, actorID, user.PermMembersManage); err != nil {
@@ -664,6 +688,19 @@ func (s *Service) OrgAudit(ctx context.Context, orgID, actorID int64, limit, off
 	}
 	entries, err := s.store.ListOrgAudit(ctx, orgID, limit, offset)
 	return entries, mapStoreErr(err)
+}
+
+// OrgAuditPage returns an organization's audit trail and the filtered total.
+func (s *Service) OrgAuditPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.AuditEntry, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermOrgSettings); err != nil {
+		return nil, 0, err
+	}
+	entries, err := s.store.ListOrgAudit(ctx, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, mapStoreErr(err)
+	}
+	total, err := s.store.CountOrgAudit(ctx, orgID)
+	return entries, total, mapStoreErr(err)
 }
 
 // orgByID reads an organization without a membership check, for the

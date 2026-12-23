@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/server/model"
@@ -60,6 +61,42 @@ func (s *Store) ListMembers(ctx context.Context, orgID int64) ([]model.Member, e
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// ListMembersPage returns one organization-scoped member page and its total.
+func (s *Store) ListMembersPage(ctx context.Context, orgID int64, limit, offset int) ([]model.Member, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid member page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM organization_members WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT m.org_id, m.user_id, m.role, m.created_at, u.username, u.email
+		 FROM organization_members m
+		 JOIN users u ON u.id = m.user_id
+		 WHERE m.org_id = ?
+		 ORDER BY u.username LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	out := make([]model.Member, 0, limit)
+	for rows.Next() {
+		var member model.Member
+		var created any
+		if scanErr := rows.Scan(&member.OrgID, &member.UserID, &member.Role, &created,
+			&member.Username, &member.Email); scanErr != nil {
+			return nil, 0, scanErr
+		}
+		member.CreatedAt = database.ScanTime(created)
+		out = append(out, member)
+	}
+	return out, total, rows.Err()
 }
 
 // CountMembers returns how many members an organization has.

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webappsgo/redxt/src/retry"
 	"github.com/webappsgo/redxt/src/security"
 )
 
@@ -81,13 +82,16 @@ func fetchClusterIdentity(ctx context.Context, client *http.Client, target, apiB
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/" + strings.Trim(apiBase, "/") + "/server/cluster/identity"
 	u.RawPath = ""
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return clusterIdentity{}, errors.New("could not create cluster identity request")
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Accept", "application/json")
-	response, err := client.Do(req)
+	requestURL := u.String()
+	response, err := retry.DoHTTP(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		req, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+		if requestErr != nil {
+			return nil, requestErr
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Accept", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return clusterIdentity{}, errors.New("cluster identity request failed")
 	}

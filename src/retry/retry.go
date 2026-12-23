@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -98,6 +99,84 @@ func DefaultPolicy() Policy {
 // Do runs fn under the default policy.
 func Do(ctx context.Context, fn func() error) error {
 	return DoWithPolicy(ctx, DefaultPolicy(), fn)
+}
+
+// DoHTTP retries one idempotent HTTP request. The request factory runs for
+// every attempt so callers can provide a fresh body when the method needs one.
+// Transient status bodies are closed before the next attempt.
+func DoHTTP(ctx context.Context, client *http.Client, policy Policy, request func() (*http.Request, error)) (*http.Response, error) {
+	if client == nil || request == nil {
+		return nil, errors.New("retry: HTTP client and request factory are required")
+	}
+	var response *http.Response
+	err := DoWithPolicy(ctx, policy, func() error {
+		req, err := request()
+		if err != nil {
+			return err
+		}
+		if req == nil || req.Context() == nil {
+			return errors.New("retry: request factory returned an invalid request")
+		}
+		switch req.Method {
+		case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
+		default:
+			return fmt.Errorf("retry: HTTP method %s is not automatically retried", req.Method)
+		}
+		response, err = client.Do(req)
+		if err != nil {
+			return err
+		}
+		if IsRetryable(HTTPError(response)) {
+			retryErr := HTTPError(response)
+			_ = response.Body.Close()
+			response = nil
+			return retryErr
+		}
+		return nil
+	})
+	if err != nil {
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		return nil, err
+	}
+	return response, nil
+}
+
+// DoHTTPRead retries an idempotent request through response consumption. The
+// consumer runs once per non-transient response and should return network read
+// errors directly so an interrupted body can be fetched again.
+func DoHTTPRead(ctx context.Context, client *http.Client, policy Policy, request func() (*http.Request, error), consume func(*http.Response) error) error {
+	if client == nil || request == nil || consume == nil {
+		return errors.New("retry: HTTP client, request factory, and response consumer are required")
+	}
+	return DoWithPolicy(ctx, policy, func() error {
+		req, err := request()
+		if err != nil {
+			return err
+		}
+		if req == nil || req.Context() == nil {
+			return errors.New("retry: request factory returned an invalid request")
+		}
+		switch req.Method {
+		case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
+		default:
+			return fmt.Errorf("retry: HTTP method %s is not automatically retried", req.Method)
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		if IsRetryable(HTTPError(response)) {
+			retryErr := HTTPError(response)
+			_ = response.Body.Close()
+			return retryErr
+		}
+		if response.Body != nil {
+			defer func() { _ = response.Body.Close() }()
+		}
+		return consume(response)
+	})
 }
 
 // DoWithPolicy runs fn until it succeeds, a permanent error occurs, retries
@@ -195,6 +274,7 @@ func IsRetryable(err error) bool {
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EHOSTUNREACH) ||

@@ -53,6 +53,34 @@ func (s *Store) ListGSSTSIGIdentities(ctx context.Context, orgID int64) ([]model
 	return identities, nil
 }
 
+// ListGSSTSIGIdentitiesPage returns one organization-scoped identity page and its total.
+func (s *Store) ListGSSTSIGIdentitiesPage(ctx context.Context, orgID int64, limit, offset int) ([]model.GSSTSIGIdentity, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid GSS-TSIG identity page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM gss_tsig_identities WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT `+gssTSIGIdentityColumns+` FROM gss_tsig_identities WHERE org_id = ? ORDER BY principal, id LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	identities := make([]model.GSSTSIGIdentity, 0, limit)
+	for rows.Next() {
+		identity, scanErr := scanGSSTSIGIdentity(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		identities = append(identities, identity)
+	}
+	return identities, total, rows.Err()
+}
+
 // GSSTSIGIdentityByID reads one identity within its organization.
 func (s *Store) GSSTSIGIdentityByID(ctx context.Context, orgID, identityID int64) (model.GSSTSIGIdentity, error) {
 	var identity model.GSSTSIGIdentity

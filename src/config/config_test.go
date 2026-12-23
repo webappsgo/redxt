@@ -2555,6 +2555,67 @@ func TestDNSCredentialsMoveToEncryptedSecretsAfterKeyProvisioning(t *testing.T) 
 	}
 }
 
+func TestDNSCredentialFilePathStaysInConfigWhileTSIGValuesEncrypt(t *testing.T) {
+	p := testPaths(t)
+	initial := "server:\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        DNSUPDATE_TSIG_FILE: /etc/certbot/dns.conf\n        DNSUPDATE_TSIG_KEY: acme.example.test.\n        DNSUPDATE_TSIG_SECRET: plaintext-secret\n        DNSUPDATE_TSIG_ALGORITHM: hmac-sha256.\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write initial config: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cfg.Server.Security.EncryptionKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	cfg.Server.Security.EncryptionKeyVersion = 1
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	serverConfig, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("read server.yml: %v", err)
+	}
+	if !strings.Contains(string(serverConfig), "DNSUPDATE_TSIG_FILE: /etc/certbot/dns.conf") || strings.Contains(string(serverConfig), "plaintext-secret") {
+		t.Fatalf("key file path was removed or TSIG secret leaked to server.yml:\n%s", serverConfig)
+	}
+	secrets, err := os.ReadFile(filepath.Join(p.Config, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read secrets.yml: %v", err)
+	}
+	if strings.Contains(string(secrets), "DNSUPDATE_TSIG_FILE") || strings.Contains(string(secrets), "/etc/certbot/dns.conf") || strings.Contains(string(secrets), "plaintext-secret") || !strings.Contains(string(secrets), "enc:v1:") {
+		t.Fatalf("DNS file path or plaintext TSIG value was persisted incorrectly:\n%s", secrets)
+	}
+	reloaded, err := Load(p)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if got := reloaded.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"]; got != "/etc/certbot/dns.conf" {
+		t.Fatalf("reloaded key file path = %q", got)
+	}
+	if got := reloaded.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_SECRET"]; got != "plaintext-secret" {
+		t.Fatalf("reloaded TSIG secret = %q", got)
+	}
+}
+
+func TestDNSCredentialFilePathDoesNotRequireEncryptionKey(t *testing.T) {
+	p := testPaths(t)
+	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        DNSUPDATE_TSIG_FILE: /etc/certbot/dns.conf\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.dnsSecretsMigrationDeferred {
+		t.Fatal("public key file path deferred config persistence without an encryption key")
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save with only a key file path: %v", err)
+	}
+	if got := cfg.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"]; got != "/etc/certbot/dns.conf" {
+		t.Fatalf("key file path = %q", got)
+	}
+}
+
 func TestSaveRefusesPlaintextDNSCredentialsWithoutEncryptionKey(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.SetPath(filepath.Join(t.TempDir(), "server.yml"))

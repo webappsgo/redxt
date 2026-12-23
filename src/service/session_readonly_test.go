@@ -34,7 +34,7 @@ func TestResolveSessionReadOnlyDoesNotExtendActivity(t *testing.T) {
 		t.Fatalf("SessionByHash after read-only resolve: %v", err)
 	}
 	if !unchanged.LastActive.Equal(before.LastActive) {
-		t.Fatalf("read-only resolve changed last_active_at from %s to %s", before.LastActive, unchanged.LastActive)
+		t.Fatalf("read-only resolve changed last_active from %s to %s", before.LastActive, unchanged.LastActive)
 	}
 	if _, _, err := svc.ResolveSession(ctx, login.SessionToken); err != nil {
 		t.Fatalf("ResolveSession: %v", err)

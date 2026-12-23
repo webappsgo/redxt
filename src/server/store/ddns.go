@@ -347,6 +347,35 @@ func (s *Store) ListDDNSHosts(ctx context.Context, orgID int64) ([]model.DDNSHos
 	return hosts, rows.Err()
 }
 
+// ListDDNSHostsPage returns one organization-scoped page and its total.
+func (s *Store) ListDDNSHostsPage(ctx context.Context, orgID int64, limit, offset int) ([]model.DDNSHost, int, error) {
+	if orgID < 1 || limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid DDNS host page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM ddns_hostnames WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT `+ddnsHostColumns+` FROM ddns_hostnames WHERE org_id = ? ORDER BY hostname, id LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	hosts := make([]model.DDNSHost, 0, limit)
+	for rows.Next() {
+		host, scanErr := scanDDNSHost(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, total, rows.Err()
+}
+
 // DDNSHostByID hides hosts outside the organization as missing.
 func (s *Store) DDNSHostByID(ctx context.Context, orgID, hostID int64) (model.DDNSHost, error) {
 	var host model.DDNSHost

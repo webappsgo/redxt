@@ -151,6 +151,9 @@ type Server struct {
 	updateAttemptedVersion   string
 	updatePreviousVersion    string
 	stagedUpdateWarning      bool
+	dnsCredentialImport      *config.DNSCredentialFile
+	dnsCredentialImportError string
+	dnsCredentialImportPath  string
 	updateWatchdog           *time.Timer
 	// HTTP is the listener set from PART 14, held so shutdown can drain
 	// it before the databases behind it close.
@@ -685,11 +688,25 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 			return nil, err
 		}
 	}
+	willDaemonize := runtime.GOOS != "windows" && !pending.RolledBack && serviceManagerDetector() == "manual" && (opts.Daemon || s.earlySettings.Daemonize)
+	if s.earlySettings.DNSUpdateTSIGFile != "" && (!willDaemonize || daemonChildDetector()) {
+		configuredPath := s.earlySettings.DNSUpdateTSIGFile
+		if !filepath.IsAbs(configuredPath) {
+			configuredPath = filepath.Join(s.Paths.Config, "ssl", configuredPath)
+		}
+		s.dnsCredentialImportPath = configuredPath
+		credentials, importErr := config.ReadDNSCredentialFile(s.Paths.Config, s.earlySettings.DNSUpdateTSIGFile)
+		if importErr != nil {
+			s.dnsCredentialImportError = importErr.Error()
+		} else {
+			s.dnsCredentialImport = &credentials
+		}
+	}
 	if runtime.GOOS == "windows" {
 		if opts.Daemon {
 			_, _ = fmt.Fprintln(streams.Err, "--daemon is ignored on Windows; continuing in the foreground")
 		}
-	} else if !pending.RolledBack && serviceManagerDetector() == "manual" && !daemonChildDetector() && (opts.Daemon || s.earlySettings.Daemonize) {
+	} else if willDaemonize && !daemonChildDetector() {
 		pid, err := daemonizeProcess()
 		if err != nil {
 			return nil, err
@@ -831,6 +848,24 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	cfg, err := config.LoadWithStartupSettings(s.Paths, s.earlySettings)
 	if err != nil {
 		return nil, s.unwind(err)
+	}
+	if s.dnsCredentialImportError != "" {
+		s.Log.Errorf("DNSUPDATE_TSIG_FILE %s: key file import failed: %s", s.dnsCredentialImportPath, s.dnsCredentialImportError)
+	} else if s.dnsCredentialImport != nil {
+		if s.dnsCredentialImport.WarnMode {
+			s.Log.Warnf("DNSUPDATE_TSIG_FILE %s: key file is readable by group or others", s.dnsCredentialImportPath)
+		}
+		if changed := applyImportedDNSCredentials(cfg, *s.dnsCredentialImport, s.dnsCredentialImportPath); len(changed) > 0 {
+			if err := cfg.Save(); err != nil {
+				return nil, s.unwind(fmt.Errorf("persist imported DNS credentials: %w", err))
+			}
+			s.Log.Audit(logging.AuditEntry{
+				Event: "config.updated", Category: logging.CategoryConfiguration,
+				Severity: logging.SeverityInfo,
+				Actor:    logging.AuditActor{Type: logging.ActorSystem, ID: "startup"},
+				Details:  map[string]any{"variables": changed}, Result: logging.ResultSuccess,
+			})
+		}
 	}
 	if s.systemPrivilegeMode && cfg.Server.Logs.Audit.Group != "" && !auditGroupEnabled {
 		cfg.Server.Logs.Audit.Group = ""

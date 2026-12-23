@@ -58,6 +58,34 @@ func (s *Store) ListTSIGKeys(ctx context.Context, orgID int64) ([]model.TSIGKey,
 	return keys, nil
 }
 
+// ListTSIGKeysPage returns one organization-scoped key page and its total.
+func (s *Store) ListTSIGKeysPage(ctx context.Context, orgID int64, limit, offset int) ([]model.TSIGKey, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid TSIG key page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM tsig_keys WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT `+tsigKeyColumns+` FROM tsig_keys WHERE org_id = ? ORDER BY id LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	keys := make([]model.TSIGKey, 0, limit)
+	for rows.Next() {
+		key, scanErr := scanTSIGKey(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		keys = append(keys, key)
+	}
+	return keys, total, rows.Err()
+}
+
 // TSIGKeyByID reads one key within its organization; cross-org IDs are
 // indistinguishable from missing IDs.
 func (s *Store) TSIGKeyByID(ctx context.Context, orgID, keyID int64) (model.TSIGKey, error) {

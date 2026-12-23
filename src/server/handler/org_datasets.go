@@ -4,8 +4,11 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/service"
 )
+
+const maxOrgDatasetPage = 250
 
 type orgDatasetCreateInput struct {
 	Dataset        string         `json:"dataset"`
@@ -41,12 +44,17 @@ func (h *Handler) apiListOrgDataZones(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := h.svc.OrgDataZones(r.Context(), a.Org.ID, c.UserID)
+	page, limit, valid := orgDatasetPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	items, total, err := h.svc.OrgDataZones(r.Context(), a.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, items)
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 func (h *Handler) apiCreateOrgDataZone(w http.ResponseWriter, r *http.Request) {
 	c, a, ok := h.orgScope(w, r)
@@ -134,30 +142,39 @@ func (h *Handler) apiListOrgDatasetRecords(w http.ResponseWriter, r *http.Reques
 		notFound(w)
 		return
 	}
-	limit := 100
-	offset := 0
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		n, e := strconv.Atoi(raw)
-		if e != nil || n < 1 || n > 200 {
-			badRequest(w)
-			return
-		}
-		limit = n
+	page, limit, valid := orgDatasetPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
 	}
-	if raw := r.URL.Query().Get("offset"); raw != "" {
-		n, e := strconv.Atoi(raw)
-		if e != nil || n < 0 {
-			badRequest(w)
-			return
-		}
-		offset = n
-	}
-	items, err := h.svc.OrgDatasetRecords(r.Context(), a.Org.ID, c.UserID, id, limit, offset)
+	items, total, err := h.svc.OrgDatasetRecords(r.Context(), a.Org.ID, c.UserID, id, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, items)
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
+}
+
+func orgDatasetPage(r *http.Request) (int, int, bool) {
+	page, limit := 1, maxOrgDatasetPage
+	for key, target := range map[string]*int{"page": &page, "limit": &limit} {
+		values, exists := r.URL.Query()[key]
+		if !exists {
+			continue
+		}
+		if len(values) != 1 {
+			return 0, 0, false
+		}
+		value, err := strconv.Atoi(values[0])
+		if err != nil || value < 1 {
+			return 0, 0, false
+		}
+		*target = value
+	}
+	if limit > maxOrgDatasetPage {
+		return 0, 0, false
+	}
+	return page, limit, true
 }
 func (h *Handler) apiCreateOrgDatasetRecord(w http.ResponseWriter, r *http.Request) {
 	c, a, ok := h.orgScope(w, r)

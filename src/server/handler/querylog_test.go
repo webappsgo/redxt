@@ -39,7 +39,7 @@ func TestZoneQueryLogAPIIsOrgScopedFilteredAndPaged(t *testing.T) {
 		t.Fatalf("insert query log: %v", err)
 	}
 	query := url.Values{
-		"qname": {"WWW.Example.Test"}, "qtype": {"a"}, "transport": {"DO53"}, "limit": {"1"},
+		"qname": {"WWW.Example.Test"}, "qtype": {"a"}, "transport": {"DO53"}, "page": {"1"}, "limit": {"1"},
 		"since": {time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)},
 		"until": {time.Now().UTC().Add(time.Hour).Format(time.RFC3339)},
 	}
@@ -54,13 +54,20 @@ func TestZoneQueryLogAPIIsOrgScopedFilteredAndPaged(t *testing.T) {
 			ClientIP string `json:"client_ip"`
 			CacheHit bool   `json:"cache_hit"`
 		} `json:"data"`
+		Pagination struct {
+			Page  int `json:"page"`
+			Limit int `json:"limit"`
+			Total int `json:"total"`
+			Pages int `json:"pages"`
+		} `json:"pagination"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Data) != 1 || result.Data[0].QName != "www.example.test." ||
-		result.Data[0].ClientIP != "192.0.2.0/24" || !result.Data[0].CacheHit {
-		t.Fatalf("query-log response data = %+v", result.Data)
+		result.Data[0].ClientIP != "192.0.2.0/24" || !result.Data[0].CacheHit ||
+		result.Pagination.Page != 1 || result.Pagination.Limit != 1 || result.Pagination.Total != 1 || result.Pagination.Pages != 1 {
+		t.Fatalf("query-log response = %+v", result)
 	}
 	analyticsQuery := url.Values{
 		"since": {time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)},
@@ -115,7 +122,7 @@ func TestOrganizationSessionsListAndOwnerProtection(t *testing.T) {
 	}
 
 	path := ts.base + "/orgs/sessionowner/security/sessions"
-	response := ts.do(t, http.MethodGet, path+"?page=1&per_page=1", nil, adminCookie)
+	response := ts.do(t, http.MethodGet, path+"?page=1&limit=1", nil, adminCookie)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list organization sessions status = %d: %s", response.Code, response.Body.String())
 	}
@@ -125,20 +132,20 @@ func TestOrganizationSessionsListAndOwnerProtection(t *testing.T) {
 			UserID int64  `json:"user_id"`
 		} `json:"data"`
 		Pagination struct {
-			Page       int `json:"page"`
-			PerPage    int `json:"per_page"`
-			Total      int `json:"total"`
-			TotalPages int `json:"total_pages"`
+			Page  int `json:"page"`
+			Limit int `json:"limit"`
+			Total int `json:"total"`
+			Pages int `json:"pages"`
 		} `json:"pagination"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Data) != 1 || result.Pagination.Page != 1 || result.Pagination.PerPage != 1 ||
-		result.Pagination.Total != 2 || result.Pagination.TotalPages != 2 {
+	if len(result.Data) != 1 || result.Pagination.Page != 1 || result.Pagination.Limit != 1 ||
+		result.Pagination.Total != 2 || result.Pagination.Pages != 2 {
 		t.Fatalf("first page = %+v, pagination = %+v", result.Data, result.Pagination)
 	}
-	response = ts.do(t, http.MethodGet, path+"?page=2&per_page=1", nil, adminCookie)
+	response = ts.do(t, http.MethodGet, path+"?page=2&limit=1", nil, adminCookie)
 	if response.Code != http.StatusOK {
 		t.Fatalf("second page status = %d: %s", response.Code, response.Body.String())
 	}
@@ -151,7 +158,7 @@ func TestOrganizationSessionsListAndOwnerProtection(t *testing.T) {
 
 	var ownerSessionID, peerSessionID string
 	for _, page := range []int{1, 2} {
-		response = ts.do(t, http.MethodGet, path+"?page="+strconv.Itoa(page)+"&per_page=1", nil, adminCookie)
+		response = ts.do(t, http.MethodGet, path+"?page="+strconv.Itoa(page)+"&limit=1", nil, adminCookie)
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +180,7 @@ func TestOrganizationSessionsListAndOwnerProtection(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("owner revoking member session status = %d: %s", response.Code, response.Body.String())
 	}
-	invalidPage := ts.do(t, http.MethodGet, path+"?per_page=101", nil, ownerCookie)
+	invalidPage := ts.do(t, http.MethodGet, path+"?limit=101", nil, ownerCookie)
 	if invalidPage.Code != http.StatusBadRequest {
 		t.Fatalf("invalid page size status = %d, want 400", invalidPage.Code)
 	}

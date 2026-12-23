@@ -245,6 +245,12 @@ func (s *Service) ListTokens(ctx context.Context, userID int64) ([]model.Token, 
 	return tokens, mapStoreErr(err)
 }
 
+// ListTokensPage returns one bounded page of a user's tokens and the total.
+func (s *Service) ListTokensPage(ctx context.Context, userID int64, limit, offset int) ([]model.Token, int, error) {
+	tokens, total, err := s.store.ListTokensPage(ctx, string(security.OwnerUser), userID, limit, offset)
+	return tokens, total, mapStoreErr(err)
+}
+
 // ListOrgTokens returns the tokens held by the organization itself, for
 // a caller allowed to manage its credentials.
 func (s *Service) ListOrgTokens(ctx context.Context, orgID, actorID int64) ([]model.Token, error) {
@@ -254,6 +260,15 @@ func (s *Service) ListOrgTokens(ctx context.Context, orgID, actorID int64) ([]mo
 
 	tokens, err := s.store.ListTokens(ctx, string(security.OwnerOrg), orgID)
 	return tokens, mapStoreErr(err)
+}
+
+// ListOrgTokensPage returns a bounded page of organization-issued tokens.
+func (s *Service) ListOrgTokensPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.Token, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermTokensManage); err != nil {
+		return nil, 0, err
+	}
+	tokens, total, err := s.store.ListTokensPage(ctx, string(security.OwnerOrg), orgID, limit, offset)
+	return tokens, total, mapStoreErr(err)
 }
 
 // RevokeToken revokes one of the caller's own tokens.

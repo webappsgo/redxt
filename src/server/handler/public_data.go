@@ -18,7 +18,7 @@ import (
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
-const maxPublicDatasetPage = 100
+const maxPublicDatasetPage = 250
 
 type whoAmIResponse struct {
 	ClientIP     string  `json:"client_ip"`
@@ -42,16 +42,12 @@ func (h *Handler) apiPublicDatasetSearch(w http.ResponseWriter, r *http.Request)
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
-	limit, valid := publicPaginationInt(r, "limit", maxPublicDatasetPage)
-	if !valid || limit < 1 || limit > maxPublicDatasetPage {
+	page, limit, valid := publicDatasetPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
-	offset, valid := publicPaginationInt(r, "offset", 0)
-	if !valid || offset < 0 {
-		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
-		return
-	}
+	offset := (page - 1) * limit
 	var results any
 	var total int
 	if isCVE {
@@ -89,7 +85,7 @@ func (h *Handler) apiPublicDatasetSearch(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = apierror.WriteJSON(w, apierror.Response{
 		OK: true, Data: results,
-		Pagination: map[string]int{"total": total, "limit": limit, "offset": offset},
+		Pagination: listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit},
 	})
 }
 
@@ -192,16 +188,12 @@ func (h *Handler) customDomainDatasetSearch(w http.ResponseWriter, r *http.Reque
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
-	limit, valid := publicPaginationInt(r, "limit", maxPublicDatasetPage)
-	if !valid || limit < 1 || limit > maxPublicDatasetPage {
+	page, limit, valid := publicDatasetPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
-	offset, valid := publicPaginationInt(r, "offset", 0)
-	if !valid || offset < 0 {
-		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
-		return
-	}
+	offset := (page - 1) * limit
 	publicStore := h.svc.Store()
 	dataset, err := publicStore.OrgDataZoneByDataset(r.Context(), domain.OrgID, r.PathValue("dataset"))
 	if err != nil {
@@ -220,7 +212,7 @@ func (h *Handler) customDomainDatasetSearch(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = apierror.WriteJSON(w, apierror.Response{
 		OK: true, Data: entries,
-		Pagination: map[string]int{"total": total, "limit": limit, "offset": offset},
+		Pagination: listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit},
 	})
 }
 
@@ -331,13 +323,26 @@ func isCVEDataset(dataset string) bool {
 	return strings.EqualFold(strings.TrimSpace(dataset), "cve") || strings.EqualFold(strings.TrimSpace(dataset), "cvedex")
 }
 
-func publicPaginationInt(r *http.Request, key string, fallback int) (int, bool) {
-	value := r.URL.Query().Get(key)
-	if value == "" {
-		return queryInt(r, key, fallback), true
+func publicDatasetPage(r *http.Request) (int, int, bool) {
+	page, limit := 1, maxPublicDatasetPage
+	for key, target := range map[string]*int{"page": &page, "limit": &limit} {
+		values, exists := r.URL.Query()[key]
+		if !exists {
+			continue
+		}
+		if len(values) != 1 {
+			return 0, 0, false
+		}
+		value, err := strconv.Atoi(values[0])
+		if err != nil || value < 1 {
+			return 0, 0, false
+		}
+		*target = value
 	}
-	parsed, err := strconv.Atoi(value)
-	return parsed, err == nil
+	if limit > maxPublicDatasetPage {
+		return 0, 0, false
+	}
+	return page, limit, true
 }
 
 // PublicDataHosts dispatches the cve and data virtual hosts when the main

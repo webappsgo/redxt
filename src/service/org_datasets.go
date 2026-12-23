@@ -33,12 +33,15 @@ type OrgDatasetRecordPatch struct {
 
 var datasetIdentifier = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
-func (s *Service) OrgDataZones(ctx context.Context, orgID, actorID int64) ([]store.OrgDataZone, error) {
+func (s *Service) OrgDataZones(ctx context.Context, orgID, actorID int64, limit, offset int) ([]store.OrgDataZone, int, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	items, err := s.store.OrgDataZones(ctx, orgID)
-	return items, mapStoreErr(err)
+	if limit < 1 || limit > 250 || offset < 0 {
+		return nil, 0, validationError("invalid dataset pagination")
+	}
+	items, total, err := s.store.OrgDataZones(ctx, orgID, limit, offset)
+	return items, total, mapStoreErr(err)
 }
 func (s *Service) OrgDataZone(ctx context.Context, orgID, actorID, id int64) (store.OrgDataZone, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
@@ -148,21 +151,18 @@ func validateOrgDataZone(item store.OrgDataZone) error {
 	return nil
 }
 
-func (s *Service) OrgDatasetRecords(ctx context.Context, orgID, actorID, datasetID int64, limit, offset int) ([]store.OrgDatasetRecord, error) {
+func (s *Service) OrgDatasetRecords(ctx context.Context, orgID, actorID, datasetID int64, limit, offset int) ([]store.OrgDatasetRecord, int, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if _, err := s.store.OrgDataZoneByID(ctx, orgID, datasetID); err != nil {
-		return nil, mapStoreErr(err)
+		return nil, 0, mapStoreErr(err)
 	}
-	if limit < 1 || limit > 200 {
-		limit = 100
+	if limit < 1 || limit > 250 || offset < 0 {
+		return nil, 0, validationError("invalid dataset record pagination")
 	}
-	if offset < 0 {
-		offset = 0
-	}
-	items, err := s.store.OrgDatasetRecords(ctx, orgID, datasetID, limit, offset)
-	return items, mapStoreErr(err)
+	items, total, err := s.store.OrgDatasetRecords(ctx, orgID, datasetID, limit, offset)
+	return items, total, mapStoreErr(err)
 }
 func (s *Service) OrgDatasetRecord(ctx context.Context, orgID, actorID, datasetID, id int64) (store.OrgDatasetRecord, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {

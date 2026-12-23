@@ -49,6 +49,12 @@ func TestZoneAndRecordAPIRoutes(t *testing.T) {
 		t.Fatalf("zone response contains private verification material: %s", zoneResponse.Body.String())
 	}
 
+	zoneList := ts.do(t, http.MethodGet, ts.base+"/orgs/dnsowner/zones?page=1&limit=1", nil, cookie)
+	if zoneList.Code != http.StatusOK || !strings.Contains(zoneList.Body.String(), `"pagination": {`) ||
+		!strings.Contains(zoneList.Body.String(), `"total": 1`) || !strings.Contains(zoneList.Body.String(), `"pages": 1`) {
+		t.Fatalf("list zones pagination status/body = %d/%s", zoneList.Code, zoneList.Body.String())
+	}
+
 	recordRequest := httptest.NewRequest(http.MethodPost,
 		fmt.Sprintf("%s/orgs/dnsowner/zones/%d/records", ts.base, created.Data.Zone.ID),
 		strings.NewReader(`{"name":"www","type":"A","rdata":"192.0.2.10"}`))
@@ -71,6 +77,12 @@ func TestZoneAndRecordAPIRoutes(t *testing.T) {
 	}
 	if record.Data.Name != "www.example.test." || record.Data.Type != "A" || record.Data.TTL == 0 {
 		t.Fatalf("created record = %+v, want normalized A record with default TTL", record.Data)
+	}
+	recordList := ts.do(t, http.MethodGet,
+		fmt.Sprintf("%s/orgs/dnsowner/zones/%d/records?page=1&limit=1", ts.base, created.Data.Zone.ID), nil, cookie)
+	if recordList.Code != http.StatusOK || !strings.Contains(recordList.Body.String(), `"pagination": {`) ||
+		!strings.Contains(recordList.Body.String(), `"total": 1`) || !strings.Contains(recordList.Body.String(), `"pages": 1`) {
+		t.Fatalf("list zone records pagination status/body = %d/%s", recordList.Code, recordList.Body.String())
 	}
 
 	for _, format := range []struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/webappsgo/redxt/src/database"
 )
@@ -64,6 +65,38 @@ func (s *Store) OrgDNSPolicies(ctx context.Context, orgID int64) ([]OrgDNSPolicy
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// OrgDNSPoliciesPage returns one organization-scoped policy page and its total.
+func (s *Store) OrgDNSPoliciesPage(ctx context.Context, orgID int64, limit, offset int) ([]OrgDNSPolicy, int, error) {
+	if orgID < 1 {
+		return nil, 0, ErrNotFound
+	}
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid DNS policy page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM org_dns_policies WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT `+orgDNSPolicyColumns+` FROM org_dns_policies WHERE org_id = ? ORDER BY name, id LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	items := make([]OrgDNSPolicy, 0, limit)
+	for rows.Next() {
+		item, scanErr := scanOrgDNSPolicy(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, total, rows.Err()
 }
 
 // OrgDNSPolicyByID reads a policy only when it belongs to the requested org.

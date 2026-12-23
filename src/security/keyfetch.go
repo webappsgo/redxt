@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 // ResolveResearcherPublicKey validates a pasted armored key or downloads one
@@ -42,24 +44,25 @@ func ResolveResearcherPublicKey(ctx context.Context, value string) (string, erro
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
 		}}
 		client := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-		if err != nil {
-			return "", fmt.Errorf("security: create researcher key request: %w", err)
-		}
-		response, err := client.Do(request)
+		var content []byte
+		err = retry.DoHTTPRead(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+			return http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+		}, func(response *http.Response) error {
+			if response.StatusCode != http.StatusOK {
+				return fmt.Errorf("security: researcher key URL returned HTTP %d", response.StatusCode)
+			}
+			var readErr error
+			content, readErr = io.ReadAll(io.LimitReader(response.Body, 16385))
+			if readErr != nil {
+				return readErr
+			}
+			if len(content) > 16384 {
+				return fmt.Errorf("security: researcher public key exceeds 16384 bytes")
+			}
+			return nil
+		})
 		if err != nil {
 			return "", fmt.Errorf("security: retrieve researcher public key: %w", err)
-		}
-		defer func() { _ = response.Body.Close() }()
-		if response.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("security: researcher key URL returned HTTP %d", response.StatusCode)
-		}
-		content, err := io.ReadAll(io.LimitReader(response.Body, 16385))
-		if err != nil {
-			return "", err
-		}
-		if len(content) > 16384 {
-			return "", fmt.Errorf("security: researcher public key exceeds 16384 bytes")
 		}
 		armored = string(content)
 	}

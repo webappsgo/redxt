@@ -74,12 +74,21 @@ func TestAdminUserAPIRequiresSafeOriginAndCreatesMaskedActivation(t *testing.T) 
 	if result.Email != "a********@example.test" {
 		t.Fatalf("masked email = %q", result.Email)
 	}
-	listRequest := httptest.NewRequest(http.MethodGet, cfg.APIBasePath()+cfg.AdminBasePath()+"/users?limit=10", nil)
+	listRequest := httptest.NewRequest(http.MethodGet, cfg.APIBasePath()+cfg.AdminBasePath()+"/users?page=1&limit=10", nil)
 	listRequest.Header.Set("Authorization", "Bearer "+operatorToken)
 	listResponse := httptest.NewRecorder()
 	h.API(nil).ServeHTTP(listResponse, listRequest)
-	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), "a********@example.test") || strings.Contains(listResponse.Body.String(), "activation@example.test") {
+	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), "a********@example.test") || strings.Contains(listResponse.Body.String(), "activation@example.test") || !strings.Contains(listResponse.Body.String(), `"pagination": {`) || !strings.Contains(listResponse.Body.String(), `"page": 1`) || !strings.Contains(listResponse.Body.String(), `"limit": 10`) || !strings.Contains(listResponse.Body.String(), `"total": 1`) || !strings.Contains(listResponse.Body.String(), `"pages": 1`) {
 		t.Fatalf("user list response = %d: %s", listResponse.Code, listResponse.Body.String())
+	}
+	for _, invalidQuery := range []string{"?page=0", "?limit=251", "?page=1&page=2", "?page=999999999999999999999999999999999"} {
+		invalidRequest := httptest.NewRequest(http.MethodGet, cfg.APIBasePath()+cfg.AdminBasePath()+"/users"+invalidQuery, nil)
+		invalidRequest.Header.Set("Authorization", "Bearer "+operatorToken)
+		invalidResponse := httptest.NewRecorder()
+		h.API(nil).ServeHTTP(invalidResponse, invalidRequest)
+		if invalidResponse.Code != http.StatusBadRequest {
+			t.Errorf("invalid user page query %q status = %d: %s", invalidQuery, invalidResponse.Code, invalidResponse.Body.String())
+		}
 	}
 	errorCode := func(response *httptest.ResponseRecorder) string {
 		var body struct {
@@ -162,9 +171,13 @@ func TestAdminCustomDomainAPIRoutesAndTypedDeletion(t *testing.T) {
 		h.API(nil).ServeHTTP(response, req)
 		return response
 	}
-	list := call(http.MethodGet, base+"/domains?limit=1", "")
-	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), "never-return-this-token") || !strings.Contains(list.Body.String(), domain.Name) {
+	list := call(http.MethodGet, base+"/domains?page=1&limit=1", "")
+	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), "never-return-this-token") || !strings.Contains(list.Body.String(), domain.Name) || !strings.Contains(list.Body.String(), `"pagination": {`) || !strings.Contains(list.Body.String(), `"page": 1`) || !strings.Contains(list.Body.String(), `"limit": 1`) || !strings.Contains(list.Body.String(), `"total": 1`) || !strings.Contains(list.Body.String(), `"pages": 1`) {
 		t.Fatalf("domain list response = %d: %s", list.Code, list.Body.String())
+	}
+	invalidList := call(http.MethodGet, base+"/domains?limit=251", "")
+	if invalidList.Code != http.StatusBadRequest {
+		t.Fatalf("oversized domain page = %d: %s", invalidList.Code, invalidList.Body.String())
 	}
 	detail := call(http.MethodGet, base+"/domains/"+domain.Name, "")
 	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"id"`) || !strings.Contains(detail.Body.String(), `"domain_id"`) || strings.Contains(detail.Body.String(), "verification_token") || strings.Contains(detail.Body.String(), "SubjectID") {

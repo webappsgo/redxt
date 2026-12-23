@@ -123,6 +123,15 @@ func (s *Service) DDNSHosts(ctx context.Context, orgID, actorID int64) ([]model.
 	return hosts, mapStoreErr(err)
 }
 
+// DDNSHostsPage returns a bounded page of hosts visible to an organization member.
+func (s *Service) DDNSHostsPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.DDNSHost, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	hosts, total, err := s.store.ListDDNSHostsPage(ctx, orgID, limit, offset)
+	return hosts, total, mapStoreErr(err)
+}
+
 // DDNSHost returns organization-scoped metadata and recent update history.
 func (s *Service) DDNSHost(ctx context.Context, orgID, actorID, hostID int64) (DDNSHostDetails, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {

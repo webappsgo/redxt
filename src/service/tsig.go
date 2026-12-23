@@ -40,6 +40,15 @@ func (s *Service) TSIGKeys(ctx context.Context, orgID, actorID int64) ([]model.T
 	return keys, mapStoreErr(err)
 }
 
+// TSIGKeysPage returns one bounded page of safe organization key metadata.
+func (s *Service) TSIGKeysPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.TSIGKey, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	keys, total, err := s.store.ListTSIGKeysPage(ctx, orgID, limit, offset)
+	return keys, total, mapStoreErr(err)
+}
+
 // TSIGKey returns metadata for one organization-owned key.
 func (s *Service) TSIGKey(ctx context.Context, orgID, actorID, keyID int64) (model.TSIGKey, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {

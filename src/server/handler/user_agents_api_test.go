@@ -126,6 +126,17 @@ func TestUserAgentAPIUsesAccountAndAgentScopes(t *testing.T) {
 	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), created.Data.Agent.ID) {
 		t.Fatalf("owner agent list status/body = %d/%s", listResponse.Code, listResponse.Body.String())
 	}
+	var listBody struct {
+		Pagination struct {
+			Page  int `json:"page"`
+			Limit int `json:"limit"`
+			Total int `json:"total"`
+			Pages int `json:"pages"`
+		} `json:"pagination"`
+	}
+	if err := json.Unmarshal(listResponse.Body.Bytes(), &listBody); err != nil || listBody.Pagination.Page != 1 || listBody.Pagination.Limit != 250 || listBody.Pagination.Total != 2 || listBody.Pagination.Pages != 1 {
+		t.Fatalf("owner agent list pagination = %+v, decode error = %v", listBody.Pagination, err)
+	}
 	wrongOwner := doUserAgentJSON(ts, http.MethodGet, ts.base+"/users/agents/"+created.Data.Agent.ID, "", otherSession, "")
 	if wrongOwner.Code != http.StatusNotFound {
 		t.Fatalf("cross-user agent read status = %d, want 404: %s", wrongOwner.Code, wrongOwner.Body.String())

@@ -81,8 +81,8 @@ func (v *Verifier) verifySession(ctx context.Context, cookieName, value string, 
 		Subject:            strconv.FormatInt(account.ID, 10),
 		Kind:               middleware.SubjectUser,
 		Source:             "cookie:" + cookieName,
-		SessionID:          strconv.FormatInt(session.ID, 10),
-		CredentialBinding:  "session:" + strconv.FormatInt(session.ID, 10),
+		SessionID:          session.ID,
+		CredentialBinding:  "session:" + session.ID,
 		MustChangePassword: account.MustChangePassword,
 	}
 

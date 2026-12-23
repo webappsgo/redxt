@@ -139,7 +139,7 @@ func TestStatus(t *testing.T) {
 			wantOut:  "status: healthy",
 		},
 		{
-			name: "unhealthy result goes to stderr",
+			name: "transient unhealthy response exhausts the probe deadline",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -149,7 +149,7 @@ func TestStatus(t *testing.T) {
 				})
 			},
 			wantCode: 1,
-			wantErr:  "database check error",
+			wantErr:  "not responding",
 		},
 		{
 			name: "unreadable payload",
@@ -204,6 +204,26 @@ func TestStatusLocalizesErrorsAndSendsLanguage(t *testing.T) {
 	}
 	if strings.Contains(errOut.String(), "unreadable health response") {
 		t.Fatalf("stderr retained hardcoded English: %q", errOut.String())
+	}
+}
+
+func TestStatusRetriesRateLimitedHealthRequest(t *testing.T) {
+	attempts := 0
+	opts := serveStatus(t, func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(health.Response{Status: health.StatusHealthy})
+	})
+	var out, errOut strings.Builder
+	if code := Status(context.Background(), opts, &out, &errOut); code != 0 {
+		t.Fatalf("Status() = %d, want healthy exit 0 (stderr %q)", code, errOut.String())
+	}
+	if attempts != 2 {
+		t.Fatalf("health request attempts = %d, want 2", attempts)
 	}
 }
 

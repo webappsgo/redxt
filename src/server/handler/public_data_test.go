@@ -25,7 +25,7 @@ func TestPublicCVEDataRoutesSearchAndReadPublishedRecords(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.cve = updater
 
-	search := ts.do(t, http.MethodGet, ts.base+"/data/cve/search?query=remote+code&limit=1&offset=0", nil)
+	search := ts.do(t, http.MethodGet, ts.base+"/data/cve/search?query=remote+code&limit=1&page=1", nil)
 	if search.Code != http.StatusOK {
 		t.Fatalf("search status = %d: %s", search.Code, search.Body.String())
 	}
@@ -33,15 +33,16 @@ func TestPublicCVEDataRoutesSearchAndReadPublishedRecords(t *testing.T) {
 		OK         bool              `json:"ok"`
 		Data       []json.RawMessage `json:"data"`
 		Pagination struct {
-			Total  int `json:"total"`
-			Limit  int `json:"limit"`
-			Offset int `json:"offset"`
+			Page  int `json:"page"`
+			Total int `json:"total"`
+			Limit int `json:"limit"`
+			Pages int `json:"pages"`
 		} `json:"pagination"`
 	}
 	if err := json.Unmarshal(search.Body.Bytes(), &searchResponse); err != nil {
 		t.Fatal(err)
 	}
-	if !searchResponse.OK || len(searchResponse.Data) != 1 || searchResponse.Pagination.Total != 2 || searchResponse.Pagination.Limit != 1 {
+	if !searchResponse.OK || len(searchResponse.Data) != 1 || searchResponse.Pagination.Page != 1 || searchResponse.Pagination.Total != 2 || searchResponse.Pagination.Limit != 1 || searchResponse.Pagination.Pages != 2 {
 		t.Fatalf("search response = %+v", searchResponse)
 	}
 
@@ -66,7 +67,7 @@ func TestPublicDatasetRoutesBoundSearchAndHideUnavailableData(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.cve = newPublicCVEUpdater(t)
 
-	badLimit := ts.do(t, http.MethodGet, ts.base+"/data/cve/search?limit=101", nil)
+	badLimit := ts.do(t, http.MethodGet, ts.base+"/data/cve/search?limit=251", nil)
 	if badLimit.Code != http.StatusBadRequest {
 		t.Fatalf("oversized search limit status = %d", badLimit.Code)
 	}
@@ -109,7 +110,7 @@ func TestPublicGenericDatasetSearchAndReadPublishedOrgData(t *testing.T) {
 		}
 	}
 
-	search := ts.do(t, http.MethodGet, ts.base+"/data/inventory/search?query=alpha&limit=1&offset=0", nil)
+	search := ts.do(t, http.MethodGet, ts.base+"/data/inventory/search?query=alpha&limit=1&page=1", nil)
 	if search.Code != http.StatusOK || !strings.Contains(search.Body.String(), `"total": 1`) || !strings.Contains(search.Body.String(), `"key": "alpha"`) {
 		t.Fatalf("generic dataset search status=%d body=%s", search.Code, search.Body.String())
 	}
@@ -221,7 +222,7 @@ func TestGatewayCustomDomainPublishesOnlyItsOrganizationsEnabledData(t *testing.
 			t.Errorf("gateway vanity path %q status=%d body=%s", path, response.Code, response.Body.String())
 		}
 	}
-	search := request(ts.base + "/data/inventory/search?query=alpha&limit=1&offset=0")
+	search := request(ts.base + "/data/inventory/search?query=alpha&limit=1&page=1")
 	if search.Code != http.StatusOK || !strings.Contains(search.Body.String(), `"total": 1`) {
 		t.Fatalf("gateway search status=%d body=%s", search.Code, search.Body.String())
 	}

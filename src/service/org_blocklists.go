@@ -40,6 +40,15 @@ func (s *Service) OrgBlocklists(ctx context.Context, orgID, actorID int64) ([]st
 	return items, mapStoreErr(err)
 }
 
+// OrgBlocklistsPage returns a bounded page of organization blocklists.
+func (s *Service) OrgBlocklistsPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]store.OrgBlocklist, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	items, total, err := s.store.OrgBlocklistsPage(ctx, orgID, limit, offset)
+	return items, total, mapStoreErr(err)
+}
+
 // OrgBlocklist reads one feed only within the caller's organization.
 func (s *Service) OrgBlocklist(ctx context.Context, orgID, actorID, listID int64) (store.OrgBlocklist, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {

@@ -29,7 +29,12 @@ func (h *Handler) apiNotifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	items, err := h.svc.UserNotifications(r.Context(), caller.UserID, unreadOnly)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	items, total, err := h.svc.UserNotificationsPage(r.Context(), caller.UserID, unreadOnly, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -37,7 +42,7 @@ func (h *Handler) apiNotifications(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		items[i].Read = !items[i].ReadAt.IsZero()
 	}
-	sendOK(w, items)
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiMarkNotificationRead(w http.ResponseWriter, r *http.Request) {

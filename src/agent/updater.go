@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/retry"
 	"github.com/webappsgo/redxt/src/update"
 )
 
@@ -296,37 +298,8 @@ func installAgentRelease(client *HTTPClient, apiVersion, platform string, releas
 	}
 	downloadCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(downloadCtx, http.MethodGet, client.BaseURL+"/api/"+apiVersion+"/agent/binaries/"+filename, nil)
-	if err != nil {
+	if err := downloadAgentBinary(downloadCtx, client, apiVersion, filename, tmp); err != nil {
 		return err
-	}
-	req.Header.Set("User-Agent", UserAgent())
-	req.Header.Set("Accept-Language", client.outputLanguage())
-	req.Header.Set("Authorization", "Bearer "+client.Token)
-	req.Header.Set("Accept", "application/octet-stream")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
-	}
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(f, resp.Body)
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if syncErr != nil {
-		return syncErr
-	}
-	if closeErr != nil {
-		return closeErr
 	}
 	if err := update.VerifyChecksum(tmp, strings.ToLower(release.SHA256)); err != nil {
 		return fmt.Errorf("checksum verification failed: %w", err)
@@ -354,8 +327,8 @@ func installAgentRelease(client *HTTPClient, apiVersion, platform string, releas
 		_ = stage.Close()
 		return err
 	}
-	_, copyErr = io.Copy(stage, source)
-	closeErr = source.Close()
+	_, copyErr := io.Copy(stage, source)
+	closeErr := source.Close()
 	if copyErr != nil {
 		_ = stage.Close()
 		return copyErr
@@ -376,6 +349,41 @@ func installAgentRelease(client *HTTPClient, apiVersion, platform string, releas
 		return err
 	}
 	return update.ReplaceBinary(current, stagePath)
+}
+
+func downloadAgentBinary(ctx context.Context, client *HTTPClient, apiVersion, filename, destination string) error {
+	f, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	requestURL := client.BaseURL + "/api/" + apiVersion + "/agent/binaries/" + filename
+	err = retry.DoHTTPRead(ctx, http.DefaultClient, retry.DefaultPolicy(), func() (*http.Request, error) {
+		req, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+		if requestErr != nil {
+			return nil, requestErr
+		}
+		req.Header.Set("User-Agent", UserAgent())
+		req.Header.Set("Accept-Language", client.outputLanguage())
+		req.Header.Set("Authorization", "Bearer "+client.Token)
+		req.Header.Set("Accept", "application/octet-stream")
+		return req, nil
+	}, func(resp *http.Response) error {
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, resp.Body); err != nil {
+			return err
+		}
+		return f.Sync()
+	})
+	closeErr := f.Close()
+	return errors.Join(err, closeErr)
 }
 
 func agentVersionBelowMinimum(current, minimum string) (bool, error) {

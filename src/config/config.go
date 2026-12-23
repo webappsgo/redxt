@@ -2034,7 +2034,7 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 	}
 	migrateSecrets = migrateSecrets || decryptDNSCredentials(cfg) || backupPasswordNeedsEncryption(cfg) || decryptSAMLPrivateKeys(cfg) || decryptAgentSigningKey(cfg)
 	cfg.Validate()
-	dnsCredentialsNeedKey := len(cfg.Server.SSL.LetsEncrypt.DNSCredentials) > 0 && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
+	dnsCredentialsNeedKey := dnsCredentialsNeedEncryptionKey(cfg.Server.SSL.LetsEncrypt.DNSCredentials) && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
 	if dnsCredentialsNeedKey {
 		cfg.dnsSecretsMigrationDeferred = true
 	}
@@ -2394,6 +2394,7 @@ func (c *Config) Save() error {
 		}
 	}
 	var remove [][]string
+	remove = append(remove, []string{"server", "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE"})
 	if !databaseStringHasCredential(c.Server.Database.URL) {
 		remove = append(remove, []string{"server", "database", "url"})
 	}

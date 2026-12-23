@@ -336,8 +336,9 @@ func (h *Handler) sessionToken(r *http.Request) string {
 // caller is the identity behind a request, resolved from what the Auth
 // middleware attached.
 type caller struct {
-	UserID  int64
-	Binding string
+	UserID    int64
+	Binding   string
+	SessionID string
 	// Token is set when the request authenticated with an API token
 	// rather than a session, which some actions refuse.
 	Token bool
@@ -365,10 +366,11 @@ func currentUser(r *http.Request) (caller, bool) {
 		return caller{}, false
 	}
 	return caller{
-		UserID:  id,
-		Binding: info.CredentialBinding,
-		Token:   info.SessionID == "",
-		Pending: info.HasScope(ScopeTwoFactorPending),
+		UserID:    id,
+		Binding:   info.CredentialBinding,
+		SessionID: info.SessionID,
+		Token:     info.SessionID == "",
+		Pending:   info.HasScope(ScopeTwoFactorPending),
 	}, true
 }
 

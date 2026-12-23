@@ -238,12 +238,19 @@ func TestInstallCLIReleaseVerifiesBeforeReplacement(t *testing.T) {
 		filename += ".exe"
 	}
 	var gotLanguage string
+	attempts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/cli/binaries/"+filename {
 			http.NotFound(w, r)
 			return
 		}
+		attempts++
 		gotLanguage = r.Header.Get("Accept-Language")
+		if attempts == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		_, _ = w.Write(updated)
 	}))
 	defer server.Close()
@@ -260,6 +267,9 @@ func TestInstallCLIReleaseVerifiesBeforeReplacement(t *testing.T) {
 	}
 	if gotLanguage != "ja" {
 		t.Fatalf("binary download Accept-Language = %q, want ja", gotLanguage)
+	}
+	if attempts != 2 {
+		t.Fatalf("binary download attempts = %d, want 2 after one rate limit", attempts)
 	}
 	got, err := os.ReadFile(currentPath)
 	if err != nil {

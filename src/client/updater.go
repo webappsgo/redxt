@@ -20,6 +20,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/retry"
 	"github.com/webappsgo/redxt/src/update"
 )
 
@@ -406,30 +407,30 @@ func installCLIRelease(client *HTTPClient, apiVersion, platform string, release 
 }
 
 func (c *HTTPClient) download(ctx context.Context, path, destination string) error {
-	request, err := c.newRequest(ctx, path)
-	if err != nil {
-		return err
-	}
-	response, err := c.client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != 200 {
-		return fmt.Errorf("server returned HTTP %d", response.StatusCode)
-	}
 	file, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(file, response.Body)
-	syncErr := file.Sync()
+	err = retry.DoHTTPRead(ctx, c.client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return c.newRequest(ctx, path)
+	}, func(response *http.Response) error {
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("server returned HTTP %d", response.StatusCode)
+		}
+		if err := file.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.Copy(file, response.Body); err != nil {
+			return err
+		}
+		return file.Sync()
+	})
 	closeErr := file.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if syncErr != nil {
-		return syncErr
+	if err != nil {
+		return err
 	}
 	return closeErr
 }

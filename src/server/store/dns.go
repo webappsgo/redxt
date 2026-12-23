@@ -503,6 +503,32 @@ func (s *Store) ListOrgZones(ctx context.Context, orgID int64) ([]model.Zone, er
 	return zones, rows.Err()
 }
 
+// ListOrgZonesPage returns one bounded zone page and the organization total.
+func (s *Store) ListOrgZonesPage(ctx context.Context, orgID int64, limit, offset int) ([]model.Zone, int, error) {
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM zones WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT `+zoneColumns+` FROM zones WHERE org_id = ? ORDER BY name LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	zones := make([]model.Zone, 0, limit)
+	for rows.Next() {
+		zone, scanErr := scanZone(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		zones = append(zones, zone)
+	}
+	return zones, total, rows.Err()
+}
+
 // RedirectRecords returns redirect-relevant records from active, verified
 // primary zones that contain hostname. All returned rows remain org-scoped.
 func (s *Store) RedirectRecords(ctx context.Context, orgID int64, hostname string) ([]model.Record, error) {
@@ -703,6 +729,34 @@ func (s *Store) ListZoneRecords(ctx context.Context, orgID, zoneID int64) ([]mod
 	return records, rows.Err()
 }
 
+// ListZoneRecordsPage returns one bounded org-scoped record page and total.
+func (s *Store) ListZoneRecordsPage(ctx context.Context, orgID, zoneID int64, limit, offset int) ([]model.Record, int, error) {
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM records r JOIN zones z ON z.id = r.zone_id
+		 WHERE z.org_id = ? AND z.id = ?`, orgID, zoneID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT `+recordColumns+` FROM records r JOIN zones z ON z.id = r.zone_id
+		 WHERE z.org_id = ? AND z.id = ? ORDER BY r.name, r.type, r.id LIMIT ? OFFSET ?`, orgID, zoneID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	records := make([]model.Record, 0, limit)
+	for rows.Next() {
+		record, scanErr := scanRecord(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		records = append(records, record)
+	}
+	return records, total, rows.Err()
+}
+
 // RecordByID scopes a record to its zone and organization.
 func (s *Store) RecordByID(ctx context.Context, orgID, zoneID, recordID int64) (model.Record, error) {
 	var record model.Record
@@ -800,6 +854,39 @@ func (s *Store) ListZoneVersions(ctx context.Context, orgID, zoneID int64) ([]mo
 		versions = append(versions, version)
 	}
 	return versions, rows.Err()
+}
+
+// ListZoneVersionsPage returns one bounded history page and its total.
+func (s *Store) ListZoneVersionsPage(ctx context.Context, orgID, zoneID int64, limit, offset int) ([]model.ZoneVersion, int, error) {
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM zone_versions v JOIN zones z ON z.id = v.zone_id
+		 WHERE z.org_id = ? AND z.id = ?`, orgID, zoneID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT v.id, v.zone_id, v.serial, v.created_at, v.diff, v.author, v.source, v.commit_ref
+		 FROM zone_versions v JOIN zones z ON z.id = v.zone_id
+		 WHERE z.org_id = ? AND z.id = ? ORDER BY v.id DESC LIMIT ? OFFSET ?`, orgID, zoneID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	versions := make([]model.ZoneVersion, 0, limit)
+	for rows.Next() {
+		var version model.ZoneVersion
+		var created any
+		if err := rows.Scan(&version.ID, &version.ZoneID, &version.Serial, &created,
+			&version.Diff, &version.Author, &version.Source, &version.CommitRef); err != nil {
+			return nil, 0, err
+		}
+		version.CreatedAt = database.ScanTime(created)
+		version.Summary = zoneVersionSummary(version.Diff)
+		versions = append(versions, version)
+	}
+	return versions, total, rows.Err()
 }
 
 // ZoneVersion returns one version only when its zone belongs to orgID.

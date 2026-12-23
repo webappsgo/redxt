@@ -14,6 +14,7 @@ import (
 	"time"
 
 	mdns "github.com/miekg/dns"
+	"github.com/webappsgo/redxt/src/apierror"
 	rextdns "github.com/webappsgo/redxt/src/dns"
 	"github.com/webappsgo/redxt/src/server/model"
 	"github.com/webappsgo/redxt/src/service"
@@ -509,12 +510,17 @@ func (h *Handler) apiListZones(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	zones, err := h.svc.ListZones(r.Context(), access.Org.ID, c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	zones, total, err := h.svc.ListZonesPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, zones)
+	_ = apierror.SendOKWithPagination(w, zones, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiCreateZone(w http.ResponseWriter, r *http.Request) {
@@ -1224,12 +1230,17 @@ func (h *Handler) apiListZoneRecords(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	records, err := h.svc.ListZoneRecords(r.Context(), access.Org.ID, c.UserID, id)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	records, total, err := h.svc.ListZoneRecordsPage(r.Context(), access.Org.ID, c.UserID, id, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, records)
+	_ = apierror.SendOKWithPagination(w, records, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiCreateZoneRecord(w http.ResponseWriter, r *http.Request) {

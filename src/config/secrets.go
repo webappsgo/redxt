@@ -369,10 +369,14 @@ func persistableSecretValues(cfg *Config) []storedSecret {
 	add("server.backup.encryption_password", cfg.Server.Backup.Encryption.Password)
 	add("server.pages.contact.captcha_secret_key", cfg.Server.Pages.Contact.CaptchaSecretKey)
 	if cfg.Server.SSL.LetsEncrypt.DNSCredentials != nil {
-		values = append(values, storedSecret{
-			path:  []string{"server", "ssl", "letsencrypt", "dns_credentials"},
-			value: cloneStringMap(cfg.Server.SSL.LetsEncrypt.DNSCredentials),
-		})
+		credentials := cloneStringMap(cfg.Server.SSL.LetsEncrypt.DNSCredentials)
+		delete(credentials, "DNSUPDATE_TSIG_FILE")
+		if len(credentials) > 0 {
+			values = append(values, storedSecret{
+				path:  []string{"server", "ssl", "letsencrypt", "dns_credentials"},
+				value: credentials,
+			})
+		}
 	}
 	add("data.cve.api_key", cfg.Data.CVE.APIKey)
 	add("server.metrics.auth.tokens.prometheus", cfg.Server.Metrics.Auth.Tokens.Prometheus)
@@ -573,6 +577,7 @@ func serverConfigWithoutSecrets(cfg *Config) Config {
 
 func loadSecrets(cfg *Config, readOnly ...bool) {
 	path := cfg.secretsPath
+	dnsCredentialFile := cfg.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"]
 	noWrites := len(readOnly) > 0 && readOnly[0]
 	if !noWrites {
 		if err := ensureConfigMode(path); err != nil {
@@ -629,6 +634,9 @@ func loadSecrets(cfg *Config, readOnly ...bool) {
 				continue
 			}
 			selectedValue := cloneYAMLNode(matches[0])
+			if secretPath == "server.ssl.letsencrypt.dns_credentials" && selectedValue.Kind == yaml.MappingNode {
+				removeYAMLMappingKey(selectedValue, "DNSUPDATE_TSIG_FILE")
+			}
 			if secretPath == "server.auth.oidc.providers" || secretPath == "server.auth.ldap.providers" || secretPath == "server.auth.saml.providers" {
 				secretField := "client_secret"
 				switch secretPath {
@@ -653,6 +661,13 @@ func loadSecrets(cfg *Config, readOnly ...bool) {
 		}
 	}
 	applyConfigNode(selected, reflect.ValueOf(cfg).Elem(), reflect.ValueOf(*DefaultConfig()), "", path, &warnings)
+	if dnsCredentialFile != "" {
+		if cfg.Server.SSL.LetsEncrypt.DNSCredentials == nil {
+			cfg.Server.SSL.LetsEncrypt.DNSCredentials = make(map[string]string)
+		}
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"] = dnsCredentialFile
+		cfg.SetSource("server.ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_FILE", "server.yml/server.d")
+	}
 	registerConfigSources(cfg, selected, path, warnings)
 	for _, warning := range warnings {
 		cfg.warnf("%s", warning)
@@ -801,6 +816,9 @@ func decryptDNSCredentials(cfg *Config) bool {
 	cipher, cipherErr := security.NewCipher(cfg.Server.Security.EncryptionKey, version)
 	needsEncryption := false
 	for name, value := range credentials {
+		if name == "DNSUPDATE_TSIG_FILE" {
+			continue
+		}
 		if !strings.HasPrefix(value, "enc:") {
 			needsEncryption = true
 			continue
@@ -819,6 +837,15 @@ func decryptDNSCredentials(cfg *Config) bool {
 		credentials[name] = plaintext
 	}
 	return needsEncryption
+}
+
+func dnsCredentialsNeedEncryptionKey(credentials map[string]string) bool {
+	for name, value := range credentials {
+		if name != "DNSUPDATE_TSIG_FILE" && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func protectDNSCredentialValues(cfg *Config, values []storedSecret) error {
@@ -1474,6 +1501,10 @@ func stripMigratableSecrets(root *yaml.Node) bool {
 			}
 			continue
 		}
+		if strings.Join(secret.source, ".") == "server.ssl.letsencrypt.dns_credentials" {
+			changed = stripDNSCredentialSecrets(root, secret.source) || changed
+			continue
+		}
 		changed = removeYAMLPath(root, secret.source) || changed
 	}
 	changed = removeYAMLPath(root, []string{"server", "backup", "encryption", "password"}) || changed
@@ -1482,6 +1513,44 @@ func stripMigratableSecrets(root *yaml.Node) bool {
 	changed = stripProviderSecretFields(root, []string{"server", "auth", "saml", "providers"}, "sp_private_key_pem") || changed
 	for _, role := range []string{"admin", "security", "abuse", "support"} {
 		changed = stripWebhookURLs(root, []string{"server", "contact", role, "webhooks"}) || changed
+	}
+	return changed
+}
+
+func stripDNSCredentialSecrets(root *yaml.Node, path []string) bool {
+	changed := false
+	for _, mapping := range findYAMLPath(root, path) {
+		if mapping.Kind != yaml.MappingNode {
+			changed = removeYAMLPath(root, path) || changed
+			continue
+		}
+		kept := make([]*yaml.Node, 0, 2)
+		for i := 0; i+1 < len(mapping.Content); i += 2 {
+			if mapping.Content[i].Value == "DNSUPDATE_TSIG_FILE" {
+				kept = append(kept, mapping.Content[i], mapping.Content[i+1])
+			} else {
+				changed = true
+			}
+		}
+		mapping.Content = kept
+		if len(kept) == 0 {
+			changed = removeYAMLPath(root, path) || changed
+		}
+	}
+	return changed
+}
+
+func removeYAMLMappingKey(mapping *yaml.Node, key string) bool {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return false
+	}
+	changed := false
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			mapping.Content = append(mapping.Content[:i], mapping.Content[i+2:]...)
+			i -= 2
+			changed = true
+		}
 	}
 	return changed
 }

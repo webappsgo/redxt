@@ -300,6 +300,15 @@ func (s *Service) ListZones(ctx context.Context, orgID, actorID int64) ([]model.
 	return zones, mapStoreErr(err)
 }
 
+// ListZonesPage returns one visible zone page and the organization total.
+func (s *Service) ListZonesPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.Zone, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	zones, total, err := s.store.ListOrgZonesPage(ctx, orgID, limit, offset)
+	return zones, total, mapStoreErr(err)
+}
+
 // Zone returns one zone visible to a member of the requested org.
 func (s *Service) Zone(ctx context.Context, orgID, actorID, zoneID int64) (model.Zone, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
@@ -517,6 +526,18 @@ func (s *Service) ListZoneRecords(ctx context.Context, orgID, actorID, zoneID in
 	return records, mapStoreErr(err)
 }
 
+// ListZoneRecordsPage returns one bounded visible record page and total.
+func (s *Service) ListZoneRecordsPage(ctx context.Context, orgID, actorID, zoneID int64, limit, offset int) ([]model.Record, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	if _, err := s.store.ZoneByID(ctx, orgID, zoneID); err != nil {
+		return nil, 0, mapStoreErr(err)
+	}
+	records, total, err := s.store.ListZoneRecordsPage(ctx, orgID, zoneID, limit, offset)
+	return records, total, mapStoreErr(err)
+}
+
 func validateRecord(zone model.Zone, in RecordInput) (model.Record, error) {
 	typ := strings.ToUpper(strings.TrimSpace(in.Type))
 	if !validRecordType(typ) {
@@ -705,6 +726,18 @@ func (s *Service) ZoneHistory(ctx context.Context, orgID, actorID, zoneID int64)
 	}
 	versions, err := s.store.ListZoneVersions(ctx, orgID, zoneID)
 	return versions, mapStoreErr(err)
+}
+
+// ZoneHistoryPage returns one bounded visible history page and total.
+func (s *Service) ZoneHistoryPage(ctx context.Context, orgID, actorID, zoneID int64, limit, offset int) ([]model.ZoneVersion, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	if _, err := s.store.ZoneByID(ctx, orgID, zoneID); err != nil {
+		return nil, 0, mapStoreErr(err)
+	}
+	versions, total, err := s.store.ListZoneVersionsPage(ctx, orgID, zoneID, limit, offset)
+	return versions, total, mapStoreErr(err)
 }
 
 // ZoneVersion returns one historical version after checking organization membership.

@@ -53,6 +53,32 @@ func TestResolveClusterPrimaryFollowsMemberToPrimary(t *testing.T) {
 	}
 }
 
+func TestFetchClusterIdentityRetriesRateLimit(t *testing.T) {
+	const key = "cluster-key"
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": clusterIdentity{
+			InstanceID: strings.Repeat("a", 32), Role: "primary",
+		}})
+	}))
+	defer server.Close()
+
+	identity, err := fetchClusterIdentity(context.Background(), clusterJoinHTTPClient(), server.URL, "/api/v1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || identity.Role != "primary" {
+		t.Fatalf("attempts = %d, identity = %#v", attempts, identity)
+	}
+}
+
 func TestResolveClusterPrimaryDetectsSelfAndStandalone(t *testing.T) {
 	const key = "cluster-key"
 	instanceID := strings.Repeat("d", 32)

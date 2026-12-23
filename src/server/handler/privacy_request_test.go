@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -225,9 +224,9 @@ func privacyJSONRequest(ts *testServer, method, path, body string, cookie *http.
 	return response
 }
 
-func issuePrivacyProof(t *testing.T, ts *testServer, userID, sessionID int64) {
+func issuePrivacyProof(t *testing.T, ts *testServer, userID int64, sessionID string) {
 	t.Helper()
-	binding := "session:" + strconv.FormatInt(sessionID, 10)
+	binding := "session:" + sessionID
 	if _, err := ts.svc.Reauthenticate(context.Background(), userID, binding, "Correct-Horse9-Battery", "", "", ""); err != nil {
 		t.Fatalf("Reauthenticate: %v", err)
 	}

@@ -90,6 +90,9 @@ func TestOrgBlocklistRoutesEnforceOrganizationRoles(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Errorf("viewer %s status = %d: %s", request.name, response.Code, response.Body.String())
 		}
+		if request.name == "list" && (!strings.Contains(response.Body.String(), `"page": 1`) || !strings.Contains(response.Body.String(), `"limit": 250`) || !strings.Contains(response.Body.String(), `"total": 1`) || !strings.Contains(response.Body.String(), `"pages": 1`)) {
+			t.Errorf("viewer list lacks standard pagination: %s", response.Body.String())
+		}
 	}
 	for _, request := range []struct {
 		name   string

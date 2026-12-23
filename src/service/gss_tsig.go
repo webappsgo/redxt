@@ -23,6 +23,15 @@ func (s *Service) GSSTSIGIdentities(ctx context.Context, orgID, actorID int64) (
 	return identities, mapStoreErr(err)
 }
 
+// GSSTSIGIdentitiesPage returns one bounded page of organization identities.
+func (s *Service) GSSTSIGIdentitiesPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.GSSTSIGIdentity, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	identities, total, err := s.store.ListGSSTSIGIdentitiesPage(ctx, orgID, limit, offset)
+	return identities, total, mapStoreErr(err)
+}
+
 // GSSTSIGIdentity reads one organization-owned Kerberos identity.
 func (s *Service) GSSTSIGIdentity(ctx context.Context, orgID, actorID, identityID int64) (model.GSSTSIGIdentity, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {

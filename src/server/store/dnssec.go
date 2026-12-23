@@ -68,6 +68,34 @@ func (s *Store) DNSSECKeysByZone(ctx context.Context, zoneID int64) ([]model.DNS
 	return keys, nil
 }
 
+// DNSSECKeysByZonePage returns one zone-scoped key page and its total.
+func (s *Store) DNSSECKeysByZonePage(ctx context.Context, zoneID int64, limit, offset int) ([]model.DNSSECKey, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid DNSSEC key page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM dnssec_keys WHERE zone_id = ?`, zoneID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT `+dnssecKeyColumns+` FROM dnssec_keys WHERE zone_id = ? ORDER BY id LIMIT ? OFFSET ?`, zoneID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	keys := make([]model.DNSSECKey, 0, limit)
+	for rows.Next() {
+		key, scanErr := scanDNSSECKey(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		keys = append(keys, key)
+	}
+	return keys, total, rows.Err()
+}
+
 // RecordDNSSECParentCheck stores the latest parent DS comparison and reports
 // only a transition from matching to mismatching.
 func (s *Store) RecordDNSSECParentCheck(ctx context.Context, orgID int64, domain string, matches bool, checkedAt time.Time) (bool, error) {

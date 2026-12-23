@@ -90,7 +90,7 @@
     <td>{{.UserAgent}}</td>
     <td><time datetime="{{.LastActiveView.RFC3339}}">{{.LastActiveView.Display}}</time></td>
     <td>
-      <form method="post" action="{{$.Base}}/users/sessions/{{.ID}}/revoke">
+      <form method="post" action="{{$.Base}}/users/security/sessions/{{.ID}}/revoke">
         <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
         <button type="submit">{{t "tokens.revoke"}}</button>
       </form>

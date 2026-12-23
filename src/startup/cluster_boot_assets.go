@@ -19,6 +19,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/retry"
 	"github.com/webappsgo/redxt/src/server/admin"
 )
 
@@ -178,22 +179,6 @@ func fetchClusterBootAsset(ctx context.Context, client *http.Client, requestURL,
 	if client == nil || token == "" || asset.ID < 1 || asset.SizeBytes < 1 || asset.SizeBytes == math.MaxInt64 || !validClusterBootAssetKey(asset.StorageKey) || !validBootAssetDigest(asset.SHA256) {
 		return errors.New("startup: invalid cluster boot asset transfer request")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Accept", "application/octet-stream")
-	response, err := client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK || response.Header.Get("X-Content-SHA256") != asset.SHA256 ||
-		response.Header.Get("X-Content-Length") != strconv.FormatInt(asset.SizeBytes, 10) ||
-		response.ContentLength != asset.SizeBytes {
-		return errors.New("startup: cluster peer returned an invalid boot asset response")
-	}
 	if err := os.MkdirAll(filepath.Join(dataDir, "boot", "assets"), 0o700); err != nil {
 		return err
 	}
@@ -210,38 +195,57 @@ func fetchClusterBootAsset(ctx context.Context, client *http.Client, requestURL,
 	if err := root.MkdirAll("objects", 0o700); err != nil {
 		return err
 	}
-	tokenBytes := make([]byte, 16)
-	if _, err := rand.Read(tokenBytes); err != nil {
-		return err
-	}
-	temporary := ".cluster-sync-" + hex.EncodeToString(tokenBytes)
-	file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	removeTemporary := true
-	defer func() {
-		_ = file.Close()
-		if removeTemporary {
-			_ = root.Remove(temporary)
+	err = retry.DoHTTPRead(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		request, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+		if requestErr != nil {
+			return nil, requestErr
 		}
-	}()
-	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, asset.SizeBytes+1))
-	if err != nil || written != asset.SizeBytes || hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(asset.SHA256) {
-		return errors.New("startup: cluster boot asset content failed size or checksum verification")
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := root.Rename(temporary, asset.StorageKey); err != nil {
-		return err
-	}
-	removeTemporary = false
-	return nil
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Accept", "application/octet-stream")
+		return request, nil
+	}, func(response *http.Response) error {
+		if response.StatusCode != http.StatusOK || response.Header.Get("X-Content-SHA256") != asset.SHA256 ||
+			response.Header.Get("X-Content-Length") != strconv.FormatInt(asset.SizeBytes, 10) ||
+			response.ContentLength != asset.SizeBytes {
+			return errors.New("startup: cluster peer returned an invalid boot asset response")
+		}
+		tokenBytes := make([]byte, 16)
+		if _, err := rand.Read(tokenBytes); err != nil {
+			return err
+		}
+		temporary := ".cluster-sync-" + hex.EncodeToString(tokenBytes)
+		file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		removeTemporary := true
+		defer func() {
+			_ = file.Close()
+			if removeTemporary {
+				_ = root.Remove(temporary)
+			}
+		}()
+		hash := sha256.New()
+		written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, asset.SizeBytes+1))
+		if err != nil {
+			return fmt.Errorf("startup: read cluster boot asset: %w", err)
+		}
+		if written != asset.SizeBytes || hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(asset.SHA256) {
+			return errors.New("startup: cluster boot asset content failed size or checksum verification")
+		}
+		if err := file.Sync(); err != nil {
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+		if err := root.Rename(temporary, asset.StorageKey); err != nil {
+			return err
+		}
+		removeTemporary = false
+		return nil
+	})
+	return err
 }
 
 func openClusterBootAsset(dataDir, storageKey string) (*os.File, error) {

@@ -83,12 +83,17 @@ func (h *Handler) apiLockedAccounts(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeMethodNotAllowed)
 		return
 	}
-	accounts, err := store.New(h.svc.store.db).ListLockedAccounts(r.Context(), time.Now().UTC())
+	page, limit, offset, valid := adminPageParams(r)
+	if !valid {
+		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+		return
+	}
+	accounts, total, err := store.New(h.svc.store.db).ListLockedAccountsPage(r.Context(), time.Now().UTC(), limit, offset)
 	if err != nil {
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
-	_ = apierror.SendOK(w, accounts)
+	_ = apierror.SendOKWithPagination(w, accounts, adminListPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiUnlockAccount(w http.ResponseWriter, r *http.Request) {

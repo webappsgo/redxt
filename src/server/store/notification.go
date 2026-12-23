@@ -89,35 +89,49 @@ func (s *Store) CreateNotification(ctx context.Context, ownerType string, n mode
 
 // ListNotifications returns at most 100 notifications for exactly one owner.
 func (s *Store) ListNotifications(ctx context.Context, ownerType string, ownerID int64, unreadOnly bool) ([]model.Notification, error) {
+	items, _, err := s.ListNotificationsPage(ctx, ownerType, ownerID, unreadOnly, notificationLimit, 0)
+	return items, err
+}
+
+// ListNotificationsPage returns a bounded page and total after the unread filter.
+func (s *Store) ListNotificationsPage(ctx context.Context, ownerType string, ownerID int64, unreadOnly bool, limit, offset int) ([]model.Notification, int, error) {
 	owner, err := notificationTable(ownerType)
-	if err != nil || ownerID <= 0 {
-		return nil, errors.New("store: invalid notification owner")
+	if err != nil || ownerID <= 0 || limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid notification owner or page")
+	}
+	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s = ?", owner.table, owner.column)
+	if unreadOnly {
+		countQuery += " AND read_at IS NULL"
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) }, countQuery, ownerID); err != nil {
+		return nil, 0, err
 	}
 	query := fmt.Sprintf(`SELECT id, %s, level, title, body, link, read_at, created_at
 		FROM %s WHERE %s = ?`, owner.column, owner.table, owner.column)
 	if unreadOnly {
 		query += " AND read_at IS NULL"
 	}
-	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
-	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple, query, ownerID, notificationLimit)
+	query += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple, query, ownerID, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer cancel()
 	defer func() { _ = rows.Close() }()
-	out := make([]model.Notification, 0, notificationLimit)
+	out := make([]model.Notification, 0, limit)
 	for rows.Next() {
 		var n model.Notification
 		var readAt, createdAt any
 		if err := rows.Scan(&n.ID, &n.OwnerID, &n.Level, &n.Title, &n.Body, &n.Link, &readAt, &createdAt); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		n.ReadAt = database.ScanTime(readAt)
 		n.CreatedAt = database.ScanTime(createdAt)
 		n.Read = !n.ReadAt.IsZero()
 		out = append(out, n)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 // UnreadNotificationCount counts unread notifications for one owner.

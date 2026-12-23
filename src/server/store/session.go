@@ -6,12 +6,13 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/model"
 )
 
 // sessionColumns is the column list shared by every session read.
-const sessionColumns = `id, session_hash, user_id, ip_address, user_agent,
-	two_factor_ok, source, idp_sid, idp_sub, created_at, last_active_at, expires_at`
+const sessionColumns = `id, token_hash, user_id, ip_address, user_agent,
+	two_factor_ok, source, idp_sid, idp_sub, created_at, last_active, expires_at`
 
 // scanSession reads one row in sessionColumns order.
 func scanSession(scan func(...any) error) (model.Session, error) {
@@ -37,18 +38,22 @@ func scanSession(scan func(...any) error) (model.Session, error) {
 // database read cannot be replayed as a logged-in browser.
 func (s *Store) CreateSession(ctx context.Context, sess model.Session) (model.Session, error) {
 	ts := now()
-	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`INSERT INTO user_sessions (session_hash, user_id, ip_address,
-			user_agent, two_factor_ok, source, idp_sid, idp_sub, created_at, last_active_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sess.Hash, sess.UserID, sess.IP, sess.UserAgent,
-		boolInt(sess.TwoFactorOK), sessionSource(sess.Source), sess.IDPSID, sess.IDPSub, database.FormatTime(ts),
-		database.FormatTime(ts), database.FormatTime(sess.ExpiresAt))
+	if sess.ID == "" {
+		id, idErr := security.RandomString(32)
+		if idErr != nil {
+			return model.Session{}, idErr
+		}
+		sess.ID = id
+	}
+	_, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`INSERT INTO user_sessions (id, token_hash, user_id, ip_address,
+			user_agent, two_factor_ok, source, idp_sid, idp_sub, created_at, last_active, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, sess.Hash, sess.UserID, sess.IP, sess.UserAgent,
+		boolInt(sess.TwoFactorOK), sessionSource(sess.Source), sess.IDPSID, sess.IDPSub, ts.Unix(),
+		ts.Unix(), sess.ExpiresAt.Unix())
 	if err != nil {
 		return model.Session{}, err
-	}
-	if id, idErr := res.LastInsertId(); idErr == nil {
-		sess.ID = id
 	}
 	sess.CreatedAt = ts
 	sess.LastActive = ts
@@ -71,7 +76,7 @@ func (s *Store) SessionByHash(ctx context.Context, hash string) (model.Session, 
 			sess, scanErr = scanSession(row.Scan)
 			return scanErr
 		},
-		`SELECT `+sessionColumns+` FROM user_sessions WHERE session_hash = ?`, hash)
+		`SELECT `+sessionColumns+` FROM user_sessions WHERE token_hash = ?`, hash)
 	return sess, notFound(err)
 }
 
@@ -80,7 +85,7 @@ func (s *Store) SessionByHash(ctx context.Context, hash string) (model.Session, 
 func (s *Store) ListSessions(ctx context.Context, userID int64) ([]model.Session, error) {
 	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
 		`SELECT `+sessionColumns+` FROM user_sessions
-		 WHERE user_id = ? ORDER BY last_active_at DESC`, userID)
+		 WHERE user_id = ? ORDER BY last_active DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +103,44 @@ func (s *Store) ListSessions(ctx context.Context, userID int64) ([]model.Session
 	return out, rows.Err()
 }
 
+// ListSessionsPage returns one bounded page and the total number of live
+// sessions belonging to the user.
+func (s *Store) ListSessionsPage(ctx context.Context, userID int64, limit, offset int) ([]model.Session, int, error) {
+	if userID < 1 || limit < 1 || limit > 250 || offset < 0 {
+		return nil, 0, ErrNotFound
+	}
+	nowUnix := now().Unix()
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutReport, func(row *sql.Row) error {
+		return row.Scan(&total)
+	}, `SELECT COUNT(*) FROM user_sessions WHERE user_id = ? AND expires_at > ?`, userID, nowUnix); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutReport,
+		`SELECT `+sessionColumns+` FROM user_sessions
+		 WHERE user_id = ? AND expires_at > ?
+		 ORDER BY last_active DESC, id DESC LIMIT ? OFFSET ?`, userID, nowUnix, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	items := make([]model.Session, 0)
+	for rows.Next() {
+		item, scanErr := scanSession(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, total, rows.Err()
+}
+
 // TouchSession stamps the last-active time on a live session.
 func (s *Store) TouchSession(ctx context.Context, hash string) error {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE user_sessions SET last_active_at = ? WHERE session_hash = ?`,
-		database.FormatTime(now()), hash)
+		`UPDATE user_sessions SET last_active = ? WHERE token_hash = ?`,
+		now().Unix(), hash)
 	return affected(res, err)
 }
 
@@ -110,14 +148,14 @@ func (s *Store) TouchSession(ctx context.Context, hash string) error {
 // second factor.
 func (s *Store) MarkSessionTwoFactor(ctx context.Context, hash string) error {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`UPDATE user_sessions SET two_factor_ok = 1 WHERE session_hash = ?`, hash)
+		`UPDATE user_sessions SET two_factor_ok = 1 WHERE token_hash = ?`, hash)
 	return affected(res, err)
 }
 
 // DeleteSession ends one session.
 func (s *Store) DeleteSession(ctx context.Context, hash string) error {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
-		`DELETE FROM user_sessions WHERE session_hash = ?`, hash)
+		`DELETE FROM user_sessions WHERE token_hash = ?`, hash)
 	return affected(res, err)
 }
 
@@ -166,7 +204,7 @@ func (s *Store) RevokeIDPSessions(ctx context.Context, source, sid, sub string) 
 func (s *Store) PurgeExpiredSessions(ctx context.Context, cutoff time.Time) (int64, error) {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
 		`DELETE FROM user_sessions WHERE expires_at <= ?`,
-		database.FormatTime(cutoff.UTC()))
+		cutoff.UTC().Unix())
 	if err != nil {
 		return 0, err
 	}

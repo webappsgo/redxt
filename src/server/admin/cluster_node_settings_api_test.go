@@ -3,6 +3,9 @@ package admin
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -43,6 +46,31 @@ func TestValidateClusterPublicURLRejectsNonOriginsBeforeNetwork(t *testing.T) {
 		if err := validateClusterPublicURL(context.Background(), raw); err == nil {
 			t.Errorf("validateClusterPublicURL(%q) unexpectedly succeeded", raw)
 		}
+	}
+}
+
+func TestClusterPublicURLHealthRequestRetriesRateLimit(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := doClusterPublicURLHealthRequest(context.Background(), server.Client(), request)
+	if err != nil {
+		t.Fatalf("health request failed: %v", err)
+	}
+	_ = response.Body.Close()
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("health request attempts = %d, want 2", got)
 	}
 }
 

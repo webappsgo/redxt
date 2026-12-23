@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	mdns "github.com/miekg/dns"
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/server/model"
 )
 
@@ -69,12 +70,17 @@ func (h *Handler) apiListDNSSECKeys(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	keys, err := h.svc.DNSSECKeys(r.Context(), access.Org.ID, c.UserID, id)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	keys, total, err := h.svc.DNSSECKeysPage(r.Context(), access.Org.ID, c.UserID, id, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, keys)
+	_ = apierror.SendOKWithPagination(w, keys, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiGenerateDNSSECKey(w http.ResponseWriter, r *http.Request) {

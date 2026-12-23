@@ -459,8 +459,15 @@ func TestPrepareManualUpdateRetainsPreviousAndCreatesPendingAttempt(t *testing.T
 	binary := []byte("candidate binary")
 	digest := sha256.Sum256(binary)
 	checksum := hex.EncodeToString(digest[:])
+	binaryAttempts := 0
 	mux := http.NewServeMux()
 	mux.HandleFunc("/binary", func(w http.ResponseWriter, _ *http.Request) {
+		binaryAttempts++
+		if binaryAttempts == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		_, _ = w.Write(binary)
 	})
 	mux.HandleFunc("/sha256.txt", func(w http.ResponseWriter, _ *http.Request) {
@@ -484,6 +491,9 @@ func TestPrepareManualUpdateRetainsPreviousAndCreatesPendingAttempt(t *testing.T
 	client := &Client{APIBase: server.URL, HTTPClient: server.Client()}
 	if err := client.prepareManualUpdate(context.Background(), release, "v1.2.3", dataDir, currentPath); err != nil {
 		t.Fatalf("prepareManualUpdate() error = %v", err)
+	}
+	if binaryAttempts != 2 {
+		t.Fatalf("binary download attempts = %d, want 2", binaryAttempts)
 	}
 	current, err := os.ReadFile(currentPath)
 	if err != nil || string(current) != string(binary) {

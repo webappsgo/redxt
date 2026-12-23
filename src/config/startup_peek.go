@@ -75,27 +75,28 @@ func asciiAlphaNumeric(char byte) bool {
 // StartupSettings contains only the values needed before full configuration
 // loading to select and bind listeners.
 type StartupSettings struct {
-	HTTPPort         int
-	HTTPSPort        int
-	PortOverride     bool
-	PortSource       string
-	SSLPortSource    string
-	Listen           string
-	ListenSource     string
-	Mode             string
-	ModeSource       string
-	Daemonize        bool
-	PIDFile          bool
-	DNS              DNS
-	DHCPv4           DHCP
-	DHCPv6           DHCP
-	TFTP             TFTP
-	DNSPortSource    string
-	DOTPortSource    string
-	DOQPortSource    string
-	TFTPPortSource   string
-	DHCPv4PortSource string
-	DHCPv6PortSource string
+	HTTPPort          int
+	HTTPSPort         int
+	PortOverride      bool
+	PortSource        string
+	SSLPortSource     string
+	Listen            string
+	ListenSource      string
+	Mode              string
+	ModeSource        string
+	Daemonize         bool
+	PIDFile           bool
+	DNS               DNS
+	DHCPv4            DHCP
+	DHCPv6            DHCP
+	TFTP              TFTP
+	DNSUpdateTSIGFile string
+	DNSPortSource     string
+	DOTPortSource     string
+	DOQPortSource     string
+	TFTPPortSource    string
+	DHCPv4PortSource  string
+	DHCPv6PortSource  string
 }
 
 // PeekStartupSettings reads only the startup and raw-listener keys permitted
@@ -249,6 +250,18 @@ func applyStartupPeekNode(root *yaml.Node, settings *StartupSettings, defaults *
 					settings.HTTPPort, settings.HTTPSPort = httpPort, httpsPort
 				} else {
 					settings.HTTPPort, settings.HTTPSPort = 0, 0
+				}
+			}
+			sslNode, _, hasSSL := mappingValue(server, "ssl")
+			if hasSSL && sslNode.Kind == yaml.MappingNode {
+				letsencryptNode, _, hasLetsEncrypt := mappingValue(sslNode, "letsencrypt")
+				if hasLetsEncrypt && letsencryptNode.Kind == yaml.MappingNode {
+					credentialsNode, _, hasCredentials := mappingValue(letsencryptNode, "dns_credentials")
+					if hasCredentials && credentialsNode.Kind == yaml.MappingNode {
+						if value, _, ok := mappingValue(credentialsNode, "DNSUPDATE_TSIG_FILE"); ok && value.Kind == yaml.ScalarNode && value.Tag == "!!str" {
+							settings.DNSUpdateTSIGFile = strings.TrimSpace(value.Value)
+						}
+					}
 				}
 			}
 		}

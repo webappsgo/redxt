@@ -26,7 +26,12 @@ func (h *Handler) apiListPasskeys(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	keys, err := h.svc.ListPasskeys(r.Context(), c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	keys, total, err := h.svc.ListPasskeysPage(r.Context(), c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -34,7 +39,7 @@ func (h *Handler) apiListPasskeys(w http.ResponseWriter, r *http.Request) {
 	if keys == nil {
 		keys = []service.PasskeyInfo{}
 	}
-	sendOK(w, keys)
+	_ = apierror.SendOKWithPagination(w, keys, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiCompletePasskeyRegistration verifies and stores the attestation as a

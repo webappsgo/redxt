@@ -255,6 +255,51 @@ func (s *Store) UserPasskeys(ctx context.Context, userID int64) (result []Passke
 	return result, rows.Err()
 }
 
+// UserPasskeysPage returns a bounded page of confirmed passkeys and their total.
+func (s *Store) UserPasskeysPage(ctx context.Context, userID int64, limit, offset int) ([]Passkey, int, error) {
+	if userID <= 0 || limit < 1 || offset < 0 {
+		return nil, 0, ErrNotFound
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM passkeys WHERE user_id = ? AND confirmed = 1`, userID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT id, user_id, credential_id, public_key, sign_count, name, transports,
+			confirmed, setup_verified, pending_expires_at, acknowledgement_hash, created_at, last_used_at,
+			recovery_digest, recovery_codes
+		 FROM passkeys WHERE user_id = ? AND confirmed = 1 ORDER BY created_at, id LIMIT ? OFFSET ?`, userID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	result := make([]Passkey, 0, limit)
+	for rows.Next() {
+		var key Passkey
+		var transportJSON string
+		var confirmed, verified int
+		var pending, created, used any
+		if err := rows.Scan(&key.ID, &key.UserID, &key.CredentialID, &key.PublicKey,
+			&key.SignCount, &key.Name, &transportJSON, &confirmed, &verified,
+			&pending, &key.AckHash, &created, &used, &key.RecoveryDigest, &key.RecoveryCodes); err != nil {
+			return nil, 0, err
+		}
+		if err := json.Unmarshal([]byte(transportJSON), &key.Transports); err != nil {
+			return nil, 0, err
+		}
+		key.Confirmed = confirmed != 0
+		key.SetupVerified = verified != 0
+		key.PendingExpires = database.ScanTime(pending)
+		key.CreatedAt = database.ScanTime(created)
+		key.LastUsedAt = database.ScanTime(used)
+		result = append(result, key)
+	}
+	return result, total, rows.Err()
+}
+
 // SavePendingPasskey stores a validated public credential without activating
 // it. Recovery-key acknowledgment activates the credential later.
 func (s *Store) SavePendingPasskey(ctx context.Context, key Passkey) error {

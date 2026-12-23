@@ -38,6 +38,15 @@ func (s *Service) OrgDNSPolicies(ctx context.Context, orgID, actorID int64) ([]s
 	return items, mapStoreErr(err)
 }
 
+// OrgDNSPoliciesPage returns a bounded page of organization policies.
+func (s *Service) OrgDNSPoliciesPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]store.OrgDNSPolicy, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	items, total, err := s.store.OrgDNSPoliciesPage(ctx, orgID, limit, offset)
+	return items, total, mapStoreErr(err)
+}
+
 // OrgDNSPolicy reads one policy within a caller's organization.
 func (s *Service) OrgDNSPolicy(ctx context.Context, orgID, actorID, id int64) (store.OrgDNSPolicy, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {

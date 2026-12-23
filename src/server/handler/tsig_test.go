@@ -35,6 +35,15 @@ func TestTSIGAPICreatesOneTimeSecretAndListsSafeMetadata(t *testing.T) {
 	if created.Data.Key.ID == 0 || created.Data.Secret == "" {
 		t.Fatalf("creation response omitted key ID or one-time secret: %s", response.Body.String())
 	}
+	listRequest := httptest.NewRequest(http.MethodGet, ts.base+"/orgs/tsigapi/keys/tsig?page=1&limit=1", nil)
+	listRequest.AddCookie(cookie)
+	listResponse := httptest.NewRecorder()
+	ts.mux.ServeHTTP(listResponse, listRequest)
+	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), `"page": 1`) ||
+		!strings.Contains(listResponse.Body.String(), `"limit": 1`) || !strings.Contains(listResponse.Body.String(), `"total": 1`) ||
+		!strings.Contains(listResponse.Body.String(), `"pages": 1`) || strings.Contains(listResponse.Body.String(), created.Data.Secret) {
+		t.Fatalf("list TSIG keys status/body = %d/%s", listResponse.Code, listResponse.Body.String())
+	}
 	readRequest := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/orgs/tsigapi/keys/tsig/%d", ts.base, created.Data.Key.ID), nil)
 	readRequest.AddCookie(cookie)
 	readResponse := httptest.NewRecorder()

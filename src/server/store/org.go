@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 
 	"github.com/webappsgo/redxt/src/database"
@@ -147,6 +148,41 @@ func (s *Store) OrgsForUser(ctx context.Context, userID int64) ([]model.Org, err
 		out = append(out, o)
 	}
 	return out, rows.Err()
+}
+
+// OrgsForUserPage returns one membership-scoped page and its total.
+func (s *Store) OrgsForUserPage(ctx context.Context, userID int64, limit, offset int) ([]model.Org, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid organization page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM organization_members WHERE user_id = ?`, userID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT o.id, o.slug, o.name, o.description, o.website, o.location,
+			o.avatar_url, o.avatar_type, o.visibility, o.personal, o.owner_id, o.status,
+			o.created_at, o.updated_at
+		 FROM organizations o
+		 JOIN organization_members m ON m.org_id = o.id
+		 WHERE m.user_id = ?
+		 ORDER BY o.personal DESC, o.name LIMIT ? OFFSET ?`, userID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	out := make([]model.Org, 0, limit)
+	for rows.Next() {
+		org, scanErr := scanOrg(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		out = append(out, org)
+	}
+	return out, total, rows.Err()
 }
 
 // CountOwnedOrgs counts the shared organizations a user owns. The

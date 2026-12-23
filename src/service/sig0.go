@@ -21,6 +21,15 @@ func (s *Service) SIG0Identities(ctx context.Context, orgID, actorID int64) ([]m
 	return identities, mapStoreErr(err)
 }
 
+// SIG0IdentitiesPage returns one bounded page of organization identities.
+func (s *Service) SIG0IdentitiesPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.SIG0Identity, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	identities, total, err := s.store.ListSIG0IdentitiesPage(ctx, orgID, limit, offset)
+	return identities, total, mapStoreErr(err)
+}
+
 func (s *Service) SIG0Identity(ctx context.Context, orgID, actorID, identityID int64) (model.SIG0Identity, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
 		return model.SIG0Identity{}, err

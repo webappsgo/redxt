@@ -15,6 +15,7 @@ import (
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/health"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 // statusPath is the canonical health route. AI.md PART 13 keeps
@@ -94,7 +95,9 @@ func Status(ctx context.Context, o StatusOptions, out, errOut io.Writer) int {
 	req.Header.Set("Accept-Language", lang)
 
 	client := &http.Client{Timeout: statusTimeout}
-	resp, err := client.Do(req)
+	resp, err := retry.DoHTTP(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return req.Clone(ctx), nil
+	})
 	if err != nil {
 		// The error text carries the dial target only, which the caller
 		// already knows; no configuration detail is disclosed.

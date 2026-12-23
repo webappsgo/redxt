@@ -58,8 +58,8 @@ func TestAdminUserOperationsAreRegisteredOnlyWhenEnabled(t *testing.T) {
 			t.Errorf("disabled user subsystem registered %q", id)
 		}
 	}
-	if _, ok := disabled.Type("AdminUserList"); ok {
-		t.Fatal("disabled user subsystem registered AdminUserList")
+	if _, ok := disabled.Type("AdminUserListItem"); ok {
+		t.Fatal("disabled user subsystem registered AdminUserListItem")
 	}
 
 	enabled := NewRegistry()
@@ -80,8 +80,8 @@ func TestAdminUserOperationsAreRegisteredOnlyWhenEnabled(t *testing.T) {
 	if operation, ok := enabled.Operation("org.agents.binary"); !ok || operation.Path != "/orgs/{slug}/agents/agent/binaries/{filename}" || operation.Auth != AuthBearer || operation.RequiredTokenScope != "agent" || operation.Binary != "application/octet-stream" {
 		t.Errorf("organization agent binary contract = %+v, present = %t", operation, ok)
 	}
-	if _, ok := enabled.Type("AdminUserList"); !ok {
-		t.Fatal("enabled user subsystem omitted AdminUserList")
+	if _, ok := enabled.Type("AdminUserListItem"); !ok {
+		t.Fatal("enabled user subsystem omitted AdminUserListItem")
 	}
 	if _, ok := enabled.Type("AdminCustomDomainDetail"); !ok {
 		t.Fatal("enabled user subsystem omitted AdminCustomDomainDetail")
@@ -481,6 +481,28 @@ func TestRegistryRegisterRejects(t *testing.T) {
 				t.Fatalf("Register() = %v, want success", err)
 			}
 		})
+	}
+}
+
+func TestPaginatedSuccessSchemaIncludesStandardMetadata(t *testing.T) {
+	schema := successSchema(Operation{ResponseKind: KindString, ResponseList: true, Paginated: true})
+	if schema.Properties["pagination"].Type != "object" {
+		t.Fatalf("pagination schema = %+v", schema.Properties["pagination"])
+	}
+	pagination := schema.Properties["pagination"]
+	for _, name := range []string{"page", "limit", "total", "pages"} {
+		if _, ok := pagination.Properties[name]; !ok {
+			t.Errorf("pagination schema is missing %q", name)
+		}
+	}
+	for _, name := range []string{"ok", "data", "pagination"} {
+		found := false
+		for _, required := range schema.Required {
+			found = found || required == name
+		}
+		if !found {
+			t.Errorf("success schema does not require %q", name)
+		}
 	}
 }
 

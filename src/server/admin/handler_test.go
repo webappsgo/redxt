@@ -1472,8 +1472,8 @@ func TestAdminAPILockedAccountsListsAndUnlocks(t *testing.T) {
 		api.ServeHTTP(response, req)
 		return response
 	}
-	listed := request(http.MethodGet, base)
-	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"kind": "admin"`) || !strings.Contains(listed.Body.String(), `"id": `+strconv.FormatInt(account.ID, 10)) {
+	listed := request(http.MethodGet, base+"?page=1&limit=1")
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"kind": "admin"`) || !strings.Contains(listed.Body.String(), `"id": `+strconv.FormatInt(account.ID, 10)) || !strings.Contains(listed.Body.String(), `"pagination"`) || !strings.Contains(listed.Body.String(), `"total": 1`) {
 		t.Fatalf("GET locked accounts: status = %d, body = %s", listed.Code, listed.Body.String())
 	}
 	unlocked := request(http.MethodDelete, base+"/admin/"+strconv.FormatInt(account.ID, 10))

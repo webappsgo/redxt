@@ -8,14 +8,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	remotetransport "github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/webappsgo/redxt/src/common/version"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 const trivyLayerMediaType = "application/vnd.aquasec.trivy.db.layer.v1.tar+gzip"
@@ -47,7 +54,7 @@ func (u *TrivyUpdater) Update(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("parse Trivy OCI reference: %w", err)
 	}
-	image, err := remote.Image(ref, remote.WithContext(ctx))
+	image, err := pullTrivyImage(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("pull Trivy OCI image: %w", err)
 	}
@@ -78,6 +85,74 @@ func (u *TrivyUpdater) Update(ctx context.Context) error {
 		return errors.Join(err, selected.Close())
 	}
 	return selected.Close()
+}
+
+type trivyAttemptTransport struct {
+	inner http.RoundTripper
+	mu    sync.Mutex
+	last  *retry.HTTPStatusError
+}
+
+func (t *trivyAttemptTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	copy := request.Clone(request.Context())
+	if copy.Header.Get("User-Agent") == "" {
+		copy.Header.Set("User-Agent", version.UserAgent())
+	}
+	response, err := t.inner.RoundTrip(copy)
+	var statusErr *retry.HTTPStatusError
+	if response != nil {
+		candidate := retry.HTTPError(response)
+		switch candidate.Status {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			statusErr = candidate
+		}
+	}
+	t.mu.Lock()
+	t.last = statusErr
+	t.mu.Unlock()
+	return response, err
+}
+
+func (t *trivyAttemptTransport) reset() {
+	t.mu.Lock()
+	t.last = nil
+	t.mu.Unlock()
+}
+
+func (t *trivyAttemptTransport) retryError() *retry.HTTPStatusError {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.last
+}
+
+func pullTrivyImage(ctx context.Context, ref name.Reference) (v1.Image, error) {
+	registryAuth, err := authn.DefaultKeychain.Resolve(ref.Context().Registry)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Trivy registry credentials: %w", err)
+	}
+	attempt := &trivyAttemptTransport{inner: remote.DefaultTransport}
+	var image v1.Image
+	err = retry.DoWithPolicy(ctx, retry.DefaultPolicy(), func() error {
+		attempt.reset()
+		registryTransport, transportErr := remotetransport.NewWithContext(ctx, ref.Context().Registry, registryAuth, attempt, []string{ref.Context().Scope(remotetransport.PullScope)})
+		if transportErr != nil {
+			if statusErr := attempt.retryError(); statusErr != nil {
+				return errors.Join(transportErr, statusErr)
+			}
+			return transportErr
+		}
+		image, err = remote.Image(ref, remote.WithContext(ctx), remote.WithTransport(registryTransport))
+		if err != nil {
+			if statusErr := attempt.retryError(); statusErr != nil {
+				return errors.Join(err, statusErr)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return image, nil
 }
 
 func trivyNeedsUpdate(dir string, now time.Time) bool {

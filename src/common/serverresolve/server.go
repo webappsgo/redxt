@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 const maxDiscoveryBytes = 1 << 20
@@ -147,13 +149,25 @@ func DiscoverWithLanguage(ctx context.Context, rawURL, project string, client *h
 	if client == nil {
 		client = &http.Client{Timeout: 4 * time.Second}
 	}
-	response, err := client.Do(request)
+	var documentBytes []byte
+	err = retry.DoHTTPRead(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return request.Clone(ctx), nil
+	}, func(response *http.Response) error {
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("server autodiscovery returned HTTP %d", response.StatusCode)
+		}
+		var readErr error
+		documentBytes, readErr = io.ReadAll(io.LimitReader(response.Body, maxDiscoveryBytes+1))
+		if readErr != nil {
+			return readErr
+		}
+		if len(documentBytes) > maxDiscoveryBytes {
+			return errors.New("server autodiscovery document exceeds size limit")
+		}
+		return nil
+	})
 	if err != nil {
 		return "", Document{}, fmt.Errorf("server autodiscovery failed: %w", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return "", Document{}, fmt.Errorf("server autodiscovery returned HTTP %d", response.StatusCode)
 	}
 	var envelope struct {
 		OK   bool `json:"ok"`
@@ -165,7 +179,7 @@ func DiscoverWithLanguage(ctx context.Context, rawURL, project string, client *h
 			Version string `json:"version"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, maxDiscoveryBytes)).Decode(&envelope); err != nil {
+	if err := json.Unmarshal(documentBytes, &envelope); err != nil {
 		return "", Document{}, errors.New("server returned an invalid autodiscovery document")
 	}
 	if !envelope.OK || envelope.Data.Name != project {

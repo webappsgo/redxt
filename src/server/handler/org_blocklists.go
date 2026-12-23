@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/service"
 )
 
@@ -15,12 +16,17 @@ func (h *Handler) apiOrgBlocklists(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		items, err := h.svc.OrgBlocklists(r.Context(), access.Org.ID, c.UserID)
+		page, limit, valid := domainListPage(r)
+		if !valid || page-1 > int(^uint(0)>>1)/limit {
+			badRequest(w)
+			return
+		}
+		items, total, err := h.svc.OrgBlocklistsPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 		if err != nil {
 			sendErr(w, err)
 			return
 		}
-		sendOK(w, items)
+		_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 	case http.MethodPost:
 		var input service.OrgBlocklistInput
 		if _, err := bind(r, &input); err != nil {

@@ -22,6 +22,18 @@ func (s *Service) DNSSECKeys(ctx context.Context, orgID, actorID, zoneID int64) 
 	return keys, mapStoreErr(err)
 }
 
+// DNSSECKeysPage returns one bounded page of public key metadata for a visible zone.
+func (s *Service) DNSSECKeysPage(ctx context.Context, orgID, actorID, zoneID int64, limit, offset int) ([]model.DNSSECKey, int, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermRead); err != nil {
+		return nil, 0, err
+	}
+	if _, err := s.store.ZoneByID(ctx, orgID, zoneID); err != nil {
+		return nil, 0, mapStoreErr(err)
+	}
+	keys, total, err := s.store.DNSSECKeysByZonePage(ctx, zoneID, limit, offset)
+	return keys, total, mapStoreErr(err)
+}
+
 // GenerateDNSSECKey creates a DNSSEC signing key for a zone. Private
 // material is encrypted before it reaches the store.
 func (s *Service) GenerateDNSSECKey(ctx context.Context, orgID, actorID, zoneID int64, role string, algorithm uint8) (model.DNSSECKey, error) {

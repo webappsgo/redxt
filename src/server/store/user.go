@@ -181,7 +181,7 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (model.User, erro
 
 // ListUsers returns a page of users ordered by id, for the admin panel.
 func (s *Store) ListUsers(ctx context.Context, limit, offset int) ([]model.User, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 || limit > 250 {
 		limit = 50
 	}
 	if offset < 0 {

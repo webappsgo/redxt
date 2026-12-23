@@ -36,14 +36,14 @@ func TestListZoneQueryLogsScopesFiltersAndRetention(t *testing.T) {
 	insert(otherOrg.ID, otherZoneID, "www.example.test.", stamp.Add(-4*time.Minute), stamp.Add(time.Hour))
 
 	since := stamp.Add(-2 * time.Minute)
-	items, err := s.ListZoneQueryLogs(ctx, org.ID, zoneID, QueryLogFilter{
+	items, total, err := s.ListZoneQueryLogs(ctx, org.ID, zoneID, QueryLogFilter{
 		QName: "www.example.test.", QType: "A", RCode: "NOERROR", Transport: "do53",
 		Since: &since, Limit: 10,
 	})
 	if err != nil {
 		t.Fatalf("ListZoneQueryLogs: %v", err)
 	}
-	if len(items) != 1 || items[0].QName != "www.example.test." || items[0].ClientIP != "192.0.2.0/24" || !items[0].CacheHit {
+	if len(items) != 1 || total != 1 || items[0].QName != "www.example.test." || items[0].ClientIP != "192.0.2.0/24" || !items[0].CacheHit {
 		t.Fatalf("filtered query logs = %+v, want one retained, anonymized event", items)
 	}
 	if items[0].LatencyUS != 1200 || items[0].AnswerCount != 2 || items[0].DNSSECStatus != "secure" {
@@ -68,7 +68,7 @@ func TestRecordDNSQueryStoresAnonymizedEventWithRetention(t *testing.T) {
 	if err := s.RecordDNSQuery(ctx, event, 24*time.Hour); err != nil {
 		t.Fatalf("RecordDNSQuery: %v", err)
 	}
-	items, err := s.ListZoneQueryLogs(ctx, org.ID, zoneID, QueryLogFilter{Limit: 10})
+	items, _, err := s.ListZoneQueryLogs(ctx, org.ID, zoneID, QueryLogFilter{Limit: 10})
 	if err != nil {
 		t.Fatalf("ListZoneQueryLogs: %v", err)
 	}

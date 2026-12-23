@@ -13,8 +13,8 @@ func userDomainRoutes() []apiRoute {
 			op: swagger.Operation{ID: "users.domains", Method: http.MethodGet, Scope: swagger.ScopeAPI,
 				Path: "/users/domains", Tag: "domains", Auth: swagger.AuthBearer,
 				Summary: "List custom domains", Description: "Lists only domains owned by the authenticated user.",
-				Params:       []swagger.Param{{Name: "page", In: swagger.ParamQuery, Kind: swagger.KindInt, Description: "Page number, default 1."}, {Name: "per_page", In: swagger.ParamQuery, Kind: swagger.KindInt, Description: "Page size, default 25 and maximum 100."}},
-				ResponseKind: swagger.KindObject, ResponseType: "Domain", ResponseList: true},
+				Params:       []swagger.Param{{Name: "page", In: swagger.ParamQuery, Kind: swagger.KindInt, Description: "Page number, default 1."}, {Name: "limit", In: swagger.ParamQuery, Kind: swagger.KindInt, Description: "Page size, default 250 and maximum 250."}},
+				ResponseKind: swagger.KindObject, ResponseType: "Domain", ResponseList: true, Paginated: true},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiListUserDomains },
 		},
 		{

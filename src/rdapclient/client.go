@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/webappsgo/redxt/src/common/version"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 const (
@@ -201,30 +202,35 @@ func (c *Client) getJSON(ctx context.Context, target string, destination any) er
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, requestLimit)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
-	if err != nil {
-		return fmt.Errorf("create RDAP request")
-	}
-	request.Header.Set("Accept", "application/rdap+json, application/json")
-	request.Header.Set("User-Agent", version.UserAgent())
-	response, err := client.Do(request)
+	var content []byte
+	err := retry.DoHTTPRead(requestCtx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		request, requestErr := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
+		if requestErr != nil {
+			return nil, fmt.Errorf("create RDAP request: %w", requestErr)
+		}
+		request.Header.Set("Accept", "application/rdap+json, application/json")
+		request.Header.Set("User-Agent", version.UserAgent())
+		return request, nil
+	}, func(response *http.Response) error {
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("RDAP service returned HTTP %d", response.StatusCode)
+		}
+		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
+		if mediaType != "application/rdap+json" && mediaType != "application/json" {
+			return fmt.Errorf("RDAP service returned an unsupported content type")
+		}
+		var readErr error
+		content, readErr = io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
+		if readErr != nil {
+			return fmt.Errorf("read RDAP response: %w", readErr)
+		}
+		if len(content) > maxResponse {
+			return fmt.Errorf("RDAP response exceeds its size limit")
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("RDAP request failed: %w", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("RDAP service returned HTTP %d", response.StatusCode)
-	}
-	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
-	if mediaType != "application/rdap+json" && mediaType != "application/json" {
-		return fmt.Errorf("RDAP service returned an unsupported content type")
-	}
-	content, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
-	if err != nil {
-		return fmt.Errorf("read RDAP response: %w", err)
-	}
-	if len(content) > maxResponse {
-		return fmt.Errorf("RDAP response exceeds its size limit")
 	}
 	if err := json.Unmarshal(content, destination); err != nil {
 		return fmt.Errorf("decode RDAP response: %w", err)

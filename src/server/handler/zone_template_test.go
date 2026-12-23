@@ -51,8 +51,10 @@ func TestZoneTemplateAPICRUDIsOrganizationScoped(t *testing.T) {
 	if patchResponse.Code != http.StatusOK || !strings.Contains(patchResponse.Body.String(), `"description": "Changed"`) {
 		t.Fatalf("update template status = %d: %s", patchResponse.Code, patchResponse.Body.String())
 	}
-	listResponse := ts.do(t, http.MethodGet, ts.base+"/orgs/templateowner/zone-templates", nil, ownerCookie)
-	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), `"name": "standard"`) {
+	listResponse := ts.do(t, http.MethodGet, ts.base+"/orgs/templateowner/zone-templates?page=1&limit=1", nil, ownerCookie)
+	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), `"name": "standard"`) ||
+		!strings.Contains(listResponse.Body.String(), `"page": 1`) || !strings.Contains(listResponse.Body.String(), `"limit": 1`) ||
+		!strings.Contains(listResponse.Body.String(), `"total": 1`) || !strings.Contains(listResponse.Body.String(), `"pages": 1`) {
 		t.Fatalf("list templates status = %d: %s", listResponse.Code, listResponse.Body.String())
 	}
 	otherAccount, _, err := ts.svc.ResolveSession(context.Background(), otherCookie.Value)

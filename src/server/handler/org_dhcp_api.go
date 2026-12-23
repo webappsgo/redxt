@@ -13,17 +13,17 @@ func (h *Handler) apiListOrgDHCPScope(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, perPage, ok := domainListPage(r)
-	if !ok || page > int(^uint(0)>>1)/perPage {
+	page, limit, ok := domainListPage(r)
+	if !ok || page > int(^uint(0)>>1)/limit {
 		badRequest(w)
 		return
 	}
-	items, total, err := h.svc.ListOrgDHCPScope(r.Context(), access.Org.ID, c.UserID, perPage, (page-1)*perPage)
+	items, total, err := h.svc.ListOrgDHCPScope(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, PerPage: perPage, Total: total, TotalPages: (total + perPage - 1) / perPage})
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiCreateOrgDHCPScope(w http.ResponseWriter, r *http.Request) {
@@ -138,17 +138,17 @@ func (h *Handler) apiListOrgDHCPReservations(w http.ResponseWriter, r *http.Requ
 		notFound(w)
 		return
 	}
-	page, perPage, ok := domainListPage(r)
-	if !ok || page > int(^uint(0)>>1)/perPage {
+	page, limit, ok := domainListPage(r)
+	if !ok || page > int(^uint(0)>>1)/limit {
 		badRequest(w)
 		return
 	}
-	items, total, err := h.svc.ListOrgDHCPReservations(r.Context(), access.Org.ID, c.UserID, scopeID, perPage, (page-1)*perPage)
+	items, total, err := h.svc.ListOrgDHCPReservations(r.Context(), access.Org.ID, c.UserID, scopeID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, PerPage: perPage, Total: total, TotalPages: (total + perPage - 1) / perPage})
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiCreateOrgDHCPReservation(w http.ResponseWriter, r *http.Request) {
@@ -238,8 +238,8 @@ func (h *Handler) apiListOrgDHCPLeases(w http.ResponseWriter, r *http.Request) {
 		badRequest(w)
 		return
 	}
-	page, perPage, ok := domainListPage(r)
-	if !ok || page > int(^uint(0)>>1)/perPage {
+	page, limit, ok := domainListPage(r)
+	if !ok || page > int(^uint(0)>>1)/limit {
 		badRequest(w)
 		return
 	}
@@ -252,12 +252,12 @@ func (h *Handler) apiListOrgDHCPLeases(w http.ResponseWriter, r *http.Request) {
 		}
 		scopeID = parsed
 	}
-	items, total, err := h.svc.ListOrgDHCPLeases(r.Context(), access.Org.ID, c.UserID, scopeID, query.Get("state"), perPage, (page-1)*perPage)
+	items, total, err := h.svc.ListOrgDHCPLeases(r.Context(), access.Org.ID, c.UserID, scopeID, query.Get("state"), limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, PerPage: perPage, Total: total, TotalPages: (total + perPage - 1) / perPage})
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiReleaseOrgDHCPLease(w http.ResponseWriter, r *http.Request) {

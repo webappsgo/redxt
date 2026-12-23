@@ -210,7 +210,7 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST /users/security/passkeys/registration/start", h.webStartPasskeyRegistration)
 	mux.HandleFunc("POST /users/security/passkeys/registration/complete", h.webCompletePasskeyRegistration)
 	mux.HandleFunc("POST /users/security/passkeys/{passkey_id}/revoke", h.webRevokePasskey)
-	mux.HandleFunc("POST /users/sessions/{session_id}/revoke", h.webRevokeSession)
+	mux.HandleFunc("POST /users/security/sessions/{session_id}/revoke", h.webRevokeSession)
 	mux.HandleFunc("POST /users/tokens", h.webIssueToken)
 	mux.HandleFunc("POST /users/tokens/{token_id}/revoke", h.webRevokeToken)
 	mux.HandleFunc("POST /users/tokens/{token_id}/rotate", h.webRotateToken)
@@ -2539,8 +2539,8 @@ func (h *Handler) webRevokeSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, ok := pathID(r, "session_id")
-	if !ok {
+	id := r.PathValue("session_id")
+	if id == "" {
 		h.render(w, r, http.StatusNotFound, "message", "Not found", messageData{
 			LinkURL:  "/users/security",
 			LinkText: "Back to security",

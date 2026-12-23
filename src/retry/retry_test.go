@@ -5,8 +5,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -89,6 +91,59 @@ func TestDoWithPolicyHonorsZeroRetryAfter(t *testing.T) {
 	})
 	if err != nil || calls != 2 {
 		t.Fatalf("DoWithPolicy() = %v after %d calls, want success after immediate retry", err, calls)
+	}
+}
+
+func TestDoHTTPRetriesTransientGetAndRejectsPost(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client := server.Client()
+	policy := Policy{Retries: 1, Delay: 0}
+	response, err := DoHTTP(context.Background(), client, policy, func() (*http.Request, error) {
+		return http.NewRequest(http.MethodGet, server.URL, nil)
+	})
+	if err != nil {
+		t.Fatalf("DoHTTP GET: %v", err)
+	}
+	_ = response.Body.Close()
+	if attempts != 2 {
+		t.Fatalf("GET attempts = %d, want 2", attempts)
+	}
+	if _, err := DoHTTP(context.Background(), client, policy, func() (*http.Request, error) {
+		return http.NewRequest(http.MethodPost, server.URL, nil)
+	}); err == nil {
+		t.Fatal("DoHTTP accepted an automatic POST retry")
+	}
+}
+
+func TestDoHTTPReadRetriesInterruptedResponseBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("body"))
+	}))
+	defer server.Close()
+	requests, reads := 0, 0
+	err := DoHTTPRead(context.Background(), server.Client(), Policy{Retries: 1}, func() (*http.Request, error) {
+		requests++
+		return http.NewRequest(http.MethodGet, server.URL, nil)
+	}, func(response *http.Response) error {
+		reads++
+		if reads == 1 {
+			return io.ErrUnexpectedEOF
+		}
+		_, err := io.ReadAll(response.Body)
+		return err
+	})
+	if err != nil || requests != 2 || reads != 2 {
+		t.Fatalf("DoHTTPRead = %v after %d requests and %d reads, want 2 of each", err, requests, reads)
 	}
 }
 

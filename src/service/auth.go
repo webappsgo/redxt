@@ -460,12 +460,18 @@ func (s *Service) ListSessions(ctx context.Context, userID int64) ([]model.Sessi
 	return sessions, mapStoreErr(err)
 }
 
+// ListSessionsPage returns a bounded page of the caller's live sessions.
+func (s *Service) ListSessionsPage(ctx context.Context, userID int64, limit, offset int) ([]model.Session, int, error) {
+	sessions, total, err := s.store.ListSessionsPage(ctx, userID, limit, offset)
+	return sessions, total, mapStoreErr(err)
+}
+
 // RevokeSession ends one named session on behalf of its owner.
 //
 // The ownership check is what keeps this from being an IDOR: a session
 // id belonging to another account is reported as not found rather than
 // refused, so the identifier space cannot be probed.
-func (s *Service) RevokeSession(ctx context.Context, userID, sessionID int64) error {
+func (s *Service) RevokeSession(ctx context.Context, userID int64, sessionID string) error {
 	sessions, err := s.store.ListSessions(ctx, userID)
 	if err != nil {
 		return mapStoreErr(err)

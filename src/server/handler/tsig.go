@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/service"
 )
 
@@ -39,12 +40,17 @@ func (h *Handler) apiListGSSTSIGIdentities(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	identities, err := h.svc.GSSTSIGIdentities(r.Context(), access.Org.ID, c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	identities, total, err := h.svc.GSSTSIGIdentitiesPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, identities)
+	_ = apierror.SendOKWithPagination(w, identities, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiReadGSSTSIGIdentity(w http.ResponseWriter, r *http.Request) {
@@ -160,12 +166,17 @@ func (h *Handler) apiListTSIGKeys(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	keys, err := h.svc.TSIGKeys(r.Context(), access.Org.ID, c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	keys, total, err := h.svc.TSIGKeysPage(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, keys)
+	_ = apierror.SendOKWithPagination(w, keys, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiReadTSIGKey(w http.ResponseWriter, r *http.Request) {

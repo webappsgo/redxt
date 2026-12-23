@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/server/model"
@@ -54,6 +55,36 @@ func (s *Store) ZoneTemplates(ctx context.Context, orgID int64) ([]model.ZoneTem
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// ZoneTemplatesPage returns one organization-scoped page and its total.
+func (s *Store) ZoneTemplatesPage(ctx context.Context, orgID int64, limit, offset int) ([]model.ZoneTemplate, int, error) {
+	if orgID < 1 || limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid zone template page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM zone_templates WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex,
+		`SELECT id, org_id, name, description, variables, body, created_at
+		 FROM zone_templates WHERE org_id = ? ORDER BY name, id LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	items := make([]model.ZoneTemplate, 0, limit)
+	for rows.Next() {
+		item, scanErr := scanZoneTemplate(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, total, rows.Err()
 }
 
 // ZoneTemplateByID reads one template without crossing organization boundaries.

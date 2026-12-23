@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -51,24 +50,10 @@ func (h *Handler) apiListRegularUsers(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
 		return
 	}
-	limit, offset := 50, 0
-	var err error
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		limit, err = strconv.Atoi(raw)
-		if err != nil || limit < 1 {
-			_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
-			return
-		}
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	if raw := r.URL.Query().Get("offset"); raw != "" {
-		offset, err = strconv.Atoi(raw)
-		if err != nil || offset < 0 {
-			_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
-			return
-		}
+	page, limit, offset, valid := adminPageParams(r)
+	if !valid {
+		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+		return
 	}
 	accounts, err := h.regularUsers.Store().ListUsers(r.Context(), limit, offset)
 	if err != nil {
@@ -90,7 +75,7 @@ func (h *Handler) apiListRegularUsers(w http.ResponseWriter, r *http.Request) {
 			ID: account.ID, Username: account.Username, Email: maskActivationEmail(account.Email), Role: account.Role, Status: status,
 		})
 	}
-	_ = apierror.SendOK(w, map[string]any{"users": result, "total": total, "limit": limit, "offset": offset})
+	_ = apierror.SendOKWithPagination(w, result, adminListPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiCreateUserForActivation(w http.ResponseWriter, r *http.Request) {

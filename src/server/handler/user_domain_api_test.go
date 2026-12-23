@@ -10,24 +10,24 @@ import (
 
 func TestDomainListPageBoundsAndValidatesInput(t *testing.T) {
 	tests := []struct {
-		name    string
-		query   string
-		page    int
-		perPage int
-		valid   bool
+		name  string
+		query string
+		page  int
+		limit int
+		valid bool
 	}{
-		{name: "defaults", valid: true, page: 1, perPage: 25},
-		{name: "requested", query: "?page=3&per_page=40", valid: true, page: 3, perPage: 40},
-		{name: "bounded", query: "?per_page=500", valid: true, page: 1, perPage: 100},
+		{name: "defaults", valid: true, page: 1, limit: 250},
+		{name: "requested", query: "?page=3&limit=40", valid: true, page: 3, limit: 40},
+		{name: "bounded", query: "?limit=500", valid: true, page: 1, limit: 250},
 		{name: "zero page", query: "?page=0", valid: false},
 		{name: "duplicate", query: "?page=1&page=2", valid: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/users/domains"+tt.query, nil)
-			page, perPage, valid := domainListPage(r)
-			if valid != tt.valid || (valid && (page != tt.page || perPage != tt.perPage)) {
-				t.Fatalf("domainListPage = (%d, %d, %v), want (%d, %d, %v)", page, perPage, valid, tt.page, tt.perPage, tt.valid)
+			page, limit, valid := domainListPage(r)
+			if valid != tt.valid || (valid && (page != tt.page || limit != tt.limit)) {
+				t.Fatalf("domainListPage = (%d, %d, %v), want (%d, %d, %v)", page, limit, valid, tt.page, tt.limit, tt.valid)
 			}
 		})
 	}

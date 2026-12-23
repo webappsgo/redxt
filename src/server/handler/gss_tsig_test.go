@@ -52,11 +52,13 @@ func TestGSSTSIGAPILifecycleIsOrganizationScoped(t *testing.T) {
 		t.Fatalf("cross-organization identity read status = %d, want %d: %s", foreignResponse.Code, http.StatusNotFound, foreignResponse.Body.String())
 	}
 
-	list := httptest.NewRequest(http.MethodGet, ts.base+"/orgs/gsstsigapi/keys/gss-tsig", nil)
+	list := httptest.NewRequest(http.MethodGet, ts.base+"/orgs/gsstsigapi/keys/gss-tsig?page=1&limit=1", nil)
 	list.AddCookie(cookie)
 	listResponse := httptest.NewRecorder()
 	ts.mux.ServeHTTP(listResponse, list)
-	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), created.Data.Principal) {
+	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), created.Data.Principal) ||
+		!strings.Contains(listResponse.Body.String(), `"page": 1`) || !strings.Contains(listResponse.Body.String(), `"limit": 1`) ||
+		!strings.Contains(listResponse.Body.String(), `"total": 1`) || !strings.Contains(listResponse.Body.String(), `"pages": 1`) {
 		t.Fatalf("list GSS-TSIG identities status = %d: %s", listResponse.Code, listResponse.Body.String())
 	}
 

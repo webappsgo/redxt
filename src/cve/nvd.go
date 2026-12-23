@@ -19,6 +19,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 const (
@@ -29,19 +32,20 @@ const (
 
 // Updater writes NVD CVE objects to nvd.json and a successful-update marker.
 type Updater struct {
-	Source    string
-	APIKey    string
-	Dir       string
-	Client    *http.Client
-	Now       func() time.Time
-	Wait      func(context.Context, time.Duration) error
-	mu        sync.Mutex
-	stateMu   sync.RWMutex
-	records   map[string]json.RawMessage
-	ids       []string
-	updatedAt time.Time
-	loaded    bool
-	last      time.Time
+	Source      string
+	APIKey      string
+	Dir         string
+	Client      *http.Client
+	Now         func() time.Time
+	Wait        func(context.Context, time.Duration) error
+	RetryPolicy *retry.Policy
+	mu          sync.Mutex
+	stateMu     sync.RWMutex
+	records     map[string]json.RawMessage
+	ids         []string
+	updatedAt   time.Time
+	loaded      bool
+	last        time.Time
 }
 
 type page struct {
@@ -59,7 +63,18 @@ func (e retryableError) Unwrap() error { return e.err }
 // IsRetryable reports whether an NVD failure matches PART 19's retry list.
 func IsRetryable(err error) bool {
 	var retryable retryableError
-	return errors.As(err, &retryable)
+	if errors.As(err, &retryable) || retry.IsRetryable(err) {
+		return true
+	}
+	var registryErr *transport.Error
+	return errors.As(err, &registryErr) && retry.IsRetryable(&retry.HTTPStatusError{Status: registryErr.StatusCode})
+}
+
+func (u *Updater) retryPolicy() retry.Policy {
+	if u.RetryPolicy != nil {
+		return *u.RetryPolicy
+	}
+	return retry.DefaultPolicy()
 }
 
 // Load validates and caches the last-good NVD file without requiring a network.
@@ -280,43 +295,39 @@ func (u *Updater) fetchWindow(ctx context.Context, records map[string]json.RawMe
 			query.Set("lastModEndDate", end.UTC().Format("2006-01-02T15:04:05.000"))
 		}
 		endpoint.RawQuery = query.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
-		if err != nil {
-			return err
-		}
-		if u.APIKey != "" {
-			req.Header.Set("apiKey", u.APIKey)
-		}
 		client := *u.Client
 		client.Timeout = 5 * time.Minute
-		resp, err := client.Do(req)
+		policy := u.retryPolicy()
+		policy.Retryable = IsRetryable
+		var body []byte
+		err = retry.DoHTTPRead(ctx, &client, policy, func() (*http.Request, error) {
+			req, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+			if requestErr != nil {
+				return nil, requestErr
+			}
+			if u.APIKey != "" {
+				req.Header.Set("apiKey", u.APIKey)
+			}
+			return req, nil
+		}, func(resp *http.Response) error {
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return fmt.Errorf("NVD returned HTTP %d: %w", resp.StatusCode, retry.HTTPError(resp))
+			}
+			var readErr error
+			body, readErr = io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+			if readErr != nil {
+				return fmt.Errorf("read NVD page: %w", readErr)
+			}
+			if len(body) > maxBodyBytes {
+				return errors.New("NVD page exceeds size limit")
+			}
+			if resp.ContentLength >= 0 && int64(len(body)) < resp.ContentLength {
+				return retryableError{errors.New("NVD response body was short")}
+			}
+			return nil
+		})
 		if err != nil {
-			var networkError net.Error
-			if errors.As(err, &networkError) && networkError.Timeout() || errors.Is(err, io.ErrUnexpectedEOF) {
-				return retryableError{fmt.Errorf("request NVD page: %w", err)}
-			}
 			return fmt.Errorf("request NVD page: %w", err)
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
-		closeErr := resp.Body.Close()
-		if readErr != nil {
-			return retryableError{fmt.Errorf("read NVD page: %w", readErr)}
-		}
-		if closeErr != nil {
-			return fmt.Errorf("close NVD page: %w", closeErr)
-		}
-		if len(body) > maxBodyBytes {
-			return errors.New("NVD page exceeds size limit")
-		}
-		if resp.ContentLength >= 0 && int64(len(body)) < resp.ContentLength {
-			return retryableError{errors.New("NVD response body was short")}
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			err := fmt.Errorf("NVD returned HTTP %d", resp.StatusCode)
-			if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-				return retryableError{err}
-			}
-			return err
 		}
 		var result page
 		if err := json.Unmarshal(body, &result); err != nil {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +38,7 @@ func TestReauthenticateAPIIssuesProofForCurrentSession(t *testing.T) {
 		t.Fatalf("resolve session: %v", err)
 	}
 	consumed, err := ts.svc.Store().ConsumeReauthProof(context.Background(), account.ID,
-		"session:"+strconv.FormatInt(session.ID, 10), time.Now().UTC())
+		"session:"+session.ID, time.Now().UTC())
 	if err != nil || !consumed {
 		t.Fatalf("proof was not bound to the authenticated session: consumed=%t error=%v", consumed, err)
 	}

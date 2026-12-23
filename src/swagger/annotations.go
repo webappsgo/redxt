@@ -279,6 +279,8 @@ type Operation struct {
 	ResponseType string
 	// ResponseList marks a success payload that is a list.
 	ResponseList bool
+	// Paginated marks a list response with the PART 14 pagination object.
+	Paginated bool
 	// SuccessStatus overrides the default 200 success status. A 101 WebSocket
 	// upgrade and responses marked ResponseBodyless have no content schema.
 	SuccessStatus int
@@ -633,6 +635,20 @@ func validateOperation(op Operation) error {
 	}
 	if op.ResponseBodyless && (op.ResponseList || op.ResponseType != "") {
 		return fmt.Errorf("swagger: operation %q gives a bodyless response a content schema", op.ID)
+	}
+	if op.Paginated {
+		if op.Method != http.MethodGet || !op.ResponseList {
+			return fmt.Errorf("swagger: operation %q marks a non-list GET as paginated", op.ID)
+		}
+		queryParams := make(map[string]bool)
+		for _, param := range op.Params {
+			if param.In == ParamQuery {
+				queryParams[param.Name] = true
+			}
+		}
+		if !queryParams["page"] || !queryParams["limit"] {
+			return fmt.Errorf("swagger: paginated operation %q must declare page and limit query parameters", op.ID)
+		}
 	}
 	if (op.SuccessStatus == http.StatusNoContent || op.SuccessStatus == http.StatusSwitchingProtocols) && (op.ResponseList || op.ResponseType != "") {
 		return fmt.Errorf("swagger: operation %q gives a bodyless response a content schema", op.ID)
@@ -1747,7 +1763,6 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			ObjectType{Name: "AdminCreateUserInput", Description: "Regular-user account fields selected by a Server Admin.", Input: true, Fields: []Field{{Name: "username", Kind: KindString, Required: true}, {Name: "email", Kind: KindString, Required: true}, {Name: "role", Kind: KindString, Description: "admin, moderator, or user; defaults to user."}}},
 			ObjectType{Name: "AdminCreatedUser", Description: "New pending user and one-time activation delivery result.", Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "username", Kind: KindString, Required: true}, {Name: "email", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}, {Name: "activation_url", Kind: KindString}, {Name: "delivery", Kind: KindString, Required: true}}},
 			ObjectType{Name: "AdminUserListItem", Description: "One masked Regular User account in the admin listing.", Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "username", Kind: KindString, Required: true}, {Name: "email", Kind: KindString, Required: true}, {Name: "role", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}}},
-			ObjectType{Name: "AdminUserList", Description: "A paginated list of regular users.", Fields: []Field{{Name: "users", Kind: KindObject, Ref: "AdminUserListItem", List: true, Required: true}, {Name: "total", Kind: KindInt, Required: true}, {Name: "limit", Kind: KindInt, Required: true}, {Name: "offset", Kind: KindInt, Required: true}}},
 		)
 	}
 	if includeRegularUsers {
@@ -1759,10 +1774,6 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 				{Name: "verification_status", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true},
 				{Name: "ssl_enabled", Kind: KindBool, Required: true}, {Name: "ssl_status", Kind: KindString, Required: true},
 				{Name: "ssl_expires_at", Kind: KindTime}, {Name: "suspend_reason", Kind: KindString},
-			}},
-			ObjectType{Name: "AdminCustomDomainList", Description: "A bounded administrator page of custom domains.", Fields: []Field{
-				{Name: "domains", Kind: KindObject, Ref: "AdminCustomDomain", List: true, Required: true},
-				{Name: "total", Kind: KindInt, Required: true}, {Name: "limit", Kind: KindInt, Required: true}, {Name: "offset", Kind: KindInt, Required: true},
 			}},
 			ObjectType{Name: "AdminDomainAudit", Description: "One custom-domain audit event.", Fields: []Field{
 				{Name: "id", Kind: KindInt, Required: true}, {Name: "domain_id", Kind: KindInt, Required: true},
@@ -2107,8 +2118,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			ID: "admin.security.locked_accounts.list", Method: "GET", Scope: ScopeAPI,
 			Path: "/server/{admin_path}/security/locked-accounts", Summary: "List locked accounts",
 			Description: "Lists currently locked regular-user and Server Admin accounts.", Tag: "admin", Auth: AuthBearer,
-			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
-			ResponseKind: KindObject, ResponseType: "AdminLockedAccount", ResponseList: true,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "page", In: ParamQuery, Kind: KindInt}, {Name: "limit", In: ParamQuery, Kind: KindInt}},
+			ResponseKind: KindObject, ResponseType: "AdminLockedAccount", ResponseList: true, Paginated: true,
 		},
 		{
 			ID: "admin.security.locked_accounts.unlock", Method: "DELETE", Scope: ScopeAPI,
@@ -2690,13 +2701,13 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 	if includeRegularUsers {
 		ops = append(ops,
 			Operation{ID: "users.agents.binary", Method: "GET", Scope: ScopeAPI, Path: "/users/agents/agent/binaries/{filename}", Summary: "Download a verified user agent binary", Description: "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires a user-owned agent-scoped bearer token.", Tag: "users", Auth: AuthBearer, Params: []Param{{Name: "filename", In: ParamPath, Kind: KindString, Required: true, Description: "Supported project agent binary filename for one operating system and architecture."}}, ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream"},
-			Operation{ID: "admin.users.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/users", Summary: "List regular users", Description: "Lists regular-user accounts without exposing unmasked email addresses.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 200; defaults to 50."}, {Name: "offset", In: ParamQuery, Kind: KindInt, Description: "Number of users to skip."}}, ResponseKind: KindObject, ResponseType: "AdminUserList"},
+			Operation{ID: "admin.users.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/users", Summary: "List regular users", Description: "Lists regular-user accounts without exposing unmasked email addresses.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "page", In: ParamQuery, Kind: KindInt, Description: "One-based page number; defaults to 1."}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 250; defaults to 250."}}, ResponseKind: KindObject, ResponseType: "AdminUserListItem", ResponseList: true, Paginated: true},
 			Operation{ID: "admin.users.create", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/users", Summary: "Create user account", Description: "Creates a passwordless account and sends or discloses a one-time activation link.", Tag: "admin", Auth: AuthBearer, SuccessStatus: http.StatusCreated, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminCreateUserInput", ResponseKind: KindObject, ResponseType: "AdminCreatedUser"},
 		)
 	}
 	if includeRegularUsers {
 		ops = append(ops,
-			Operation{ID: "admin.domains.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/domains", Summary: "List custom domains", Description: "Lists custom domains in a bounded page without exposing provider credentials or certificate keys.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 200; defaults to 50."}, {Name: "offset", In: ParamQuery, Kind: KindInt, Description: "Number of domains to skip."}}, ResponseKind: KindObject, ResponseType: "AdminCustomDomainList"},
+			Operation{ID: "admin.domains.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/domains", Summary: "List custom domains", Description: "Lists custom domains in a bounded page without exposing provider credentials or certificate keys.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "page", In: ParamQuery, Kind: KindInt, Description: "One-based page number; defaults to 1."}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 250; defaults to 250."}}, ResponseKind: KindObject, ResponseType: "AdminCustomDomain", ResponseList: true, Paginated: true},
 			Operation{ID: "admin.domains.get", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}", Summary: "Read a custom domain", Description: "Returns safe domain metadata and the recent audit history.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminCustomDomainDetail"},
 			Operation{ID: "admin.domains.delete", Method: "DELETE", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}", Summary: "Force-delete a custom domain", Description: "Immediately removes the domain after an exact typed-name confirmation while retaining its audit snapshot.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminCustomDomainDeleteInput", ResponseKind: KindObject, ResponseType: "AdminCustomDomainActionResult"},
 			Operation{ID: "admin.domains.suspend", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/domains/{domain}/suspend", Summary: "Suspend a custom domain", Description: "Disables a domain while retaining its ownership and certificate records.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "domain", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminCustomDomainSuspendInput", ResponseKind: KindObject, ResponseType: "AdminCustomDomainActionResult"},

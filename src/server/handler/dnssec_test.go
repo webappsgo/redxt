@@ -118,6 +118,30 @@ func TestDNSSECAPIKeyLifecycleAndDSMetadata(t *testing.T) {
 	if err := json.Unmarshal(zskResponse.Body.Bytes(), &zskResult); err != nil {
 		t.Fatal(err)
 	}
+	keyList := httptest.NewRequest(http.MethodGet,
+		fmt.Sprintf("%s/orgs/dnssecowner/zones/%d/dnssec/keys?page=1&limit=1", ts.base, zoneResult.Data.Zone.ID), nil)
+	keyList.AddCookie(cookie)
+	keyListResponse := httptest.NewRecorder()
+	ts.mux.ServeHTTP(keyListResponse, keyList)
+	var keyListResult struct {
+		Data []struct {
+			ID int64 `json:"id"`
+		} `json:"data"`
+		Pagination struct {
+			Page  int `json:"page"`
+			Limit int `json:"limit"`
+			Total int `json:"total"`
+			Pages int `json:"pages"`
+		} `json:"pagination"`
+	}
+	if err := json.Unmarshal(keyListResponse.Body.Bytes(), &keyListResult); err != nil {
+		t.Fatalf("decode DNSSEC key list: %v", err)
+	}
+	if keyListResponse.Code != http.StatusOK || len(keyListResult.Data) != 1 ||
+		keyListResult.Pagination.Page != 1 || keyListResult.Pagination.Limit != 1 ||
+		keyListResult.Pagination.Total != 4 || keyListResult.Pagination.Pages != 4 {
+		t.Fatalf("DNSSEC key list status/body = %d/%s", keyListResponse.Code, keyListResponse.Body.String())
+	}
 
 	missingID := httptest.NewRequest(http.MethodPost,
 		fmt.Sprintf("%s/orgs/dnssecowner/zones/%d/dnssec/rollovers", ts.base, zoneResult.Data.Zone.ID), strings.NewReader(`{}`))

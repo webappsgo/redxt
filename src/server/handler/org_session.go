@@ -20,10 +20,10 @@ type orgSessionView struct {
 	UserAgent  string    `json:"user_agent"`
 }
 type listPagination struct {
-	Page       int `json:"page"`
-	PerPage    int `json:"per_page"`
-	Total      int `json:"total"`
-	TotalPages int `json:"total_pages"`
+	Page  int `json:"page"`
+	Limit int `json:"limit"`
+	Total int `json:"total"`
+	Pages int `json:"pages"`
 }
 
 // apiListOrgSessions lists active sessions held by organization members.
@@ -32,16 +32,16 @@ func (h *Handler) apiListOrgSessions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, perPage, ok := orgSessionPage(r)
+	page, limit, ok := orgSessionPage(r)
 	if !ok {
 		badRequest(w)
 		return
 	}
-	if page > int(^uint(0)>>1)/perPage {
+	if page > int(^uint(0)>>1)/limit {
 		badRequest(w)
 		return
 	}
-	items, total, err := h.svc.ListOrgSessions(r.Context(), access.Org.ID, c.UserID, perPage, (page-1)*perPage)
+	items, total, err := h.svc.ListOrgSessions(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -54,9 +54,8 @@ func (h *Handler) apiListOrgSessions(w http.ResponseWriter, r *http.Request) {
 			IP: item.IP, UserAgent: item.UserAgent,
 		})
 	}
-	totalPages := (total + perPage - 1) / perPage
 	w.Header().Set("Content-Type", "application/json")
-	_ = apierror.SendOKWithPagination(w, views, listPagination{Page: page, PerPage: perPage, Total: total, TotalPages: totalPages})
+	_ = apierror.SendOKWithPagination(w, views, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiRevokeOrgSession ends one active session. The service and store both
@@ -74,9 +73,9 @@ func (h *Handler) apiRevokeOrgSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func orgSessionPage(r *http.Request) (int, int, bool) {
-	page, perPage := 1, 25
+	page, limit := 1, 25
 	query := r.URL.Query()
-	for _, key := range []string{"page", "per_page"} {
+	for _, key := range []string{"page", "limit"} {
 		values, exists := query[key]
 		if !exists {
 			continue
@@ -91,11 +90,11 @@ func orgSessionPage(r *http.Request) (int, int, bool) {
 		if key == "page" {
 			page = value
 		} else {
-			perPage = value
+			limit = value
 		}
 	}
-	if perPage > maxOrgSessionPage {
+	if limit > maxOrgSessionPage {
 		return 0, 0, false
 	}
-	return page, perPage, true
+	return page, limit, true
 }

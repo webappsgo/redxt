@@ -31,7 +31,7 @@ func TestUserSecurityPageLocalizesSessionActivityTime(t *testing.T) {
 	language := &http.Cookie{Name: ts.handler.config.Server.I18n.CookieName, Value: "de", Path: "/"}
 	page := ts.do(t, http.MethodGet, "/users/security", nil, session, language)
 	var storedLastActive any
-	if err := ts.db.QueryRow(`SELECT last_active_at FROM user_sessions WHERE user_id = ?`, userID).Scan(&storedLastActive); err != nil {
+	if err := ts.db.QueryRow(`SELECT last_active FROM user_sessions WHERE user_id = ?`, userID).Scan(&storedLastActive); err != nil {
 		t.Fatalf("load session activity timestamp: %v", err)
 	}
 	lastActive := database.ScanTime(storedLastActive)

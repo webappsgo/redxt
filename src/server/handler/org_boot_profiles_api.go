@@ -36,12 +36,12 @@ func (h *Handler) apiListOrgBootProfiles(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	page, perPage, ok := domainListPage(r)
-	if !ok || page > int(^uint(0)>>1)/perPage {
+	page, limit, ok := domainListPage(r)
+	if !ok || page > int(^uint(0)>>1)/limit {
 		badRequest(w)
 		return
 	}
-	profiles, total, err := h.svc.ListOrgBootProfiles(r.Context(), access.Org.ID, c.UserID, perPage, (page-1)*perPage)
+	profiles, total, err := h.svc.ListOrgBootProfiles(r.Context(), access.Org.ID, c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
@@ -55,7 +55,7 @@ func (h *Handler) apiListOrgBootProfiles(w http.ResponseWriter, r *http.Request)
 		}
 		items = append(items, view)
 	}
-	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, PerPage: perPage, Total: total, TotalPages: (total + perPage - 1) / perPage})
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiCreateOrgBootProfile(w http.ResponseWriter, r *http.Request) {

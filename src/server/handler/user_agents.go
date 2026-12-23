@@ -27,12 +27,17 @@ func (h *Handler) apiUserAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		items, err := h.admin.ListUserAgents(r.Context(), c.UserID)
+		page, limit, valid := domainListPage(r)
+		if !valid || page-1 > int(^uint(0)>>1)/limit {
+			badRequest(w)
+			return
+		}
+		items, total, err := h.admin.ListUserAgentsPage(r.Context(), c.UserID, limit, (page-1)*limit)
 		if err != nil {
 			sendOrgAgentError(w, err)
 			return
 		}
-		sendOK(w, items)
+		_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 	case http.MethodPost:
 		var input admin.OrgAgentInput
 		if _, err := bind(r, &input); err != nil {
@@ -149,7 +154,7 @@ func userAgentTypes() []swagger.ObjectType {
 
 func userAgentRoutes() []apiRoute {
 	return []apiRoute{
-		{op: swagger.Operation{ID: "users.agents.list", Method: http.MethodGet, Scope: swagger.ScopeAPI, Path: "/users/agents", Tag: "users", Auth: swagger.AuthBearer, Summary: "List personal agents", Description: "Lists agents owned by the authenticated user.", ResponseKind: swagger.KindObject, ResponseType: "UserAgent", ResponseList: true}, handler: func(h *Handler) http.HandlerFunc { return h.apiUserAgents }},
+		{op: swagger.Operation{ID: "users.agents.list", Method: http.MethodGet, Scope: swagger.ScopeAPI, Path: "/users/agents", Tag: "users", Auth: swagger.AuthBearer, Summary: "List personal agents", Description: "Lists agents owned by the authenticated user using standard page/limit pagination.", Params: []swagger.Param{{Name: "page", In: swagger.ParamQuery, Kind: swagger.KindInt}, {Name: "limit", In: swagger.ParamQuery, Kind: swagger.KindInt}}, ResponseKind: swagger.KindObject, ResponseType: "UserAgent", ResponseList: true, Paginated: true}, handler: func(h *Handler) http.HandlerFunc { return h.apiUserAgents }},
 		{op: swagger.Operation{ID: "users.agents.create", Method: http.MethodPost, Scope: swagger.ScopeAPI, Path: "/users/agents", Tag: "users", Auth: swagger.AuthBearer, Summary: "Enroll a personal agent", Description: "Creates a user-scoped agent credential, shown once.", RequestType: "UserAgentInput", ResponseKind: swagger.KindObject, ResponseType: "UserAgentCreated"}, handler: func(h *Handler) http.HandlerFunc { return h.apiUserAgents }},
 		{op: swagger.Operation{ID: "users.agents.register", Method: http.MethodPost, Scope: swagger.ScopeAPI, Path: "/users/agents/register", Tag: "users", Auth: swagger.AuthBearer, Summary: "Register personal agent", Description: "Consumes the matching pending user-owned agent credential once and returns the server signing key.", RequestType: "AgentRegistrationInput", ResponseKind: swagger.KindObject, ResponseType: "AgentRegistrationResponse"}, handler: func(h *Handler) http.HandlerFunc { return h.apiRegisterUserAgent }},
 		{op: swagger.Operation{ID: "users.agents.heartbeat", Method: http.MethodPost, Scope: swagger.ScopeAPI, Path: "/users/agents/heartbeat", Tag: "users", Auth: swagger.AuthBearer, Summary: "Report personal agent liveness", Description: "Updates liveness for the personal agent authenticated by its own credential.", RequestType: "AgentHeartbeatInput", ResponseKind: swagger.KindObject, ResponseType: "UserAgentHeartbeatResponse"}, handler: func(h *Handler) http.HandlerFunc { return h.apiUserAgentHeartbeat }},

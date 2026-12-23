@@ -1291,33 +1291,44 @@ func (h *Handler) apiStartEmailVerification(w http.ResponseWriter, r *http.Reque
 	sendOK(w, map[string]any{"sent": true})
 }
 
+type userSessionView struct {
+	SessionID  string    `json:"session_id"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	IP         string    `json:"ip"`
+	UserAgent  string    `json:"user_agent"`
+	Source     string    `json:"source"`
+	Current    bool      `json:"current"`
+}
+
 // apiSessions lists the caller's active sessions.
 func (h *Handler) apiSessions(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.requireUser(w, r)
 	if !ok {
 		return
 	}
-	sessions, err := h.svc.ListSessions(r.Context(), c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	sessions, total, err := h.svc.ListSessionsPage(r.Context(), c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
 
-	// The stored hash is omitted: it is half of a live credential and
-	// belongs in no response.
-	out := make([]map[string]any, 0, len(sessions))
+	out := make([]userSessionView, 0, len(sessions))
 	for _, sess := range sessions {
-		out = append(out, map[string]any{
-			"id":             sess.ID,
-			"ip_address":     sess.IP,
-			"user_agent":     sess.UserAgent,
-			"two_factor_ok":  sess.TwoFactorOK,
-			"created_at":     sess.CreatedAt,
-			"last_active_at": sess.LastActive,
-			"expires_at":     sess.ExpiresAt,
+		sessionID := sess.ID
+		out = append(out, userSessionView{
+			SessionID: sessionID,
+			CreatedAt: sess.CreatedAt.UTC(), LastSeenAt: sess.LastActive.UTC(),
+			IP: sess.IP, UserAgent: sess.UserAgent, Source: sess.Source,
+			Current: sessionID == c.SessionID,
 		})
 	}
-	sendOK(w, out)
+	_ = apierror.SendOKWithPagination(w, out, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 // apiRevokeSession ends one of the caller's sessions.
@@ -1326,8 +1337,8 @@ func (h *Handler) apiRevokeSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, ok := pathID(r, "session_id")
-	if !ok {
+	id := r.PathValue("session_id")
+	if id == "" {
 		notFound(w)
 		return
 	}
@@ -1501,12 +1512,17 @@ func (h *Handler) apiListTokens(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tokens, err := h.svc.ListTokens(r.Context(), c.UserID)
+	page, limit, valid := domainListPage(r)
+	if !valid || page-1 > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
+	}
+	tokens, total, err := h.svc.ListTokensPage(r.Context(), c.UserID, limit, (page-1)*limit)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, tokenViews(tokens))
+	_ = apierror.SendOKWithPagination(w, tokenViews(tokens), listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiGetToken(w http.ResponseWriter, r *http.Request) {

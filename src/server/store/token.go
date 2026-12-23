@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 
 	"github.com/webappsgo/redxt/src/database"
@@ -105,6 +106,35 @@ func (s *Store) ListTokens(ctx context.Context, ownerType string, ownerID int64)
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// ListTokensPage returns one bounded token page and the owner's total.
+func (s *Store) ListTokensPage(ctx context.Context, ownerType string, ownerID int64, limit, offset int) ([]model.Token, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid token page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM tokens WHERE owner_type = ? AND owner_id = ?`, ownerType, ownerID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT `+tokenColumns+` FROM tokens
+		 WHERE owner_type = ? AND owner_id = ? ORDER BY id DESC LIMIT ? OFFSET ?`, ownerType, ownerID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	out := make([]model.Token, 0, limit)
+	for rows.Next() {
+		token, scanErr := scanToken(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		out = append(out, token)
+	}
+	return out, total, rows.Err()
 }
 
 // CountLiveTokens counts an owner's tokens that are neither revoked nor

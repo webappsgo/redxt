@@ -38,6 +38,28 @@ func TestDomainExpiryUsesIANAEndpointAndRegistrableDomain(t *testing.T) {
 	}
 }
 
+func TestRDAPGetRetriesTransientStatus(t *testing.T) {
+	attempts := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[]}`))
+	}))
+	defer server.Close()
+	client := &Client{httpClient: server.Client(), bootstrapURL: server.URL}
+	var result rdapDomain
+	if err := client.getJSON(context.Background(), server.URL, &result); err != nil {
+		t.Fatalf("getJSON: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("request attempts = %d, want 2", attempts)
+	}
+}
+
 func TestRegistrableDomainNormalizesIDNA(t *testing.T) {
 	got, err := RegistrableDomain("www.bücher.de.")
 	if err != nil || got != "xn--bcher-kva.de" {

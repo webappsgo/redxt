@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/common/netaddr"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 var publicIPServices = []string{
@@ -160,25 +161,23 @@ func allowedPublicIPRedirect(from, to *url.URL) bool {
 func queryPublicIP(ctx context.Context, client *http.Client, endpoints []string, family int) string {
 	for _, endpoint := range endpoints {
 		requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
+		var body []byte
+		err := retry.DoHTTPRead(requestCtx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+			return http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
+		}, func(response *http.Response) error {
+			if response.StatusCode != http.StatusOK {
+				return fmt.Errorf("public IP service returned HTTP %d", response.StatusCode)
+			}
+			var readErr error
+			body, readErr = io.ReadAll(io.LimitReader(response.Body, 129))
+			return readErr
+		})
 		if err != nil {
 			cancel()
 			continue
 		}
-		response, err := client.Do(request)
-		if err != nil {
-			cancel()
-			continue
-		}
-		if response.StatusCode != http.StatusOK {
-			_ = response.Body.Close()
-			cancel()
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, 129))
-		_ = response.Body.Close()
 		cancel()
-		if readErr != nil || len(body) > 128 {
+		if len(body) > 128 {
 			continue
 		}
 		ip := parsePublicIPResponse(body, family)

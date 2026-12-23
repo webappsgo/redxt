@@ -44,6 +44,47 @@ func (s *Service) ListUserAgents(ctx context.Context, userID int64) ([]OrgAgent,
 	return items, rows.Err()
 }
 
+// ListUserAgentsPage returns a bounded page of one user's agents and total.
+func (s *Service) ListUserAgentsPage(ctx context.Context, userID int64, limit, offset int) ([]OrgAgent, int, error) {
+	if userID < 1 || limit < 1 || offset < 0 {
+		return nil, 0, ErrAgentInvalid
+	}
+	ownerID := strconv.FormatInt(userID, 10)
+	var total int
+	if err := database.QueryRowContext(ctx, s.serverDB, database.TimeoutSimple,
+		func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM agents WHERE scope = 'user' AND owner_id = ?`, ownerID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.serverDB, database.TimeoutComplex,
+		`SELECT id, name, hostname, os, arch, version, tags, status, uptime_seconds,
+		 interval_seconds, update_available, update_required_version, policy_state, ip_address, network_addresses, public_addresses, connected_at,
+		 last_seen_at, created_at, zone_scope, zone_ids, policy_ids, token_id
+		 FROM agents WHERE scope = 'user' AND owner_id = ? ORDER BY name, id LIMIT ? OFFSET ?`, ownerID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	items := make([]OrgAgent, 0, limit)
+	for rows.Next() {
+		item, scanErr := scanOrgAgent(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		item.Status = derivedAgentStatus(agentHealthProjection(item), time.Now().UTC())
+		item.Health, err = s.agentHealth(ctx, agentHealthProjection(item))
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
 func (s *Service) UserAgentByID(ctx context.Context, userID int64, agentID string) (OrgAgent, error) {
 	item, err := s.userAgentByID(ctx, userID, agentID)
 	if err != nil {

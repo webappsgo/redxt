@@ -6,10 +6,9 @@ import (
 	"time"
 
 	mdns "github.com/miekg/dns"
+	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/server/store"
 )
-
-const maxQueryLogPage = 100
 
 func (h *Handler) apiZoneQueryLogs(w http.ResponseWriter, r *http.Request) {
 	c, access, ok := h.orgScope(w, r)
@@ -22,28 +21,27 @@ func (h *Handler) apiZoneQueryLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	for _, name := range []string{"qname", "qtype", "rcode", "transport", "since", "until", "limit", "offset"} {
+	for _, name := range []string{"qname", "qtype", "rcode", "transport", "since", "until", "page", "limit"} {
 		if len(query[name]) > 1 {
 			badRequest(w)
 			return
 		}
+	}
+	page, limit, valid := domainListPage(r)
+	if !valid || page > int(^uint(0)>>1)/limit {
+		badRequest(w)
+		return
 	}
 	filter := store.QueryLogFilter{
 		QName:     strings.TrimSpace(query.Get("qname")),
 		QType:     strings.ToUpper(strings.TrimSpace(query.Get("qtype"))),
 		RCode:     strings.ToUpper(strings.TrimSpace(query.Get("rcode"))),
 		Transport: strings.ToLower(strings.TrimSpace(query.Get("transport"))),
-		Limit:     queryInt(r, "limit", 50),
-		Offset:    queryInt(r, "offset", 0),
+		Limit:     limit,
+		Offset:    (page - 1) * limit,
 	}
 	if filter.QName != "" {
 		filter.QName = mdns.Fqdn(strings.ToLower(filter.QName))
-	}
-	if filter.Limit <= 0 || filter.Limit > maxQueryLogPage {
-		filter.Limit = maxQueryLogPage
-	}
-	if filter.Offset < 0 {
-		filter.Offset = 0
 	}
 	for name, target := range map[string]**time.Time{"since": &filter.Since, "until": &filter.Until} {
 		value := strings.TrimSpace(query.Get(name))
@@ -62,12 +60,12 @@ func (h *Handler) apiZoneQueryLogs(w http.ResponseWriter, r *http.Request) {
 		badRequest(w)
 		return
 	}
-	items, err := h.svc.ZoneQueryLogs(r.Context(), access.Org.ID, c.UserID, zoneID, filter)
+	items, total, err := h.svc.ZoneQueryLogs(r.Context(), access.Org.ID, c.UserID, zoneID, filter)
 	if err != nil {
 		sendErr(w, err)
 		return
 	}
-	sendOK(w, items)
+	_ = apierror.SendOKWithPagination(w, items, listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
 }
 
 func (h *Handler) apiOrganizationAnalytics(w http.ResponseWriter, r *http.Request) {

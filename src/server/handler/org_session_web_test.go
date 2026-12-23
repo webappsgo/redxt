@@ -88,7 +88,7 @@ func TestOrganizationSessionsWebPageAndRevocation(t *testing.T) {
 		t.Fatalf("viewer sessions page status = %d, want access denied", memberPage.Code)
 	}
 
-	revokePath := pagePath + "/" + peerSession.Hash[:16] + "/revoke"
+	revokePath := pagePath + "/" + peerSession.ID + "/revoke"
 	postCookies := append([]*http.Cookie{ownerCookie}, page.Result().Cookies()...)
 	revoked := ts.do(t, http.MethodPost, revokePath, url.Values{"csrf_token": {csrf[1]}}, postCookies...)
 	if revoked.Code != http.StatusSeeOther {

@@ -18,8 +18,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/retry"
 	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
@@ -291,11 +293,11 @@ func validateClusterPublicURL(ctx context.Context, raw string) error {
 		return err
 	}
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", "redxt-node-identity")
+	request.Header.Set("User-Agent", version.UserAgent())
 	ctx, cancel := context.WithTimeout(request.Context(), 5*time.Second)
 	defer cancel()
 	request = request.WithContext(ctx)
-	response, err := client.Do(request)
+	response, err := doClusterPublicURLHealthRequest(ctx, client, request)
 	if err != nil {
 		return fmt.Errorf("public URL health check: %w", err)
 	}
@@ -310,6 +312,12 @@ func validateClusterPublicURL(ctx context.Context, raw string) error {
 		return errors.New("public URL health check did not report healthy")
 	}
 	return nil
+}
+
+func doClusterPublicURLHealthRequest(ctx context.Context, client *http.Client, request *http.Request) (*http.Response, error) {
+	return retry.DoHTTP(ctx, client, retry.DefaultPolicy(), func() (*http.Request, error) {
+		return request.Clone(ctx), nil
+	})
 }
 
 // ValidateClusterPublicURL applies the same DNS, address, TLS, and health

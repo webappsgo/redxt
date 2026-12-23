@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 func TestUpdatePagesAndAtomicallyStoresCVEObjects(t *testing.T) {
@@ -179,9 +181,13 @@ func TestRetryClassificationMatchesNVDContract(t *testing.T) {
 		body   string
 		want   bool
 	}{
-		{name: "forbidden", status: http.StatusForbidden, body: "denied", want: true},
+		{name: "forbidden", status: http.StatusForbidden, body: "denied"},
 		{name: "rate limited", status: http.StatusTooManyRequests, body: "slow down", want: true},
-		{name: "server error", status: http.StatusBadGateway, body: "unavailable", want: true},
+		{name: "bad gateway", status: http.StatusBadGateway, body: "unavailable", want: true},
+		{name: "service unavailable", status: http.StatusServiceUnavailable, body: "unavailable", want: true},
+		{name: "gateway timeout", status: http.StatusGatewayTimeout, body: "unavailable", want: true},
+		{name: "request timeout", status: http.StatusRequestTimeout, body: "timeout", want: true},
+		{name: "internal server error", status: http.StatusInternalServerError, body: "failed"},
 		{name: "client error", status: http.StatusBadRequest, body: "invalid query"},
 		{name: "invalid JSON", status: http.StatusOK, body: "not json"},
 	} {
@@ -191,7 +197,7 @@ func TestRetryClassificationMatchesNVDContract(t *testing.T) {
 				_, _ = w.Write([]byte(test.body))
 			}))
 			defer server.Close()
-			updater := &Updater{Source: server.URL, Dir: t.TempDir(), Client: server.Client(), Wait: func(context.Context, time.Duration) error { return nil }}
+			updater := &Updater{Source: server.URL, Dir: t.TempDir(), Client: server.Client(), Wait: func(context.Context, time.Duration) error { return nil }, RetryPolicy: &retry.Policy{Retries: 0}}
 			err := updater.Update(context.Background())
 			if err == nil {
 				t.Fatal("expected failed NVD update")

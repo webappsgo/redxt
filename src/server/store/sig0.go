@@ -55,6 +55,34 @@ func (s *Store) ListSIG0Identities(ctx context.Context, orgID int64) ([]model.SI
 	return identities, nil
 }
 
+// ListSIG0IdentitiesPage returns one organization-scoped identity page and its total.
+func (s *Store) ListSIG0IdentitiesPage(ctx context.Context, orgID int64, limit, offset int) ([]model.SIG0Identity, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, errors.New("store: invalid SIG(0) identity page")
+	}
+	var total int
+	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) },
+		`SELECT COUNT(*) FROM sig0_identities WHERE org_id = ?`, orgID); err != nil {
+		return nil, 0, err
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutSimple,
+		`SELECT `+sig0IdentityColumns+` FROM sig0_identities WHERE org_id = ? ORDER BY signer_name, id LIMIT ? OFFSET ?`, orgID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	identities := make([]model.SIG0Identity, 0, limit)
+	for rows.Next() {
+		identity, scanErr := scanSIG0Identity(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		identities = append(identities, identity)
+	}
+	return identities, total, rows.Err()
+}
+
 func (s *Store) SIG0IdentityByID(ctx context.Context, orgID, identityID int64) (model.SIG0Identity, error) {
 	var identity model.SIG0Identity
 	err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error {

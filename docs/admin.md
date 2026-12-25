@@ -50,7 +50,11 @@ normal admin session.
 
 The current admin panel provides the dashboard, application name and tagline
 settings, editable SSL/TLS and ACME settings at
-`/server/{admin_path}/ssl`, Server Admin API token management at
+`/server/{admin_path}/ssl`, Tor hidden-service controls at
+`/server/{admin_path}/network/tor`, I2P eepsite status and settings at
+`/server/{admin_path}/network/i2p`, branding and SEO controls at
+`/server/{admin_path}/branding`, announcement banners at
+`/server/{admin_path}/announcements`, Server Admin API token management at
 `/server/{admin_path}/security/tokens`, server information, theme choice, per-admin
 appearance preferences, scheduler controls, log viewer, email delivery
 settings, update controls, and logout. The Pages area at
@@ -78,6 +82,15 @@ font size, reduced motion, date format, and time format in the administrator's
 own preferences. Pages require an authenticated Server Admin session; a
 Regular User is redirected to their own account area. An administrator can
 only read or update their own preference page.
+
+The I2P page shows provider state, detected i2pd path or external SAM address,
+the active `.b32.i2p` address, and uptime. Its settings form enables or disables
+the eepsite and accepts an i2pd binary path or external SAM address. The form
+can validate settings without saving them; saving restarts the provider.
+Address regeneration requires the page's explicit
+confirmation because the old destination stops working. The page and its
+forms work without JavaScript. I2P provider status is separate from the
+clearnet listener; an unavailable I2P provider does not stop the server.
 
 Privacy controls are at `/server/{admin_path}/privacy`. They edit the data-sale
 flag, sharing conditions, consent notice and choices, cookie descriptions,
@@ -204,6 +217,32 @@ The bearer API exposes provider settings at
 the provider-specific item route below it. Responses redact stored secrets;
 PATCH changes provider settings and DELETE removes a provider. These routes
 require an authenticated Server Admin token.
+
+### Branding and announcements
+
+The Branding page at `/server/{admin_path}/branding` edits the application
+title, tagline, description, logo, favicon, theme, and SEO settings, including
+OpenGraph metadata and verification tags. Logo, favicon, and OpenGraph images
+can be uploaded, supplied as a data URI, or referenced by HTTPS URL; each image
+is limited to 256 KiB. Uploads are stored under `{data_dir}/assets/` and are
+included in backups. The page submits server-rendered forms and works without
+JavaScript. The matching API is documented in [the API reference](api.md).
+
+The Announcements page at `/server/{admin_path}/announcements` edits the
+enabled state and the complete list of warning, info, error, or success
+messages. Each message has an ID, title, body, start and end times, and a
+dismissible setting. Saves validate the complete list and become active through
+configuration hot reload. A visitor's dismissal lasts while that announcement
+keeps the same ID.
+
+### Tor hidden-service controls
+
+The Tor page at `/server/{admin_path}/network/tor` shows provider status and
+the onion address, and supports configuration, validation, restart, address
+regeneration, vanity-address generation, and key import. The admin page remains
+available when Tor is not installed or public address exposure is disabled.
+Public pages expose the address only when `tor.expose` is enabled. The API
+routes and methods are listed in [the API reference](api.md).
 
 ## DHCP and PXE
 

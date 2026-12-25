@@ -342,9 +342,16 @@ database with IPv4 `/24` and IPv6 `/56` client-prefix anonymization. Set
 `dns.query_log_retention_days` to 1–3650 days; the default is 30 days.
 
 Tor settings live under `server.tor`; the active onion address is runtime
-state and is never written to `server.yml`. The I2P eepsite settings live
-under `server.i2p`. Both overlays default to hidden from `/api/autodiscover`;
-set the respective `expose` setting to `true` to publish an active address.
+state and is never written to `server.yml`. I2P settings live under
+`server.i2p`. `server.i2p.enabled` defaults off on bare metal and in VMs, and
+on in application containers; no provider or port is contacted while it is
+off. When enabled, a configured or detected i2pd binary takes priority and
+starts an app-managed router with a private SAM bridge. If no binary is
+available, `server.i2p.sam_address` selects an external SAM bridge; its
+default is empty, so no external router is used until configured. The app
+persists the SAM destination under `{data_dir}/i2p/site/` and keeps the active
+address in runtime state. `server.i2p.expose` defaults false; set it to true
+to publish the active `.b32.i2p` address through `/api/autodiscover`.
 
 Mode and debug behavior:
 

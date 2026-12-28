@@ -25,7 +25,7 @@ func TestBackupAuditRecorderPersistsTransportSource(t *testing.T) {
 		t.Fatalf("EnsureServerSchema: %v", err)
 	}
 	logDir := t.TempDir()
-	logConfig := config.DefaultConfig().Server.Logs
+	logConfig := config.DefaultConfig().Logs
 	logConfig.Audit.Enabled = true
 	logger, err := logging.New(logConfig, logDir, logging.Options{})
 	if err != nil {
@@ -64,7 +64,7 @@ func TestBackupAuditRecorderPersistsTransportSource(t *testing.T) {
 
 func TestBackupAuditMirrorFailureFollowsCanonicalEvent(t *testing.T) {
 	logDir := t.TempDir()
-	logConfig := config.DefaultConfig().Server.Logs
+	logConfig := config.DefaultConfig().Logs
 	logConfig.Audit.Enabled = true
 	logger, err := logging.New(logConfig, logDir, logging.Options{})
 	if err != nil {

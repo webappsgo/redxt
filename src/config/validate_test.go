@@ -666,7 +666,7 @@ func TestEnsureMetricsTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureMetricsTokens: %v", err)
 	}
-	want := []string{"server.metrics.auth.tokens.prometheus", "server.metrics.auth.tokens.loki"}
+	want := []string{"metrics.prometheus.token", "metrics.loki.token.pull"}
 	if len(created) != len(want) {
 		t.Fatalf("generated keys = %v, want %v", created, want)
 	}
@@ -677,6 +677,44 @@ func TestEnsureMetricsTokens(t *testing.T) {
 	}
 	if c.Server.Metrics.Auth.Tokens.Prometheus != "mtr_generated" || c.Server.Metrics.Auth.Tokens.Grafana != "mtr_existing" || c.Server.Metrics.Auth.Tokens.Loki != "mtr_generated" {
 		t.Fatalf("metrics tokens = %#v", c.Server.Metrics.Auth.Tokens)
+	}
+}
+
+func TestValidLokiPushURLPolicy(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{name: "public TLS", url: "https://logs.example.test/loki/api/v1/push", want: true},
+		{name: "private HTTP", url: "http://10.0.0.4:3100/loki/api/v1/push", want: true},
+		{name: "loopback HTTP", url: "http://127.0.0.1:3100/loki/api/v1/push", want: true},
+		{name: "public HTTP", url: "http://192.0.2.10/loki/api/v1/push", want: false},
+		{name: "wrong path", url: "https://logs.example.test/api/v1/push", want: false},
+		{name: "credentials in URL", url: "https://user:pass@logs.example.test/loki/api/v1/push", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ValidLokiPushURL(test.url); got != test.want {
+				t.Fatalf("ValidLokiPushURL(%q) = %t, want %t", test.url, got, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateRemoteLokiDisablesInvalidConfiguration(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Metrics.Loki.Enabled = true
+	cfg.Metrics.Loki.URL = "http://192.0.2.10/loki/api/v1/push"
+	cfg.validateRemoteMetrics()
+	if cfg.Metrics.Loki.Enabled {
+		t.Fatal("public HTTP Loki target stayed enabled")
+	}
+	cfg.Metrics.Loki = RemoteLoki{Enabled: true, URL: "https://logs.example.test/loki/api/v1/push", Username: "user", Password: "pass", Token: LokiToken{Push: "bearer"}}
+	cfg.warnings = nil
+	cfg.validateRemoteMetrics()
+	if cfg.Metrics.Loki.Enabled {
+		t.Fatal("ambiguous bearer and Basic authentication stayed enabled")
 	}
 }
 
@@ -780,6 +818,15 @@ func TestValidateI18nEmptyListDefaultsToEveryEmbeddedLocale(t *testing.T) {
 	}
 }
 
+func TestValidateAcceptsApacheCommonAccessFormat(t *testing.T) {
+	c := DefaultConfig()
+	c.Logs.Access.Format = "apache_common"
+	c.Validate()
+	if c.Logs.Access.Format != "apache_common" {
+		t.Fatalf("access format = %q, want apache_common", c.Logs.Access.Format)
+	}
+}
+
 func TestValidateWarnsAndReplaces(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -788,55 +835,55 @@ func TestValidateWarnsAndReplaces(t *testing.T) {
 	}{
 		{
 			name:   "unknown log level",
-			mutate: func(c *Config) { c.Server.Logs.Level = "chatty" },
+			mutate: func(c *Config) { c.Logs.Level = "chatty" },
 			check: func(t *testing.T, c *Config) {
-				if c.Server.Logs.Level != DefaultConfig().Server.Logs.Level {
-					t.Fatalf("level = %q, want the default", c.Server.Logs.Level)
+				if c.Logs.Level != DefaultConfig().Logs.Level {
+					t.Fatalf("level = %q, want the default", c.Logs.Level)
 				}
 			},
 		},
 		{
 			name:   "unknown access log format",
-			mutate: func(c *Config) { c.Server.Logs.Access.Format = "w3c" },
+			mutate: func(c *Config) { c.Logs.Access.Format = "w3c" },
 			check: func(t *testing.T, c *Config) {
-				if c.Server.Logs.Access.Format != DefaultConfig().Server.Logs.Access.Format {
-					t.Fatalf("format = %q, want the default", c.Server.Logs.Access.Format)
+				if c.Logs.Access.Format != DefaultConfig().Logs.Access.Format {
+					t.Fatalf("format = %q, want the default", c.Logs.Access.Format)
 				}
 			},
 		},
 		{
 			name:   "audit format is forced to json",
-			mutate: func(c *Config) { c.Server.Logs.Audit.Format = "text" },
+			mutate: func(c *Config) { c.Logs.Audit.Format = "text" },
 			check: func(t *testing.T, c *Config) {
-				if c.Server.Logs.Audit.Format != "json" {
-					t.Fatalf("audit format = %q, want json", c.Server.Logs.Audit.Format)
+				if c.Logs.Audit.Format != "json" {
+					t.Fatalf("audit format = %q, want json", c.Logs.Audit.Format)
 				}
 			},
 		},
 		{
 			name:   "log filename may not carry a path",
-			mutate: func(c *Config) { c.Server.Logs.Server.Filename = "../../etc/passwd" },
+			mutate: func(c *Config) { c.Logs.Server.Filename = "../../etc/passwd" },
 			check: func(t *testing.T, c *Config) {
-				if c.Server.Logs.Server.Filename != DefaultConfig().Server.Logs.Server.Filename {
-					t.Fatalf("filename = %q, want the default", c.Server.Logs.Server.Filename)
+				if c.Logs.Server.Filename != DefaultConfig().Logs.Server.Filename {
+					t.Fatalf("filename = %q, want the default", c.Logs.Server.Filename)
 				}
 			},
 		},
 		{
 			name:   "invalid rotation policy",
-			mutate: func(c *Config) { c.Server.Logs.Server.Rotate = "hourly" },
+			mutate: func(c *Config) { c.Logs.Rotate = "hourly" },
 			check: func(t *testing.T, c *Config) {
-				if !ValidRotate(c.Server.Logs.Server.Rotate) {
-					t.Fatalf("rotate = %q, want a valid policy", c.Server.Logs.Server.Rotate)
+				if !ValidRotate(c.Logs.Rotate) {
+					t.Fatalf("rotate = %q, want a valid policy", c.Logs.Rotate)
 				}
 			},
 		},
 		{
 			name:   "invalid retention policy",
-			mutate: func(c *Config) { c.Server.Logs.Server.Keep = "always" },
+			mutate: func(c *Config) { c.Logs.Keep = "always" },
 			check: func(t *testing.T, c *Config) {
-				if !ValidKeep(c.Server.Logs.Server.Keep) {
-					t.Fatalf("keep = %q, want a valid policy", c.Server.Logs.Server.Keep)
+				if !ValidKeep(c.Logs.Keep) {
+					t.Fatalf("keep = %q, want a valid policy", c.Logs.Keep)
 				}
 			},
 		},
@@ -975,14 +1022,14 @@ func TestValidateCanonicalizesDriverAlias(t *testing.T) {
 
 func TestValidateNeverFailsStartup(t *testing.T) {
 	c := &Config{}
-	c.Server.Logs.Level = "\x00"
+	c.Logs.Level = "\x00"
 	c.Server.Database.Type = "!!"
 	c.Server.Cache.Type = "??"
 	c.Server.Session.SameSite = "??"
 	c.Validate()
 	def := DefaultConfig()
-	if c.Server.Logs.Level != def.Server.Logs.Level {
-		t.Fatalf("level = %q, want the default", c.Server.Logs.Level)
+	if c.Logs.Level != def.Logs.Level {
+		t.Fatalf("level = %q, want the default", c.Logs.Level)
 	}
 	if c.Server.Database.Type != def.Server.Database.Type {
 		t.Fatalf("driver = %q, want the default", c.Server.Database.Type)

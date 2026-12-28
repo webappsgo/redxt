@@ -151,6 +151,28 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 	if err := enforceCombinedRestoreLimits(combinedExpandedSize, combinedFileCount, combinedArchiveSize, s.restoreLimits()); err != nil {
 		return nil, err
 	}
+	remoteTarget := config.NormalizeDatabaseDriver(s.DatabaseConfig.Type)
+	if remoteTarget == "" {
+		remoteTarget = database.DriverSQLite
+	}
+	remoteDB := (*database.DB)(nil)
+	remoteHasData := false
+	if remoteTarget != database.DriverSQLite {
+		remoteDB, err = database.OpenServer(s.DatabaseConfig, s.Paths.DB)
+		if err != nil {
+			return nil, fmt.Errorf("backup: open remote restore target: %w", err)
+		}
+		defer func() { _ = remoteDB.Close() }()
+		remoteHasData, err = database.RemoteApplicationData(context.Background(), remoteDB)
+		if err != nil {
+			return nil, err
+		}
+		if manifestHasSQLiteSource(report.Manifest) && !remoteHasData {
+			if err := seedVerifiedSQLiteArchive(context.Background(), remoteDB, entries, tmpDir); err != nil {
+				return nil, err
+			}
+		}
+	}
 	operatorToken, err := s.targetOperatorToken()
 	if err != nil {
 		return nil, err
@@ -221,6 +243,9 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 		if e.Name == appSecretsFile {
 			continue
 		}
+		if remoteDB != nil && (e.Name == database.ServerDBFile || e.Name == database.UsersDBFile) {
+			continue
+		}
 		if e.Name == "server.yml" && (externalCert || externalKey) {
 			certPath, keyPath := "", ""
 			if externalCert {
@@ -254,6 +279,16 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 	for _, entry := range entries {
 		if entry.Name != appSecretsFile {
 			continue
+		}
+		if remoteDB != nil {
+			if err := database.EnsureServerSchema(context.Background(), remoteDB); err != nil {
+				return nil, fmt.Errorf("backup: prepare remote application-secret database: %w", err)
+			}
+			err = restoreRemoteAppSecretsIfEmpty(context.Background(), remoteDB, entry.Data)
+			if err != nil {
+				return nil, err
+			}
+			break
 		}
 		db, err := database.OpenServer(s.DatabaseConfig, s.Paths.DB)
 		if err != nil {
@@ -291,6 +326,51 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 		"restored_by": actorOr(opts.RestoredBy),
 	}, opts.AuditSource)
 	return result, nil
+}
+
+func manifestHasSQLiteSource(manifest Manifest) bool {
+	if manifest.SourceDriver != "" {
+		return config.NormalizeDatabaseDriver(manifest.SourceDriver) == database.DriverSQLite
+	}
+	hasServer, hasUsers := false, false
+	for _, name := range manifest.Contents {
+		hasServer = hasServer || name == database.ServerDBFile
+		hasUsers = hasUsers || name == database.UsersDBFile
+	}
+	return hasServer && hasUsers
+}
+
+func seedVerifiedSQLiteArchive(ctx context.Context, target *database.DB, entries []fileEntry, tempDir string) error {
+	var serverData, usersData []byte
+	for _, entry := range entries {
+		switch entry.Name {
+		case database.ServerDBFile:
+			serverData = entry.Data
+		case database.UsersDBFile:
+			usersData = entry.Data
+		}
+	}
+	if len(serverData) == 0 || len(usersData) == 0 {
+		return fmt.Errorf("backup: SQLite source archive is missing server.db or users.db required to seed the remote database")
+	}
+	serverPath := filepath.Join(tempDir, "restore-seed-server.db")
+	usersPath := filepath.Join(tempDir, "restore-seed-users.db")
+	if err := os.WriteFile(serverPath, serverData, 0o600); err != nil {
+		return fmt.Errorf("backup: stage restored server database: %w", err)
+	}
+	if err := os.WriteFile(usersPath, usersData, 0o600); err != nil {
+		return fmt.Errorf("backup: stage restored users database: %w", err)
+	}
+	if err := database.EnsureServerSchema(ctx, target); err != nil {
+		return fmt.Errorf("backup: prepare remote server schema for restore: %w", err)
+	}
+	if err := database.EnsureUsersSchema(ctx, target); err != nil {
+		return fmt.Errorf("backup: prepare remote users schema for restore: %w", err)
+	}
+	if err := database.SeedRemoteFromSQLite(ctx, target, serverPath, usersPath); err != nil {
+		return fmt.Errorf("backup: seed empty remote database from SQLite archive: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) storeRestoreSetupToken(token string) error {

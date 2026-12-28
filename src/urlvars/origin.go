@@ -27,6 +27,7 @@ func (r *Resolver) IsOwnOrigin(origin string, req *http.Request, overlayHosts ..
 	domains := append([]string(nil), r.domains...)
 	hostname := r.hostname
 	onion := r.onion
+	i2p := r.i2p
 	learnedSchemes := make(map[string]string, len(r.learnedOriginSchemes)+len(r.lastOriginWrite))
 	for host, scheme := range r.learnedOriginSchemes {
 		learnedSchemes[host] = scheme
@@ -39,7 +40,10 @@ func (r *Resolver) IsOwnOrigin(origin string, req *http.Request, overlayHosts ..
 	if configured, valid := canonicalOrigin(publicOrigin); valid && configured == target {
 		return true
 	}
-	if originForListenerHost(target, onion, httpPort, httpsPort, httpsServing) {
+	if originForHost(target, onion, "http", "") {
+		return true
+	}
+	if originForHost(target, i2p, "http", "") {
 		return true
 	}
 	for _, host := range domains {

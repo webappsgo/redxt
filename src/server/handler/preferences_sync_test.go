@@ -129,6 +129,15 @@ func TestGuestPreferencesAPIReadShapeAndSaveValidation(t *testing.T) {
 	if len(response.Data) != 3 || response.Data["theme"] == nil || response.Data["lang"] == nil || response.Data["prefs"] == nil || response.Data["url"] != nil || response.Data["code"] != nil {
 		t.Fatalf("GET guest preferences has wrong fields: %v", response.Data)
 	}
+	pageRequest := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	pageRequest.Header.Set("Accept", "application/json")
+	pageRequest.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	pageRequest.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	pageResponse := httptest.NewRecorder()
+	ts.mux.ServeHTTP(pageResponse, pageRequest)
+	if pageResponse.Code != http.StatusOK || pageResponse.Body.String() != read.Body.String() {
+		t.Fatalf("Preferences page JSON = %d %s, want paired API response %s", pageResponse.Code, pageResponse.Body.String(), read.Body.String())
+	}
 
 	bad := ts.do(t, http.MethodPost, ts.base+"/server/preferences", url.Values{"theme": {"invalid"}})
 	if bad.Code != http.StatusBadRequest {

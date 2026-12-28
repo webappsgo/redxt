@@ -379,9 +379,12 @@ func persistableSecretValues(cfg *Config) []storedSecret {
 		}
 	}
 	add("data.cve.api_key", cfg.Data.CVE.APIKey)
-	add("server.metrics.auth.tokens.prometheus", cfg.Server.Metrics.Auth.Tokens.Prometheus)
-	add("server.metrics.auth.tokens.grafana", cfg.Server.Metrics.Auth.Tokens.Grafana)
-	add("server.metrics.auth.tokens.loki", cfg.Server.Metrics.Auth.Tokens.Loki)
+	add("metrics.prometheus.token", cfg.Metrics.Prometheus.Token)
+	add("metrics.grafana.token", cfg.Metrics.Grafana.Token)
+	add("metrics.loki.token.push", cfg.Metrics.Loki.Token.Push)
+	add("metrics.loki.token.pull", cfg.Metrics.Loki.Token.Pull)
+	add("metrics.loki.username", cfg.Metrics.Loki.Username)
+	add("metrics.loki.password", cfg.Metrics.Loki.Password)
 	if providers := providerSecretEntries(cfg.Server.Auth.OIDC.Providers, "client_secret"); len(providers) > 0 {
 		values = append(values, storedSecret{path: []string{"server", "auth", "oidc", "providers"}, value: providers})
 	}
@@ -411,6 +414,53 @@ func persistableSecretValues(cfg *Config) []storedSecret {
 		}
 	}
 	return values
+}
+
+// RedactionValues returns configured secret strings for remote log scrubbing.
+func (c *Config) RedactionValues() []string {
+	if c == nil {
+		return nil
+	}
+	values := make(map[string]struct{})
+	var collect func(any)
+	collect = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			if typed != "" {
+				values[typed] = struct{}{}
+			}
+		case map[string]string:
+			for _, item := range typed {
+				collect(item)
+			}
+		case map[string]any:
+			for _, item := range typed {
+				collect(item)
+			}
+		case []any:
+			for _, item := range typed {
+				collect(item)
+			}
+		case []map[string]any:
+			for _, item := range typed {
+				collect(item)
+			}
+		}
+	}
+	for _, secret := range persistableSecretValues(c) {
+		collect(secret.value)
+	}
+	result := make([]string, 0, len(values))
+	for value := range values {
+		result = append(result, value)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if len(result[i]) == len(result[j]) {
+			return result[i] < result[j]
+		}
+		return len(result[i]) > len(result[j])
+	})
+	return result
 }
 
 func hasPersistableSecrets(cfg *Config) bool {
@@ -557,6 +607,11 @@ func serverConfigWithoutSecrets(cfg *Config) Config {
 	copy.Server.SSL.LetsEncrypt.DNSCredentials = nil
 	copy.Data.CVE.APIKey = ""
 	copy.Server.Metrics.Auth.Tokens = MetricsTokens{}
+	copy.Metrics.Prometheus.Token = ""
+	copy.Metrics.Grafana.Token = ""
+	copy.Metrics.Loki.Token = LokiToken{}
+	copy.Metrics.Loki.Username = ""
+	copy.Metrics.Loki.Password = ""
 	copy.Server.Auth.OIDC.Providers = cloneProviderList(cfg.Server.Auth.OIDC.Providers)
 	copy.Server.Auth.LDAP.Providers = cloneProviderList(cfg.Server.Auth.LDAP.Providers)
 	copy.Server.Auth.SAML.Providers = cloneProviderList(cfg.Server.Auth.SAML.Providers)
@@ -722,9 +777,17 @@ func configuredSecretPaths() []configSecretPath {
 		{source: []string{"server", "pages", "contact", "captcha_secret_key"}, target: []string{"server", "pages", "contact", "captcha_secret_key"}},
 		{source: []string{"server", "ssl", "letsencrypt", "dns_credentials"}, target: []string{"server", "ssl", "letsencrypt", "dns_credentials"}},
 		{source: []string{"data", "cve", "api_key"}, target: []string{"data", "cve", "api_key"}},
-		{source: []string{"server", "metrics", "auth", "tokens", "prometheus"}, target: []string{"server", "metrics", "auth", "tokens", "prometheus"}},
-		{source: []string{"server", "metrics", "auth", "tokens", "grafana"}, target: []string{"server", "metrics", "auth", "tokens", "grafana"}},
-		{source: []string{"server", "metrics", "auth", "tokens", "loki"}, target: []string{"server", "metrics", "auth", "tokens", "loki"}},
+		{source: []string{"server", "metrics", "auth", "tokens", "prometheus"}, target: []string{"metrics", "prometheus", "token"}},
+		{source: []string{"server", "metrics", "auth", "tokens", "grafana"}, target: []string{"metrics", "grafana", "token"}},
+		{source: []string{"server", "metrics", "auth", "tokens", "loki"}, target: []string{"metrics", "loki", "token", "pull"}},
+		{source: []string{"logs", "loki", "auth_bearer_token"}, target: []string{"metrics", "loki", "token", "push"}},
+		{source: []string{"server", "logs", "loki", "auth_bearer_token"}, target: []string{"metrics", "loki", "token", "push"}},
+		{source: []string{"metrics", "prometheus", "token"}, target: []string{"metrics", "prometheus", "token"}},
+		{source: []string{"metrics", "grafana", "token"}, target: []string{"metrics", "grafana", "token"}},
+		{source: []string{"metrics", "loki", "token", "push"}, target: []string{"metrics", "loki", "token", "push"}},
+		{source: []string{"metrics", "loki", "token", "pull"}, target: []string{"metrics", "loki", "token", "pull"}},
+		{source: []string{"metrics", "loki", "username"}, target: []string{"metrics", "loki", "username"}},
+		{source: []string{"metrics", "loki", "password"}, target: []string{"metrics", "loki", "password"}},
 		{source: []string{"server", "auth", "oidc", "providers"}, target: []string{"server", "auth", "oidc", "providers"}},
 		{source: []string{"server", "auth", "ldap", "providers"}, target: []string{"server", "auth", "ldap", "providers"}},
 		{source: []string{"server", "auth", "saml", "providers"}, target: []string{"server", "auth", "saml", "providers"}},

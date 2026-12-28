@@ -31,9 +31,9 @@ import (
 // warning is recorded.
 var (
 	validLogLevels       = LogLevels
-	validAccessFormats   = []string{"apache", "nginx", "json", "custom"}
-	validTextFormats     = []string{"text", "json", "custom"}
-	validSecurityFormats = []string{"fail2ban", "syslog", "cef", "json", "text", "custom"}
+	validAccessFormats   = []string{"apache", "apache_common", "nginx", "json", "custom"}
+	validTextFormats     = []string{"text", "json"}
+	validSecurityFormats = []string{"fail2ban", "syslog", "cef", "json", "text"}
 	validRotate          = []string{"never", "daily", "weekly", "monthly", "yearly"}
 	validCacheTypes      = CacheTypes
 	validDatabaseTypes   = DatabaseDrivers
@@ -98,6 +98,7 @@ func (c *Config) Validate() bool {
 	c.validateScheduler(def)
 	c.validateGeoIP(def)
 	c.validateMetrics(def)
+	c.validateRemoteMetrics()
 	c.validateBackup(def)
 	c.validateRestore(def)
 	c.validateUpdate(def)
@@ -183,7 +184,7 @@ func (c *Config) validateDirectories() {
 	}{
 		{name: "data.dir", value: &c.Data.Dir},
 		{name: "cache.dir", value: &c.CachePath.Dir},
-		{name: "log.dir", value: &c.LogPath.Dir},
+		{name: "log.dir", value: &c.Logs.Dir},
 		{name: "backup.dir", value: &c.BackupPath.Dir},
 	} {
 		if *setting.value == "" {
@@ -975,25 +976,82 @@ func isAlphaOnly(s string) bool {
 	return s != ""
 }
 
-// validateMetrics checks server.metrics.* per AI.md PART 21. Tokens
+// validateMetrics checks metrics.* per AI.md PART 21. Tokens
 // are free-form secrets and are never checked for shape; an empty
 // token simply disables that service per PART 21's "empty token =
 // service disabled" rule.
 func (c *Config) validateMetrics(def *Config) {
-	m := &c.Server.Metrics
+	m := &c.Metrics
+	if m.DurationBuckets == nil {
+		m.DurationBuckets = append([]float64(nil), def.Metrics.DurationBuckets...)
+	}
+	if m.SizeBuckets == nil {
+		m.SizeBuckets = append([]float64(nil), def.Metrics.SizeBuckets...)
+	}
 
-	if m.Loki.MaxEntries <= 0 {
-		m.Loki.MaxEntries = def.Server.Metrics.Loki.MaxEntries
-	}
-	if m.Loki.MaxAge <= 0 {
-		m.Loki.MaxAge = def.Server.Metrics.Loki.MaxAge
-	}
 	if len(m.DurationBuckets) == 0 {
-		m.DurationBuckets = append([]float64(nil), def.Server.Metrics.DurationBuckets...)
+		m.DurationBuckets = append([]float64(nil), def.Metrics.DurationBuckets...)
 	}
 	if len(m.SizeBuckets) == 0 {
-		m.SizeBuckets = append([]float64(nil), def.Server.Metrics.SizeBuckets...)
+		m.SizeBuckets = append([]float64(nil), def.Metrics.SizeBuckets...)
 	}
+	m.Auth = MetricsAuth{
+		AllowUnauthenticated: m.AllowUnauthenticated,
+		Tokens:               MetricsTokens{Prometheus: m.Prometheus.Token, Grafana: m.Grafana.Token, Loki: m.Loki.Token.Pull},
+	}
+	c.Server.Metrics = Metrics{
+		Enabled: m.Enabled, Root: m.Root, Auth: m.Auth,
+		IncludeSystem: m.IncludeSystem, IncludeRuntime: m.IncludeRuntime,
+		DurationBuckets: append([]float64(nil), m.DurationBuckets...),
+		SizeBuckets:     append([]float64(nil), m.SizeBuckets...),
+	}
+}
+
+func (c *Config) validateRemoteMetrics() {
+	loki := &c.Metrics.Loki
+	loki.URL = strings.TrimSpace(loki.URL)
+	loki.Tenant = strings.TrimSpace(loki.Tenant)
+	loki.Username = strings.TrimSpace(loki.Username)
+	loki.Environment = strings.TrimSpace(loki.Environment)
+	if loki.Token.Pull == "" {
+		loki.Token.Pull = c.Metrics.Auth.Tokens.Loki
+	} else if c.Metrics.Auth.Tokens.Loki == "" {
+		c.Metrics.Auth.Tokens.Loki = loki.Token.Pull
+	}
+	c.Metrics.Prometheus.Token = c.Metrics.Auth.Tokens.Prometheus
+	c.Metrics.Grafana.Token = c.Metrics.Auth.Tokens.Grafana
+	c.Metrics.Auth.Tokens.Loki = loki.Token.Pull
+	c.Server.Metrics.Auth.Tokens = c.Metrics.Auth.Tokens
+	if !loki.Enabled {
+		return
+	}
+	parsed, err := url.Parse(loki.URL)
+	if err != nil || !validLokiPushURL(parsed) || (loki.Username != "" && loki.Token.Push != "") || (loki.Username == "") != (loki.Password == "") {
+		c.warnf("invalid metrics.loki settings, disabling outbound Loki")
+		loki.Enabled = false
+	}
+}
+
+func validLokiPushURL(parsed *url.URL) bool {
+	if parsed == nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || !strings.HasSuffix(strings.TrimSuffix(parsed.Path, "/"), "/loki/api/v1/push") {
+		return false
+	}
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return false
+	}
+	if parsed.Scheme == "http" {
+		ip := net.ParseIP(parsed.Hostname())
+		if ip != nil && !ip.IsPrivate() && !ip.IsLoopback() {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidLokiPushURL reports whether raw is a safe full Loki push endpoint.
+func ValidLokiPushURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && validLokiPushURL(parsed)
 }
 
 // validateBackup checks server.backup.* per AI.md PART 22. Encryption is
@@ -1045,10 +1103,8 @@ var bandwidthRatePattern = regexp.MustCompile(`^\d+\s*(KB|MB)$`)
 // form PART 32.1 accepts for max_monthly_bandwidth.
 var monthlyBandwidthPattern = regexp.MustCompile(`^(\d+\s*(GB|TB)|unlimited)$`)
 
-// validateTor checks server.tor.* per AI.md PART 32.1. Nothing here can
-// disable the hidden service: PART 32.1 gives it no toggle, so an
-// unusable value falls back to its default instead of switching Tor
-// off.
+// validateTor checks server.tor.* per AI.md PART 32.1. Invalid optional
+// values fall back to their defaults without changing the enabled flag.
 func (c *Config) validateTor(def *Config) {
 	t := &c.Server.Tor
 	d := def.Server.Tor
@@ -1095,7 +1151,6 @@ func (c *Config) validateI2P(def *Config) {
 	c.clampInt(&i.InboundQuantity, d.InboundQuantity, 1, 16, "i2p.inbound_quantity")
 	c.clampInt(&i.OutboundQuantity, d.OutboundQuantity, 1, 16, "i2p.outbound_quantity")
 	c.clampInt(&i.SignatureType, d.SignatureType, 0, 11, "i2p.signature_type")
-	c.clampInt(&i.BootstrapTimeout, d.BootstrapTimeout, 30, 600, "i2p.bootstrap_timeout")
 }
 
 // clampInt replaces an out-of-range value with fallback and records a
@@ -2307,25 +2362,120 @@ func (c *Config) validateCache(def *Config) {
 // validateLogs checks the log level and every per-file format,
 // rotation, and retention policy.
 func (c *Config) validateLogs(def *Config) {
-	l := &c.Server.Logs
-	d := def.Server.Logs
+	l := &c.Logs
+	d := def.Logs
 
 	l.Level = strings.ToLower(strings.TrimSpace(l.Level))
-	if !contains(validLogLevels, l.Level) {
-		c.warnf("invalid server.logs.level %q, using %q", l.Level, d.Level)
+	if l.Level != "" && !contains(validLogLevels, l.Level) {
+		c.warnf("invalid log.level %q, using %q", l.Level, d.Level)
 		l.Level = d.Level
 	}
+	if !ValidRotate(l.Rotate) {
+		c.warnf("invalid log.rotate %q, using %q", l.Rotate, d.Rotate)
+		l.Rotate = d.Rotate
+	}
+	if !ValidKeep(l.Keep) {
+		c.warnf("invalid log.keep %q, using %q", l.Keep, d.Keep)
+		l.Keep = d.Keep
+	}
+	if l.Access.Custom == "" {
+		l.Access.Custom = l.Custom
+	}
+	if !ValidRotate(l.Access.Rotate) {
+		c.warnf("invalid log.access.rotate %q, using %q", l.Access.Rotate, d.Access.Rotate)
+		l.Access.Rotate = d.Access.Rotate
+	}
+	l.Access.LogFile.Rotate = l.Access.Rotate
+	l.Access.LogFile.Keep = l.Keep
+	l.Server.Rotate, l.Server.Keep = l.Rotate, l.Keep
+	l.Error.Rotate, l.Error.Keep = l.Rotate, l.Keep
+	l.Security.Rotate, l.Security.Keep = l.Rotate, l.Keep
+	l.Debug.Rotate, l.Debug.Keep = l.Rotate, l.Keep
+	if !ValidRotate(l.Audit.Rotate) {
+		c.warnf("invalid log.audit.rotate %q, using %q", l.Audit.Rotate, d.Audit.Rotate)
+		l.Audit.Rotate = d.Audit.Rotate
+	}
+	if !ValidKeep(l.Audit.Keep) {
+		c.warnf("invalid log.audit.keep %q, using %q", l.Audit.Keep, d.Audit.Keep)
+		l.Audit.Keep = d.Audit.Keep
+	}
+	l.Audit.LogFile.Rotate, l.Audit.LogFile.Keep = l.Audit.Rotate, l.Audit.Keep
 
-	c.validateLogFile(&l.Access.LogFile, d.Access.LogFile, validAccessFormats, "server.logs.access")
-	c.validateLogFile(&l.Server, d.Server, validTextFormats, "server.logs.server")
-	c.validateLogFile(&l.Error, d.Error, validTextFormats, "server.logs.error")
+	c.validateLogFile(&l.Access.LogFile, d.Access.LogFile, validAccessFormats, "log.access")
+	c.validateLogFile(&l.Server, d.Server, validTextFormats, "log.server")
+	c.validateLogFile(&l.Error, d.Error, validTextFormats, "log.error")
 	l.Audit.Group = strings.TrimSpace(l.Audit.Group)
-	c.validateLogFile(&l.Security, d.Security, validSecurityFormats, "server.logs.security")
-	c.validateLogFile(&l.Debug.LogFile, d.Debug.LogFile, validTextFormats, "server.logs.debug")
+	c.validateLogFile(&l.Security, d.Security, validSecurityFormats, "log.security")
+	c.validateLogFile(&l.Debug.LogFile, d.Debug.LogFile, validTextFormats, "log.debug")
 
 	// The audit log must stay machine parseable, so json is the only
 	// accepted format regardless of what the file requests.
-	c.validateLogFile(&l.Audit.LogFile, d.Audit.LogFile, []string{"json"}, "server.logs.audit")
+	c.validateLogFile(&l.Audit.LogFile, d.Audit.LogFile, []string{"json"}, "log.audit")
+	if l.Access.LogFile.Custom == "" && l.Access.LogFile.Format == "custom" {
+		c.warnf("log.access.type is custom without log.access.custom or log.custom; using apache")
+		l.Access.LogFile.Format = "apache"
+	}
+	c.validateSyslog(&l.Syslog, d.Syslog)
+}
+
+func (c *Config) validateSyslog(value *SyslogLog, defaults SyslogLog) {
+	value.Address = strings.TrimSpace(value.Address)
+	value.Transport = strings.ToLower(strings.TrimSpace(value.Transport))
+	if value.Transport != "udp" && value.Transport != "tcp" && value.Transport != "tls" {
+		c.warnf("invalid log.syslog.transport %q, using %q", value.Transport, defaults.Transport)
+		value.Transport = defaults.Transport
+	}
+	if value.Enabled && !validSyslogAddress(value.Address, value.Transport) {
+		c.warnf("invalid log.syslog.address %q, disabling syslog", value.Address)
+		value.Enabled = false
+	}
+	value.AppName = strings.TrimSpace(value.AppName)
+	if len(value.AppName) == 0 || len(value.AppName) > 48 || strings.ContainsAny(value.AppName, " \t\r\n") {
+		c.warnf("invalid log.syslog.app_name, using %q", defaults.AppName)
+		value.AppName = defaults.AppName
+	}
+	if !contains([]string{"kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv", "ftp", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"}, value.Facility) {
+		c.warnf("invalid log.syslog.facility %q, using %q", value.Facility, defaults.Facility)
+		value.Facility = defaults.Facility
+	}
+	for _, field := range []*string{&value.TLSCAFile, &value.TLSClientCert, &value.TLSClientKey} {
+		*field = strings.TrimSpace(*field)
+		if *field != "" && (filepath.Base(*field) != *field || strings.ContainsAny(*field, `/\\`)) {
+			c.warnf("invalid log.syslog TLS file name, clearing it")
+			*field = ""
+		}
+	}
+	if value.Transport == "tls" && (value.TLSClientCert == "") != (value.TLSClientKey == "") {
+		c.warnf("log.syslog TLS client certificate and key must be configured together")
+		value.TLSClientCert = defaults.TLSClientCert
+		value.TLSClientKey = defaults.TLSClientKey
+	}
+}
+
+func validSyslogAddress(address, transport string) bool {
+	if strings.HasPrefix(address, "/") {
+		return filepath.IsAbs(address) && transport != "tls" && !strings.ContainsAny(address, " \t\r\n")
+	}
+	if address == "" || strings.ContainsAny(address, " \t\r\n") {
+		return false
+	}
+	if host, port, err := net.SplitHostPort(address); err == nil {
+		portNumber, portErr := strconv.Atoi(port)
+		return host != "" && portErr == nil && portNumber >= 1 && portNumber <= 65535
+	}
+	host := strings.Trim(address, "[]")
+	return net.ParseIP(host) != nil || isPlausibleHostname(host)
+}
+
+// ValidateLogSettings validates and normalizes a candidate log settings tree
+// without changing the live configuration.
+func ValidateLogSettings(logs Logs) (Logs, error) {
+	candidate := &Config{Logs: logs}
+	candidate.validateLogs(DefaultConfig())
+	if len(candidate.warnings) > 0 {
+		return logs, fmt.Errorf("%s", strings.Join(candidate.warnings, "; "))
+	}
+	return candidate.Logs, nil
 }
 
 // validateLogFile checks one log destination against its permitted
@@ -2334,7 +2484,7 @@ func (c *Config) validateLogFile(f *LogFile, d LogFile, formats []string, name s
 	if strings.TrimSpace(f.Filename) == "" {
 		f.Filename = d.Filename
 	}
-	if strings.ContainsAny(f.Filename, `/\`) || (name == "server.logs.audit" && !validAuditFilename(f.Filename)) {
+	if strings.ContainsAny(f.Filename, `/\`) || (name == "log.audit" && !validAuditFilename(f.Filename)) {
 		c.warnf("invalid %s.filename %q (path separators are not allowed), using %q", name, f.Filename, d.Filename)
 		f.Filename = d.Filename
 	}
@@ -2344,11 +2494,6 @@ func (c *Config) validateLogFile(f *LogFile, d LogFile, formats []string, name s
 		c.warnf("invalid %s.format %q, using %q", name, f.Format, d.Format)
 		f.Format = d.Format
 	}
-	if f.Format == "custom" && strings.TrimSpace(f.Custom) == "" {
-		c.warnf("%s.format is custom but %s.custom is empty, using %q", name, name, d.Format)
-		f.Format = d.Format
-	}
-
 	if !ValidRotate(f.Rotate) {
 		c.warnf("invalid %s.rotate %q, using %q", name, f.Rotate, d.Rotate)
 		f.Rotate = d.Rotate
@@ -2646,13 +2791,22 @@ func EnsureOperatorToken(c *Config, generate func() (string, error)) (bool, erro
 // caller supplies security.RandomString and adds the mtr_ prefix because
 // metrics credentials are deliberately separate from admin/user/org tokens.
 func EnsureMetricsTokens(c *Config, generate func() (string, error)) ([]string, error) {
+	if c.Metrics.Prometheus.Token == "" {
+		c.Metrics.Prometheus.Token = c.Server.Metrics.Auth.Tokens.Prometheus
+	}
+	if c.Metrics.Grafana.Token == "" {
+		c.Metrics.Grafana.Token = c.Server.Metrics.Auth.Tokens.Grafana
+	}
+	if c.Metrics.Loki.Token.Pull == "" {
+		c.Metrics.Loki.Token.Pull = c.Server.Metrics.Auth.Tokens.Loki
+	}
 	entries := []struct {
 		name  string
 		value *string
 	}{
-		{name: "server.metrics.auth.tokens.prometheus", value: &c.Server.Metrics.Auth.Tokens.Prometheus},
-		{name: "server.metrics.auth.tokens.grafana", value: &c.Server.Metrics.Auth.Tokens.Grafana},
-		{name: "server.metrics.auth.tokens.loki", value: &c.Server.Metrics.Auth.Tokens.Loki},
+		{name: "metrics.prometheus.token", value: &c.Metrics.Prometheus.Token},
+		{name: "metrics.grafana.token", value: &c.Metrics.Grafana.Token},
+		{name: "metrics.loki.token.pull", value: &c.Metrics.Loki.Token.Pull},
 	}
 	var created []string
 	for _, entry := range entries {
@@ -2666,6 +2820,8 @@ func EnsureMetricsTokens(c *Config, generate func() (string, error)) ([]string, 
 		*entry.value = value
 		created = append(created, entry.name)
 	}
+	c.Metrics.Auth.Tokens = MetricsTokens{Prometheus: c.Metrics.Prometheus.Token, Grafana: c.Metrics.Grafana.Token, Loki: c.Metrics.Loki.Token.Pull}
+	c.Server.Metrics.Auth = c.Metrics.Auth
 	return created, nil
 }
 

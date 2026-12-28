@@ -242,7 +242,7 @@ func (s *Server) reloadConfigFromFiles() error {
 	if err := s.reloadSchedulerConfiguration(context.Background(), s.Config.Server.Scheduler, loaded.Server.Scheduler); err != nil {
 		return err
 	}
-	oldLogs := s.Config.Server.Logs
+	oldLogs := s.Config.Logs
 	oldOutputColor := s.Config.Server.Output.Color
 	oldLimits := s.Config.Server.Limits
 	s.Config.ReplaceFrom(loaded)
@@ -258,7 +258,7 @@ func (s *Server) reloadConfigFromFiles() error {
 	if s.URLVars != nil {
 		s.URLVars.SetURLSettings(s.Config.Server.PublicOrigin, s.Config.Server.URLDetection)
 	}
-	if s.HTTP != nil && (!reflect.DeepEqual(oldLogs, s.Config.Server.Logs) || oldOutputColor != s.Config.Server.Output.Color) {
+	if s.HTTP != nil && (!reflect.DeepEqual(oldLogs, s.Config.Logs) || oldOutputColor != s.Config.Server.Output.Color) {
 		if err := s.reconfigureLoggerFromCurrentConfig(); err != nil {
 			if s.Log != nil {
 				s.Log.Warnf("Configuration reloaded but the active logger could not be replaced")

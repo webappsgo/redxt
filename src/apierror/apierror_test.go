@@ -18,7 +18,7 @@ func TestHTTPStatus(t *testing.T) {
 		want int
 	}{
 		{name: "bad request", code: CodeBadRequest, want: 400},
-		{name: "validation failed", code: CodeValidationFailed, want: 400},
+		{name: "validation failed", code: CodeValidationFailed, want: 422},
 		{name: "unauthorized", code: CodeUnauthorized, want: 401},
 		{name: "token expired", code: CodeTokenExpired, want: 401},
 		{name: "token invalid", code: CodeTokenInvalid, want: 401},
@@ -29,6 +29,7 @@ func TestHTTPStatus(t *testing.T) {
 		{name: "account locked", code: CodeAccountLocked, want: 403},
 		{name: "not found", code: CodeNotFound, want: 404},
 		{name: "method not allowed", code: CodeMethodNotAllowed, want: 405},
+		{name: "not acceptable", code: CodeNotAcceptable, want: 406},
 		{name: "conflict", code: CodeConflict, want: 409},
 		{name: "cluster not ready", code: CodeClusterNotReady, want: 409},
 		{name: "rate limited", code: CodeRateLimited, want: 429},
@@ -64,6 +65,7 @@ func TestDefaultMessage(t *testing.T) {
 		{name: "account locked", code: CodeAccountLocked, want: "Account locked"},
 		{name: "not found", code: CodeNotFound, want: "Resource not found"},
 		{name: "method not allowed", code: CodeMethodNotAllowed, want: "Method not allowed"},
+		{name: "not acceptable", code: CodeNotAcceptable, want: "No representation matches the Accept header"},
 		{name: "conflict", code: CodeConflict, want: "Resource already exists"},
 		{name: "cluster not ready", code: CodeClusterNotReady, want: "Cluster prerequisites are not complete"},
 		{name: "rate limited", code: CodeRateLimited, want: "Too many requests"},
@@ -127,7 +129,7 @@ func TestSendError(t *testing.T) {
 			name: "validation with details",
 			err: Newf(CodeValidationFailed, "Invalid email address").
 				WithDetails(map[string]any{"field": "email"}),
-			wantStatus: 400,
+			wantStatus: 422,
 			wantBody:   `{"ok":false,"error":"VALIDATION_FAILED","message":"Invalid email address","details":{"field":"email"}}`,
 		},
 		{

@@ -1,14 +1,163 @@
 package admin
 
 import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/redxt/src/externalauth"
 	"github.com/webappsgo/redxt/src/security"
 )
+
+func TestNewEnabledSAMLProviderGeneratesSecretBackedCertificate(t *testing.T) {
+	providers, err := updateExternalAuthProviders("saml", nil, "", map[string]any{
+		"name": "corp", "idp_metadata_xml": "<EntityDescriptor/>", "cert_expiry_days": json.Number("3650"),
+	}, true)
+	if err != nil {
+		t.Fatalf("updateExternalAuthProviders() error = %v", err)
+	}
+	if len(providers) != 1 {
+		t.Fatalf("provider count = %d, want 1", len(providers))
+	}
+	provider := providers[0]
+	if provider["enabled"] != true || provider["auto_generate_cert"] != true {
+		t.Fatalf("provider defaults = enabled:%v auto_generate_cert:%v", provider["enabled"], provider["auto_generate_cert"])
+	}
+	certificatePEM, _ := provider["sp_certificate_pem"].(string)
+	privateKeyPEM, _ := provider["sp_private_key_pem"].(string)
+	if err := externalauth.ValidateSAMLSPCertificatePair(certificatePEM, privateKeyPEM); err != nil {
+		t.Fatalf("generated SAML certificate pair is invalid: %v", err)
+	}
+	if _, exposed := redactExternalAuthProvider("saml", provider)["sp_private_key_pem"]; exposed {
+		t.Fatal("provider response exposed its generated private key")
+	}
+}
+
+func TestSAMLProviderCertificateAPIRouteRegeneratesPair(t *testing.T) {
+	h, _, _ := newTestHandler(t, nil)
+	encryptionKey, err := security.GenerateEncryptionKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Server.Security.EncryptionKey = encryptionKey
+	provider, err := updateExternalAuthProviders("saml", nil, "", map[string]any{
+		"name": "corp", "idp_metadata_xml": "<EntityDescriptor/>",
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Server.Auth.SAML.Providers = provider
+	oldKey, _ := provider[0]["sp_private_key_pem"].(string)
+	operatorToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Server.Token = operatorToken
+	api := jsonAPIForTest(h)
+	path := h.config.APIBasePath() + h.config.AdminBasePath() + "/security/auth/saml/providers/corp/certificate"
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"mode":"generate"}`))
+	request.Header.Set("Authorization", "Bearer "+operatorToken)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("certificate generation status=%d body=%s", response.Code, response.Body.String())
+	}
+	newKey, _ := h.config.Server.Auth.SAML.Providers[0]["sp_private_key_pem"].(string)
+	if newKey == "" || newKey == oldKey {
+		t.Fatal("certificate route did not replace the SP keypair")
+	}
+	if strings.Contains(response.Body.String(), newKey) {
+		t.Fatal("certificate route response exposed the SP private key")
+	}
+}
+
+func TestLDAPProviderTestRouteRequiresCredentials(t *testing.T) {
+	h, _, _ := newTestHandler(t, nil)
+	operatorToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Server.Token = operatorToken
+	h.config.Server.Auth.LDAP.Providers = []map[string]any{{
+		"name": "corp", "enabled": true, "server": "ldap://localhost:389",
+		"base_dn": "dc=example,dc=test", "user_filter": "(uid={username})", "tls_mode": "none",
+	}}
+	api := jsonAPIForTest(h)
+	path := h.config.APIBasePath() + h.config.AdminBasePath() + "/security/auth/ldap/providers/corp/test"
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"username":""}`))
+	request.Header.Set("Authorization", "Bearer "+operatorToken)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("LDAP test route status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestSAMLProviderCertificateAPIRouteUploadsMatchedPair(t *testing.T) {
+	h, _, _ := newTestHandler(t, nil)
+	encryptionKey, err := security.GenerateEncryptionKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Server.Security.EncryptionKey = encryptionKey
+	providers, err := updateExternalAuthProviders("saml", nil, "", map[string]any{
+		"name": "corp", "idp_metadata_xml": "<EntityDescriptor/>",
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Server.Auth.SAML.Providers = providers
+	certificatePEM, privateKeyPEM, err := externalauth.GenerateSAMLSPCertificate("corp-upload", 365)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorToken, err := security.GenerateToken(security.PrefixAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Server.Token = operatorToken
+	api := jsonAPIForTest(h)
+	path := h.config.APIBasePath() + h.config.AdminBasePath() + "/security/auth/saml/providers/corp/certificate"
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("mode", "upload"); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"certificate": certificatePEM, "private_key": privateKeyPEM} {
+		part, err := writer.CreateFormFile(name, name+".pem")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, path, &body)
+	request.Header.Set("Authorization", "Bearer "+operatorToken)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("certificate upload status=%d body=%s", response.Code, response.Body.String())
+	}
+	provider := h.config.Server.Auth.SAML.Providers[0]
+	if provider["auto_generate_cert"] != false || provider["sp_cert_path"] == "" || provider["sp_key_path"] == "" {
+		t.Fatalf("uploaded SAML pair was not configured as file-backed: %#v", provider)
+	}
+	if _, present := provider["sp_private_key_pem"]; present {
+		t.Fatal("admin-supplied private key was stored as a generated secret")
+	}
+}
 
 func TestExternalProviderSessionRevocationDefaultsToEnabled(t *testing.T) {
 	if !revokeExternalProviderSessions(map[string]any{}) {

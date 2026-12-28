@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,8 +12,7 @@ import (
 
 func TestHandlerRequiresTokenWhenNotAllowingUnauthenticated(t *testing.T) {
 	r := New("redxt")
-	loki := NewLokiBuffer(10, time.Hour)
-	h := NewHandler(r, "redxt", "redxt", loki, func() config.MetricsAuth {
+	h := NewHandler(r, "redxt", "redxt", func() config.MetricsAuth {
 		return config.MetricsAuth{Tokens: config.MetricsTokens{Prometheus: "secret"}}
 	})
 
@@ -42,8 +42,7 @@ func TestHandlerRequiresTokenWhenNotAllowingUnauthenticated(t *testing.T) {
 
 func TestHandlerEmptyTokenDisablesService(t *testing.T) {
 	r := New("redxt")
-	loki := NewLokiBuffer(10, time.Hour)
-	h := NewHandler(r, "redxt", "redxt", loki, func() config.MetricsAuth {
+	h := NewHandler(r, "redxt", "redxt", func() config.MetricsAuth {
 		return config.MetricsAuth{} // every token empty
 	})
 
@@ -61,9 +60,7 @@ func TestHandlerEmptyTokenDisablesService(t *testing.T) {
 func TestHandlerAllowUnauthenticatedServesEachService(t *testing.T) {
 	r := New("redxt")
 	r.RegisterApp(AppInfo{Version: "1.0.0"}, time.Now())
-	loki := NewLokiBuffer(10, time.Hour)
-	loki.Add(map[string]string{"app": "redxt"}, "hello", time.Now())
-	h := NewHandler(r, "redxt", "redxt", loki, func() config.MetricsAuth {
+	h := NewHandler(r, "redxt", "redxt", func() config.MetricsAuth {
 		return config.MetricsAuth{AllowUnauthenticated: true}
 	})
 
@@ -77,6 +74,29 @@ func TestHandlerAllowUnauthenticatedServesEachService(t *testing.T) {
 		if rec.Body.Len() == 0 {
 			t.Fatalf("%s: expected non-empty body", path)
 		}
+	}
+}
+
+func TestLokiEndpointReturnsDeliveryStatusWithoutLogContent(t *testing.T) {
+	h := NewHandler(New("redxt"), "redxt", "redxt", func() config.MetricsAuth {
+		return config.MetricsAuth{AllowUnauthenticated: true}
+	})
+	h.SetLokiStatus(func() LokiDeliveryStatus {
+		failure := "http_5xx"
+		return LokiDeliveryStatus{Enabled: true, State: "error", QueueDepth: 2, LastFailureCode: &failure}
+	})
+	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("response = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 5 || body["enabled"] != true || body["state"] != "error" || body["queue_depth"] != float64(2) || body["last_failure_code"] != "http_5xx" {
+		t.Fatalf("unexpected status response: %#v", body)
 	}
 }
 

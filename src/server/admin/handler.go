@@ -39,6 +39,7 @@ import (
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/dns"
 	"github.com/webappsgo/redxt/src/mode"
+	"github.com/webappsgo/redxt/src/overlay"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/scheduler"
 	"github.com/webappsgo/redxt/src/security"
@@ -117,6 +118,16 @@ type Options struct {
 	ResolveOrigin func(*http.Request) (string, string)
 	// OverlayAddresses returns the active onion and I2P hostnames.
 	OverlayAddresses func() (onion, i2p string)
+	// TorManager returns the current Tor manager after overlay startup.
+	TorManager func() *overlay.TorManager
+	// TorConfigChanged persists and applies the Tor runtime configuration.
+	TorConfigChanged func(config.Tor) error
+	// I2PManager returns the current I2P manager after overlay startup.
+	I2PManager func() *overlay.I2PManager
+	// I2PConfigChanged persists and applies the I2P runtime configuration.
+	I2PConfigChanged func(config.I2P) error
+	// I2PRegenerate queues an I2P destination regeneration and backend rebind.
+	I2PRegenerate func() error
 	// URLVars shares the server's live URL resolver when available.
 	URLVars *urlvars.Resolver
 	// AfterRestore queues a verified restore to run after listeners and
@@ -132,6 +143,8 @@ type Options struct {
 	Audit func(event, actor string, details map[string]any, success bool)
 	// AuditContext records API actions with the transport context.
 	AuditContext func(context.Context, string, string, map[string]any, bool)
+	// LogSettingsChanged applies persisted logging settings to the active logger.
+	LogSettingsChanged func() error
 	// FQDN returns the configured runtime server name for defaults and templates.
 	FQDN func() string
 	// Updates performs the verified PART 23 update check and installation flow.
@@ -199,6 +212,11 @@ type Handler struct {
 	clientIP                          func(*http.Request) string
 	resolveOrigin                     func(*http.Request) (string, string)
 	overlayAddresses                  func() (onion, i2p string)
+	torManager                        func() *overlay.TorManager
+	torConfigChanged                  func(config.Tor) error
+	i2pManager                        func() *overlay.I2PManager
+	i2pConfigChanged                  func(config.I2P) error
+	i2pRegenerate                     func() error
 	publicURLs                        *urlvars.Resolver
 	afterRestore                      func(func() error) bool
 	started                           time.Time
@@ -206,6 +224,7 @@ type Handler struct {
 	scheduler                         func() *scheduler.Scheduler
 	audit                             func(event, actor string, details map[string]any, success bool)
 	auditContext                      func(context.Context, string, string, map[string]any, bool)
+	logSettingsChanged                func() error
 	fqdn                              func() string
 	updates                           UpdateRunner
 	startedElevated                   bool
@@ -320,6 +339,11 @@ func New(opts Options) (*Handler, error) {
 		clientIP:                          opts.ClientIP,
 		resolveOrigin:                     opts.ResolveOrigin,
 		overlayAddresses:                  opts.OverlayAddresses,
+		torManager:                        opts.TorManager,
+		torConfigChanged:                  opts.TorConfigChanged,
+		i2pManager:                        opts.I2PManager,
+		i2pConfigChanged:                  opts.I2PConfigChanged,
+		i2pRegenerate:                     opts.I2PRegenerate,
 		publicURLs:                        publicURLs,
 		afterRestore:                      opts.AfterRestore,
 		started:                           opts.Started,
@@ -327,6 +351,7 @@ func New(opts Options) (*Handler, error) {
 		scheduler:                         opts.Scheduler,
 		audit:                             opts.Audit,
 		auditContext:                      opts.AuditContext,
+		logSettingsChanged:                opts.LogSettingsChanged,
 		fqdn:                              opts.FQDN,
 		updates:                           opts.Updates,
 		startedElevated:                   opts.StartedElevated,
@@ -493,6 +518,19 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("GET "+base+"/pages", h.pageEditorsPage)
 	mux.HandleFunc("GET "+base+"/privacy", h.privacySettingsPage)
 	mux.HandleFunc("GET "+base+"/network/blocklists", h.blocklistPage)
+	mux.HandleFunc("GET "+base+"/network/tor", h.torPage)
+	mux.HandleFunc("GET "+base+"/network/i2p", h.i2pPage)
+	mux.HandleFunc("POST "+base+"/network/i2p", h.saveI2PPage)
+	mux.HandleFunc("POST "+base+"/network/i2p/validate", h.validateI2PPage)
+	mux.HandleFunc("POST "+base+"/network/i2p/restart", h.restartI2PPage)
+	mux.HandleFunc("POST "+base+"/network/i2p/regenerate", h.regenerateI2PPage)
+	mux.HandleFunc("POST "+base+"/network/tor", h.saveTorPage)
+	mux.HandleFunc("POST "+base+"/network/tor/regenerate", h.regenerateTorAddressPage)
+	mux.HandleFunc("POST "+base+"/network/tor/restart", h.restartTorPage)
+	mux.HandleFunc("POST "+base+"/network/tor/import", h.importTorKeysPage)
+	mux.HandleFunc("POST "+base+"/network/tor/vanity", h.startTorVanityPage)
+	mux.HandleFunc("POST "+base+"/network/tor/vanity/cancel", h.cancelTorVanityPage)
+	mux.HandleFunc("POST "+base+"/network/tor/vanity/apply", h.applyTorVanityPage)
 	mux.HandleFunc("POST "+base+"/network/blocklists", h.saveBlocklistPageSettings)
 	mux.HandleFunc("POST "+base+"/network/blocklists/sources", h.addBlocklistPageSource)
 	mux.HandleFunc("POST "+base+"/network/blocklists/sources/{id}", h.updateBlocklistPageSourceSettings)
@@ -565,7 +603,14 @@ func (h *Handler) webForBase(base string) http.Handler {
 	}
 	mux.HandleFunc("GET "+base+"/logs", h.logsPage)
 	mux.HandleFunc("GET "+base+"/logs/audit", h.logsPage)
-	mux.HandleFunc("GET "+base+"/logs/download", h.downloadLog)
+	mux.HandleFunc("GET "+base+"/logs/settings", h.logSettingsPage)
+	mux.HandleFunc("POST "+base+"/logs/settings", h.saveLogSettingsPage)
+	mux.HandleFunc("POST "+base+"/logs/test-format", h.testLogFormatPage)
+	mux.HandleFunc("GET "+base+"/logs/security/fail2ban", h.fail2banPage)
+	mux.HandleFunc("GET "+base+"/logs/security/fail2ban/download", h.fail2banDownload)
+	mux.HandleFunc("GET "+base+"/logs/{type}/download", h.downloadLog)
+	mux.HandleFunc("GET "+base+"/logs/{type}/export", h.webLogExport)
+	mux.HandleFunc("GET "+base+"/logs/{type}", h.logsPage)
 	for kind := range h.logTypes() {
 		logType := kind
 		mux.HandleFunc("POST "+base+"/logs/"+logType+"/clear", func(w http.ResponseWriter, r *http.Request) {
@@ -606,6 +651,8 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("GET "+base+"/security/auth/{kind}/{provider}", h.externalAuthProviderDetailPage)
 	mux.HandleFunc("POST "+base+"/security/auth/{kind}/{provider}", h.saveExternalAuthProviderPage)
 	mux.HandleFunc("POST "+base+"/security/auth/{kind}/{provider}/remove", h.removeExternalAuthProviderPage)
+	mux.HandleFunc("POST "+base+"/security/auth/ldap/{provider}/test", h.testLDAPProviderPage)
+	mux.HandleFunc("POST "+base+"/security/auth/saml/{provider}/certificate", h.samlProviderCertificatePage)
 	mux.HandleFunc("GET "+base+"/security/settings", h.securitySettingsPage)
 	mux.HandleFunc("POST "+base+"/security/settings", h.saveSecuritySettingsPage)
 	mux.HandleFunc("GET "+base+"/security/keypair/public", h.downloadSecurityPublicKey)
@@ -745,6 +792,8 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		section = "settings"
 	case h.config.AdminBasePath() + "/branding":
 		section = "settings"
+	case h.config.AdminBasePath() + "/logs", h.config.AdminBasePath() + "/logs/audit", h.config.AdminBasePath() + "/logs/settings", h.config.AdminBasePath() + "/logs/security/fail2ban":
+		section = "logs"
 	case h.config.AdminBasePath() + "/announcements":
 		section = "announcements"
 	case h.config.AdminBasePath() + "/users":
@@ -755,6 +804,10 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		section = "boot_assets"
 	case h.config.AdminBasePath() + "/network/blocklists":
 		section = "blocklists"
+	case h.config.AdminBasePath() + "/network/tor":
+		section = "tor"
+	case h.config.AdminBasePath() + "/network/i2p":
+		section = "i2p"
 	case h.config.AdminBasePath() + "/network/geoip":
 		section = "geoip"
 	case h.config.AdminBasePath() + "/tftp/access":

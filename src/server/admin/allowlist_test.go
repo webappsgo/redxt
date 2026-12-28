@@ -69,7 +69,7 @@ func TestAllowlistAdminAPICreatesChecksListsAndDeletesEntries(t *testing.T) {
 		t.Fatalf("DELETE allowlist = %d, still matched=%v: %s", removed.Code, h.allowlistLookup.Contains("203.0.113.9"), removed.Body.String())
 	}
 	invalid := request(http.MethodPost, "", `{"cidr":"0.0.0.0/0"}`)
-	if invalid.Code != http.StatusBadRequest {
+	if invalid.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("POST broad range = %d: %s", invalid.Code, invalid.Body.String())
 	}
 }

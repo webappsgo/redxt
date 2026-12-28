@@ -49,6 +49,9 @@ func TestLoadFirstRunWritesDefaults(t *testing.T) {
 	if !cfg.DNS.Enabled || cfg.DNS.Port != 53 {
 		t.Fatalf("DNS listener defaults = enabled:%v port:%d, want enabled on 53", cfg.DNS.Enabled, cfg.DNS.Port)
 	}
+	if !cfg.Server.Tor.Enabled {
+		t.Fatal("tor.enabled default = false, want true")
+	}
 	if cfg.DNS.QueryLogRetentionDays != 30 {
 		t.Fatalf("DNS query-log retention = %d days, want 30", cfg.DNS.QueryLogRetentionDays)
 	}
@@ -1470,7 +1473,7 @@ func TestLoadIgnoresMalformedAndOutOfScopeAreaDropIns(t *testing.T) {
 
 func TestLoadMigratesLegacyTopLevelTorConfig(t *testing.T) {
 	p := testPaths(t)
-	legacy := "tor:\n  binary: /custom/tor\n  expose: true\n  onion_address: stale.onion\n"
+	legacy := "tor:\n  enabled: false\n  binary: /custom/tor\n  expose: true\n  onion_address: stale.onion\n"
 	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
 		t.Fatalf("writing legacy server.yml: %v", err)
 	}
@@ -1479,8 +1482,8 @@ func TestLoadMigratesLegacyTopLevelTorConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Server.Tor.Binary != "/custom/tor" || !cfg.Server.Tor.Expose {
-		t.Errorf("migrated server.tor = %#v, want binary and expose preserved", cfg.Server.Tor)
+	if cfg.Server.Tor.Enabled || cfg.Server.Tor.Binary != "/custom/tor" || !cfg.Server.Tor.Expose {
+		t.Errorf("migrated server.tor = %#v, want disabled with binary and expose preserved", cfg.Server.Tor)
 	}
 	if cfg.Server.Tor.OnionAddress != "" {
 		t.Errorf("runtime onion address = %q, want empty after config migration", cfg.Server.Tor.OnionAddress)
@@ -1491,6 +1494,29 @@ func TestLoadMigratesLegacyTopLevelTorConfig(t *testing.T) {
 	}
 	if !strings.Contains(string(contents), "server:\n    tor:") || strings.Contains(string(contents), "onion_address:") {
 		t.Errorf("migrated server.yml is not canonical:\n%s", contents)
+	}
+}
+
+func TestLoadMigratesTopLevelI2PConfig(t *testing.T) {
+	p := testPaths(t)
+	legacy := "server:\n  port: 6450\ni2p:\n  enabled: true\n"
+	if err := os.WriteFile(p.ConfigFile, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("writing server.yml: %v", err)
+	}
+
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Server.I2P.Enabled {
+		t.Fatalf("migrated server.i2p = %+v, want enabled", cfg.Server.I2P)
+	}
+	contents, err := os.ReadFile(p.ConfigFile)
+	if err != nil {
+		t.Fatalf("reading migrated server.yml: %v", err)
+	}
+	if !strings.Contains(string(contents), "\n    i2p:") || strings.Contains(string(contents), "\ni2p:") {
+		t.Fatalf("migrated server.yml is not canonical:\n%s", contents)
 	}
 }
 
@@ -1513,8 +1539,8 @@ func TestLoadKeepsExistingValues(t *testing.T) {
 	if cfg.Server.BaseURL != "/redxt" {
 		t.Fatalf("base_url = %q, want the normalized /redxt", cfg.Server.BaseURL)
 	}
-	if cfg.Server.Logs.Level != DefaultConfig().Server.Logs.Level {
-		t.Fatalf("an unset key did not fall back to its default: %q", cfg.Server.Logs.Level)
+	if cfg.Logs.Level != DefaultConfig().Logs.Level {
+		t.Fatalf("an unset key did not fall back to its default: %q", cfg.Logs.Level)
 	}
 }
 
@@ -1531,8 +1557,8 @@ func TestLoadRepairsInvalidValuesWithoutFailing(t *testing.T) {
 	if len(cfg.Warnings()) < 2 {
 		t.Fatalf("warnings = %v, want one per invalid setting", cfg.Warnings())
 	}
-	if cfg.Server.Logs.Level != DefaultConfig().Server.Logs.Level || cfg.Server.Database.Type != DefaultConfig().Server.Database.Type {
-		t.Fatalf("invalid values did not fall back: logs.level=%q database.driver=%q", cfg.Server.Logs.Level, cfg.Server.Database.Type)
+	if cfg.Logs.Level != DefaultConfig().Logs.Level || cfg.Server.Database.Type != DefaultConfig().Server.Database.Type {
+		t.Fatalf("invalid values did not fall back: logs.level=%q database.driver=%q", cfg.Logs.Level, cfg.Server.Database.Type)
 	}
 	saved, err := os.ReadFile(p.ConfigFile)
 	if err != nil {
@@ -1828,6 +1854,84 @@ func TestEqualLegacyDNSProviderAliasesMigrateOnce(t *testing.T) {
 	}
 }
 
+func TestLegacyServerMetricsMoveToTopLevelMetrics(t *testing.T) {
+	legacy := []byte("server:\n  metrics:\n    enabled: false\n    root:\n      enabled: false\n    auth:\n      allow_unauthenticated: true\n      tokens:\n        prometheus: prom-secret\n        grafana: graf-secret\n        loki: loki-secret\n    include_system: false\nmetrics:\n  loki:\n    url: https://logs.example.test/loki/api/v1/push\n")
+	migrated, changed, err := migrateLegacyConfigYAML(legacy)
+	if err != nil || !changed {
+		t.Fatalf("migrateLegacyConfigYAML() changed = %t, err = %v", changed, err)
+	}
+	var document map[string]any
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("decode migrated config: %v", err)
+	}
+	server := document["server"].(map[string]any)
+	if _, exists := server["metrics"]; exists {
+		t.Fatalf("legacy server.metrics remains: %#v", server["metrics"])
+	}
+	metrics := document["metrics"].(map[string]any)
+	if metrics["enabled"] != false || metrics["allow_unauthenticated"] != true || metrics["include_system"] != false {
+		t.Fatalf("top-level metrics values = %#v", metrics)
+	}
+	prometheus := metrics["prometheus"].(map[string]any)
+	grafana := metrics["grafana"].(map[string]any)
+	loki := metrics["loki"].(map[string]any)
+	tokens := loki["token"].(map[string]any)
+	if prometheus["token"] != "prom-secret" || grafana["token"] != "graf-secret" || tokens["pull"] != "loki-secret" || loki["url"] != "https://logs.example.test/loki/api/v1/push" {
+		t.Fatalf("migrated token and Loki settings = %#v", metrics)
+	}
+}
+
+func TestRemoteLokiCredentialsArePersistedOnlyAsSecrets(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Metrics.Loki.Token.Push = "push-token-value"
+	cfg.Metrics.Loki.Token.Pull = "pull-token-value"
+	cfg.Metrics.Loki.Username = "basic-user"
+	cfg.Metrics.Loki.Password = "basic-password"
+	secrets := persistableSecretValues(cfg)
+	paths := make(map[string]any, len(secrets))
+	for _, secret := range secrets {
+		paths[strings.Join(secret.path, ".")] = secret.value
+	}
+	for key, want := range map[string]any{
+		"metrics.loki.token.push": "push-token-value",
+		"metrics.loki.token.pull": "pull-token-value",
+		"metrics.loki.username":   "basic-user",
+		"metrics.loki.password":   "basic-password",
+	} {
+		if paths[key] != want {
+			t.Errorf("persisted secret %s = %v, want %v", key, paths[key], want)
+		}
+	}
+	encoded, err := yaml.Marshal(serverConfigWithoutSecrets(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"push-token-value", "pull-token-value", "basic-user", "basic-password"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Errorf("server.yml contains Loki secret %q", secret)
+		}
+	}
+}
+
+func TestLegacyLogsLokiSettingsMoveToMetricsLoki(t *testing.T) {
+	legacy := []byte("logs:\n  loki:\n    enabled: true\n    push_url: https://logs.example.test/loki/api/v1/push\n    tenant_id: team-a\n    auth_bearer_token: push-secret\n")
+	migrated, changed, err := migrateLegacyConfigYAML(legacy)
+	if err != nil || !changed {
+		t.Fatalf("migrateLegacyConfigYAML() changed = %t, err = %v", changed, err)
+	}
+	var document map[string]any
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("decode migrated config: %v", err)
+	}
+	if _, exists := document["logs"]; exists {
+		t.Fatalf("legacy logs block remains: %#v", document["logs"])
+	}
+	loki := document["metrics"].(map[string]any)["loki"].(map[string]any)
+	if loki["enabled"] != true || loki["url"] != "https://logs.example.test/loki/api/v1/push" || loki["tenant"] != "team-a" || loki["token"].(map[string]any)["push"] != "push-secret" {
+		t.Fatalf("migrated Loki settings = %#v", loki)
+	}
+}
+
 func TestLoadMigratesEqualLegacyLimitAliasesOnce(t *testing.T) {
 	p := testPaths(t)
 	legacy := "server:\n  rate_limit:\n    read:\n      requests: 77\n      window: 30s\n  limits:\n    read:\n      requests: 77\n      window: 30\n"
@@ -1944,8 +2048,9 @@ func TestLoadMigratesLegacyLoggingScheduleAndDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Server.Logs.Level != "error" || cfg.Server.Logs.Access.Format != "json" {
-		t.Fatalf("canonical log settings did not win: %+v", cfg.Server.Logs)
+	if cfg.Logs.Level != "error" || cfg.Logs.Access.Format != "json" {
+		contents, _ := os.ReadFile(p.ConfigFile)
+		t.Fatalf("migrated log settings did not win: %+v; server.yml: %s", cfg.Logs, contents)
 	}
 	if cfg.Server.Scheduler.Timezone != "Europe/London" {
 		t.Fatalf("scheduler timezone = %q, want migrated value", cfg.Server.Scheduler.Timezone)
@@ -2479,8 +2584,12 @@ func TestAgentSigningKeyIsEncryptedInSecretsFile(t *testing.T) {
 }
 
 func TestDefaultI2PEnabledDependsOnApplicationContainer(t *testing.T) {
-	if got, want := DefaultI2PConfig().Enabled, paths.IsApplicationContainer(); got != want {
+	config := DefaultI2PConfig()
+	if got, want := config.Enabled, paths.IsApplicationContainer(); got != want {
 		t.Fatalf("DefaultI2PConfig().Enabled = %v, want container-derived value %v", got, want)
+	}
+	if config.SAMAddress != "" {
+		t.Fatalf("DefaultI2PConfig().SAMAddress = %q, want empty until an external bridge is configured", config.SAMAddress)
 	}
 }
 

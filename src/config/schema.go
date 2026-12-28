@@ -38,7 +38,7 @@ var DatabaseSSLModes = []string{"disable", "require", "verify-full"}
 var CacheTypes = []string{"none", "memory", "valkey", "redis"}
 
 // LogLevels lists the accepted log levels.
-var LogLevels = []string{"debug", "info", "warn", "error"}
+var LogLevels = []string{"", "debug", "info", "warn", "error"}
 
 // SMTPTLSModes lists the accepted SMTP transport security modes.
 var SMTPTLSModes = []string{"auto", "starttls", "tls", "none"}

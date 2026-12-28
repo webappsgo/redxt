@@ -53,8 +53,8 @@ func TestOrgDHCPScopeAPIIsScopedValidatedAndPaginated(t *testing.T) {
 	}
 	invalid := doOrgDHCPJSON(ts, http.MethodPost, base,
 		`{"family":"ipv4","subnet":"192.0.2.0/24","pool_start":"192.0.3.10","pool_end":"192.0.3.30"}`, owner)
-	if invalid.Code != http.StatusBadRequest {
-		t.Fatalf("out-of-subnet pool status = %d, want 400: %s", invalid.Code, invalid.Body.String())
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("out-of-subnet pool status = %d, want 422: %s", invalid.Code, invalid.Body.String())
 	}
 
 	lease, err := store.New(ts.db).CreateOrgDHCPLease(context.Background(), store.OrgDHCPLease{

@@ -123,6 +123,7 @@ type QueryAuditEvent struct {
 	RCode       string
 	AnswerCount int
 	Answer      []string
+	PolicyHit   string
 	LatencyUS   int64
 }
 

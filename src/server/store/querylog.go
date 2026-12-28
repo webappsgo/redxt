@@ -52,10 +52,10 @@ func (s *Store) RecordDNSQuery(ctx context.Context, event dnsdata.QueryAuditEven
 	created := time.Now().UTC()
 	_, err = database.ExecContext(ctx, s.db, database.TimeoutWrite,
 		`INSERT INTO query_logs (org_id, zone_id, client_ip, transport, qname, qtype, qclass, rcode,
-		 answer_count, answer_json, latency_us, created_at, retention_until)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 answer_count, answer_json, policy_hit, latency_us, created_at, retention_until)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		orgID, zoneID, event.ClientIP, event.Transport, event.QName, event.QType, event.QClass,
-		event.RCode, event.AnswerCount, string(answerJSON), event.LatencyUS, database.FormatTime(created),
+		event.RCode, event.AnswerCount, string(answerJSON), event.PolicyHit, event.LatencyUS, database.FormatTime(created),
 		database.FormatTime(created.Add(retention)))
 	return err
 }

@@ -12,14 +12,19 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/common/version"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/paths"
 )
 
 // ApplyStagedUpdate verifies and installs a service-owned staged release.
 // The caller must restart the process after this function returns applied=true.
-func (c *Client) ApplyStagedUpdate(ctx context.Context, dataDir, currentPath, currentVersion string, serviceUID int) (bool, error) {
+func (c *Client) ApplyStagedUpdate(ctx context.Context, dataDir, currentPath, currentVersion, branch string, serviceUID int) (bool, error) {
 	if !paths.IsPrivileged() {
 		return false, errors.New("update: applying a staged system update requires the original elevated start")
+	}
+	canonicalBranch, validBranch := config.NormalizeUpdateBranch(branch)
+	if !validBranch {
+		return false, errors.New("update: staged update channel is invalid")
 	}
 	currentPath, err := filepath.EvalSymlinks(currentPath)
 	if err != nil {
@@ -71,7 +76,7 @@ func (c *Client) ApplyStagedUpdate(ctx context.Context, dataDir, currentPath, cu
 			haveCurrent = true
 		}
 	}
-	if candidate == nil || !matchesBranch(*candidate, "devel") || !releaseIsNewer(*candidate, currentVersion, currentPublished, haveCurrent, version.BuildEpoch()) {
+	if candidate == nil || !matchesBranch(*candidate, canonicalBranch) || !releaseIsNewer(*candidate, currentVersion, currentPublished, haveCurrent, version.BuildEpoch()) {
 		return discardStagedFailure(stagedPath, errors.New("update: staged release is unavailable or no longer newer than the running version"))
 	}
 	assetName := getBinaryName()

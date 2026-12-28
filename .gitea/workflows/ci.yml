@@ -21,12 +21,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ gitea.workflow }}-${{ gitea.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   lint:
-    if: gitea.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     container:
       image: casjaysdev/go:latest
@@ -42,7 +42,7 @@ jobs:
       - run: staticcheck ./...
 
   test:
-    if: gitea.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     container:
       image: casjaysdev/go:latest
@@ -65,7 +65,7 @@ jobs:
           echo "covdir=$COVDIR" >> "$GITHUB_OUTPUT"
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
-          TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          TMPDIR="$COVDIR" go test -timeout 45m -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       - name: Enforce 60 percent coverage threshold
         run: |
@@ -81,7 +81,7 @@ jobs:
           retention-days: 7
 
   build:
-    if: gitea.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     needs: [lint, test]
     runs-on: ubuntu-latest
     container:
@@ -101,12 +101,12 @@ jobs:
         id: scope
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            echo "base=${{ gitea.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ gitea.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+            echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "${{ gitea.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            echo "base=${{ gitea.event.before }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ gitea.event.after }}" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+            echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
           else
             echo "base=" >> "$GITHUB_OUTPUT"

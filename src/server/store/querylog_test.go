@@ -63,7 +63,8 @@ func TestRecordDNSQueryStoresAnonymizedEventWithRetention(t *testing.T) {
 	event := dnsdata.QueryAuditEvent{
 		OrgID: org.ID, ZoneID: zoneID, ClientIP: "2001:db8:1234:5600::/56", Transport: "do53",
 		QName: "www.record.example.test.", QType: "A", QClass: "IN", RCode: "NOERROR",
-		AnswerCount: 2, Answer: []string{"www.record.example.test. 120 IN A 192.0.2.10", "www.record.example.test. 120 IN A 192.0.2.11"}, LatencyUS: 75,
+		AnswerCount: 2, Answer: []string{"www.record.example.test. 120 IN A 192.0.2.10", "www.record.example.test. 120 IN A 192.0.2.11"},
+		PolicyHit: "example-policy", LatencyUS: 75,
 	}
 	if err := s.RecordDNSQuery(ctx, event, 24*time.Hour); err != nil {
 		t.Fatalf("RecordDNSQuery: %v", err)
@@ -72,7 +73,7 @@ func TestRecordDNSQueryStoresAnonymizedEventWithRetention(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListZoneQueryLogs: %v", err)
 	}
-	if len(items) != 1 || items[0].ClientIP != event.ClientIP || items[0].AnswerCount != 2 || items[0].LatencyUS != 75 {
+	if len(items) != 1 || items[0].ClientIP != event.ClientIP || items[0].AnswerCount != 2 || items[0].LatencyUS != 75 || items[0].PolicyHit != event.PolicyHit {
 		t.Fatalf("recorded query event = %+v", items)
 	}
 	if len(items[0].Answer) != len(event.Answer) || items[0].Answer[1] != event.Answer[1] {

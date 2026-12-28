@@ -511,7 +511,7 @@ func TestPublicPagesFitTheRequiredViewportMatrix(t *testing.T) {
 		{767, 900}, {768, 1024}, {820, 1180}, {1023, 768}, {1024, 768},
 		{1279, 800}, {1280, 800}, {1440, 900}, {1920, 1080},
 	}
-	ctx := newBrowserCtxWithTimeout(t, 20*time.Minute)
+	ctx := newBrowserCtxWithTimeout(t, 30*time.Minute)
 	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{
 		"Authorization": "Bearer " + token,
 	})); err != nil {

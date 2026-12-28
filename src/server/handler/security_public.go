@@ -18,8 +18,11 @@ import (
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/markdown"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/mode"
+	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/securitypolicy"
 	"github.com/webappsgo/redxt/src/server/template"
+	"github.com/webappsgo/redxt/src/urlvars"
 )
 
 // SecurityThanksEntry is the public, contact-free record shown on the
@@ -58,7 +61,14 @@ type SecurityStatus struct {
 // NewPublicSecurityHandler constructs the public disclosure pages without
 // requiring the Regular User subsystem to be enabled.
 func NewPublicSecurityHandler(cfg *config.Config, pages *template.Set, securityID func(context.Context, string, time.Time) (string, int64, bool, error), thanks func(context.Context) ([]SecurityThanksEntry, error), origin func(*http.Request) (string, string)) *Handler {
-	return &Handler{config: cfg, templates: pages, securityID: securityID, securityThanks: thanks, resolveOrigin: origin, contactNonces: make(map[string]time.Time), contactRates: make(map[string][]time.Time), contactStrikes: make(map[string][]time.Time), contactBans: make(map[string]time.Time), contactDuplicates: make(map[string]time.Time)}
+	publicURLs := urlvars.New(urlvars.Options{
+		Listen: cfg.Server.Listen, Port: cfg.Server.Port, PublicOrigin: cfg.Server.PublicOrigin,
+		HTTPSServing: cfg.HTTPSPort() > 0, HTTPSPort: cfg.HTTPSPort(), BaseURL: cfg.Server.BaseURL,
+		TrustedProxies: cfg.Server.TrustedProxies, OnionAddress: cfg.Server.Tor.OnionAddress,
+		Mode: mode.Mode(cfg.Server.Mode), ProjectName: paths.ProjectName(),
+		SkipPublicIPDetection: origin != nil,
+	})
+	return &Handler{config: cfg, templates: pages, publicURLs: publicURLs, securityID: securityID, securityThanks: thanks, resolveOrigin: origin, contactNonces: make(map[string]time.Time), contactRates: make(map[string][]time.Time), contactStrikes: make(map[string][]time.Time), contactBans: make(map[string]time.Time), contactDuplicates: make(map[string]time.Time)}
 }
 
 // SetContactProviders installs the storage and signing operations needed by
@@ -135,7 +145,9 @@ func (h *Handler) SecurityAPI() http.Handler {
 	mux.HandleFunc("GET "+base+"/server/security", h.apiSecurityOverview)
 	mux.HandleFunc("GET "+base+"/server/security/policy", h.apiSecurityPolicy)
 	mux.HandleFunc("GET "+base+"/server/security/thanks", h.apiSecurityThanks)
+	mux.HandleFunc("GET "+base+"/server/security/report-received", h.apiSecurityReportReceived)
 	mux.HandleFunc("GET "+base+"/server/contact", h.apiContact)
+	mux.HandleFunc("GET "+base+"/server/contact/received", h.apiContactReceived)
 	mux.HandleFunc("POST "+base+"/server/contact", h.apiContactPost)
 	return h.negotiateAPI(mux)
 }
@@ -159,6 +171,7 @@ func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error
 	formURL := origin + base + "/server/contact?security_id=" + id
 	hostname := requestHost(origin)
 	torRequest := strings.HasSuffix(strings.ToLower(hostname), ".onion")
+	i2pRequest := isI2POrigin(origin)
 	contacts := []securityContact{}
 	if !torRequest && strings.TrimSpace(h.config.Web.Security.ReportURL) != "" {
 		contacts = append(contacts, securityContact{Type: "github", Value: h.config.Web.Security.ReportURL})
@@ -169,6 +182,8 @@ func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error
 	email := strings.TrimSpace(h.config.Server.Contact.Security.Email)
 	if torRequest {
 		email = strings.TrimSpace(h.config.Server.Tor.ContactEmail)
+	} else if i2pRequest {
+		email = ""
 	} else if parsed, parseErr := url.Parse(origin); parseErr == nil {
 		email = strings.ReplaceAll(email, "{fqdn}", parsed.Hostname())
 	}
@@ -227,6 +242,11 @@ func requestHost(origin string) string {
 	return parsed.Hostname()
 }
 
+func isI2POrigin(origin string) bool {
+	host := strings.ToLower(strings.TrimSuffix(requestHost(origin), "."))
+	return strings.HasSuffix(host, ".b32.i2p")
+}
+
 func (h *Handler) wellKnownSecurity(w http.ResponseWriter, r *http.Request) {
 	data, err := h.publicSecurityData(r)
 	if err != nil {
@@ -261,6 +281,10 @@ func (h *Handler) wellKnownPGP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) webSecurityOverview(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiSecurityOverview(w, r)
+		return
+	}
 	data, err := h.publicSecurityData(r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
@@ -271,6 +295,10 @@ func (h *Handler) webSecurityOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) webSecurityPolicy(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiSecurityPolicy(w, r)
+		return
+	}
 	data, err := h.publicSecurityData(r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
@@ -281,6 +309,10 @@ func (h *Handler) webSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) webSecurityThanks(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiSecurityThanks(w, r)
+		return
+	}
 	entries, err := h.loadSecurityThanks(r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

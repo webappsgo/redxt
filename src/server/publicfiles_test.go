@@ -172,3 +172,42 @@ func TestLLMSOperatorFileOverridesGeneratedContent(t *testing.T) {
 		t.Fatalf("override response = %d %q", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestLLMSOverlayResponsesBypassOperatorFileAndHideClearnetEmails(t *testing.T) {
+	data := t.TempDir()
+	filename := filepath.Join(data, "web", ".well-known", "llms.txt")
+	if err := os.MkdirAll(filepath.Dir(filename), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filename, []byte("operator@example.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Server.Contact.General.Email = "general@example.test"
+	cfg.Server.Contact.Security.Email = "security@example.test"
+	cfg.Server.Tor.ContactEmail = "tor@example.onion"
+	urls := urlvars.New(urlvars.Options{Domain: "example.com", OnionAddress: "hidden.onion", SkipPublicIPDetection: true})
+	public := newPublicFiles(cfg, urls, nil, false, false, nil, data)
+
+	for _, tc := range []struct {
+		name      string
+		host      string
+		wantEmail string
+	}{
+		{name: "tor", host: "hidden.onion", wantEmail: "tor@example.onion"},
+		{name: "i2p", host: "site.b32.i2p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/llms.txt", nil)
+			recorder := httptest.NewRecorder()
+			public.llms(recorder, request)
+			body := recorder.Body.String()
+			if recorder.Code != http.StatusOK || strings.Contains(body, "operator@example.test") || strings.Contains(body, "general@example.test") || strings.Contains(body, "security@example.test") {
+				t.Fatalf("%s llms response exposed operator content or clearnet contact: %d %s", tc.name, recorder.Code, body)
+			}
+			if tc.wantEmail != "" && !strings.Contains(body, tc.wantEmail) {
+				t.Fatalf("%s llms response omitted overlay contact %q: %s", tc.name, tc.wantEmail, body)
+			}
+		})
+	}
+}

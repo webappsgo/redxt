@@ -94,3 +94,48 @@ func TestAppSecretsExportRestoreRotation(t *testing.T) {
 		t.Fatalf("restored previous expiry %q, err %v", expires, err)
 	}
 }
+
+func TestRemoteAppSecretsRestoreUsesPrefixedTableAndPreservesLiveRows(t *testing.T) {
+	ctx := context.Background()
+	remote, err := database.OpenServer(config.Database{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	if _, err := remote.Exec(`CREATE TABLE srv_app_secrets (
+		name TEXT NOT NULL, version INTEGER NOT NULL, value TEXT NOT NULL,
+		created_at TEXT NOT NULL, expires_at TEXT, revoked_for_node TEXT,
+		PRIMARY KEY (name, version))`); err != nil {
+		t.Fatal(err)
+	}
+	archived, err := json.Marshal([]appSecretBackupRow{{
+		Name: "installation_secret", Version: 1,
+		Value: base64.StdEncoding.EncodeToString([]byte("archived-secret")),
+		UpdatedAt: "2026-12-23T00:00:00Z",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreRemoteAppSecretsIfEmpty(ctx, remote, archived); err != nil {
+		t.Fatalf("restore into empty prefixed table: %v", err)
+	}
+	var got string
+	if err := remote.QueryRow(`SELECT value FROM srv_app_secrets WHERE name = 'installation_secret'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != base64.StdEncoding.EncodeToString([]byte("archived-secret")) {
+		t.Fatalf("restored remote secret = %q, want archived value", got)
+	}
+	if _, err := remote.Exec(`UPDATE srv_app_secrets SET value = 'live-secret' WHERE name = 'installation_secret'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreRemoteAppSecretsIfEmpty(ctx, remote, archived); err != nil {
+		t.Fatalf("restore with existing prefixed row: %v", err)
+	}
+	if err := remote.QueryRow(`SELECT value FROM srv_app_secrets WHERE name = 'installation_secret'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "live-secret" {
+		t.Fatalf("existing remote secret = %q, want preserved live-secret", got)
+	}
+}

@@ -1,5 +1,23 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "auth.login"}}</h1></header>
+{{if .Data.LDAPProvider}}
+<p>{{.Data.LDAPDisplayName}}</p>
+<form method="post" action="{{.Base}}/server/auth/ldap/{{.Data.LDAPProvider}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <label>{{t "auth.username"}}
+    <input type="text" name="username" autocomplete="username" required>
+  </label>
+  <label>{{t "auth.password"}}
+    <input type="password" name="password" autocomplete="current-password" required>
+  </label>
+  <button type="submit">{{t "auth.login_button"}}</button>
+</form>
+<p><a href="{{.Base}}/server/auth/login">{{t "auth.login"}}</a></p>
+{{else if .Data.ChooserProviders}}
+{{range .Data.ChooserProviders}}
+<p><a href="{{$.Base}}{{.Path}}">{{.DisplayName}}</a></p>
+{{end}}
+{{else}}
 <form method="post" action="{{.Base}}/server/auth/login">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
   <label>{{t "auth.username"}}
@@ -11,7 +29,7 @@
   <button type="submit">{{t "auth.login_button"}}</button>
 </form>
 {{range .Data.ExternalProviders}}
-<p><a href="{{$.Base}}/server/auth/oidc/{{.Name}}">{{.DisplayName}}</a></p>
+<p><a href="{{$.Base}}{{.Path}}">{{.DisplayName}}</a></p>
 {{end}}
 <form id="primary-passkey-login" method="post" action="{{.Base}}/server/auth/passkey/primary/challenge" data-verify="{{.Base}}/server/auth/passkey/primary/verify" data-error="{{t "auth.login_error"}}" data-unsupported="{{t "auth.passkey_unsupported"}}">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
@@ -21,4 +39,5 @@
 <script src="{{.Base}}/server/auth/primary-passkey.js" defer></script>
 <p><a href="{{.Base}}/server/auth/password/forgot">{{t "public.pages.forgot_password"}}</a></p>
 {{if .Data.RegistrationOpen}}<p><a href="{{.Base}}/server/auth/register">{{t "public.pages.create_account"}}</a></p>{{end}}
+{{end}}
 {{end}}

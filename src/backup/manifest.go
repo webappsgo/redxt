@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,6 +31,7 @@ type Manifest struct {
 	CreatedAt        time.Time      `json:"created_at"`
 	CreatedBy        string         `json:"created_by"`
 	AppVersion       string         `json:"app_version"`
+	SourceDriver     string         `json:"source_driver"`
 	Contents         []string       `json:"contents"`
 	Encrypted        bool           `json:"encrypted"`
 	EncryptionMethod string         `json:"encryption_method,omitempty"`
@@ -47,8 +49,9 @@ type ManifestFile struct {
 // CollectOptions selects which optional content groups AI.md PART 22's
 // "Backup Contents" table marks as flag-gated.
 type CollectOptions struct {
-	IncludeSSL  bool
-	IncludeData bool
+	IncludeSSL   bool
+	IncludeData  bool
+	AppSecretsDB appSecretQueryer
 }
 
 // collectEntries reads every file the AI.md PART 22 "Backup Contents" table
@@ -62,6 +65,12 @@ func collectEntries(p paths.Paths, opts CollectOptions) (entries []fileEntry, co
 	serverDB, appSecrets, serverDBExists, err := snapshotServerSQLite(serverDBPath)
 	if err != nil {
 		return nil, nil, err
+	}
+	if opts.AppSecretsDB != nil {
+		appSecrets, err = exportAppSecrets(context.Background(), opts.AppSecretsDB)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	usersDBPath := dbPath(p, database.UsersDBFile)
 	usersDB, usersDBExists, err := snapshotSQLiteIfPresent(usersDBPath)
@@ -86,6 +95,7 @@ func collectEntries(p paths.Paths, opts CollectOptions) (entries []fileEntry, co
 	connectionTLS := []string{
 		savedConfig.Server.Database.SSLCA, savedConfig.Server.Database.SSLCert, savedConfig.Server.Database.SSLKey,
 		savedConfig.Server.Cache.TLSCA, savedConfig.Server.Cache.TLSCert, savedConfig.Server.Cache.TLSKey,
+		savedConfig.Logs.Syslog.TLSCAFile, savedConfig.Logs.Syslog.TLSClientCert, savedConfig.Logs.Syslog.TLSClientKey,
 	}
 	seenTLS := make(map[string]struct{})
 	for _, name := range connectionTLS {

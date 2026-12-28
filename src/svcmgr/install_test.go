@@ -85,7 +85,7 @@ func TestManagerInstallUserLaunchAgent(t *testing.T) {
 	if err := m.Install(); err != nil {
 		t.Fatalf("Install user LaunchAgent: %v", err)
 	}
-	plist := m.Root + m.Ctx.UserHome + "/Library/LaunchAgents/org.webappsgo.redxt.plist"
+	plist := m.Root + m.Ctx.UserHome + "/Library/LaunchAgents/io.github.webappsgo.redxt.plist"
 	content, err := os.ReadFile(plist)
 	if err != nil {
 		t.Fatalf("LaunchAgent not written: %v", err)
@@ -102,7 +102,7 @@ func TestManagerInstallUserLaunchAgent(t *testing.T) {
 func TestManagerInstallUserServiceUnavailable(t *testing.T) {
 	m, _ := newTestManager(t, "linux")
 	m.Elevated = false
-	m.FileLU = newFakeFileLookup("/sbin/openrc-run")
+	m.FileLU = newFakeFileLookup("/sbin/openrc-run", "/run/openrc")
 	if err := m.Install(); !errors.Is(err, ErrNoUserServiceAvailable) {
 		t.Fatalf("Install on host without user service manager = %v, want ErrNoUserServiceAvailable", err)
 	}
@@ -152,6 +152,46 @@ func TestManagerInstallNoInitDetected(t *testing.T) {
 	m.FileLU = newFakeFileLookup()
 	if err := m.Install(); err == nil {
 		t.Fatal("expected an error when no init system is detectable")
+	}
+}
+
+func TestS6UnitFilesAndLifecycleCommandsUseActiveScanDirectory(t *testing.T) {
+	m, _ := newTestManager(t, "linux")
+	scanDir := m.Root + "/run/service"
+	if err := os.MkdirAll(scanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := m.unitFiles(InitS6)
+	if len(files) != 2 || files[0].Path != m.Root+"/etc/s6/sv/redxt/run" || files[1].Path != m.Root+"/etc/s6/sv/redxt/log/run" {
+		t.Fatalf("s6 unit files = %#v", files)
+	}
+	commands := m.commandsFor(InitS6, files[0].Path)
+	assertCommandsEqual(t, [][]string{commands.Enable, commands.Start, commands.Stop, commands.Restart, commands.Disable, commands.Status}, [][]string{
+		{"ln", "-sfn", m.Root + "/etc/s6/sv/redxt", scanDir + "/redxt"},
+		{"s6-svc", "-u", scanDir + "/redxt"},
+		{"s6-svc", "-d", scanDir + "/redxt"},
+		{"s6-svc", "-r", scanDir + "/redxt"},
+		{"rm", "-f", scanDir + "/redxt"},
+		{"s6-svstat", scanDir + "/redxt"},
+	})
+}
+
+func TestRunitCommandsUseActiveScanDirectory(t *testing.T) {
+	m, _ := newTestManager(t, "linux")
+	scanDir := m.Root + "/var/service"
+	if err := os.MkdirAll(scanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := m.unitFiles(InitRunit)
+	commands := m.commandsFor(InitRunit, files[0].Path)
+	if len(commands.Enable) < 4 || commands.Enable[3] != scanDir+"/redxt" || commands.Start[2] != scanDir+"/redxt" || commands.Stop[2] != scanDir+"/redxt" || commands.Restart[2] != scanDir+"/redxt" || commands.Disable[2] != scanDir+"/redxt" || commands.Status[2] != scanDir+"/redxt" {
+		t.Fatalf("runit commands did not use detected scan directory: %#v", commands)
+	}
+}
+
+func TestWaitForSupervisorReturnsWhenReadyMarkerExists(t *testing.T) {
+	if err := waitForSupervisor(newFakeFileLookup("/run/service/redxt/supervise/ok"), "/run/service/redxt/supervise/ok"); err != nil {
+		t.Fatalf("waitForSupervisor: %v", err)
 	}
 }
 
@@ -326,7 +366,7 @@ func TestManagerLifecycleLaunchdFallsBackOnRestartAndReload(t *testing.T) {
 		t.Run(tc.action, func(t *testing.T) {
 			m, runner := newTestManager(t, "darwin")
 			m.Elevated = true
-			plist := m.Root + "/Library/LaunchDaemons/org.webappsgo.redxt.plist"
+			plist := m.Root + "/Library/LaunchDaemons/io.github.webappsgo.redxt.plist"
 			want := [][]string{
 				{"launchctl", "unload", plist},
 				{"launchctl", "load", plist},
@@ -421,6 +461,7 @@ func TestManagerStatusWindowsSCM(t *testing.T) {
 func TestManagerStatusNoInitDetected(t *testing.T) {
 	m, _ := newTestManager(t, "linux")
 	m.FileLU = newFakeFileLookup()
+	m.PathLU = newFakePathLookup()
 	if _, err := m.Status(); err == nil {
 		t.Fatal("expected an error when no init system is detectable")
 	}

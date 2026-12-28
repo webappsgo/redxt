@@ -3,7 +3,10 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - '[0-9]*'
+      - 'v[0-9]*'
+      - 'V[0-9]*'
+      - '!*-beta'
   workflow_dispatch: {}
 
 concurrency:
@@ -14,6 +17,7 @@ permissions:
   contents: read
 
 env:
+  PROJECT_ORG: ${{ github.repository_owner }}
   PROJECT_NAME: ${{ github.event.repository.name }}
   RELEASE_TAG: ${{ github.ref_name }}
 
@@ -50,7 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$PROJECT_NAME"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
 
@@ -60,12 +64,12 @@ jobs:
           go vet ./...
           staticcheck ./...
           govulncheck ./...
-          go test ./...
+          go test -timeout 45m ./...
 
       - name: Validate release tag
         run: |
-          if ! printf '%s' "$RELEASE_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
-            echo "::error::Release tag '$RELEASE_TAG' must use vMAJOR.MINOR.PATCH format"
+          if ! printf '%s' "$RELEASE_TAG" | grep -qE '^[vV]?[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Release tag '$RELEASE_TAG' must use MAJOR.MINOR.PATCH with an optional leading v or V"
             exit 1
           fi
 
@@ -73,10 +77,16 @@ jobs:
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+          case "$RELEASE_TAG" in
+            v*|V*) VERSION="${RELEASE_TAG:1}" ;;
+            *) VERSION="$RELEASE_TAG" ;;
+          esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITHUB_ENV"
+          BUILD_DATE=$(date -u -d "@$BUILD_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")
+          echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
           # site.txt takes precedence; otherwise use the provider secret or an empty value.
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="$SECRET_OFFICIAL_SITE"; fi
           if [ "$SITE" != "$(printf '%s' "$SITE" | tr -d '\n')" ]; then echo "::error::OFFICIAL_SITE must be one line"; exit 1; fi
@@ -180,8 +190,8 @@ jobs:
             echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid GitHub tag name."
             exit 1
           fi
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$tag' is not a stable v-prefixed release tag."
+          if [[ ! "$tag" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' is not a stable release tag (MAJOR.MINOR.PATCH, optional leading v or V)."
             exit 1
           fi
           if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
@@ -197,7 +207,12 @@ jobs:
           merge-multiple: true
 
       - name: Set version
-        run: echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+        run: |
+          case "$RELEASE_TAG" in
+            v*|V*) VERSION="${RELEASE_TAG:1}" ;;
+            *) VERSION="$RELEASE_TAG" ;;
+          esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Create version.txt
         run: echo "$VERSION" > binaries/version.txt

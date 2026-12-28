@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -79,7 +80,7 @@ func maintenanceSecret(ctx context.Context, opts *cli.Options, resolved paths.Pa
 		streams.diagnostic("secret rotate: initialize users database: %v", err)
 		return ExitFailure
 	}
-	logger, err := logging.New(cfg.Server.Logs, resolved.Logs, logging.Options{Version: "maintenance"})
+	logger, err := logging.New(cfg.Logs, resolved.Logs, logging.Options{Version: "maintenance", Mode: cfg.Server.Mode, ConfigDir: filepath.Dir(resolved.ConfigFile), Loki: cfg.Metrics.Loki, SensitiveValues: cfg.RedactionValues()})
 	if err != nil {
 		streams.diagnostic("secret rotate: open audit log: %v", err)
 		return ExitFailure

@@ -267,12 +267,14 @@ func TestBlocklist(t *testing.T) {
 func TestBlocklistRejectMessageAndLogging(t *testing.T) {
 	loggedIP, loggedPath := "", ""
 	blockedCount := 0
+	policyHits := 0
 	opts := BlocklistOptions{
 		Enabled:       true,
 		RejectMessage: "Blocked by policy",
 		LogBlocked:    true,
 		Contains:      func(string) bool { return true },
 		OnBlocked:     func() { blockedCount++ },
+		OnPolicyHit:   func() { policyHits++ },
 		Logf: func(ip, path string) {
 			loggedIP, loggedPath = ip, path
 		},
@@ -289,6 +291,23 @@ func TestBlocklistRejectMessageAndLogging(t *testing.T) {
 	}
 	if blockedCount != 1 {
 		t.Fatalf("blocked request count = %d, want 1", blockedCount)
+	}
+	if policyHits != 1 {
+		t.Fatalf("HTTP policy-hit notifications = %d, want 1", policyHits)
+	}
+}
+
+func TestBlocklistDoesNotEmitPolicyHitForAllowedHTTPRequest(t *testing.T) {
+	policyHits := 0
+	opts := BlocklistOptions{
+		Enabled:     true,
+		Contains:    func(string) bool { return false },
+		OnPolicyHit: func() { policyHits++ },
+	}
+	rec := httptest.NewRecorder()
+	Blocklist(opts)(okHandler).ServeHTTP(rec, listRequest("198.51.100.4"))
+	if rec.Code != http.StatusOK || policyHits != 0 {
+		t.Fatalf("allowed request status=%d policy hits=%d, want 200 and 0", rec.Code, policyHits)
 	}
 }
 

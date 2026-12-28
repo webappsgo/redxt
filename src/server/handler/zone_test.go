@@ -193,8 +193,8 @@ func TestZoneImportCreatesSecondaryWithoutImportingStaleMasterFile(t *testing.T)
 	unsafe.AddCookie(cookie)
 	rejected := httptest.NewRecorder()
 	ts.mux.ServeHTTP(rejected, unsafe)
-	if rejected.Code != http.StatusBadRequest {
-		t.Fatalf("secondary import with stale master-file data = %d (%s), want 400", rejected.Code, rejected.Body.String())
+	if rejected.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("secondary import with stale master-file data = %d (%s), want 422", rejected.Code, rejected.Body.String())
 	}
 }
 
@@ -300,8 +300,8 @@ func TestZoneImportRejectsInvalidMasterFileBeforeCreatingZone(t *testing.T) {
 	request.AddCookie(cookie)
 	response := httptest.NewRecorder()
 	ts.mux.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid import: status = %d, want %d (%s)", response.Code, http.StatusBadRequest, response.Body.String())
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid import: status = %d, want %d (%s)", response.Code, http.StatusUnprocessableEntity, response.Body.String())
 	}
 
 	listRequest := httptest.NewRequest(http.MethodGet, ts.base+"/orgs/badzoneimport/zones", nil)

@@ -20,13 +20,16 @@ on:
 permissions:
   contents: read
 
+env:
+  CGO_ENABLED: "0"
+
 concurrency:
-  group: ${{ forgejo.workflow }}-${{ forgejo.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   lint:
-    if: forgejo.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: docker
     container:
       image: casjaysdev/go:latest
@@ -35,53 +38,70 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${GITHUB_REPOSITORY}"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - run: go vet ./...
       - run: staticcheck ./...
+      - name: Lint shell scripts
+        run: |
+          if compgen -G 'tests/*.sh' >/dev/null; then
+            shellcheck tests/*.sh
+            shfmt -d -i 2 -ci tests/*.sh
+          fi
 
   test:
-    if: forgejo.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: docker
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
-    env:
-      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${GITHUB_REPOSITORY}"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - name: Run tests with coverage
         id: coverage
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${GITHUB_REPOSITORY}"
           mkdir -p "$PROJECT_TMP_DIR/runs"
-          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/redxt-XXXXXX")
+          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${GITHUB_REPOSITORY##*/}-XXXXXX")
           echo "covdir=$COVDIR" >> "$GITHUB_OUTPUT"
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
-          TMPDIR="$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          TMPDIR="$COVDIR" go test -timeout 45m -v -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
-      - name: Enforce 60 percent coverage threshold
-        run: |
-          PCT=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print int($3)}')
-          if [ "$PCT" -lt 60 ]; then
-            echo "::error::coverage ${PCT}% is below the required 60% threshold"
-            exit 1
-          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: coverage
           path: ${{ steps.coverage.outputs.covdir }}/coverage.out
           retention-days: 7
 
+  coverage:
+    if: github.event_name != 'schedule'
+    needs: [test]
+    runs-on: docker
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: coverage
+          path: coverage
+      - name: Enforce 60 percent coverage threshold
+        run: |
+          PCT=$(go tool cover -func=coverage/coverage.out | awk '/^total:/ {gsub("%", "", $3); print int($3)}')
+          if [ "$PCT" -lt 60 ]; then
+            echo "::error::coverage ${PCT}% is below the required 60% threshold"
+            exit 1
+          fi
+
   build:
-    if: forgejo.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     needs: [lint, test]
     runs-on: docker
     container:
@@ -101,12 +121,12 @@ jobs:
         id: scope
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            echo "base=${{ forgejo.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ forgejo.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+            echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "${{ forgejo.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            echo "base=${{ forgejo.event.before }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ forgejo.event.after }}" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+            echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
           else
             echo "base=" >> "$GITHUB_OUTPUT"
@@ -188,23 +208,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${GITHUB_REPOSITORY}"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - run: govulncheck ./...
         if: hashFiles('go.sum') != ''
 
   image-scan:
+    if: github.event_name != 'schedule'
+    needs: [build]
     runs-on: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Build image for scanning
         if: hashFiles('docker/Dockerfile') != ''
-        run: docker build -f docker/Dockerfile -t redxt:ci-scan .
+        run: docker build -f docker/Dockerfile -t ci-scan:${GITHUB_SHA} .
       - name: Scan image
         if: hashFiles('docker/Dockerfile') != ''
         run: |
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image \
-            --exit-code 1 --severity CRITICAL,HIGH redxt:ci-scan
+            --exit-code 1 --severity CRITICAL,HIGH ci-scan:${GITHUB_SHA}

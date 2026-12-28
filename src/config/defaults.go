@@ -183,6 +183,24 @@ func DefaultConfig() *Config {
 			Enabled: true,
 			Port:    69,
 		},
+		Logs: Logs{
+			Level: "", Rotate: "weekly,50MB", Keep: "none",
+			Access:   AccessLog{LogFile: LogFile{Filename: "access.log", Format: "apache"}, Rotate: "monthly"},
+			Server:   LogFile{Filename: "server.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"},
+			Error:    LogFile{Filename: "error.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"},
+			Audit:    AuditLog{Enabled: true, LogFile: LogFile{Filename: "audit.log", Format: "json"}, Rotate: "daily", Keep: "none"},
+			Security: LogFile{Filename: "security.log", Format: "fail2ban", Rotate: "weekly,50MB", Keep: "none"},
+			Debug:    DebugLog{LogFile: LogFile{Filename: "debug.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"}},
+			Syslog:   SyslogLog{Transport: "udp", AppName: "redxt", Facility: "user", TLSVerifyPeer: true},
+		},
+		Metrics: RemoteMetrics{
+			Enabled:         true,
+			Root:            MetricsRoot{Enabled: true},
+			IncludeSystem:   true,
+			IncludeRuntime:  true,
+			DurationBuckets: append([]float64(nil), DefaultMetricsDurationBuckets...),
+			SizeBuckets:     append([]float64(nil), DefaultMetricsSizeBuckets...),
+		},
 		Server: Server{
 			PXE:     PXEConfig{MaxUploadBytes: ByteSize(8 << 30)},
 			Mode:    DefaultMode,
@@ -295,56 +313,6 @@ func DefaultConfig() *Config {
 			},
 
 			Cluster: ClusterConfig{PruneAfter: ClusterPruneDuration(time.Hour)},
-
-			Logs: Logs{
-				Level: "warn",
-				Access: AccessLog{
-					LogFile: LogFile{
-						Filename: "access.log",
-						Format:   "apache",
-						Rotate:   "monthly",
-						Keep:     "none",
-					},
-					LogHealthChecks: false,
-				},
-				Server: LogFile{
-					Filename: "server.log",
-					Format:   "text",
-					Rotate:   "weekly,50MB",
-					Keep:     "none",
-				},
-				Error: LogFile{
-					Filename: "error.log",
-					Format:   "text",
-					Rotate:   "weekly,50MB",
-					Keep:     "none",
-				},
-				Audit: AuditLog{
-					Enabled: true,
-					LogFile: LogFile{
-						Filename: "audit.log",
-						Format:   "json",
-						Rotate:   "daily",
-						Keep:     "none",
-					},
-					Compress: false,
-				},
-				Security: LogFile{
-					Filename: "security.log",
-					Format:   "fail2ban",
-					Rotate:   "weekly,50MB",
-					Keep:     "none",
-				},
-				Debug: DebugLog{
-					Enabled: false,
-					LogFile: LogFile{
-						Filename: "debug.log",
-						Format:   "text",
-						Rotate:   "weekly,50MB",
-						Keep:     "none",
-					},
-				},
-			},
 
 			Database: Database{
 				Type:            "sqlite",
@@ -493,7 +461,6 @@ func DefaultConfig() *Config {
 				},
 				IncludeSystem:   true,
 				IncludeRuntime:  true,
-				Loki:            MetricsLoki{MaxEntries: 1000, MaxAge: Duration(time.Hour)},
 				DurationBuckets: append([]float64(nil), DefaultMetricsDurationBuckets...),
 				SizeBuckets:     append([]float64(nil), DefaultMetricsSizeBuckets...),
 			},
@@ -588,11 +555,9 @@ const DefaultSchedulerTimezone = "America/New_York"
 const DefaultBackupDiskThreshold = 90
 
 // DefaultTorConfig returns the AI.md PART 32.1 first-run tor block.
-// The hidden service itself has no on/off switch: it comes up
-// whenever a tor binary is present, so these values only shape how it
-// runs, never whether it does.
 func DefaultTorConfig() Tor {
 	return Tor{
+		Enabled:                   true,
 		Expose:                    false,
 		Binary:                    "",
 		StartupTimeout:            60,
@@ -619,14 +584,13 @@ func DefaultI2PConfig() I2P {
 		Enabled:          paths.IsApplicationContainer(),
 		Expose:           false,
 		Binary:           "",
-		SAMAddress:       "127.0.0.1:7656",
+		SAMAddress:       "",
 		VirtualPort:      80,
 		InboundLength:    3,
 		OutboundLength:   3,
 		InboundQuantity:  5,
 		OutboundQuantity: 5,
 		SignatureType:    7,
-		BootstrapTimeout: 300,
 	}
 }
 

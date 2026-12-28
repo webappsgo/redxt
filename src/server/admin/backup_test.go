@@ -253,7 +253,7 @@ func TestBackupAPIListsReadsCreatesDeletesAndDownloads(t *testing.T) {
 		t.Fatalf("create backup API status %d, options %+v, headers %v, body %s", created.Code, manager.created, created.Header(), created.Body.String())
 	}
 	missingTestPassword := call(http.MethodPost, "/backup/test", `{"backup_file":"`+filename+`"}`)
-	if missingTestPassword.Code != http.StatusBadRequest {
+	if missingTestPassword.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("backup test missing-password status/body = %d/%s", missingTestPassword.Code, missingTestPassword.Body.String())
 	}
 	tested := call(http.MethodPost, "/backup/test", `{"backup_file":"`+filename+`","password":"archive-password"}`)
@@ -273,7 +273,7 @@ func TestBackupAPIListsReadsCreatesDeletesAndDownloads(t *testing.T) {
 		t.Fatalf("restore API missing scheduled-password status/body = %d/%s", missingScheduledPassword.Code, missingScheduledPassword.Body.String())
 	}
 	missingConfirmation := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`","password":"archive-password","scheduled_backup_password":"scheduled-password"}`)
-	if missingConfirmation.Code != http.StatusBadRequest {
+	if missingConfirmation.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("restore API missing confirmation status/body = %d/%s", missingConfirmation.Code, missingConfirmation.Body.String())
 	}
 	restored := call(http.MethodPost, "/backup/restore", `{"backup_file":"`+filename+`","password":"archive-password","scheduled_backup_password":"scheduled-password","confirm":"RESTORE"}`)

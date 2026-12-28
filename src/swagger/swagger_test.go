@@ -48,6 +48,40 @@ func TestGraphQLExcludesCookieWritingGET(t *testing.T) {
 	}
 }
 
+func TestBuildDocumentFiltersUnmountedConditionalOperations(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(Operation{
+		ID: "auth.ldap.test", Method: http.MethodPost, Scope: ScopeAPI,
+		Path: "/server/auth/ldap/{provider}/test", Tag: "auth", Auth: AuthBearer,
+		Params:  []Param{{Name: "provider", In: ParamPath, Kind: KindString, Required: true}},
+		Summary: "Test LDAP provider", ResponseKind: KindJSON,
+		MountedWhen: "auth.ldap.has_enabled_provider",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	options := Options{
+		Registry: registry, APIBasePath: testAPIBase,
+		Info:      DocumentInfo{Title: "redxt", Version: "test"},
+		IsMounted: func(string) bool { return false },
+	}
+	document, err := BuildDocument(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := document.Paths[testAPIBase+"/server/auth/ldap/{provider}/test"]; exists {
+		t.Fatal("OpenAPI document included a conditional operation while its route was unmounted")
+	}
+	options.IsMounted = func(string) bool { return true }
+	document, err = BuildDocument(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := document.Paths[testAPIBase+"/server/auth/ldap/{provider}/test"].Post
+	if operation == nil || operation.MountedWhen != "auth.ldap.has_enabled_provider" {
+		t.Fatalf("mounted operation = %+v", operation)
+	}
+}
+
 func TestAdminUserOperationsAreRegisteredOnlyWhenEnabled(t *testing.T) {
 	disabled := NewRegistry()
 	if err := RegisterServerOperations(disabled); err != nil {

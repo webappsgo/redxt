@@ -7,9 +7,9 @@ package metrics
 
 import (
 	"crypto/subtle"
+	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 )
@@ -17,18 +17,18 @@ import (
 // Handler serves the prometheus, grafana, and loki metrics services
 // behind their own per-service bearer tokens.
 type Handler struct {
-	registry *Registry
-	cfg      func() config.MetricsAuth
-	prefix   string
-	title    string
-	loki     *LokiBuffer
+	registry   *Registry
+	cfg        func() config.MetricsAuth
+	prefix     string
+	title      string
+	lokiStatus func() LokiDeliveryStatus
 }
 
 // NewHandler builds the metrics HTTP handler. cfg is read on every
 // request (not just at startup) so a config reload or admin-panel
 // token rotation takes effect immediately without a restart.
-func NewHandler(registry *Registry, prefix, title string, loki *LokiBuffer, authCfg func() config.MetricsAuth) *Handler {
-	return &Handler{registry: registry, cfg: authCfg, prefix: prefix, title: title, loki: loki}
+func NewHandler(registry *Registry, prefix, title string, authCfg func() config.MetricsAuth) *Handler {
+	return &Handler{registry: registry, cfg: authCfg, prefix: prefix, title: title}
 }
 
 // ServeHTTP implements the routing table from AI.md PART 21: the
@@ -61,7 +61,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	case "loki":
-		body, err := h.loki.JSON(time.Now())
+		status := LokiDeliveryStatus{Enabled: false, State: "disabled"}
+		if h.lokiStatus != nil {
+			status = h.lokiStatus()
+		}
+		body, err := json.Marshal(status)
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
@@ -72,6 +76,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = w.Write([]byte(h.registry.WriteText()))
 	}
+}
+
+// SetLokiStatus supplies the current local outbound-delivery status without
+// making a network request or exposing log content.
+func (h *Handler) SetLokiStatus(status func() LokiDeliveryStatus) {
+	h.lokiStatus = status
 }
 
 // serviceFromPath returns the trailing path segment ("prometheus",

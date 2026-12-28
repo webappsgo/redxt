@@ -261,6 +261,8 @@ type Operation struct {
 	RequiredTokenScope string
 	// Internal excludes service and diagnostic operations from GraphQL and MCP.
 	Internal bool
+	// MountedWhen names the runtime condition under which the route is exposed.
+	MountedWhen string
 	// GraphQLExcluded omits a public operation with a response shape that cannot
 	// be described by the registered GraphQL object types. MCP remains available.
 	GraphQLExcluded bool
@@ -912,6 +914,34 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			Fields: []Field{{Name: "id", Kind: KindInt, Required: true}, {Name: "message", Kind: KindString, Required: true}},
 		},
 		{
+			Name: "AdminI2PStatus", Description: "Current I2P provider state and public eepsite status.",
+			Fields: []Field{{Name: "state", Kind: KindString, Required: true}, {Name: "provider", Kind: KindString, Required: true}, {Name: "binary_path", Kind: KindString, Required: true}, {Name: "sam_address", Kind: KindString, Required: true}, {Name: "eepsite_address", Kind: KindString, Required: true}, {Name: "uptime_seconds", Kind: KindInt, Required: true}},
+		},
+		{
+			Name: "AdminI2PConfig", Description: "Editable I2P settings; no runtime secrets are returned.",
+			Fields: []Field{{Name: "enabled", Kind: KindBool, Required: true}, {Name: "binary", Kind: KindString, Required: true}, {Name: "sam_address", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminI2PGet", Description: "I2P provider status and configuration.",
+			Fields: []Field{{Name: "status", Kind: KindObject, Ref: "AdminI2PStatus", Required: true}, {Name: "config", Kind: KindObject, Ref: "AdminI2PConfig", Required: true}},
+		},
+		{
+			Name: "AdminI2PSettingsPatch", Description: "Merge one or more I2P settings.", Input: true,
+			Fields: []Field{{Name: "enabled", Kind: KindBool}, {Name: "binary", Kind: KindString}, {Name: "sam_address", Kind: KindString}},
+		},
+		{
+			Name: "AdminI2PActionResult", Description: "I2P settings or provider action result.",
+			Fields: []Field{{Name: "success", Kind: KindBool, Required: true}, {Name: "status", Kind: KindObject, Ref: "AdminI2PStatus", Required: true}},
+		},
+		{
+			Name: "AdminI2PValidationError", Description: "One I2P settings validation error.",
+			Fields: []Field{{Name: "field", Kind: KindString, Required: true}, {Name: "message", Kind: KindString, Required: true}},
+		},
+		{
+			Name: "AdminI2PValidationResult", Description: "I2P settings validation result.",
+			Fields: []Field{{Name: "valid", Kind: KindBool, Required: true}, {Name: "errors", Kind: KindObject, Ref: "AdminI2PValidationError", List: true, Required: true}},
+		},
+		{
 			Name: "AdminTFTPAccessPolicy", Description: "TFTP-only source allowlist policy.",
 			Fields: []Field{{Name: "mode", Kind: KindString, Required: true}, {Name: "cidrs", Kind: KindString, List: true, Required: true}},
 		},
@@ -1482,6 +1512,14 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			{Name: "web", Kind: KindObject, Ref: "AdminSecurityWebSettings", Required: true}, {Name: "security", Kind: KindObject, Ref: "AdminSecurityPolicySettings", Required: true},
 		}},
 		ObjectType{Name: "AdminSecuritySettingsResponse", Description: "Current or updated security settings.", Fields: []Field{{Name: "settings", Kind: KindObject, Ref: "AdminSecuritySettings", Required: true}}},
+		ObjectType{Name: "AdminLDAPProviderTestInput", Description: "Live LDAP provider test credentials. Password is used only for this request and is never stored.", Input: true, Fields: []Field{
+			{Name: "username", Kind: KindString, Required: true}, {Name: "password", Kind: KindString, Required: true},
+		}},
+		ObjectType{Name: "AdminLDAPProviderTestResult", Description: "LDAP bind, lookup, TLS, and resolved group test result.", Fields: []Field{
+			{Name: "provider", Kind: KindString, Required: true}, {Name: "tls_mode", Kind: KindString, Required: true},
+			{Name: "bind_result", Kind: KindString, Required: true}, {Name: "user_lookup", Kind: KindString, Required: true},
+			{Name: "group_sample", Kind: KindString, List: true, Required: true},
+		}},
 		ObjectType{Name: "AdminSecurityServerSettings", Description: "Server security settings.", Fields: []Field{{Name: "admin_path", Kind: KindString, Required: true}}},
 		ObjectType{Name: "AdminSecurityWebSettings", Description: "CORS, CSP, and HSTS settings.", Fields: []Field{
 			{Name: "cors", Kind: KindString, Required: true}, {Name: "csp", Kind: KindObject, Ref: "AdminSecurityToggle", Required: true},
@@ -1839,6 +1877,41 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			Description: "Revokes and removes an asset after checking profile references.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
 			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "asset_id", In: ParamPath, Kind: KindInt, Required: true}},
 			ResponseKind: KindObject, ResponseType: "AdminBootAssetDeleteResult",
+		},
+		{
+			ID: "admin.i2p.get", Method: "GET", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/i2p", Summary: "Read I2P provider settings and status",
+			Description: "Returns the runtime provider state and the editable enabled, binary, and SAM address settings.", Tag: "admin", Auth: AuthBearer,
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminI2PGet",
+		},
+		{
+			ID: "admin.i2p.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/i2p", Summary: "Update I2P provider settings",
+			Description: "Validates and persists the supplied settings, then applies them to the running provider.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminI2PSettingsPatch",
+			ResponseKind: KindObject, ResponseType: "AdminI2PActionResult",
+		},
+		{
+			ID: "admin.i2p.validate", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/i2p/validate", Summary: "Validate I2P settings",
+			Description: "Validates supplied I2P settings without saving or applying them.", Tag: "admin", Auth: AuthBearer,
+			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminI2PSettingsPatch",
+			ResponseKind: KindObject, ResponseType: "AdminI2PValidationResult",
+		},
+		{
+			ID: "admin.i2p.restart", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/i2p/restart", Summary: "Restart the I2P provider",
+			Description: "Restarts the enabled I2P provider and rebinds its backend listener.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminI2PActionResult",
+		},
+		{
+			ID: "admin.i2p.regenerate", Method: "POST", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/network/i2p/regenerate", Summary: "Regenerate the I2P destination",
+			Description: "Replaces the persistent destination key and restarts the eepsite, invalidating the prior address.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			ResponseKind: KindObject, ResponseType: "AdminI2PActionResult",
 		},
 		{
 			ID: "admin.tftp.access.get", Method: "GET", Scope: ScopeAPI,
@@ -2390,6 +2463,15 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
 			RequestType: "AdminSecuritySettingsPatch", ResponseKind: KindObject, ResponseType: "AdminSecuritySettingsResponse",
 			ErrorStatuses: []int{http.StatusUnprocessableEntity},
+		},
+		{
+			ID: "admin.security.auth.ldap.test", Method: "POST", Scope: ScopeAPI,
+			Path:    "/server/{admin_path}/security/auth/ldap/providers/{provider}/test",
+			Summary: "Test an LDAP provider", Description: "Performs a live directory bind, user lookup, and group resolution. The supplied credentials are not persisted and no login session is created.",
+			Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "provider", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminLDAPProviderTestInput", ResponseKind: KindObject, ResponseType: "AdminLDAPProviderTestResult",
+			ErrorStatuses: []int{http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity},
 		},
 		{
 			ID: "admin.branding.get", Method: "GET", Scope: ScopeAPI,

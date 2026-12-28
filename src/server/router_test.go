@@ -255,6 +255,18 @@ func TestRouterUnwiredSurfacesAreNotMounted(t *testing.T) {
 	}
 }
 
+func TestRouterDoesNotMountDisabledMetricsService(t *testing.T) {
+	o := testOptions(t)
+	o.Config.Metrics.Enabled = false
+	o.Routes.Metrics = stubHandler("metrics")
+	for _, path := range []string{"/server/metrics", "/api/metrics", "/metrics"} {
+		response := do(t, o, http.MethodGet, path, nil)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", path, response.Code)
+		}
+	}
+}
+
 func TestRouterRootHealthzAlias(t *testing.T) {
 	tests := []struct {
 		name    string

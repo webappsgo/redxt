@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/webappsgo/redxt/src/config"
@@ -168,6 +169,13 @@ func ensureServiceIdentity(p paths.Paths) (svcmgr.Identity, error) {
 		svcmgr.NewOSFileLookup(),
 		svcmgr.NewExecRunner(),
 	)
+}
+
+func legacyDarwinServiceAccountName(goos, name string) string {
+	if goos != "darwin" || name == "" {
+		return ""
+	}
+	return "_" + strings.ToLower(name)
 }
 
 func chownStartupPaths(p paths.Paths, identity svcmgr.Identity, warn func(string, ...any)) error {

@@ -105,7 +105,7 @@ func TestAdminUserAPIRequiresSafeOriginAndCreatesMaskedActivation(t *testing.T) 
 	if malformed := callBody("attacker.example", `{"username":"bad","email":"bad@example.test","unexpected":true}`); malformed.Code != http.StatusBadRequest || errorCode(malformed) != "BAD_REQUEST" {
 		t.Fatalf("malformed create response = %d: %s", malformed.Code, malformed.Body.String())
 	}
-	if invalidRole := callBody("attacker.example", `{"username":"bad-role","email":"bad-role@example.test","role":"owner"}`); invalidRole.Code != http.StatusBadRequest || errorCode(invalidRole) != "VALIDATION_FAILED" {
+	if invalidRole := callBody("attacker.example", `{"username":"bad-role","email":"bad-role@example.test","role":"owner"}`); invalidRole.Code != http.StatusUnprocessableEntity || errorCode(invalidRole) != "VALIDATION_FAILED" {
 		t.Fatalf("invalid role response = %d: %s", invalidRole.Code, invalidRole.Body.String())
 	}
 	cfg.Server.Users.Registration.Mode = "disabled"

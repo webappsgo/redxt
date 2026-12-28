@@ -62,7 +62,7 @@ func ConsumeTransaction(ctx context.Context, db *database.DB, kind, provider, st
 			invalid = true
 			return nil
 		}
-		if transaction.Kind == "oidc_api" {
+		if strings.HasSuffix(transaction.Kind, "_api") {
 			if stateUsed != 0 {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM external_auth_transactions WHERE state_hash = ?`, hash); err != nil {
 					return err
@@ -101,12 +101,64 @@ func ConsumeTransaction(ctx context.Context, db *database.DB, kind, provider, st
 	return transaction, err
 }
 
+// TransactionKind returns the kind of an unexpired state token for one provider.
+func TransactionKind(ctx context.Context, db *database.DB, provider, state string) (string, error) {
+	if db == nil || provider == "" || state == "" {
+		return "", errors.New("external auth: invalid transaction")
+	}
+	var kind string
+	var expires any
+	err := database.QueryRowContext(ctx, db, database.TimeoutSimple, func(row *sql.Row) error {
+		return row.Scan(&kind, &expires)
+	}, `SELECT kind, expires_at FROM external_auth_transactions WHERE state_hash = ? AND provider = ?`, security.HashToken(state), provider)
+	if err != nil || !time.Now().UTC().Before(database.ScanTime(expires)) {
+		return "", errors.New("external auth: invalid transaction")
+	}
+	return kind, nil
+}
+
+// BindAPIOnboarding atomically binds an onboarding request ID to its pre-auth cookie.
+func BindAPIOnboarding(ctx context.Context, db *database.DB, kind, provider, requestID string) (string, string, error) {
+	var stateHash, preauth string
+	if db == nil || kind == "" || provider == "" || requestID == "" {
+		return "", "", errors.New("external auth: invalid API onboarding")
+	}
+	err := database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		var expires any
+		var used int
+		if err := tx.QueryRowContext(ctx, `SELECT state_hash, nonce, expires_at, state_used FROM external_auth_transactions WHERE request_hash = ? AND kind = ? AND provider = ?`, security.HashToken(requestID), kind+"_api", provider).Scan(&stateHash, &preauth, &expires, &used); err != nil {
+			return err
+		}
+		if used != 0 || !time.Now().UTC().Before(database.ScanTime(expires)) || preauth == "" {
+			return errors.New("external auth: invalid API onboarding")
+		}
+		updated, err := tx.ExecContext(ctx, `UPDATE external_auth_transactions SET state_used = 1 WHERE state_hash = ? AND state_used = 0`, stateHash)
+		if err != nil {
+			return err
+		}
+		count, err := updated.RowsAffected()
+		if err != nil || count != 1 {
+			return errors.New("external auth: invalid API onboarding")
+		}
+		return nil
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return stateHash, preauth, nil
+}
+
 // SaveAPITransaction creates an OIDC browser transaction bound to a native client secret.
 func SaveAPITransaction(ctx context.Context, db *database.DB, provider, state, nonce, verifier, requestID string, lifetime time.Duration) error {
-	if requestID == "" {
+	return SaveProviderAPITransaction(ctx, db, "oidc", provider, state, nonce, verifier, requestID, lifetime)
+}
+
+// SaveProviderAPITransaction stores a browser transaction for a named external protocol.
+func SaveProviderAPITransaction(ctx context.Context, db *database.DB, kind, provider, state, nonce, verifier, requestID string, lifetime time.Duration) error {
+	if kind == "" || requestID == "" {
 		return errors.New("external auth: invalid API transaction")
 	}
-	if err := SaveTransaction(ctx, db, "oidc_api", provider, state, nonce, verifier, lifetime); err != nil {
+	if err := SaveTransaction(ctx, db, kind+"_api", provider, state, nonce, verifier, lifetime); err != nil {
 		return err
 	}
 	_, err := database.ExecContext(ctx, db, database.TimeoutWrite,
@@ -135,25 +187,35 @@ func CompleteAPITransaction(ctx context.Context, db *database.DB, stateHash, cod
 
 // FailAPITransaction terminates a native login whose browser-side processing failed.
 func FailAPITransaction(ctx context.Context, db *database.DB, stateHash string) error {
-	if db == nil || stateHash == "" {
+	return FailProviderAPITransaction(ctx, db, "oidc", stateHash)
+}
+
+// FailProviderAPITransaction removes a failed native login transaction.
+func FailProviderAPITransaction(ctx context.Context, db *database.DB, kind, stateHash string) error {
+	if db == nil || kind == "" || stateHash == "" {
 		return errors.New("external auth: invalid API transaction")
 	}
-	_, err := database.ExecContext(ctx, db, database.TimeoutWrite, `DELETE FROM external_auth_transactions WHERE state_hash = ? AND kind = 'oidc_api'`, stateHash)
+	_, err := database.ExecContext(ctx, db, database.TimeoutWrite, `DELETE FROM external_auth_transactions WHERE state_hash = ? AND kind = ?`, stateHash, kind+"_api")
 	return err
 }
 
 // PollAPITransaction returns pending without consuming it, or atomically consumes a completed exchange.
 func PollAPITransaction(ctx context.Context, db *database.DB, provider, requestID, code string) (string, bool, error) {
+	return PollProviderAPITransaction(ctx, db, "oidc", provider, requestID, code)
+}
+
+// PollProviderAPITransaction polls and consumes a completed provider login.
+func PollProviderAPITransaction(ctx context.Context, db *database.DB, kind, provider, requestID, code string) (string, bool, error) {
 	var result string
 	pending := false
 	invalid := false
-	if db == nil || provider == "" || requestID == "" {
+	if db == nil || kind == "" || provider == "" || requestID == "" {
 		return "", false, errors.New("external auth: invalid API transaction")
 	}
 	err := database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
 		var status, codeHash string
 		var expires any
-		queryErr := tx.QueryRowContext(ctx, `SELECT api_status, api_result, api_code_hash, expires_at FROM external_auth_transactions WHERE request_hash = ? AND kind = 'oidc_api' AND provider = ?`, security.HashToken(requestID), provider).Scan(&status, &result, &codeHash, &expires)
+		queryErr := tx.QueryRowContext(ctx, `SELECT api_status, api_result, api_code_hash, expires_at FROM external_auth_transactions WHERE request_hash = ? AND kind = ? AND provider = ?`, security.HashToken(requestID), kind+"_api", provider).Scan(&status, &result, &codeHash, &expires)
 		if queryErr != nil || !time.Now().UTC().Before(database.ScanTime(expires)) {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM external_auth_transactions WHERE request_hash = ?`, security.HashToken(requestID)); err != nil {
 				return err
@@ -275,5 +337,21 @@ func RemoveProviderTransactions(ctx context.Context, db *database.DB, kind, prov
 	}
 	_, err := database.ExecContext(ctx, db, database.TimeoutWrite,
 		`DELETE FROM external_auth_pending WHERE payload LIKE ?`, "%\"provider\":\""+provider+"\"%")
+	return err
+}
+
+// RecordSAMLAssertion reserves a signed assertion ID until its validity window ends.
+func RecordSAMLAssertion(ctx context.Context, db *database.DB, provider, assertionID string, expiresAt time.Time) error {
+	if db == nil || provider == "" || assertionID == "" || len(assertionID) > 512 || !expiresAt.After(time.Now().UTC()) {
+		return errors.New("external auth: invalid SAML assertion replay record")
+	}
+	now := time.Now().UTC()
+	if _, err := database.ExecContext(ctx, db, database.TimeoutWrite,
+		`DELETE FROM external_auth_assertion_replays WHERE expires_at <= ?`, database.FormatTime(now)); err != nil {
+		return err
+	}
+	_, err := database.ExecContext(ctx, db, database.TimeoutWrite,
+		`INSERT INTO external_auth_assertion_replays (assertion_hash, provider, expires_at) VALUES (?, ?, ?)`,
+		security.HashToken(provider+"\x00"+assertionID), provider, database.FormatTime(expiresAt.UTC()))
 	return err
 }

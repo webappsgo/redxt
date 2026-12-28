@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -21,8 +22,8 @@ func TestRunTUIQuitImmediately(t *testing.T) {
 	if !strings.Contains(out.String(), "Interactive mode") {
 		t.Error("RunTUI() did not print the menu")
 	}
-	if !strings.Contains(out.String(), "Server: https://server.example.test") {
-		t.Error("RunTUI() did not print the shared CLI startup banner")
+	if strings.Contains(out.String(), "Server: https://server.example.test") {
+		t.Error("RunTUI() printed a startup banner; the CLI must open directly into its interface")
 	}
 }
 
@@ -109,6 +110,18 @@ func TestTUIModelRendersRequestedLanguage(t *testing.T) {
 	model.view = tuiViewHelp
 	if rendered := model.render(); !strings.Contains(rendered, "キーボード操作") || strings.Contains(rendered, "Keyboard help") {
 		t.Fatalf("rendered help = %q, want Japanese keyboard help", rendered)
+	}
+}
+
+func TestTUIModelShowsActualBinaryName(t *testing.T) {
+	original := os.Args[0]
+	os.Args[0] = "/usr/local/bin/redxt-ops"
+	t.Cleanup(func() { os.Args[0] = original })
+
+	model := newTUIModel(NewHTTPClient("https://server.example.test", ""), nil, nil, nil, DefaultConfig().TUI)
+	model.width, model.height = 100, 30
+	if rendered := model.render(); !strings.Contains(rendered, "redxt-ops") || strings.Contains(rendered, "redxt-cli") {
+		t.Fatalf("rendered TUI = %q, want actual invoked binary name", rendered)
 	}
 }
 

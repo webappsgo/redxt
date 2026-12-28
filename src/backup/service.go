@@ -14,6 +14,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/common/version"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/paths"
 )
 
@@ -35,6 +36,7 @@ type Service struct {
 	Paths          paths.Paths
 	Config         config.Backup
 	DatabaseConfig config.Database
+	AppSecretsDB   *database.DB
 	RestoreConfig  config.Restore
 	// Retention is server.backup.retention, per AI.md PART 22.
 	Retention config.BackupRetention
@@ -100,6 +102,19 @@ func (s *Service) collectEntries(opts CollectOptions) ([]fileEntry, []string, er
 	if s.SecurityLock != nil {
 		s.SecurityLock.Lock()
 		defer s.SecurityLock.Unlock()
+	}
+	driver := config.NormalizeDatabaseDriver(s.DatabaseConfig.Type)
+	if driver == "" {
+		driver = database.DriverSQLite
+	}
+	if driver != database.DriverSQLite && s.AppSecretsDB == nil {
+		return nil, nil, fmt.Errorf("backup: live %s database is required to export app_secrets", driver)
+	}
+	if s.AppSecretsDB != nil && driver != database.DriverSQLite {
+		opts.AppSecretsDB = s.AppSecretsDB
+	}
+	if driver != database.DriverSQLite {
+		s.logger().Infof("backup: remote database driver %s is backed up by its database provider", driver)
 	}
 	return collectEntries(s.Paths, opts)
 }
@@ -411,6 +426,10 @@ func (s *Service) createEntries(filename, password string, entries []fileEntry, 
 	manifest.CreatedAt = now
 	manifest.CreatedBy = createdBy
 	manifest.AppVersion = version.Version()
+	manifest.SourceDriver = config.NormalizeDatabaseDriver(s.DatabaseConfig.Type)
+	if manifest.SourceDriver == "" {
+		manifest.SourceDriver = database.DriverSQLite
+	}
 	manifest.Encrypted = encrypted
 	manifest.Checksum = contentChecksum(entries)
 	if encrypted {

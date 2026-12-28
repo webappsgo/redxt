@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	osuser "os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -168,6 +170,7 @@ func serviceContext(resolved paths.Paths, name string) service.Context {
 		BinaryPath:   resolved.Binary,
 		ConfigDir:    resolved.Config,
 		DataDir:      resolved.Data,
+		DBDir:        resolved.DB,
 		CacheDir:     resolved.Cache,
 		LogDir:       resolved.Logs,
 		BackupDir:    resolved.Backup,
@@ -389,7 +392,7 @@ func applyDisplayDirectorySettings(cfg *config.Config, opts *cli.Options, resolv
 	set("config.dir", &cfg.ConfigPath.Dir, resolved.Config, "--config", opts.Config, "CONFIG_DIR")
 	set("data.dir", &cfg.Data.Dir, resolved.Data, "--data", opts.Data, "DATA_DIR")
 	set("cache.dir", &cfg.CachePath.Dir, resolved.Cache, "--cache", opts.Cache, "CACHE_DIR")
-	set("log.dir", &cfg.LogPath.Dir, resolved.Logs, "--log", opts.Log, "LOG_DIR")
+	set("log.dir", &cfg.Logs.Dir, resolved.Logs, "--log", opts.Log, "LOG_DIR")
 	set("backup.dir", &cfg.BackupPath.Dir, resolved.Backup, "--backup", opts.Backup, "BACKUP_DIR")
 }
 
@@ -462,15 +465,62 @@ func maintenanceSetupToken(ctx context.Context, opts *cli.Options, streams IO) i
 		return ExitUsage
 	}
 	token, err := security.GenerateSetupToken()
-	if err == nil {
-		err = security.WriteSetupTokenHash(filepath.Join(resolved.Config, security.SetupTokenFilename), security.HashToken(token))
-	}
 	if err != nil {
 		streams.diagnostic("setup-token: %v", err)
 		return ExitFailure
 	}
-	_, _ = fmt.Fprintf(streams.Out, "Setup token (shown once): %s\n", token)
+	tokenPath := filepath.Join(resolved.Config, security.SetupTokenFilename)
+	if err := security.WriteSetupTokenHash(tokenPath, security.HashToken(token)); err != nil {
+		streams.diagnostic("setup-token: %v", err)
+		return ExitFailure
+	}
+	if err := setSetupTokenOwner(tokenPath); err != nil {
+		streams.diagnostic("setup-token: could not assign the service account as owner of the pending token hash")
+		return ExitIOError
+	}
+	return discloseSetupToken(streams, token)
+}
+
+func discloseSetupToken(streams IO, token string) int {
+	if _, err := fmt.Fprintf(streams.Out, "Setup token (shown once): %s\n", token); err != nil {
+		return failSetupTokenDisclosure(streams)
+	}
 	return ExitOK
+}
+
+func failSetupTokenDisclosure(streams IO) int {
+	_, _ = fmt.Fprintln(streams.Err, "Error: the new setup token could not be displayed; run '--maintenance setup-token' again")
+	return ExitIOError
+}
+
+func setSetupTokenOwner(path string) error {
+	if runtime.GOOS == "windows" || !paths.StartedElevated() {
+		return nil
+	}
+	uid, gid, err := setupTokenOwnerIDs(paths.InternalName(), osuser.Lookup)
+	if err != nil {
+		return err
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		return fmt.Errorf("set service account ownership: %w", err)
+	}
+	return nil
+}
+
+func setupTokenOwnerIDs(name string, lookup func(string) (*osuser.User, error)) (int, int, error) {
+	identity, err := lookup(name)
+	if err != nil {
+		return 0, 0, fmt.Errorf("lookup service account: %w", err)
+	}
+	uid, err := strconv.Atoi(identity.Uid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse service account uid: %w", err)
+	}
+	gid, err := strconv.Atoi(identity.Gid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse service account gid: %w", err)
+	}
+	return uid, gid, nil
 }
 
 // maintenanceUpdate forwards `--maintenance update [cmd]` to the same
@@ -498,7 +548,18 @@ func maintenanceBackup(ctx context.Context, opts *cli.Options, cfg *config.Confi
 		password = promptPassword("Enter backup password: ", streams)
 	}
 
+	serverDB, err := database.OpenServer(cfg.Server.Database, resolved.DB)
+	if err != nil {
+		streams.diagnostic("backup: open server database: %v", err)
+		return ExitFailure
+	}
+	defer func() { _ = serverDB.Close() }()
+	if err := database.EnsureServerSchema(ctx, serverDB); err != nil {
+		streams.diagnostic("backup: ensure server database schema: %v", err)
+		return ExitFailure
+	}
 	svc := backupService(ctx, cfg, resolved, nil)
+	svc.AppSecretsDB = serverDB
 	result, err := svc.CreateManual(backup.CreateOptions{
 		Filename:    filename,
 		Password:    password,

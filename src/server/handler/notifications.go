@@ -87,6 +87,10 @@ func (h *Handler) apiClearNotifications(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) webNotifications(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiNotifications(w, r)
+		return
+	}
 	caller, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -158,6 +162,10 @@ func (s userNotificationWSStore) MarkAllNotificationsRead(ctx context.Context, o
 }
 
 func (h *Handler) webMarkNotificationRead(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiMarkNotificationRead(w, r)
+		return
+	}
 	caller, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -178,6 +186,10 @@ func (h *Handler) webMarkNotificationRead(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) webMarkAllNotificationsRead(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiMarkAllNotificationsRead(w, r)
+		return
+	}
 	caller, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -194,6 +206,10 @@ func (h *Handler) webMarkAllNotificationsRead(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handler) webClearNotifications(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiClearNotifications(w, r)
+		return
+	}
 	caller, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -259,6 +275,10 @@ type userNotificationPreferencesPage struct {
 }
 
 func (h *Handler) webUserNotificationPreferences(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiUserNotificationPreferences(w, r)
+		return
+	}
 	caller, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -279,6 +299,12 @@ func (h *Handler) webUserNotificationPreferences(w http.ResponseWriter, r *http.
 }
 
 func (h *Handler) webSaveUserNotificationPreferences(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		request := r.Clone(r.Context())
+		request.Method = http.MethodPatch
+		h.apiUserNotificationPreferences(w, request)
+		return
+	}
 	caller, ok := h.webUser(w, r)
 	if !ok {
 		return

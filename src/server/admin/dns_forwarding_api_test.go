@@ -44,7 +44,7 @@ func TestDNSConditionalForwardersAPIReplacesValidRulesAndAppliesThem(t *testing.
 		t.Fatalf("GET conditional forwarders = %d %s", read.Code, read.Body.String())
 	}
 	invalid := request(http.MethodPatch, `{"rules":[{"match_type":"subnet","match_value":"192.168.4.1/24","primary":{"profile":"cloudflare-standard","transport":"udp"},"secondary":{"profile":"google","transport":"udp"}}]}`)
-	if invalid.Code != http.StatusBadRequest || len(applied) != 1 || applied[0].MatchValue != "example.net." {
+	if invalid.Code != http.StatusUnprocessableEntity || len(applied) != 1 || applied[0].MatchValue != "example.net." {
 		t.Fatalf("invalid PATCH conditional forwarders = %d %s; active rules=%+v", invalid.Code, invalid.Body.String(), applied)
 	}
 	unknown := request(http.MethodPatch, `{"rules":[],"unknown":true}`)

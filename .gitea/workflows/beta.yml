@@ -7,18 +7,18 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: beta-${{ gitea.ref }}
+  group: beta-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
-  PROJECT_NAME: ${{ gitea.event.repository.name }}
+  PROJECT_NAME: ${{ github.event.repository.name }}
 
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
@@ -27,14 +27,16 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          if [[ "${GITEA_REF_TYPE}" != "tag" || ! "${GITEA_REF_NAME}" =~ ^[0-9]{14}-beta$ ]]; then echo "::error::beta.yml requires an existing YYYYMMDDHHMMSS-beta tag ref" >&2; exit 1; fi
-          VERSION="${GITEA_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then echo "::error::beta.yml runs for an existing *-beta tag only (a manual run selects that tag as the ref)" >&2; exit 1; fi
+          if ! [[ "${GITHUB_REF_NAME}" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then echo "::error::a beta tag is YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH-beta, optionally prefixed by v or V" >&2; exit 1; fi
+          BASE="${GITHUB_REF_NAME%-beta}"
+          VERSION="${BASE#[vV]}-beta"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=${GITEA_REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: [version]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
@@ -65,7 +67,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${GITHUB_REPOSITORY}"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
 
@@ -105,6 +107,16 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
 
+      - name: Build GUI client
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
+          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -118,6 +130,13 @@ jobs:
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+
+      - name: Upload GUI client artifact
+        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
           retention-days: 30
 
       # Agent build - only if src/agent/ directory exists
@@ -154,13 +173,9 @@ jobs:
 
   release:
     needs: [version, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
-      # create GitHub release + upload assets
       contents: write
-      # OIDC token for artifact attestation
-      id-token: write
-      # GitHub artifact attestations (SBOM, provenance)
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -171,8 +186,8 @@ jobs:
         env:
           BETA_TAG: ${{ needs.version.outputs.tag }}
         run: |
-          if [[ "${GITEA_REF_TYPE}" != "tag" || "$BETA_TAG" != "$GITEA_REF_NAME" || ! "$BETA_TAG" =~ ^[0-9]{14}-beta$ ]]; then
-            echo "::error::Beta release requires the existing immutable beta tag selected as the run ref" >&2
+          if [[ "${GITHUB_REF_TYPE}" != "tag" || "$BETA_TAG" != "$GITHUB_REF_NAME" || ! "$BETA_TAG" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then
+            echo "::error::Beta release requires an existing timestamp-beta or SemVer-beta tag selected as the run ref" >&2
             exit 1
           fi
           if [[ "$(git rev-parse "refs/tags/$BETA_TAG^{commit}")" != "$(git rev-parse HEAD)" ]]; then
@@ -201,13 +216,28 @@ jobs:
       - name: Generate checksums
         run: |
           cd binaries
-          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' ! -name 'SHA512SUMS' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
-          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' ! -name 'SHA512SUMS' -print0 | sort -z | xargs -0 sha512sum > SHA512SUMS
+          FILES="$(ls)"
+          sha256sum $FILES > sha256.txt
+          sha512sum $FILES > sha512.txt
+
+      - name: Generate release notes
+        run: |
+          git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+          PREV="$(git describe --tags --abbrev=0 --match '*-beta' "${{ needs.version.outputs.tag }}^" 2>/dev/null || true)"
+          RANGE="${PREV:+$PREV..}${{ needs.version.outputs.tag }}"
+          {
+            echo "## Changes"
+            git log --no-merges --format='- %s (%h)' "$RANGE"
+            BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+            echo
+            echo "## Breaking changes"
+            echo "${BREAKING:-None.}"
+          } > release-notes.md
 
       - name: Create Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           files: binaries/*
+          body_path: release-notes.md
           prerelease: true
-          generate_release_notes: true

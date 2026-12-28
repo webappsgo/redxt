@@ -70,7 +70,8 @@ func (p *publicFiles) llms(w http.ResponseWriter, r *http.Request) {
 	}
 	var body []byte
 	var err error
-	if p.dataPath != "" {
+	torRequest, i2pRequest := p.overlayRequest(r)
+	if p.dataPath != "" && !torRequest && !i2pRequest {
 		body, err = os.ReadFile(filepath.Join(p.dataPath, "web", ".well-known", "llms.txt"))
 	} else {
 		err = os.ErrNotExist
@@ -147,14 +148,21 @@ func (p *publicFiles) generatedLLMS(r *http.Request) []byte {
 	for _, capability := range capabilities {
 		fmt.Fprintf(&b, "- %s\n", plainMarkdown(capability))
 	}
-	if email := strings.TrimSpace(cfg.Server.Contact.General.Email); email != "" {
-		fmt.Fprintf(&b, "\n## Contact\nAPI issues: %s\n", plainMarkdown(email))
-	}
-	if email := strings.TrimSpace(cfg.Server.Contact.Security.Email); email != "" {
-		if strings.Contains(b.String(), "## Contact\n") {
-			fmt.Fprintf(&b, "Security: %s\n", plainMarkdown(email))
-		} else {
-			fmt.Fprintf(&b, "\n## Contact\nSecurity: %s\n", plainMarkdown(email))
+	torRequest, i2pRequest := p.overlayRequest(r)
+	if torRequest {
+		if email := strings.TrimSpace(cfg.Server.Tor.ContactEmail); email != "" {
+			fmt.Fprintf(&b, "\n## Contact\n%s\n", plainMarkdown(email))
+		}
+	} else if !i2pRequest {
+		if email := strings.TrimSpace(cfg.Server.Contact.General.Email); email != "" {
+			fmt.Fprintf(&b, "\n## Contact\nAPI issues: %s\n", plainMarkdown(email))
+		}
+		if email := strings.TrimSpace(cfg.Server.Contact.Security.Email); email != "" {
+			if strings.Contains(b.String(), "## Contact\n") {
+				fmt.Fprintf(&b, "Security: %s\n", plainMarkdown(email))
+			} else {
+				fmt.Fprintf(&b, "\n## Contact\nSecurity: %s\n", plainMarkdown(email))
+			}
 		}
 	}
 	if cfg.Web.LLMS.IncludeSchemas && p.registry != nil {
@@ -173,6 +181,21 @@ func (p *publicFiles) generatedLLMS(r *http.Request) []byte {
 		fmt.Fprintf(&b, "\n## %s\n%s\n", plainMarkdown(section.Title), safeMarkdown(section.Content))
 	}
 	return []byte(b.String())
+}
+
+func (p *publicFiles) overlayRequest(r *http.Request) (tor, i2p bool) {
+	_, fqdn, _ := p.urls.URLVars(r)
+	fqdn = strings.ToLower(strings.TrimSuffix(fqdn, "."))
+	tor = strings.HasSuffix(fqdn, ".onion")
+	i2p = strings.HasSuffix(fqdn, ".b32.i2p")
+	if !i2p && r != nil {
+		host := r.Host
+		if parsed, err := url.Parse("http://" + host); err == nil {
+			host = parsed.Hostname()
+		}
+		i2p = strings.HasSuffix(strings.ToLower(strings.TrimSuffix(host, ".")), ".b32.i2p")
+	}
+	return tor, i2p
 }
 
 func discoveryOperations(registry *swagger.Registry, adminPath string) []swagger.Operation {

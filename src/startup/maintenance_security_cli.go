@@ -61,7 +61,7 @@ func maintenancePGP(ctx context.Context, opts *cli.Options, resolved paths.Paths
 		streams.diagnostic("pgp: initialize server database: %v", err)
 		return ExitFailure
 	}
-	logger, err := logging.New(cfg.Server.Logs, resolved.Logs, logging.Options{Version: "maintenance"})
+	logger, err := logging.New(cfg.Logs, resolved.Logs, logging.Options{Version: "maintenance", Mode: cfg.Server.Mode, ConfigDir: filepath.Dir(resolved.ConfigFile), Loki: cfg.Metrics.Loki, SensitiveValues: cfg.RedactionValues()})
 	if err != nil {
 		streams.diagnostic("pgp: open audit log: %v", err)
 		return ExitFailure
@@ -216,7 +216,7 @@ func maintenanceSecurity(ctx context.Context, opts *cli.Options, resolved paths.
 		streams.diagnostic("security export: unsupported encrypted report format")
 		return ExitFailure
 	}
-	logger, err := logging.New(cfg.Server.Logs, resolved.Logs, logging.Options{Version: "maintenance"})
+	logger, err := logging.New(cfg.Logs, resolved.Logs, logging.Options{Version: "maintenance", Mode: cfg.Server.Mode, ConfigDir: filepath.Dir(resolved.ConfigFile), Loki: cfg.Metrics.Loki, SensitiveValues: cfg.RedactionValues()})
 	if err != nil {
 		streams.diagnostic("security export: open audit log: %v", err)
 		return ExitFailure

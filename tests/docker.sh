@@ -67,6 +67,9 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
   -v "$RUNTIME_DIR:/project-tmp" \
   -e PROJECT_ORG="$PROJECT_ORG" \
   -e INTERNAL_NAME="$INTERNAL_NAME" \
+  -e TOR_WAIT="${TOR_WAIT:-300}" \
+  -e I2P_WAIT="${I2P_WAIT:-600}" \
+  -e REQUIRE_OVERLAY="${REQUIRE_OVERLAY:-0}" \
   alpine:latest sh -c "
     set -e
 
@@ -76,9 +79,17 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
         failures=\$((failures + 1))
     }
 
-    apk add --no-cache curl bash file jq >/dev/null
+    apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates util-linux-misc >/dev/null
 
     TEST_DIR=/project-tmp
+    mkdir -p \"\$TEST_DIR/config\"
+    cat > \"\$TEST_DIR/config/server.yml\" <<'SERVER_CONFIG_EOF'
+tor:
+  enabled: true
+  expose: true
+i2p:
+  expose: true
+SERVER_CONFIG_EOF
     if ! id -u "\$INTERNAL_NAME" >/dev/null 2>&1; then
         addgroup -S "\$INTERNAL_NAME"
         adduser -S -D -H -G "\$INTERNAL_NAME" "\$INTERNAL_NAME"
@@ -136,6 +147,107 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
     if ! printf '%s' "\$API_HEALTH" | jq . >/dev/null; then
         __fail '/api/v1/server/healthz did not return JSON'
         printf '%s\n' "\$API_HEALTH" >&2
+    fi
+
+    echo '=== First-Run Setup API Tests ==='
+    SETUP_TOKEN=\$(script -qefc \"/app/${PROJECT_NAME} --config \$TEST_DIR/config --data \$TEST_DIR/data --log \$TEST_DIR/log --maintenance setup-token\" /dev/null | sed -n 's/^Setup token (shown once): //p' | tr -d '\r')
+    if [ -z \"\$SETUP_TOKEN\" ]; then
+        __fail 'root-only setup-token TTY command did not disclose a setup token'
+    else
+        if ! printf '%s' \"\$SETUP_TOKEN\" | grep -Eq '^[a-f0-9]{32}$'; then __fail 'setup-token TTY output did not parse as a 32-character token'; fi
+        SETUP_HASH=\$(printf '%s' \"\$SETUP_TOKEN\" | sha256sum | cut -d ' ' -f 1)
+        if [ ! -f \"\$TEST_DIR/config/setup_token.txt\" ] || [ \"\$SETUP_HASH\" != \"\$(cat \"\$TEST_DIR/config/setup_token.txt\")\" ]; then __fail 'setup-token command and running server do not share the same setup-token file'; fi
+        if ! su -s /bin/sh \"\$INTERNAL_NAME\" -c \"test -r \$TEST_DIR/config/setup_token.txt\"; then __fail 'runtime account cannot read the root-rotated setup-token file'; fi
+        API_BASE=http://localhost:64580/api/v1/server/administration
+        AUTH_HEADER=\"Authorization: Bearer \$SETUP_TOKEN\"
+        VERIFY_BODY=\$(curl -q -LSs -w '\\n%{http_code}' -X POST -H 'Accept: application/json' -H \"\$AUTH_HEADER\" \"\$API_BASE/setup/verify\")
+        HTTP_CODE=\${VERIFY_BODY##*$'\\n'}
+        if [ \"\$HTTP_CODE\" != '200' ]; then
+            __fail \"setup token verification returned HTTP \$HTTP_CODE: \${VERIFY_BODY%$'\\n'*}\"
+        fi
+        HTTP_CODE=\$(curl -q -LSs -o /dev/null -w '%{http_code}' -X POST -H 'Accept: application/json' -H \"\$AUTH_HEADER\" -H 'Content-Type: application/json' -d '{\"username\":\"testadmin\",\"email\":\"admin@example.test\",\"password\":\"Correct Horse 123!\"}' \"\$API_BASE/setup/account\")
+        if [ \"\$HTTP_CODE\" != '201' ]; then
+            __fail \"setup account step returned HTTP \$HTTP_CODE\"
+        fi
+        SETUP_RESPONSE=\$(curl -q -LSsf -X POST -H 'Accept: application/json' -H \"\$AUTH_HEADER\" \"\$API_BASE/setup/token\")
+        ADMIN_TOKEN=\$(printf '%s' "\$SETUP_RESPONSE" | jq -er '.data.token')
+        if [ -z \"\$ADMIN_TOKEN\" ]; then
+            __fail 'setup token step did not return the one-time API token'
+        else
+            for setup_step in \
+                'config|{\"application_name\":\"redxt test\",\"fqdn\":\"\",\"mode\":\"development\"}' \
+                'security|{\"backup_password\":\"\",\"two_factor\":false}' \
+                'services|{\"https_enabled\":false,\"enable_multi_user\":false}'; do
+                STEP=\${setup_step%%|*}
+                BODY=\${setup_step#*|}
+                HTTP_CODE=\$(curl -q -LSs -o /dev/null -w '%{http_code}' -X POST -H 'Accept: application/json' -H \"\$AUTH_HEADER\" -H 'Content-Type: application/json' -d \"\$BODY\" \"\$API_BASE/setup/\$STEP\")
+                if [ \"\$HTTP_CODE\" != '200' ]; then __fail \"setup \$STEP step returned HTTP \$HTTP_CODE\"; fi
+            done
+            HTTP_CODE=\$(curl -q -LSs -o /dev/null -w '%{http_code}' -X POST -H 'Accept: application/json' -H \"\$AUTH_HEADER\" \"\$API_BASE/setup/complete\")
+            if [ \"\$HTTP_CODE\" != '200' ]; then __fail \"setup completion returned HTTP \$HTTP_CODE\"; fi
+            HTTP_CODE=\$(curl -q -LSs -o /dev/null -w '%{http_code}' -H 'Accept: application/json' -H \"Authorization: Bearer \$ADMIN_TOKEN\" \"\$API_BASE/updates\")
+            if [ \"\$HTTP_CODE\" != '200' ]; then __fail \"generated operator token returned HTTP \$HTTP_CODE on /updates\"; fi
+            HTTP_CODE=\$(curl -q -LSs -o /dev/null -w '%{http_code}' -H 'Accept: application/json' \"\$API_BASE/updates\")
+            if [ \"\$HTTP_CODE\" != '401' ]; then __fail \"unauthenticated operator route returned HTTP \$HTTP_CODE\"; fi
+        fi
+        unset SETUP_TOKEN SETUP_HASH AUTH_HEADER ADMIN_TOKEN SETUP_RESPONSE VERIFY_BODY
+    fi
+
+    overlay() {
+        curl -q -LSsf --max-time 10 -H 'Accept: application/json' http://localhost:64580/api/v1/server/healthz | jq -r \".features.\$1.\$2\"
+    }
+    health_check() {
+        curl -q -LSsf --max-time 10 -H 'Accept: application/json' http://localhost:64580/api/v1/server/healthz | jq -r \".checks.\$1 // empty\"
+    }
+    echo '=== Tor hidden service ==='
+    if ! command -v tor >/dev/null 2>&1; then __fail 'tor binary is not installed in the application container'; fi
+    if [ \"\$(overlay tor enabled)\" != 'true' ]; then __fail 'features.tor.enabled is not true'; fi
+    case \"\$(overlay tor status)\" in
+        disabled|starting|healthy|unavailable) echo '✓ Tor health status is valid' ;;
+        *) __fail 'features.tor.status is not a contract word' ;;
+    esac
+    for _ in \$(seq 1 \"\$TOR_WAIT\"); do [ \"\$(overlay tor status)\" = 'healthy' ] && break; sleep 1; done
+    if [ \"\$(overlay tor status)\" = 'healthy' ]; then
+        if ! printf '%s' \"\$(overlay tor hostname)\" | grep -Eq '^[a-z2-7]{56}\\.onion$'; then __fail 'Tor hostname is not a v3 onion address'; fi
+        if [ \"\$(overlay tor running)\" != 'true' ]; then __fail 'features.tor.running is not true'; fi
+        if [ \"\$(health_check tor)\" != 'ok' ]; then __fail 'checks.tor is not ok'; fi
+        if [ ! -s \"\$TEST_DIR/data/tor/site/hostname\" ]; then __fail 'Tor hostname file was not persisted'; fi
+        for path in \"\$TEST_DIR/config/tor\" \"\$TEST_DIR/data/tor\" \"\$TEST_DIR/data/tor/site\"; do
+            if [ \"\$(stat -c %a \"\$path\")\" != '700' ]; then __fail \"Tor directory mode is not 700: \$path\"; fi
+        done
+    elif [ \"\$REQUIRE_OVERLAY\" = '1' ]; then
+        __fail \"Tor did not become healthy within \$TOR_WAIT seconds\"
+    else
+        echo \"SKIP: Tor did not bootstrap within \$TOR_WAIT seconds (no outbound network?)\" >&2
+        case \"\$(overlay tor status)\" in
+            starting) if [ \"\$(health_check tor)\" != 'ok' ]; then __fail 'starting Tor does not map to checks.tor ok'; fi ;;
+            unavailable) if [ \"\$(health_check tor)\" != 'degraded' ]; then __fail 'unavailable Tor does not map to checks.tor degraded'; fi ;;
+            *) __fail 'Tor status is neither starting nor unavailable while not healthy' ;;
+        esac
+    fi
+
+    echo '=== I2P eepsite ==='
+    if ! command -v i2pd >/dev/null 2>&1; then __fail 'i2pd binary is not installed in the application container'; fi
+    if [ \"\$(overlay i2p enabled)\" != 'true' ]; then __fail 'features.i2p.enabled is not true in an application container'; fi
+    if [ \"\$(overlay i2p provider)\" != 'i2pd' ]; then __fail 'features.i2p.provider is not i2pd'; fi
+    case \"\$(overlay i2p status)\" in
+        starting|healthy|unavailable) echo '✓ I2P health status is valid' ;;
+        *) __fail 'features.i2p.status is not a contract word for enabled I2P' ;;
+    esac
+    for _ in \$(seq 1 \"\$I2P_WAIT\"); do [ \"\$(overlay i2p status)\" = 'healthy' ] && break; sleep 1; done
+    if [ \"\$(overlay i2p status)\" = 'healthy' ]; then
+        if ! printf '%s' \"\$(overlay i2p hostname)\" | grep -Eq '^[a-z2-7]{52}\\.b32\\.i2p$'; then __fail 'I2P hostname is not a .b32.i2p address'; fi
+        if [ \"\$(overlay i2p running)\" != 'true' ]; then __fail 'features.i2p.running is not true'; fi
+        if [ \"\$(health_check i2p)\" != 'ok' ]; then __fail 'checks.i2p is not ok'; fi
+        if ! find \"\$TEST_DIR/data/i2p/site\" -type f -size +0 | grep . >/dev/null; then __fail 'I2P destination key was not persisted'; fi
+    elif [ \"\$REQUIRE_OVERLAY\" = '1' ]; then
+        __fail \"I2P did not become healthy within \$I2P_WAIT seconds\"
+    else
+        echo \"SKIP: I2P did not bootstrap within \$I2P_WAIT seconds (no outbound network?)\" >&2
+        case \"\$(overlay i2p status)\" in
+            starting|unavailable) ;;
+            *) __fail 'I2P status is neither starting nor unavailable while not healthy' ;;
+        esac
     fi
 
     echo '=== Admin Auth Tests ==='

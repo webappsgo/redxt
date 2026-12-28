@@ -83,7 +83,7 @@ func BuildHealthResponse(o Options, snap HealthSnapshot) health.Response {
 // NegotiateHealthFrontend resolves the format for the frontend health
 // routes. AI.md PART 13 documents /server/healthz as "HTML for browsers,
 // JSON for API clients, text for CLI", so an explicit JSON request is
-// honored before the frontend chain — which has no JSON step — runs.
+// honored before the shared frontend negotiation rules run.
 func NegotiateHealthFrontend(r *http.Request) httputil.Format {
 	if httputil.AcceptsJSON(r) {
 		return httputil.FormatJSON

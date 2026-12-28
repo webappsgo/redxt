@@ -40,14 +40,14 @@ func TestFormatApache(t *testing.T) {
 		{
 			name:  "full entry",
 			entry: sampleEntry,
-			want:  `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz HTTP/1.1" 200 2326 "-" "curl/7.64.1"`,
+			want:  `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz HTTP/1.1" 200 2326 "-" "curl/7.64.1" "req-1"`,
 		},
 		{
 			name: "empty fields become dashes",
 			entry: func() Entry {
 				return Entry{Time: testTime}
 			},
-			want: `- - - [10/Oct/2024:13:55:36 -0700] "- - -" - - "-" "-"`,
+			want: `- - - [10/Oct/2024:13:55:36 -0700] "- - -" - - "-" "-" "-"`,
 		},
 		{
 			name: "query string is part of the request target",
@@ -56,7 +56,7 @@ func TestFormatApache(t *testing.T) {
 				e.Query = "verbose=1"
 				return e
 			},
-			want: `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz?verbose=1 HTTP/1.1" 200 2326 "-" "curl/7.64.1"`,
+			want: `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz?verbose=1 HTTP/1.1" 200 2326 "-" "curl/7.64.1" "req-1"`,
 		},
 		{
 			name: "control characters cannot forge a line",
@@ -65,7 +65,7 @@ func TestFormatApache(t *testing.T) {
 				e.UserAgent = "evil\n127.0.0.1 - - injected"
 				return e
 			},
-			want: `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz HTTP/1.1" 200 2326 "-" "evil127.0.0.1 - - injected"`,
+			want: `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz HTTP/1.1" 200 2326 "-" "evil127.0.0.1 - - injected" "req-1"`,
 		},
 	}
 
@@ -79,9 +79,16 @@ func TestFormatApache(t *testing.T) {
 }
 
 func TestFormatNginx(t *testing.T) {
-	want := `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz HTTP/1.1" 200 2326`
+	want := `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz HTTP/1.1" 200 2326 "-" "curl/7.64.1" "req-1"`
 	if got := FormatNginx(sampleEntry()); got != want {
 		t.Errorf("FormatNginx() = %q, want %q", got, want)
+	}
+}
+
+func TestFormatApacheCommon(t *testing.T) {
+	want := `127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /api/v1/server/healthz HTTP/1.1" 200 2326 "req-1"`
+	if got := FormatApacheCommon(sampleEntry()); got != want {
+		t.Errorf("FormatApacheCommon() = %q, want %q", got, want)
 	}
 }
 
@@ -90,9 +97,19 @@ func TestFormatAccessJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FormatAccessJSON() error = %v", err)
 	}
-	want := `{"ip":"127.0.0.1","time":"2024-10-10T20:55:36Z","method":"GET","path":"/api/v1/server/healthz","status":200,"size":2326,"ua":"curl/7.64.1"}`
+	want := `{"ip":"127.0.0.1","time":"2024-10-10T20:55:36Z","method":"GET","path":"/api/v1/server/healthz","status":200,"size":2326,"ua":"curl/7.64.1","request_id":"req-1"}`
 	if string(got) != want {
 		t.Errorf("FormatAccessJSON() = %s, want %s", got, want)
+	}
+}
+
+func TestFormatCustomAccessAlwaysIncludesRequestID(t *testing.T) {
+	entry := sampleEntry()
+	if got, want := FormatCustomAccess("{remote_ip} {status}", entry), "127.0.0.1 200 request_id=req-1"; got != want {
+		t.Fatalf("FormatCustomAccess() = %q, want %q", got, want)
+	}
+	if got, want := FormatCustomAccess("{remote_ip} {request_id}", entry), "127.0.0.1 req-1"; got != want {
+		t.Fatalf("FormatCustomAccess() with request ID variable = %q, want %q", got, want)
 	}
 }
 
@@ -144,6 +161,19 @@ func TestFormatCustom(t *testing.T) {
 				t.Errorf("FormatCustom() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidateCustomFormat(t *testing.T) {
+	for _, input := range []string{"{remote_ip} {request_id}", "{time} {latency_ms}"} {
+		if err := ValidateCustomFormat(input); err != nil {
+			t.Errorf("ValidateCustomFormat(%q): %v", input, err)
+		}
+	}
+	for _, input := range []string{"", "{unknown}", "{time", "time}"} {
+		if err := ValidateCustomFormat(input); err == nil {
+			t.Errorf("ValidateCustomFormat(%q) succeeded", input)
+		}
 	}
 }
 

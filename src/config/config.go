@@ -39,7 +39,8 @@ type Config struct {
 	ConfigPath ConfigDirectory `yaml:"config,omitempty"`
 	Data       Data            `yaml:"data,omitempty"`
 	CachePath  ConfigDirectory `yaml:"cache,omitempty"`
-	LogPath    ConfigDirectory `yaml:"log,omitempty"`
+	Logs       Logs            `yaml:"log,omitempty"`
+	Metrics    RemoteMetrics   `yaml:"metrics,omitempty"`
 	BackupPath ConfigDirectory `yaml:"backup,omitempty"`
 	Web        Web             `yaml:"web,omitempty"`
 	Limit      LimitSettings   `yaml:"limit,omitempty"`
@@ -265,7 +266,6 @@ type Server struct {
 	I18n           I18n           `yaml:"i18n"`
 	Cache          Cache          `yaml:"cache"`
 	Cluster        ClusterConfig  `yaml:"cluster"`
-	Logs           Logs           `yaml:"logs"`
 	Database       Database       `yaml:"database"`
 	Security       Security       `yaml:"security"`
 	Compliance     Compliance     `yaml:"compliance"`
@@ -278,7 +278,7 @@ type Server struct {
 	Scheduler      Scheduler      `yaml:"scheduler"`
 	GeoIP          GeoIP          `yaml:"geoip"`
 	I2P            I2P            `yaml:"i2p"`
-	Metrics        Metrics        `yaml:"metrics"`
+	Metrics        Metrics        `yaml:"-"`
 	Backup         Backup         `yaml:"backup"`
 	Restore        Restore        `yaml:"restore"`
 	Update         Update         `yaml:"update"`
@@ -1347,10 +1347,17 @@ type Cache struct {
 	ClusterNodes []string `yaml:"cluster_nodes"`
 }
 
-// Logs holds server.logs.* per PART 11 "Logging".
+// Logs holds top-level log.* per AI.md PART 12 "Logging".
 type Logs struct {
+	Dir string `yaml:"dir"`
 	// Level is the global log level: debug, info, warn, error.
 	Level string `yaml:"level"`
+	// Rotate and Keep are the default rotation and retention policies.
+	Rotate   string    `yaml:"rotate"`
+	Keep     string    `yaml:"keep"`
+	Compress bool      `yaml:"compress"`
+	Custom   string    `yaml:"custom"`
+	Syslog   SyslogLog `yaml:"syslog"`
 
 	Access   AccessLog `yaml:"access"`
 	Server   LogFile   `yaml:"server"`
@@ -1360,31 +1367,80 @@ type Logs struct {
 	Debug    DebugLog  `yaml:"debug"`
 }
 
+// RemoteMetrics holds operator-configured outbound metrics sinks.
+type RemoteMetrics struct {
+	Enabled              bool           `yaml:"enabled"`
+	Root                 MetricsRoot    `yaml:"root"`
+	AllowUnauthenticated bool           `yaml:"allow_unauthenticated"`
+	Prometheus           MetricsService `yaml:"prometheus"`
+	Grafana              MetricsService `yaml:"grafana"`
+	Loki                 RemoteLoki     `yaml:"loki"`
+	IncludeSystem        bool           `yaml:"include_system"`
+	IncludeRuntime       bool           `yaml:"include_runtime"`
+	DurationBuckets      []float64      `yaml:"duration_buckets"`
+	SizeBuckets          []float64      `yaml:"size_buckets"`
+	Auth                 MetricsAuth    `yaml:"-"`
+}
+
+// MetricsService contains the secret access token for one metrics service.
+type MetricsService struct {
+	Token string `yaml:"token,omitempty"`
+}
+
+// RemoteLoki holds the outbound Loki push configuration.
+type RemoteLoki struct {
+	Enabled     bool      `yaml:"enabled"`
+	Debug       bool      `yaml:"debug"`
+	URL         string    `yaml:"url"`
+	Tenant      string    `yaml:"tenant"`
+	Token       LokiToken `yaml:"token"`
+	Username    string    `yaml:"username"`
+	Password    string    `yaml:"password"`
+	Environment string    `yaml:"environment"`
+}
+
+// LokiToken contains the separate push and status endpoint credentials.
+type LokiToken struct {
+	Push string `yaml:"push,omitempty"`
+	Pull string `yaml:"pull,omitempty"`
+}
+
 // LogFile is the common shape shared by every log destination.
 type LogFile struct {
 	// Filename is the log file name inside the resolved log
 	// directory.
-	Filename string `yaml:"filename"`
+	Filename string `yaml:"file"`
 	// Format selects the output encoding. Valid values vary by log
 	// type; see the PART 11 format tables.
-	Format string `yaml:"format"`
+	Format string `yaml:"type"`
 	// Custom is the format template used when Format is "custom".
 	Custom string `yaml:"custom"`
 	// Rotate is the rotation policy: never, daily, weekly, monthly,
 	// yearly, a size such as 50MB, or a combined "weekly,50MB".
-	Rotate string `yaml:"rotate"`
+	Rotate string `yaml:"-"`
 	// Keep is the retention policy: none, a count, Nd, Nw, Nm, or
 	// forever.
-	Keep string `yaml:"keep"`
+	Keep string `yaml:"-"`
 }
 
-// AccessLog adds the health-check suppression switch to the common
-// log settings.
+// SyslogLog holds the configured remote syslog sink.
+type SyslogLog struct {
+	Enabled       bool   `yaml:"enabled"`
+	ForwardDebug  bool   `yaml:"forward_debug"`
+	Address       string `yaml:"address"`
+	Transport     string `yaml:"transport"`
+	AppName       string `yaml:"app_name"`
+	Facility      string `yaml:"facility"`
+	TLSVerifyPeer bool   `yaml:"tls_verify_peer"`
+	TLSCAFile     string `yaml:"tls_ca_file"`
+	TLSClientCert string `yaml:"tls_client_cert_file"`
+	TLSClientKey  string `yaml:"tls_client_key_file"`
+}
+
+// AccessLog adds its rotation policy to the common log settings.
 type AccessLog struct {
 	LogFile `yaml:",inline"`
-	// LogHealthChecks records successful health-check requests.
-	// Failures are always logged regardless of this setting.
-	LogHealthChecks bool `yaml:"log_health_checks"`
+	Rotate  string `yaml:"rotate"`
 }
 
 // AuditLog adds the enable and compress switches to the common log
@@ -1394,11 +1450,13 @@ type AuditLog struct {
 	// Enabled turns the audit log on.
 	Enabled bool `yaml:"enabled"`
 	LogFile `yaml:",inline"`
+	Rotate  string `yaml:"rotate"`
+	Keep    string `yaml:"keep"`
 	// Group grants the configured system group read access to the audit log.
 	Group string `yaml:"group"`
 	// Compress gzips rotated audit logs, which is only useful when
 	// Keep retains them.
-	Compress bool `yaml:"compress"`
+	Compress string `yaml:"compress"`
 }
 
 // DebugLog adds an enable switch to the common log settings, since
@@ -1635,7 +1693,7 @@ type GeoIP struct {
 	Presets map[string][]string `yaml:"presets"`
 }
 
-// Metrics holds server.metrics.* per AI.md PART 21.
+// Metrics is the internal projection used by server handlers for metrics.*.
 type Metrics struct {
 	// Enabled turns the /server/metrics surface on.
 	Enabled bool `yaml:"enabled"`
@@ -1650,8 +1708,6 @@ type Metrics struct {
 	IncludeSystem bool `yaml:"include_system"`
 	// IncludeRuntime exports Go runtime gauges (goroutines, GC).
 	IncludeRuntime bool `yaml:"include_runtime"`
-	// Loki holds the loki service's recent-log-entry limits.
-	Loki MetricsLoki `yaml:"loki"`
 	// DurationBuckets are the histogram buckets, in seconds, for
 	// request-duration metrics.
 	DurationBuckets []float64 `yaml:"duration_buckets"`
@@ -1660,14 +1716,14 @@ type Metrics struct {
 	SizeBuckets []float64 `yaml:"size_buckets"`
 }
 
-// MetricsRoot holds server.metrics.root.* per AI.md PART 14/21.
+// MetricsRoot holds metrics.root.* per AI.md PART 14/21.
 type MetricsRoot struct {
 	// Enabled mounts /metrics on the SAME handler as /server/metrics.
 	// It is never a redirect, and it defaults to true per PART 14.
 	Enabled bool `yaml:"enabled"`
 }
 
-// MetricsAuth holds server.metrics.auth.* per AI.md PART 21. Every
+// MetricsAuth is the runtime view of the top-level metrics token settings. Every
 // metrics route requires a bearer token; there is no unauthenticated
 // default outside the explicit escape hatch below.
 type MetricsAuth struct {
@@ -1684,15 +1740,6 @@ type MetricsTokens struct {
 	Prometheus string `yaml:"prometheus,omitempty"`
 	Grafana    string `yaml:"grafana,omitempty"`
 	Loki       string `yaml:"loki,omitempty"`
-}
-
-// MetricsLoki holds server.metrics.loki.* per AI.md PART 21.
-type MetricsLoki struct {
-	// MaxEntries bounds how many recent log lines the loki service
-	// keeps in memory.
-	MaxEntries int `yaml:"max_entries"`
-	// MaxAge bounds how old a kept log line may be.
-	MaxAge Duration `yaml:"max_age"`
 }
 
 // Backup holds server.backup.* per AI.md PART 22.
@@ -1807,6 +1854,8 @@ type ContactRole struct {
 // Tor holds server.tor.* per PART 12 and PART 32.1. Tor detection is disabled while
 // OnionAddress is empty.
 type Tor struct {
+	// Enabled controls whether the app-scoped hidden service starts.
+	Enabled bool `yaml:"enabled"`
 	// Expose allows the active onion address to appear in autodiscover.
 	Expose bool `yaml:"expose"`
 	// OnionAddress is runtime state read from Tor's HiddenServiceDir.
@@ -1886,9 +1935,6 @@ type I2P struct {
 	// SignatureType is the destination signature algorithm; 7 is
 	// EdDSA-SHA512-Ed25519.
 	SignatureType int `yaml:"signature_type"`
-	// BootstrapTimeout is how long to wait for a destination to come
-	// up, in seconds, 30-600.
-	BootstrapTimeout int `yaml:"bootstrap_timeout"`
 }
 
 // Load reads server.yml from the resolved config path, migrating a
@@ -1993,7 +2039,16 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 		if err != nil {
 			return nil, fmt.Errorf("config: migrate tor settings in %s: %w", p.ConfigFile, err)
 		}
-		if legacyKeysChanged || torChanged {
+		var i2pChanged bool
+		data, i2pChanged, err = migrateLegacyI2PYAML(data)
+		if err != nil {
+			return nil, fmt.Errorf("config: migrate i2p settings in %s: %w", p.ConfigFile, err)
+		}
+		persistedConfig, _, err = migrateLegacyI2PYAML(persistedConfig)
+		if err != nil {
+			return nil, fmt.Errorf("config: migrate i2p settings in %s: %w", p.ConfigFile, err)
+		}
+		if legacyKeysChanged || torChanged || i2pChanged {
 			if !readOnly {
 				cfg.persistLegacyKeyMigration(p.ConfigFile, originalConfigBytes, persistedConfig)
 			}
@@ -2109,6 +2164,37 @@ func migrateLegacyTorYAML(data []byte) ([]byte, bool, error) {
 		removeMappingEntry(value, onionIndex)
 	}
 	setMappingValue(server, "tor", value)
+	removeMappingEntry(root, legacyIndex)
+	encoded, err := yaml.Marshal(root)
+	return encoded, true, err
+}
+
+// migrateLegacyI2PYAML moves the top-level i2p block into the server area,
+// matching the canonical in-memory configuration path.
+func migrateLegacyI2PYAML(data []byte) ([]byte, bool, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return data, false, nil
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return data, false, nil
+	}
+	root := document.Content[0]
+	legacy, legacyIndex, hasLegacy := mappingValue(root, "i2p")
+	if !hasLegacy || legacy.Kind != yaml.MappingNode {
+		return data, false, nil
+	}
+	server, _, hasServer := mappingValue(root, "server")
+	if hasServer && server.Kind != yaml.MappingNode {
+		return data, false, nil
+	}
+	if server == nil {
+		server = ensureYAMLMap(root, "server")
+	}
+	if _, _, alreadyCanonical := mappingValue(server, "i2p"); alreadyCanonical {
+		return data, false, nil
+	}
+	setMappingValue(server, "i2p", cloneYAMLNode(legacy))
 	removeMappingEntry(root, legacyIndex)
 	encoded, err := yaml.Marshal(root)
 	return encoded, true, err
@@ -2395,6 +2481,13 @@ func (c *Config) Save() error {
 	}
 	var remove [][]string
 	remove = append(remove, []string{"server", "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE"})
+	remove = append(remove,
+		[]string{"server", "metrics", "auth", "tokens", "prometheus"},
+		[]string{"server", "metrics", "auth", "tokens", "grafana"},
+		[]string{"server", "metrics", "auth", "tokens", "loki"},
+		[]string{"logs", "loki", "auth_bearer_token"},
+		[]string{"server", "logs", "loki", "auth_bearer_token"},
+	)
 	if !databaseStringHasCredential(c.Server.Database.URL) {
 		remove = append(remove, []string{"server", "database", "url"})
 	}

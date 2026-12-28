@@ -51,6 +51,9 @@ func TestIDEAZonePageRoutesMatchMountedRoutes(t *testing.T) {
 		if strings.Contains(route, "/server/{admin_path}/dns/client-credentials") {
 			delete(want, route)
 		}
+		if strings.Contains(route, "/server/{admin_path}/network/i2p") {
+			delete(want, route)
+		}
 	}
 	got := make(map[string]struct{})
 	for _, route := range (&Handler{}).projectZoneWebRoutes() {

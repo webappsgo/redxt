@@ -2,7 +2,10 @@ package startup
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
+	osuser "os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,6 +32,35 @@ func TestMaskedServerToken(t *testing.T) {
 	}
 }
 
+func TestDiscloseSetupTokenReportsOutputFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	token := "0123456789abcdef0123456789abcdef"
+	code := discloseSetupToken(IO{Out: closedPipeWriter{}, Err: &stderr}, token)
+	if code != ExitIOError {
+		t.Fatalf("discloseSetupToken() = %d, want %d", code, ExitIOError)
+	}
+	if strings.Contains(stderr.String(), token) {
+		t.Fatal("setup-token output failure disclosed the token on stderr")
+	}
+	want := "Error: the new setup token could not be displayed; run '--maintenance setup-token' again\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+func TestSetupTokenOwnerIDsRequiresServiceAccount(t *testing.T) {
+	_, _, err := setupTokenOwnerIDs("redxt", func(string) (*osuser.User, error) {
+		return nil, errors.New("account not found")
+	})
+	if err == nil || !strings.Contains(err.Error(), "lookup service account") {
+		t.Fatalf("setupTokenOwnerIDs() error = %v, want service account lookup failure", err)
+	}
+}
+
+type closedPipeWriter struct{}
+
+func (closedPipeWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
 func TestMaintenanceTokenDoesNotCreateMissingConfiguration(t *testing.T) {
 	dir := t.TempDir()
 	streams := IO{Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}
@@ -38,6 +70,14 @@ func TestMaintenanceTokenDoesNotCreateMissingConfiguration(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "server.yml")); !os.IsNotExist(err) {
 		t.Fatalf("read-only token command created server.yml: stat error = %v", err)
+	}
+}
+
+func TestServiceContextPassesResolvedDatabaseDirectory(t *testing.T) {
+	resolved := paths.Paths{DB: filepath.Join(t.TempDir(), "database")}
+	ctx := serviceContext(resolved, "redxt")
+	if ctx.DBDir != resolved.DB {
+		t.Fatalf("serviceContext DBDir = %q, want %q", ctx.DBDir, resolved.DB)
 	}
 }
 

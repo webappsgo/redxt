@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/externalauth"
 	"github.com/webappsgo/redxt/src/security"
 )
 
@@ -37,6 +40,7 @@ type externalAuthProviderPage struct {
 	Fields    []externalAuthField
 	Error     string
 	Saved     bool
+	TestResult string
 }
 
 var externalAuthProviderName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
@@ -280,10 +284,41 @@ func (h *Handler) externalAuthProviderDetailPage(w http.ResponseWriter, r *http.
 	}
 	pageData := h.externalAuthProviderPageData(w, r, kind, family.Providers[index], false)
 	pageData.Saved = r.URL.Query().Get("saved") == "1"
+	if kind == "ldap" {
+		pageData.TestResult = r.URL.Query().Get("tested")
+	}
 	page := h.page(w, r, pageData.Title, pageData)
 	if err := h.templates.Render(w, http.StatusOK, "adminauthprovider", page); err != nil {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
 	}
+}
+
+func (h *Handler) testLDAPProviderPage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	name := r.PathValue("provider")
+	family := &h.config.Server.Auth.LDAP
+	index := externalAuthProviderIndex(family.Providers, name)
+	if index < 0 {
+		h.route(w, r)
+		return
+	}
+	if parseForm(r) != nil || strings.TrimSpace(formValue(r, "username")) == "" || formValue(r, "password") == "" {
+		redirect(w, r, h.config.AdminBasePath()+"/security/auth/ldap/"+url.PathEscape(name)+"?tested=failed")
+		return
+	}
+	client, err := externalauth.NewLDAPClient(family.Providers[index])
+	if err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		_, err = client.Authenticate(ctx, formValue(r, "username"), formValue(r, "password"))
+		cancel()
+	}
+	result := "failed"
+	if err == nil {
+		result = "success"
+	}
+	redirect(w, r, h.config.AdminBasePath()+"/security/auth/ldap/"+url.PathEscape(name)+"?tested="+result)
 }
 
 func (h *Handler) saveExternalAuthProviderPage(w http.ResponseWriter, r *http.Request) {
@@ -558,6 +593,11 @@ func updateExternalAuthProviders(kind string, current []map[string]any, pathName
 	providers := cloneExternalAuthProviders(current)
 	if isNew {
 		providers = append(providers, update)
+		if kind == "saml" {
+			if err := externalauth.EnsureSAMLSPCertificate(update); err != nil {
+				return nil, err
+			}
+		}
 		return providers, nil
 	}
 	index := externalAuthProviderIndex(providers, name)
@@ -566,6 +606,11 @@ func updateExternalAuthProviders(kind string, current []map[string]any, pathName
 			continue
 		}
 		providers[index][key] = value
+	}
+	if kind == "saml" {
+		if err := externalauth.EnsureSAMLSPCertificate(providers[index]); err != nil {
+			return nil, err
+		}
 	}
 	return providers, nil
 }
@@ -783,6 +828,56 @@ func (h *Handler) apiExternalAuthProvider(w http.ResponseWriter, r *http.Request
 		w.Header().Set("Allow", "GET, PATCH, DELETE")
 		_ = apierror.SendErrorCode(w, apierror.CodeMethodNotAllowed)
 	}
+}
+
+func (h *Handler) apiTestLDAPProvider(w http.ResponseWriter, r *http.Request) {
+	auth, ok := h.authorizeAdminAPI(w, r, security.HashToken(h.config.Server.Token))
+	if !ok {
+		return
+	}
+	if !auth.operator && auth.scope != string(security.ScopeGlobal) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
+		return
+	}
+	family := &h.config.Server.Auth.LDAP
+	name := r.PathValue("provider")
+	index := externalAuthProviderIndex(family.Providers, name)
+	if index < 0 {
+		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+		return
+	}
+	body, err := decodeExternalAuthProviderBody(w, r)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
+		return
+	}
+	username, usernameOK := body["username"].(string)
+	password, passwordOK := body["password"].(string)
+	if !usernameOK || !passwordOK || strings.TrimSpace(username) == "" || password == "" {
+		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
+		return
+	}
+	provider := family.Providers[index]
+	client, err := externalauth.NewLDAPClient(provider)
+	if err != nil {
+		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	identity, err := client.Authenticate(ctx, username, password)
+	result := map[string]any{"provider": name, "tls_mode": fmt.Sprint(provider["tls_mode"]), "bind_result": "failed", "user_lookup": "failed", "group_sample": []string{}}
+	if err == nil {
+		groups := identity.Groups
+		if len(groups) > 20 {
+			groups = groups[:20]
+		}
+		result["bind_result"] = "success"
+		result["user_lookup"] = "success"
+		result["group_sample"] = groups
+	}
+	_ = apierror.SendOK(w, result)
 }
 
 func decodeExternalAuthProviderBody(w http.ResponseWriter, r *http.Request) (map[string]any, error) {

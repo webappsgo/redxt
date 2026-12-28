@@ -7,6 +7,8 @@ const NAV_TIMEOUT_MS = 8000;
 const FETCH_TIMEOUT_MS = 30000;
 const MAX_CACHE_BYTES = 50 * 1024 * 1024;
 const STATIC_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+let offlineDisabled = false;
+const pendingFetches = new Set();
 const VARIANT_KEY = new URL('/__offline/current-variant', self.location.origin).href;
 const validVariant = value => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
 const offlineKey = (variant, url) => new Request(new URL(`/__offline/${variant}${url.pathname}${url.search}`, self.location.origin));
@@ -31,6 +33,15 @@ self.addEventListener('activate', event => {
 
 self.addEventListener('message', event => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data?.type === 'DISABLE_OFFLINE') {
+    event.waitUntil((async () => {
+      offlineDisabled = true;
+      await Promise.allSettled(Array.from(pendingFetches));
+      const names = await caches.keys();
+      await Promise.all(names.filter(name => name.startsWith(`${APP_NAME}-`)).map(name => caches.delete(name)));
+      event.ports[0]?.postMessage({ type: 'OFFLINE_DISABLED' });
+    })());
+  }
   if (event.data?.type === 'OFFLINE_VARIANT' && validVariant(event.data.variant || '')) {
     event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(VARIANT_KEY, new Response(event.data.variant))));
   }
@@ -72,12 +83,12 @@ self.addEventListener('fetch', event => {
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
 
   if (request.mode === 'navigate') {
-  event.respondWith(navigate(request, event));
+    trackFetch(event, navigate(request, event));
     return;
   }
 
   if (url.pathname.startsWith('/static/')) {
-    event.respondWith(staticAsset(request));
+    trackFetch(event, staticAsset(request));
     return;
   }
 
@@ -96,7 +107,17 @@ async function preCacheAssets() {
   }
 }
 
+function trackFetch(event, promise) {
+  pendingFetches.add(promise);
+  promise.then(
+    () => pendingFetches.delete(promise),
+    () => pendingFetches.delete(promise),
+  );
+  event.respondWith(promise);
+}
+
 function navigate(request, event) {
+  if (offlineDisabled) return fetchNavigation(request);
   const network = fetchNavigation(request);
   event.waitUntil(network.then(response => updatePublicPage(request, response)).catch(() => {}));
   return network.catch(async () => {
@@ -113,6 +134,7 @@ function navigate(request, event) {
 }
 
 async function updatePublicPage(request, response) {
+  if (offlineDisabled) return;
   const url = new URL(request.url);
   const variant = response.headers.get('X-Offline-Variant') || '';
   const cacheable = response.ok && !response.redirected && response.headers.get('X-Offline-Cache') === 'public' && validVariant(variant);
@@ -133,8 +155,10 @@ async function updatePublicPage(request, response) {
 }
 
 async function staticAsset(request) {
+  if (offlineDisabled) return fetch(request);
   try {
     const cache = await caches.open(CACHE_NAME);
+    if (offlineDisabled) return fetch(request);
     const cached = await cache.match(request);
     if (cached && !expiredStatic(cached)) return cached;
     if (cached) await cache.delete(request);
@@ -183,11 +207,13 @@ async function storageEstimate() {
 }
 
 async function storeResponse(cache, request, response) {
+  if (offlineDisabled) return;
   try {
     const body = response.clone();
     const size = Number(body.headers.get('Content-Length')) || (await body.clone().arrayBuffer()).byteLength;
     if (size > MAX_CACHE_BYTES) return;
     const estimate = await storageEstimate();
+    if (offlineDisabled) return;
     if (estimate.quota && estimate.usage + size > estimate.quota * 0.9) return;
     const headers = new Headers(response.headers);
     headers.set('X-PWA-Cached-At', String(Date.now()));

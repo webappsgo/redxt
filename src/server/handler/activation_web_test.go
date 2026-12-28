@@ -3,12 +3,48 @@ package handler
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/webappsgo/redxt/src/server/middleware"
 )
+
+func TestUserActivationPageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	issued, err := ts.svc.CreateUserForAdminActivation(context.Background(), "json-activation", "json@example.test", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/server/auth/activate/" + issued.Token
+	pageRequest := httptest.NewRequest(http.MethodGet, path, nil)
+	pageRequest.Header.Set("Accept", "application/json")
+	page := httptest.NewRecorder()
+	ts.mux.ServeHTTP(page, pageRequest)
+
+	apiRequest := httptest.NewRequest(http.MethodGet, ts.base+path, nil)
+	apiRequest.Header.Set("Accept", "application/json")
+	api := httptest.NewRecorder()
+	ts.mux.ServeHTTP(api, apiRequest)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("activation page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+
+	pageActivation, err := ts.svc.CreateUserForAdminActivation(context.Background(), "json-page-activation", "json-page@example.test", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiActivation, err := ts.svc.CreateUserForAdminActivation(context.Background(), "json-api-activation", "json-api@example.test", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page = ts.doJSON(t, http.MethodPost, "/server/auth/activate/"+pageActivation.Token, `{"password":"CorrectHorse42!"}`)
+	api = ts.doJSON(t, http.MethodPost, ts.base+"/server/auth/activate/"+apiActivation.Token, `{"password":"CorrectHorse42!"}`)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("activation page JSON POST = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
 
 func TestUserActivationWebFlowRendersWithoutJavaScriptAndConsumesOnce(t *testing.T) {
 	ts := newTestServer(t)

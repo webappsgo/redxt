@@ -97,4 +97,164 @@
     height: 1.25rem;
     flex: 0 0 auto;
   }
+
+  .admin-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem 1rem;
+  }
+
+  .admin-details dt {
+    color: var(--fg-muted);
+    font-weight: 600;
+  }
+
+  .admin-details dd {
+    margin: 0 0 0.75rem;
+  }
+
+  .admin-confirm summary {
+    min-height: 2.75rem;
+    align-content: center;
+    color: var(--fg-link);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+
+  .admin-confirm summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .i2p-actions {
+    display: grid;
+    gap: var(--space-3);
+    margin-block: var(--space-4);
+  }
+
+  .i2p-actions form {
+    margin: 0;
+  }
+
+  .i2p-actions button {
+    min-height: 44px;
+    width: 100%;
+  }
+
+  .admin-shell button.i2p-danger {
+    background: var(--color-error-bg);
+    border-color: var(--color-error);
+    color: var(--color-error-text);
+  }
+
+  .admin-shell button.i2p-danger:hover {
+    background: var(--color-error-text);
+    border-color: var(--color-error-text);
+    color: var(--color-on-error);
+  }
+
+  .i2p-config-grid {
+    display: grid;
+    gap: var(--space-3);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .i2p-config-grid label {
+    min-width: 0;
+  }
+
+  .i2p-config-grid .admin-muted {
+    display: block;
+    margin-block-start: var(--space-1);
+  }
+
+  .admin-form .toggle {
+    align-items: center;
+    display: flex;
+    margin-block: var(--space-3);
+  }
+
+  @media (min-width: 768px) {
+    .admin-details {
+      grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr);
+    }
+
+    .i2p-config-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .i2p-actions {
+      align-items: start;
+      display: flex;
+      flex-wrap: wrap;
+    }
+
+    .i2p-actions button {
+      width: auto;
+    }
+  }
+}
+
+@layer pages {
+  .log-settings-type-grid,
+  .log-settings-syslog-grid,
+  .log-settings-test-form {
+    display: grid;
+    gap: var(--space-3);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .log-settings-type-grid label,
+  .log-settings-syslog-grid label,
+  .log-settings-test-form label {
+    min-width: 0;
+  }
+
+  .log-settings-toggle {
+    align-items: center;
+    display: flex;
+    gap: var(--space-2);
+    min-height: 44px;
+  }
+
+  .log-settings-toggle input {
+    flex: 0 0 auto;
+    min-height: 1.25rem;
+    min-width: 1.25rem;
+  }
+
+  .log-settings-output {
+    max-width: 100%;
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  .log-settings-actions {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    margin-block-start: var(--space-4);
+  }
+
+  .log-settings-actions a,
+  .log-settings-actions button {
+    min-height: 44px;
+  }
+
+  .log-settings-test-result {
+    margin-block-start: var(--space-4);
+  }
+
+  @media (min-width: 768px) {
+    .log-settings-type-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .log-settings-syslog-grid,
+    .log-settings-test-form {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
 }

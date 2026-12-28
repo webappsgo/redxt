@@ -65,8 +65,8 @@ func TestBINDZoneImportRejectsUnsafeIncludePath(t *testing.T) {
 	request.AddCookie(cookie)
 	response := httptest.NewRecorder()
 	ts.mux.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("unsafe include import: status = %d (%s), want 400", response.Code, response.Body.String())
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unsafe include import: status = %d (%s), want 422", response.Code, response.Body.String())
 	}
 	if strings.Contains(response.Body.String(), "credential-looking-content") {
 		t.Fatal("unsafe include error exposed include file content")

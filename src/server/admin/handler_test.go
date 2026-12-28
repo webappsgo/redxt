@@ -723,11 +723,11 @@ func TestAdminLogsViewerAndAuditClearProtection(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("Refresh") != "15" || !strings.Contains(rec.Body.String(), "immutable audit") || strings.Contains(rec.Body.String(), "/logs/audit/clear") {
 		t.Fatalf("audit logs page: status=%d refresh=%q body=%s", rec.Code, rec.Header().Get("Refresh"), rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/download?type=audit", nil)
+	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/audit/download", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "immutable audit\n" {
+	if rec.Code != http.StatusOK || rec.Body.String() != "immutable audit\n" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Disposition") == "" {
 		t.Fatalf("audit download: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 	form := url.Values{"confirm": {"CLEAR"}}

@@ -2,32 +2,33 @@ name: Docker Build
 
 on:
   push:
+    # main only: branches are local and temporary, never pushed
     branches: [main]
+    # Markdown-only and documentation-only pushes never build (tag pushes and the schedule are unaffected)
     paths-ignore:
       - '**.md'
       - 'docs/**'
       - '.claude/**'
     tags:
-      - 'v*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
 
 concurrency:
-  group: docker-${{ forgejo.ref }}-${{ forgejo.event_name }}
-  cancel-in-progress: ${{ forgejo.event_name != 'schedule' && !startsWith(forgejo.ref, 'refs/tags/') }}
-
-permissions:
-  contents: read
+  group: docker-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 env:
-  REGISTRY: ${{ forgejo.server_url }}
+  PROJECT_NAME: redxt
+  INTERNAL_NAME: redxt
 
 jobs:
   build-standard:
     runs-on: docker
-    if: (forgejo.event_name == 'push' || forgejo.event_name == 'workflow_dispatch') && (forgejo.ref == 'refs/heads/main' || startsWith(forgejo.ref, 'refs/tags/v') || endsWith(forgejo.ref, '-beta'))
+    if: github.event_name != 'schedule'
     permissions:
       contents: read
       packages: write
@@ -41,88 +42,71 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      - name: Log in to Container Registry
-        env:
-          REGISTRY_URL: ${{ forgejo.server_url }}
-          REGISTRY_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+      - name: Set registry from server URL
         run: |
-          REGISTRY_HOST="${REGISTRY_URL#https://}"
-          REGISTRY_HOST="${REGISTRY_HOST#http://}"
-          REGISTRY_HOST="${REGISTRY_HOST%%/*}"
-          echo "REGISTRY_HOST=$REGISTRY_HOST" >> "$GITHUB_ENV"
-          printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "${{ forgejo.repository_owner }}" --password-stdin
+          # Extract registry from Gitea server URL (works with self-hosted)
+          # Example: https://git.example.com -> git.example.com
+          SERVER_URL="${{ github.server_url }}"
+          REGISTRY="${SERVER_URL#https://}"
+          REGISTRY="${REGISTRY#http://}"
+          echo "REGISTRY=${REGISTRY}" >> $GITHUB_ENV
+          # Container registries require a lowercase image path
+          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ vars.PKG_REGISTRY_USER || github.actor }}
+          password: ${{ secrets.PKG_REGISTRY_TOKEN }}
 
       - name: Set build info
-        id: metadata
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          IMAGE_NAME=$(echo "${{ forgejo.repository }}" | tr '[:upper:]' '[:lower:]')
-          echo "IMAGE_NAME=$IMAGE_NAME" >> "$GITHUB_ENV"
-          echo "image_name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
-          PROJECT_NAME="${{ forgejo.event.repository.name }}"
-          echo "PROJECT_NAME=$PROJECT_NAME" >> "$GITHUB_ENV"
-          echo "project_name=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
-          COMMIT_ID=$(git rev-parse --short=7 HEAD)
-          echo "COMMIT_ID=$COMMIT_ID" >> "$GITHUB_ENV"
-          echo "commit_id=$COMMIT_ID" >> "$GITHUB_OUTPUT"
-          # site.txt takes precedence; otherwise use the provider secret or an empty value.
-          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="$SECRET_OFFICIAL_SITE"; fi
-          if [ "$SITE" != "$(printf '%s' "$SITE" | tr -d '\n')" ]; then echo "::error::OFFICIAL_SITE must be one line"; exit 1; fi
+          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
+          # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
+          # One line, empty or an http(s) URL without quotes, spaces or shell characters: it is data for -ldflags and the environment file, never shell source
           case "$SITE" in ''|http://*|https://*) ;; *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;; esac
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
-          echo "OFFICIAL_SITE=$SITE" >> "$GITHUB_ENV"
-          echo "official_site=$SITE" >> "$GITHUB_OUTPUT"
-          YYMM=$(date +"%y%m")
-          echo "YYMM=$YYMM" >> "$GITHUB_ENV"
-          echo "yymm=$YYMM" >> "$GITHUB_OUTPUT"
-          if [[ "${FORGEJO_REF_TYPE}" == "tag" ]]; then
-            REF_TAG="${FORGEJO_REF_NAME}"
-            if [[ "$REF_TAG" == *-beta ]]; then
-              if [[ ! "$REF_TAG" =~ ^[0-9]{14}-beta$ ]]; then
-                echo "::error::Beta Docker tag '$REF_TAG' must use YYYYMMDDHHMMSS-beta."
-                exit 1
-              fi
-              VERSION="$REF_TAG"
-              TAG_TYPE=beta
-            elif [[ "$REF_TAG" == v* ]]; then
-              if [[ ! "$REF_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-                echo "::error::Stable Docker tag '$REF_TAG' must be a v-prefixed semantic version."
-                exit 1
-              fi
-              VERSION="${REF_TAG#v}"
-              TAG_TYPE=release
-            else
-              echo "::error::Unsupported Docker tag '$REF_TAG'" >&2
-              exit 1
-            fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
+          echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
+          if [[ "${{ github.ref }}" == refs/tags/* && "${{ github.ref }}" != refs/tags/*-beta ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+            # Strip 'v' prefix
+            echo "VERSION=${VERSION#[vV]}" >> $GITHUB_ENV
+            echo "IS_TAG=true" >> $GITHUB_ENV
+          elif [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+            BETA_TAG="${GITHUB_REF_NAME}"
+            echo "VERSION=${BETA_TAG#[vV]}" >> $GITHUB_ENV
+            echo "IS_TAG=false" >> $GITHUB_ENV
           else
-            VERSION="$COMMIT_ID"
-            TAG_TYPE=main
+            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
+            echo "IS_TAG=false" >> $GITHUB_ENV
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "TAG_TYPE=$TAG_TYPE" >> "$GITHUB_ENV"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag_type=$TAG_TYPE" >> "$GITHUB_OUTPUT"
           BUILD_EPOCH=$(date -u +%s)
-          BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")
-          echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITHUB_ENV"
-          echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
-          echo "build_epoch=$BUILD_EPOCH" >> "$GITHUB_OUTPUT"
-          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
+          echo "BUILD_EPOCH=$BUILD_EPOCH" >> $GITHUB_ENV
+          echo "BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")" >> $GITHUB_ENV
 
       - name: Determine tags (standard)
         id: tags
         run: |
-          TAGS="$REGISTRY_HOST/${IMAGE_NAME}:${COMMIT_ID}"
+          # Use self-hosted registry URL
+          TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
 
-          if [[ "${TAG_TYPE}" == "release" ]]; then
-            TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:${VERSION}"
-            TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:latest"
-            TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:${YYMM}"
-          elif [[ "${TAG_TYPE}" == "beta" ]]; then
-            TAGS="$TAGS,$REGISTRY_HOST/${IMAGE_NAME}:beta"
+          if [[ "${{ env.IS_TAG }}" == "true" ]]; then
+            # Release tag - version, latest, YYMM
+            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}"
+            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
+            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
+          else
+            # A *-beta tag also gets the beta image tag
+            if [[ "${{ github.ref }}" == refs/tags/*-beta ]]; then
+              TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
+            fi
           fi
 
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
@@ -137,41 +121,69 @@ jobs:
           provenance: false
           tags: ${{ steps.tags.outputs.tags }}
           build-args: |
-            VERSION=${{ steps.metadata.outputs.version }}
-            BUILD_DATE=${{ steps.metadata.outputs.build_date }}
-            BUILD_EPOCH=${{ steps.metadata.outputs.build_epoch }}
-            COMMIT_ID=${{ steps.metadata.outputs.commit_id }}
-            OFFICIAL_SITE=${{ steps.metadata.outputs.official_site }}
+            VERSION=${{ env.VERSION }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            BUILD_EPOCH=${{ env.BUILD_EPOCH }}
+            COMMIT_ID=${{ env.COMMIT_ID }}
+            OFFICIAL_SITE=${{ env.OFFICIAL_SITE }}
           labels: |
-            org.opencontainers.image.vendor=${{ forgejo.repository_owner }}
-            org.opencontainers.image.authors=${{ forgejo.repository_owner }}
-            org.opencontainers.image.title=${{ steps.metadata.outputs.project_name }}
-            org.opencontainers.image.base.name=${{ steps.metadata.outputs.project_name }}
-            org.opencontainers.image.description=${{ steps.metadata.outputs.project_name }} - standard image (alpine)
-            org.opencontainers.image.version=${{ steps.metadata.outputs.version }}
-            org.opencontainers.image.created=${{ steps.metadata.outputs.build_date }}
-            org.opencontainers.image.revision=${{ steps.metadata.outputs.commit_id }}
-            org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            org.opencontainers.image.vendor=webappsgo
+            org.opencontainers.image.authors=webappsgo
+            org.opencontainers.image.title=${{ env.PROJECT_NAME }}
+            org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - standard image (alpine)
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             org.opencontainers.image.licenses=MIT
+            maintainer=webappsgo <git-admin@casjaysdev.pro>
+            org.opencontainers.image.schema-version=${{ env.VERSION }}
+            org.opencontainers.image.vcs-type=Git
+            com.github.containers.toolbox=false
           annotations: |
-            manifest:org.opencontainers.image.vendor=${{ forgejo.repository_owner }}
-            manifest:org.opencontainers.image.authors=${{ forgejo.repository_owner }}
-            manifest:org.opencontainers.image.title=${{ steps.metadata.outputs.project_name }}
-            manifest:org.opencontainers.image.base.name=${{ steps.metadata.outputs.project_name }}
-            manifest:org.opencontainers.image.description=${{ steps.metadata.outputs.project_name }} - standard image (alpine)
-            manifest:org.opencontainers.image.version=${{ steps.metadata.outputs.version }}
-            manifest:org.opencontainers.image.created=${{ steps.metadata.outputs.build_date }}
-            manifest:org.opencontainers.image.revision=${{ steps.metadata.outputs.commit_id }}
-            manifest:org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            manifest:org.opencontainers.image.vendor=webappsgo
+            manifest:org.opencontainers.image.authors=webappsgo
+            manifest:org.opencontainers.image.title=${{ env.PROJECT_NAME }}
+            manifest:org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - standard image (alpine)
+            manifest:org.opencontainers.image.version=${{ env.VERSION }}
+            manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             manifest:org.opencontainers.image.licenses=MIT
+            manifest:maintainer=webappsgo <git-admin@casjaysdev.pro>
+            manifest:org.opencontainers.image.schema-version=${{ env.VERSION }}
+            manifest:org.opencontainers.image.vcs-type=Git
+            manifest:com.github.containers.toolbox=false
+
+      - name: Log in to third-party registry
+        if: vars.DOCKER_USERNAME != ''
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ${{ vars.DOCKER_REGISTRY || 'docker.io' }}
+          username: ${{ vars.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Copy to third-party registry
+        if: vars.DOCKER_USERNAME != ''
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          THIRD_PARTY: ${{ vars.DOCKER_REGISTRY || 'docker.io' }}/${{ vars.DOCKER_ORG || vars.DOCKER_USERNAME }}
+        run: |
+          DEST="$(printf '%s' "$THIRD_PARTY/${GITHUB_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')"
+          printf '%s\n' "$TAGS" | tr ',' '\n' | while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            docker buildx imagetools create -t "$DEST:${ref##*:}" "$ref"
+          done
 
   build-devel:
     runs-on: docker
-    if: forgejo.event_name == 'schedule' || forgejo.ref == 'refs/heads/main'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/main')
     permissions:
       contents: read
       packages: write
@@ -185,40 +197,38 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      - name: Log in to Container Registry
-        env:
-          REGISTRY_URL: ${{ forgejo.server_url }}
-          REGISTRY_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+      - name: Set registry from server URL
         run: |
-          REGISTRY_HOST="${REGISTRY_URL#https://}"
-          REGISTRY_HOST="${REGISTRY_HOST#http://}"
-          REGISTRY_HOST="${REGISTRY_HOST%%/*}"
-          echo "REGISTRY_HOST=$REGISTRY_HOST" >> "$GITHUB_ENV"
-          printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "${{ forgejo.repository_owner }}" --password-stdin
+          SERVER_URL="${{ github.server_url }}"
+          REGISTRY="${SERVER_URL#https://}"
+          REGISTRY="${REGISTRY#http://}"
+          echo "REGISTRY=${REGISTRY}" >> $GITHUB_ENV
+          # Container registries require a lowercase image path
+          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ vars.PKG_REGISTRY_USER || github.actor }}
+          password: ${{ secrets.PKG_REGISTRY_TOKEN }}
 
       - name: Set build info
-        id: metadata
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           # ghcr.io requires a lowercase image path
-          IMAGE_NAME=$(echo "${{ forgejo.repository }}" | tr '[:upper:]' '[:lower:]')
-          echo "IMAGE_NAME=$IMAGE_NAME" >> "$GITHUB_ENV"
-          echo "image_name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
-          PROJECT_NAME="${{ forgejo.event.repository.name }}"
-          echo "PROJECT_NAME=$PROJECT_NAME" >> "$GITHUB_ENV"
-          echo "project_name=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
-          COMMIT_ID=$(git rev-parse --short=7 HEAD)
-          echo "COMMIT_ID=$COMMIT_ID" >> "$GITHUB_ENV"
-          echo "commit_id=$COMMIT_ID" >> "$GITHUB_OUTPUT"
+          echo "IMAGE_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
+          # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
+          # One line, empty or an http(s) URL without quotes, spaces or shell characters: it is data for -ldflags and the environment file, never shell source
+          case "$SITE" in ''|http://*|https://*) ;; *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;; esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1; fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
           BUILD_EPOCH=$(date -u +%s)
-          BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")
-          echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITHUB_ENV"
-          echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
-          echo "build_epoch=$BUILD_EPOCH" >> "$GITHUB_OUTPUT"
-          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
-
-      - name: Determine devel image tag
-        id: tags
-        run: echo "tags=$REGISTRY_HOST/${IMAGE_NAME}:devel" >> "$GITHUB_OUTPUT"
+          echo "BUILD_EPOCH=$BUILD_EPOCH" >> $GITHUB_ENV
+          echo "BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")" >> $GITHUB_ENV
 
       - name: Build and push (devel)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -228,36 +238,64 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
           build-args: |
-            VERSION=devel
-            BUILD_DATE=${{ steps.metadata.outputs.build_date }}
-            BUILD_EPOCH=${{ steps.metadata.outputs.build_epoch }}
-            COMMIT_ID=${{ steps.metadata.outputs.commit_id }}
-            OFFICIAL_SITE=${{ steps.metadata.outputs.official_site }}
+            VERSION=${{ env.COMMIT_ID }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            BUILD_EPOCH=${{ env.BUILD_EPOCH }}
+            COMMIT_ID=${{ env.COMMIT_ID }}
+            OFFICIAL_SITE=${{ env.OFFICIAL_SITE }}
           labels: |
-            org.opencontainers.image.vendor=${{ forgejo.repository_owner }}
-            org.opencontainers.image.authors=${{ forgejo.repository_owner }}
-            org.opencontainers.image.title=${{ steps.metadata.outputs.project_name }}-devel
-            org.opencontainers.image.base.name=${{ steps.metadata.outputs.project_name }}
-            org.opencontainers.image.description=${{ steps.metadata.outputs.project_name }} - development image (alpine, debug mode)
-            org.opencontainers.image.version=devel
-            org.opencontainers.image.created=${{ steps.metadata.outputs.build_date }}
-            org.opencontainers.image.revision=${{ steps.metadata.outputs.commit_id }}
-            org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            org.opencontainers.image.vendor=webappsgo
+            org.opencontainers.image.authors=webappsgo
+            org.opencontainers.image.title=${{ env.PROJECT_NAME }}-devel
+            org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            org.opencontainers.image.version=${{ env.COMMIT_ID }}
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             org.opencontainers.image.licenses=MIT
+            maintainer=webappsgo <git-admin@casjaysdev.pro>
+            org.opencontainers.image.schema-version=${{ env.VERSION }}
+            org.opencontainers.image.vcs-type=Git
+            com.github.containers.toolbox=false
           annotations: |
-            manifest:org.opencontainers.image.vendor=${{ forgejo.repository_owner }}
-            manifest:org.opencontainers.image.authors=${{ forgejo.repository_owner }}
-            manifest:org.opencontainers.image.title=${{ steps.metadata.outputs.project_name }}-devel
-            manifest:org.opencontainers.image.base.name=${{ steps.metadata.outputs.project_name }}
-            manifest:org.opencontainers.image.description=${{ steps.metadata.outputs.project_name }} - development image (alpine, debug mode)
-            manifest:org.opencontainers.image.version=devel
-            manifest:org.opencontainers.image.created=${{ steps.metadata.outputs.build_date }}
-            manifest:org.opencontainers.image.revision=${{ steps.metadata.outputs.commit_id }}
-            manifest:org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            manifest:org.opencontainers.image.vendor=webappsgo
+            manifest:org.opencontainers.image.authors=webappsgo
+            manifest:org.opencontainers.image.title=${{ env.PROJECT_NAME }}-devel
+            manifest:org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
+            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            manifest:org.opencontainers.image.version=${{ env.COMMIT_ID }}
+            manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
+            manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
+            manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
             manifest:org.opencontainers.image.licenses=MIT
+            manifest:maintainer=webappsgo <git-admin@casjaysdev.pro>
+            manifest:org.opencontainers.image.schema-version=${{ env.VERSION }}
+            manifest:org.opencontainers.image.vcs-type=Git
+            manifest:com.github.containers.toolbox=false
+
+      - name: Log in to third-party registry
+        if: vars.DOCKER_USERNAME != ''
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ${{ vars.DOCKER_REGISTRY || 'docker.io' }}
+          username: ${{ vars.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Copy to third-party registry
+        if: vars.DOCKER_USERNAME != ''
+        env:
+          TAGS: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
+          THIRD_PARTY: ${{ vars.DOCKER_REGISTRY || 'docker.io' }}/${{ vars.DOCKER_ORG || vars.DOCKER_USERNAME }}
+        run: |
+          DEST="$(printf '%s' "$THIRD_PARTY/${GITHUB_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')"
+          printf '%s\n' "$TAGS" | tr ',' '\n' | while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            docker buildx imagetools create -t "$DEST:${ref##*:}" "$ref"
+          done

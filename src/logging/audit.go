@@ -2,6 +2,7 @@ package logging
 
 import (
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/webappsgo/redxt/src/security"
@@ -213,6 +214,8 @@ func (l *Logger) WriteAudit(e AuditEntry) bool {
 		l.reportWriteFailure("audit", err)
 		return false
 	}
+	l.forwardSyslog("audit", time.Time(e.Time), slog.LevelInfo, string(encoded))
+	l.forwardLoki(time.Time(e.Time), slog.LevelInfo, string(encoded))
 	return true
 }
 

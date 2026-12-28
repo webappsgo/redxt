@@ -47,6 +47,22 @@ func TestBindPrivilegedListenersHandsOffHTTPAndDNS(t *testing.T) {
 	_ = packet.Close()
 }
 
+func TestLegacyDarwinServiceAccountName(t *testing.T) {
+	for _, test := range []struct {
+		goos string
+		name string
+		want string
+	}{
+		{goos: "darwin", name: "RedXT", want: "_redxt"},
+		{goos: "linux", name: "redxt", want: ""},
+		{goos: "darwin", name: "", want: ""},
+	} {
+		if got := legacyDarwinServiceAccountName(test.goos, test.name); got != test.want {
+			t.Errorf("legacyDarwinServiceAccountName(%q, %q) = %q, want %q", test.goos, test.name, got, test.want)
+		}
+	}
+}
+
 func TestBindPrivilegedListenersBindsDHCPFamilies(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("binding privileged DHCP ports requires root")

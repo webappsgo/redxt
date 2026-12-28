@@ -152,6 +152,16 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST /server/auth/login", h.webLogin)
 	mux.HandleFunc("GET /server/auth/oidc/{provider}", h.oidcStart)
 	mux.HandleFunc("GET /server/auth/oidc/{provider}/callback", h.oidcCallback)
+	mux.HandleFunc("GET /server/auth/ldap", h.ldapChooser)
+	mux.HandleFunc("GET /server/auth/ldap/{provider}", h.ldapLoginPage)
+	mux.HandleFunc("POST /server/auth/ldap/{provider}", h.ldapBrowserLogin)
+	mux.HandleFunc("GET /server/auth/saml", h.samlChooser)
+	mux.HandleFunc("GET /server/auth/saml/{provider}", h.samlStart)
+	mux.HandleFunc("POST /server/auth/saml/{provider}/acs", h.samlACS)
+	mux.HandleFunc("GET /server/auth/saml/{provider}/metadata", h.samlMetadata)
+	mux.HandleFunc("GET /server/auth/saml/{provider}/slo", h.samlLogoutStart)
+	mux.HandleFunc("GET /server/auth/saml/{provider}/slo/callback", h.samlLogoutCallback)
+	mux.HandleFunc("POST /server/auth/saml/{provider}/slo/callback", h.samlLogoutCallback)
 	mux.HandleFunc("GET /server/auth/external/username", h.externalUsernamePage)
 	mux.HandleFunc("POST /server/auth/external/username", h.externalUsernameSubmit)
 	mux.HandleFunc("GET /server/auth/register", h.webRegisterPage)
@@ -489,6 +499,10 @@ func (h *Handler) webAbout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) webTerms(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiTerms(w, r)
+		return
+	}
 	h.render(w, r, http.StatusOK, "terms", "Terms of Service", nil)
 }
 
@@ -920,7 +934,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		}
 	}
 	p.MultiUserEnabled = h.config.Server.Users.Enabled
-	if p.MultiUserEnabled {
+	if p.MultiUserEnabled && h.svc != nil {
 		p.RegistrationOpen = h.svc.RegistrationMode().SelfServiceAllowed()
 	}
 	if r.URL.Path != "/" {
@@ -1048,6 +1062,10 @@ func nextTheme(theme string) string {
 }
 
 func (h *Handler) webPreferencesPage(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiGuestPreferences(w, r)
+		return
+	}
 	lang := h.requestLanguage(w, r)
 	consent := readPrivacyConsent(r)
 	data := privacyPageData{
@@ -1343,6 +1361,9 @@ type secretData struct {
 type loginData struct {
 	RegistrationOpen  bool
 	ExternalProviders []externalLoginProviderLink
+	ChooserProviders  []externalLoginProviderLink
+	LDAPProvider      string
+	LDAPDisplayName   string
 }
 
 // registerData is the registration page payload.
@@ -1519,6 +1540,10 @@ type auditPageRow struct {
 
 // webLoginPage renders the sign-in form.
 func (h *Handler) webLoginPage(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiLoginForm(w, r)
+		return
+	}
 	mode := h.svc.RegistrationMode()
 	h.render(w, r, http.StatusOK, "login", "Sign in", loginData{
 		RegistrationOpen:  mode.SelfServiceAllowed() || mode.InviteAllowed(),
@@ -1533,6 +1558,10 @@ func (h *Handler) webLoginPage(w http.ResponseWriter, r *http.Request) {
 // exists, so a failed Regular User login is retried against the admin
 // account space before either is reported as a failure.
 func (h *Handler) webLogin(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiLogin(w, r)
+		return
+	}
 	if err := parseForm(r); err != nil {
 		h.renderErr(w, r, "login", "Sign in", loginData{}, err)
 		return
@@ -1615,17 +1644,29 @@ func (h *Handler) registerPageData(code string) registerData {
 
 // webRegisterPage renders the registration form.
 func (h *Handler) webRegisterPage(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRegisterForm(w, r)
+		return
+	}
 	h.render(w, r, http.StatusOK, "register", "Create an account", h.registerPageData(""))
 }
 
 // webInvitePage renders the registration form with an invite filled in.
 func (h *Handler) webInvitePage(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRegisterForm(w, r)
+		return
+	}
 	h.render(w, r, http.StatusOK, "register", "Create an account",
 		h.registerPageData(r.PathValue("code")))
 }
 
 // webRegister creates an account.
 func (h *Handler) webRegister(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRegister(w, r)
+		return
+	}
 	if err := parseForm(r); err != nil {
 		h.renderErr(w, r, "register", "Create an account", h.registerPageData(""), err)
 		return
@@ -1647,7 +1688,12 @@ func (h *Handler) webRegister(w http.ResponseWriter, r *http.Request) {
 
 // webLogout ends the session and returns to the sign-in page.
 func (h *Handler) webLogout(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiLogout(w, r)
+		return
+	}
 	providerName, logoutURL := h.oidcLogoutURL(r, h.oidcSessionSource(r))
+	samlProviderName, samlLogoutURL := h.samlLogoutURL(r, h.oidcSessionSource(r))
 	if token := h.sessionToken(r); token != "" {
 		_ = h.svc.Logout(r.Context(), token)
 	}
@@ -1664,6 +1710,13 @@ func (h *Handler) webLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if logoutURL != "" {
 		redirect(w, r, logoutURL)
+		return
+	}
+	if samlProviderName != "" && h.securityEvent != nil {
+		_ = h.securityEvent(r.Context(), "saml.logout", map[string]any{"provider": samlProviderName, "idp_logout": samlLogoutURL != ""})
+	}
+	if samlLogoutURL != "" {
+		redirect(w, r, samlLogoutURL)
 		return
 	}
 	redirect(w, r, "/server/auth/login")
@@ -1758,6 +1811,10 @@ func (h *Handler) webTwoFactorPage(w http.ResponseWriter, r *http.Request) {
 
 // webTwoFactor completes a sign-in waiting on a code.
 func (h *Handler) webTwoFactor(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiTwoFactorChallenge(w, r)
+		return
+	}
 	if err := parseForm(r); err != nil {
 		h.renderErr(w, r, "twofactor", "Two-factor code", nil, err)
 		return
@@ -1822,6 +1879,10 @@ func (h *Handler) webTwoFactor(w http.ResponseWriter, r *http.Request) {
 // webUseLoginRecovery spends a one-time recovery key while completing the
 // password-verified challenge and redirects the account to its own security page.
 func (h *Handler) webUseLoginRecovery(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiUseLoginRecovery(w, r)
+		return
+	}
 	if err := parseForm(r); err != nil {
 		h.renderErr(w, r, "twofactor", "Recovery key", nil, err)
 		return
@@ -1904,6 +1965,10 @@ func (h *Handler) clearPartialSession(w http.ResponseWriter, r *http.Request) {
 
 // webForgotPage renders the password-reset request form.
 func (h *Handler) webForgotPage(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiForgotPasswordForm(w, r)
+		return
+	}
 	h.render(w, r, http.StatusOK, "forgot", "Reset your password", nil)
 }
 
@@ -1912,6 +1977,10 @@ func (h *Handler) webForgotPage(w http.ResponseWriter, r *http.Request) {
 // The visitor is sent to the same confirmation whether or not an account
 // matched, so the page cannot be used to test which addresses exist.
 func (h *Handler) webForgot(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiPasswordForgot(w, r)
+		return
+	}
 	if err := parseForm(r); err != nil {
 		h.renderErr(w, r, "forgot", "Reset your password", nil, err)
 		return
@@ -1929,6 +1998,10 @@ func (h *Handler) webForgot(w http.ResponseWriter, r *http.Request) {
 
 // webResetPage renders the new-password form.
 func (h *Handler) webResetPage(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiResetPasswordForm(w, r)
+		return
+	}
 	h.render(w, r, http.StatusOK, "reset", "Choose a new password", resetData{
 		Token: r.URL.Query().Get("token"),
 	})
@@ -1936,6 +2009,10 @@ func (h *Handler) webResetPage(w http.ResponseWriter, r *http.Request) {
 
 // webReset sets a new password from a reset token.
 func (h *Handler) webReset(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiPasswordReset(w, r)
+		return
+	}
 	if err := parseForm(r); err != nil {
 		h.renderErr(w, r, "reset", "Choose a new password", resetData{}, err)
 		return
@@ -1954,6 +2031,18 @@ func (h *Handler) webVerify(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if wantsFrontendJSON(r) {
+		if r.Method == http.MethodGet {
+			h.apiEmailVerifyForm(w, r)
+			return
+		}
+		if r.Method == http.MethodPost {
+			request := r.Clone(r.Context())
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			request.PostForm = url.Values{"token": {r.PathValue("code")}}
+			request.Form = request.PostForm
+			h.apiEmailVerify(w, request)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
@@ -2156,6 +2245,10 @@ func (h *Handler) webSecurityPage(w http.ResponseWriter, r *http.Request) {
 // webRevokePasskey removes one of the caller's own credentials after a
 // password recheck, then returns to the security page.
 func (h *Handler) webRevokePasskey(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiDeletePasskey(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2181,6 +2274,10 @@ func (h *Handler) webRevokePasskey(w http.ResponseWriter, r *http.Request) {
 // representation identical to the token collection API.
 func (h *Handler) webTokensPage(w http.ResponseWriter, r *http.Request) {
 	if wantsFrontendJSON(r) {
+		if r.URL.Path == "/server/preferences/tokens" {
+			_ = apierror.SendErrorCode(w, apierror.CodeNotAcceptable)
+			return
+		}
 		h.apiListTokens(w, r)
 		return
 	}
@@ -2297,6 +2394,10 @@ func (h *Handler) securityData(w http.ResponseWriter, r *http.Request, userID in
 
 // webChangePassword replaces the caller's password.
 func (h *Handler) webChangePassword(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiChangePassword(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2354,6 +2455,10 @@ func (h *Handler) webRequiredPasswordPage(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) webRequiredPassword(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRequiredPassword(w, r)
+		return
+	}
 	if h.admin != nil {
 		if cookie, err := r.Cookie(admin.SessionCookieName(h.config)); err == nil && cookie.Value != "" {
 			account, adminErr := h.admin.CurrentAdmin(r.Context(), cookie.Value)
@@ -2394,6 +2499,10 @@ func (h *Handler) webRequiredPassword(w http.ResponseWriter, r *http.Request) {
 
 // webTwoFactorStart begins an enrollment and shows the seed once.
 func (h *Handler) webTwoFactorStart(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiTwoFactorStart(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2421,6 +2530,10 @@ func (h *Handler) webTwoFactorStart(w http.ResponseWriter, r *http.Request) {
 
 // webTwoFactorConfirm proves an enrollment with a code.
 func (h *Handler) webTwoFactorConfirm(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiTwoFactorConfirm(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2450,6 +2563,10 @@ func (h *Handler) webTwoFactorConfirm(w http.ResponseWriter, r *http.Request) {
 // webTwoFactorAcknowledge activates the pending factor only after the browser
 // form explicitly confirms that its one-time recovery keys were saved.
 func (h *Handler) webTwoFactorAcknowledge(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiTwoFactorAcknowledge(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2482,6 +2599,10 @@ func (h *Handler) webTwoFactorAcknowledge(w http.ResponseWriter, r *http.Request
 
 // webTwoFactorDisable removes an enrollment.
 func (h *Handler) webTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiTwoFactorDisable(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2505,6 +2626,10 @@ func (h *Handler) webTwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 // webRegenerateRecoveryKeys replaces the one-time recovery keys and displays
 // their plaintext values only in the immediate no-store response.
 func (h *Handler) webRegenerateRecoveryKeys(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRegenerateRecoveryKeys(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2535,6 +2660,10 @@ func (h *Handler) webRegenerateRecoveryKeys(w http.ResponseWriter, r *http.Reque
 
 // webRevokeSession ends one of the caller's sessions.
 func (h *Handler) webRevokeSession(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRevokeSession(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2559,6 +2688,10 @@ func (h *Handler) webRevokeSession(w http.ResponseWriter, r *http.Request) {
 
 // webIssueToken creates an API token and shows the secret once.
 func (h *Handler) webIssueToken(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiIssueToken(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2608,6 +2741,10 @@ func tokenExpiryDays(r *http.Request) int {
 
 // webRevokeToken revokes one of the caller's tokens.
 func (h *Handler) webRevokeToken(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRevokeToken(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2632,6 +2769,10 @@ func (h *Handler) webRevokeToken(w http.ResponseWriter, r *http.Request) {
 
 // webRotateToken replaces a user's token secret and displays it once.
 func (h *Handler) webRotateToken(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRotateToken(w, r)
+		return
+	}
 	c, ok := h.webUser(w, r)
 	if !ok {
 		return
@@ -2665,8 +2806,11 @@ func (h *Handler) webProfile(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, "message", "Not found", messageData{}, err)
 		return
 	}
-	if h.trackingOverlayRequest(r) && strings.HasPrefix(profile.AvatarURL, "https://www.gravatar.com/") {
-		profile.AvatarURL = "/static/icons/icon-128.png"
+	if h.trackingOverlayRequest(r) {
+		profile.Email = ""
+		if strings.HasPrefix(profile.AvatarURL, "https://www.gravatar.com/") {
+			profile.AvatarURL = "/static/icons/icon-128.png"
+		}
 	}
 	h.render(w, r, http.StatusOK, "profile", profile.Username, profile)
 }

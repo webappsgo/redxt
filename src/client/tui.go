@@ -11,7 +11,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/webappsgo/redxt/src/common/banner"
 	outputcolor "github.com/webappsgo/redxt/src/common/color"
 	"github.com/webappsgo/redxt/src/common/display"
 	"github.com/webappsgo/redxt/src/common/i18n"
@@ -75,7 +74,6 @@ func RunTUIWithOutputPolicy(client *HTTPClient, in io.Reader, out, errOut io.Wri
 }
 
 func RunTUIWithConfig(client *HTTPClient, in io.Reader, out, errOut io.Writer, forceColor, configuredColor, configuredEmoji *bool, config TUIConfig) int {
-	banner.Print(clientStartupBanner(client, forceColor, configuredColor, configuredEmoji, out))
 	environment := display.DetectDisplayEnv()
 	if !environment.IsTerminal {
 		return runTUILineFallback(client, in, out, errOut, forceColor, configuredColor, configuredEmoji)
@@ -297,9 +295,10 @@ func (m tuiModel) View() tea.View {
 func (m tuiModel) render() string {
 	width := min(max(m.width-4, 24), 96)
 	compact := m.width < 60 || m.height < 12
+	binaryName := BinaryName()
 	var b strings.Builder
 	if compact {
-		b.WriteString(m.styles.title.Render("redxt-cli"))
+		b.WriteString(m.styles.title.Render(binaryName))
 		if m.useUnicode {
 			b.WriteString(" · ")
 		} else {
@@ -308,7 +307,7 @@ func (m tuiModel) render() string {
 		b.WriteString(m.styles.muted.Render(shortenURL(m.client.BaseURL, max(width-20, 8), m.client.Language)))
 		b.WriteString("\n\n")
 	} else {
-		b.WriteString(m.styles.title.Render("redxt-cli"))
+		b.WriteString(m.styles.title.Render(binaryName))
 		b.WriteString("  ")
 		b.WriteString(m.styles.muted.Render(version.Version()))
 		b.WriteString("\n")
@@ -415,25 +414,4 @@ func shortenURL(value string, limit int, lang string) string {
 		return string(shortened[len(shortened)-limit:])
 	}
 	return "..." + string(shortened[len(shortened)-limit+3:])
-}
-
-func clientStartupBanner(client *HTTPClient, forceColor, configuredColor, configuredEmoji *bool, out io.Writer) banner.Banner {
-	name := BinaryName()
-	serverURL := client.BaseURL
-	groups := [][]banner.Line{
-		{{Plain: name + " · " + version.Version(), Fancy: "🚀 " + name + " · 📦 " + version.Version()}},
-		{{Icon: "📡", Plain: "Server: " + serverURL}},
-	}
-	micro := name
-	if serverURL != "" {
-		micro += " " + serverURL
-	}
-	return banner.Banner{
-		Groups:      groups,
-		Micro:       micro,
-		ForceColor:  forceColor,
-		ConfigColor: configuredColor,
-		Emoji:       configuredEmoji,
-		Out:         out,
-	}
 }

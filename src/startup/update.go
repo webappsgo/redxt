@@ -222,9 +222,9 @@ func updateCommand(ctx context.Context, opts *cli.Options, name string, streams 
 		return ExitOK
 
 	case "yes":
-		logConfig := cfg.Server.Logs
+		logConfig := cfg.Logs
 		logConfig.Audit.Enabled = true
-		auditLog, err := logging.New(logConfig, resolved.Logs, logging.Options{Version: current})
+		auditLog, err := logging.New(logConfig, resolved.Logs, logging.Options{Version: current, Mode: cfg.Server.Mode, ConfigDir: filepath.Dir(resolved.ConfigFile), Loki: cfg.Metrics.Loki, SensitiveValues: cfg.RedactionValues()})
 		if err != nil {
 			streams.diagnostic("update: open audit log: %v", err)
 			return ExitFailure

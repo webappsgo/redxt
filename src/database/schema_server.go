@@ -97,6 +97,12 @@ var serverCoreTables = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_external_auth_transactions_expires ON external_auth_transactions(expires_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_external_auth_transactions_request ON external_auth_transactions(request_hash)`,
+	`CREATE TABLE IF NOT EXISTS external_auth_assertion_replays (
+		assertion_hash TEXT PRIMARY KEY,
+		provider TEXT NOT NULL,
+		expires_at TIMESTAMP NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_external_auth_assertion_replays_expires ON external_auth_assertion_replays(expires_at)`,
 	`CREATE TABLE IF NOT EXISTS external_auth_pending (
 		preauth_hash TEXT PRIMARY KEY,
 		payload TEXT NOT NULL,

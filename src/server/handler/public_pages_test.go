@@ -811,6 +811,13 @@ func TestTermsPageAndAPIUseBuiltInAndOperatorSource(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &builtIn); err != nil || response.Code != http.StatusOK || builtIn.Data.Format != "markdown" || !strings.Contains(builtIn.Data.Content, "Using redxt") {
 		t.Fatalf("built-in Terms API: status=%d data=%+v error=%v", response.Code, builtIn.Data, err)
 	}
+	pageJSONRequest := httptest.NewRequest(http.MethodGet, "/server/terms", nil)
+	pageJSONRequest.Header.Set("Accept", "application/json")
+	pageJSON := httptest.NewRecorder()
+	ts.mux.ServeHTTP(pageJSON, pageJSONRequest)
+	if pageJSON.Code != http.StatusOK || pageJSON.Body.String() != response.Body.String() {
+		t.Fatalf("Terms page JSON = %d %s, want paired API response %s", pageJSON.Code, pageJSON.Body.String(), response.Body.String())
+	}
 	ts.handler.config.Server.Branding.Content = map[string]config.BrandingContent{}
 	ts.handler.config.Server.Branding.Content["terms"] = config.BrandingContent{
 		Format: "md", Body: config.LocalizedBody{Text: "## Custom {app_name}", Present: true},
@@ -1021,6 +1028,27 @@ func TestDPOPageAndAPIUsePublicContactFallbackWithoutPublishingAdmin(t *testing.
 				t.Fatal("DPO page exposed the admin contact")
 			}
 		})
+	}
+
+	ts.handler.resolveOrigin = func(*http.Request) (string, string) { return "http", "http://site.b32.i2p" }
+	i2pPage := ts.do(t, http.MethodGet, "/server/dpo", nil)
+	i2pAPI := ts.do(t, http.MethodGet, ts.base+"/server/dpo", nil)
+	if i2pPage.Code != http.StatusOK || strings.Contains(i2pPage.Body.String(), "mailto:") {
+		t.Fatalf("I2P DPO page exposed an email: %d %s", i2pPage.Code, i2pPage.Body.String())
+	}
+	if i2pAPI.Code != http.StatusOK || strings.Contains(i2pAPI.Body.String(), "general@example.com") || strings.Contains(i2pAPI.Body.String(), "dpo@example.com") {
+		t.Fatalf("I2P DPO API exposed an email: %d %s", i2pAPI.Code, i2pAPI.Body.String())
+	}
+	i2pPrivacy := ts.do(t, http.MethodGet, "/server/privacy", nil)
+	if i2pPrivacy.Code != http.StatusOK || strings.Contains(i2pPrivacy.Body.String(), "mailto:") || strings.Contains(i2pPrivacy.Body.String(), "general@example.com") || strings.Contains(i2pPrivacy.Body.String(), "dpo@example.com") {
+		t.Fatalf("I2P privacy page exposed a contact email: %d %s", i2pPrivacy.Code, i2pPrivacy.Body.String())
+	}
+
+	ts.handler.config.Server.Tor.ContactEmail = "tor@example.onion"
+	ts.handler.resolveOrigin = func(*http.Request) (string, string) { return "http", "http://hidden.onion" }
+	torPage := ts.do(t, http.MethodGet, "/server/dpo", nil)
+	if torPage.Code != http.StatusOK || !strings.Contains(torPage.Body.String(), "mailto:tor@example.onion") || strings.Contains(torPage.Body.String(), "general@example.com") {
+		t.Fatalf("Tor DPO page did not use only the Tor contact email: %d %s", torPage.Code, torPage.Body.String())
 	}
 }
 

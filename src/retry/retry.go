@@ -273,6 +273,14 @@ func IsRetryable(err error) bool {
 			return false
 		}
 	}
+	return IsNetworkError(err)
+}
+
+// IsNetworkError reports network failures independently of HTTP response statuses.
+func IsNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
 	if errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||

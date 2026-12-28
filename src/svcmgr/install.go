@@ -7,6 +7,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/pidfile"
 )
@@ -46,6 +47,12 @@ func (m *Manager) unitFiles(init InitSystem) []unitFile {
 			{run, RenderRunitRun(m.Ctx), true},
 			{logRun, RenderRunitLogRun(m.Ctx), true},
 		}
+	case InitS6:
+		run, logRun := S6Paths(m.Root, name)
+		return []unitFile{
+			{run, RenderS6Run(m.Ctx), true},
+			{logRun, RenderS6LogRun(m.Ctx), true},
+		}
 	case InitRcd:
 		return []unitFile{{UnitPath(init, m.Root, name, plist), RenderRcd(m.Ctx), true}}
 	case InitLaunchd:
@@ -65,6 +72,7 @@ type initCommands struct {
 	Enable    []string
 	Disable   []string
 	IsEnabled []string
+	Status    []string
 }
 
 // commandsFor builds the lifecycle commands for init, given the primary
@@ -115,14 +123,30 @@ func (m *Manager) commandsFor(init InitSystem, unitPath string) initCommands {
 		}
 	case InitRunit:
 		svcDir := filepath.Dir(unitPath)
+		scanDir := m.serviceScanDir(init)
+		serviceLink := filepath.Join(scanDir, name)
 		return initCommands{
-			Start:     []string{"sv", "up", svcDir},
-			Stop:      []string{"sv", "down", svcDir},
-			Restart:   []string{"sv", "restart", svcDir},
-			Reload:    []string{"sv", "reload", svcDir},
-			Enable:    []string{"ln", "-sf", svcDir, "/etc/service/" + name},
-			Disable:   []string{"rm", "-f", "/etc/service/" + name},
-			IsEnabled: []string{"test", "-L", "/etc/service/" + name},
+			Start:     []string{"sv", "up", serviceLink},
+			Stop:      []string{"sv", "down", serviceLink},
+			Restart:   []string{"sv", "restart", serviceLink},
+			Reload:    []string{"sv", "reload", serviceLink},
+			Enable:    []string{"ln", "-sfn", svcDir, serviceLink},
+			Disable:   []string{"rm", "-f", serviceLink},
+			IsEnabled: []string{"test", "-L", serviceLink},
+			Status:    []string{"sv", "status", serviceLink},
+		}
+	case InitS6:
+		svcDir := filepath.Dir(unitPath)
+		scanDir := m.serviceScanDir(init)
+		serviceLink := filepath.Join(scanDir, name)
+		return initCommands{
+			Start:     []string{"s6-svc", "-u", serviceLink},
+			Stop:      []string{"s6-svc", "-d", serviceLink},
+			Restart:   []string{"s6-svc", "-r", serviceLink},
+			Enable:    []string{"ln", "-sfn", svcDir, serviceLink},
+			Disable:   []string{"rm", "-f", serviceLink},
+			IsEnabled: []string{"test", "-L", serviceLink},
+			Status:    []string{"s6-svstat", serviceLink},
 		}
 	case InitRcd:
 		return initCommands{
@@ -144,6 +168,17 @@ func (m *Manager) commandsFor(init InitSystem, unitPath string) initCommands {
 		}
 	default:
 		return initCommands{}
+	}
+}
+
+func (m *Manager) serviceScanDir(init InitSystem) string {
+	switch init {
+	case InitRunit:
+		return supervisorScanDir(m.Root, "runsvdir", []string{"/var/service", "/etc/service", "/service"})
+	case InitS6:
+		return supervisorScanDir(m.Root, "s6-svscan", []string{"/run/service"})
+	default:
+		return ""
 	}
 }
 
@@ -258,6 +293,9 @@ func (m *Manager) Install() error {
 	if len(files) == 0 {
 		return fmt.Errorf("service: no unit files defined for init system %q", init)
 	}
+	if (init == InitRunit || init == InitS6) && m.serviceScanDir(init) == "" {
+		return fmt.Errorf("service: could not resolve the active %s scan directory", init)
+	}
 	if err := writeUnitFiles(files); err != nil {
 		return err
 	}
@@ -268,6 +306,16 @@ func (m *Manager) Install() error {
 			return fmt.Errorf("service: enabling %s: %w", m.Ctx.serviceName(), err)
 		}
 	}
+	if init == InitRunit {
+		if err := waitForSupervisor(m.FileLU, filepath.Dir(files[0].Path)+"/supervise/ok"); err != nil {
+			return err
+		}
+	}
+	if init == InitS6 {
+		if err := m.Runner.Run("s6-svscanctl", "-a", m.serviceScanDir(init)); err != nil {
+			return fmt.Errorf("service: rescanning s6 service directory: %w", err)
+		}
+	}
 	if err := m.Runner.Run(cmds.Start[0], cmds.Start[1:]...); err != nil {
 		return fmt.Errorf("service: starting %s: %w", m.Ctx.serviceName(), err)
 	}
@@ -275,8 +323,25 @@ func (m *Manager) Install() error {
 	return nil
 }
 
+func waitForSupervisor(fileLU FileLookup, readyPath string) error {
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if fileLU.Exists(readyPath) {
+			return nil
+		}
+		select {
+		case <-deadline.C:
+			return fmt.Errorf("service: runit did not create %s within 10 seconds", readyPath)
+		case <-ticker.C:
+		}
+	}
+}
+
 func (m *Manager) prepareUserResources() error {
-	for _, dir := range []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.CacheDir, m.Ctx.LogDir, filepath.Dir(m.Ctx.PIDFile)} {
+	for _, dir := range []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.databaseDir(), m.Ctx.CacheDir, m.Ctx.LogDir, filepath.Dir(m.Ctx.PIDFile)} {
 		if dir == "" || dir == "." {
 			continue
 		}
@@ -302,7 +367,7 @@ func (m *Manager) prepareSystemResources() error {
 		return err
 	}
 	pidDir := filepath.Dir(m.Ctx.PIDFile)
-	owned := []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.CacheDir, m.Ctx.LogDir}
+	owned := []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.databaseDir(), m.Ctx.CacheDir, m.Ctx.LogDir}
 	for _, dir := range owned {
 		if dir == "" {
 			continue
@@ -404,10 +469,16 @@ func (m *Manager) Uninstall() (UninstallResult, error) {
 		if init == InitRunit {
 			_ = os.RemoveAll(filepath.Dir(files[0].Path))
 		}
+		if init == InitS6 {
+			_ = os.RemoveAll(filepath.Dir(files[0].Path))
+			if scanDir := m.serviceScanDir(init); scanDir != "" {
+				_ = m.Runner.Run("s6-svscanctl", "-a", scanDir)
+			}
+		}
 	}
 
 	if !m.Ctx.PreserveData {
-		for _, dir := range []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.CacheDir, m.Ctx.LogDir, m.Ctx.BackupDir} {
+		for _, dir := range []string{m.Ctx.ConfigDir, m.Ctx.DataDir, m.Ctx.databaseDir(), m.Ctx.CacheDir, m.Ctx.LogDir, m.Ctx.BackupDir} {
 			if dir == "" {
 				continue
 			}
@@ -421,7 +492,6 @@ func (m *Manager) Uninstall() (UninstallResult, error) {
 			return UninstallResult{}, fmt.Errorf("service: removing %s: %w", m.Ctx.PIDFile, err)
 		}
 	}
-
 	if !m.Ctx.UserService && !m.Ctx.KeepSystemUser {
 		if err := m.deleteSystemUser(); err != nil {
 			m.logf("warn", "service: deleting system user %s: %v", m.Ctx.serviceName(), err)
@@ -491,6 +561,11 @@ func (m *Manager) Disable() error {
 	if len(cmds.Disable) > 0 {
 		if err := m.Runner.Run(cmds.Disable[0], cmds.Disable[1:]...); err != nil {
 			return fmt.Errorf("service: disabling %s: %w", m.Ctx.serviceName(), err)
+		}
+	}
+	if init == InitS6 {
+		if err := m.Runner.Run("s6-svscanctl", "-a", m.serviceScanDir(init)); err != nil {
+			return fmt.Errorf("service: rescanning s6 service directory: %w", err)
 		}
 	}
 	return nil
@@ -626,6 +701,17 @@ func (m *Manager) Status() (Status, error) {
 	if m.Ctx.PIDFile != "" {
 		if isRunning, foundPID, err := pidfile.Check(m.Ctx.PIDFile); err == nil {
 			running, pid = isRunning, foundPID
+		}
+	}
+	if installed && len(files) > 0 {
+		cmds := m.commandsFor(init, files[0].Path)
+		if len(cmds.Status) > 0 {
+			if init == InitS6 {
+				status, statusErr := m.Runner.Output(cmds.Status[0], cmds.Status[1:]...)
+				running = statusErr == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(status))), "up ")
+			} else {
+				running = m.Runner.Run(cmds.Status[0], cmds.Status[1:]...) == nil
+			}
 		}
 	}
 

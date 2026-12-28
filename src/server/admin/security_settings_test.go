@@ -146,19 +146,19 @@ func TestSecurityAuthAPIReadsPatchesAndAuditsSettings(t *testing.T) {
 		t.Fatalf("PATCH security auth = %d, password=%+v lockout=%+v audit=%q body=%s", updated.Code, h.config.Server.Security.Password, h.config.Server.Security.AccountLockout, event, updated.Body.String())
 	}
 	invalid := request(http.MethodPatch, `{"password":{"min_length":7}}`)
-	if invalid.Code != http.StatusBadRequest {
+	if invalid.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid policy status = %d, body %s", invalid.Code, invalid.Body.String())
 	}
 	unknown := request(http.MethodPatch, `{"password":{"unknown":true}}`)
-	if unknown.Code != http.StatusBadRequest {
+	if unknown.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("unknown field status = %d, body %s", unknown.Code, unknown.Body.String())
 	}
 	invalidSession := request(http.MethodPatch, `{"session":{"admin":{"idle_timeout":"31d"}}}`)
-	if invalidSession.Code != http.StatusBadRequest || h.config.Server.Session.Admin.IdleTimeout.Duration() != 2*time.Hour {
+	if invalidSession.Code != http.StatusUnprocessableEntity || h.config.Server.Session.Admin.IdleTimeout.Duration() != 2*time.Hour {
 		t.Fatalf("invalid session timeout status = %d, value=%s body=%s", invalidSession.Code, h.config.Server.Session.Admin.IdleTimeout, invalidSession.Body.String())
 	}
 	invalidMFA := request(http.MethodPatch, `{"mfa":{"methods":["unknown"]}}`)
-	if invalidMFA.Code != http.StatusBadRequest || strings.Join(h.config.Server.Security.MFA.Methods, ",") != "totp,passkey" {
+	if invalidMFA.Code != http.StatusUnprocessableEntity || strings.Join(h.config.Server.Security.MFA.Methods, ",") != "totp,passkey" {
 		t.Fatalf("invalid MFA methods status = %d, methods=%v body=%s", invalidMFA.Code, h.config.Server.Security.MFA.Methods, invalidMFA.Body.String())
 	}
 }

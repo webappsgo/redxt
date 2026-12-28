@@ -4,17 +4,27 @@
   <form method="get" action="{{.Base}}/logs" class="admin-form admin-inline-form">
     <label>{{t "admin_logs.type"}}<select name="type">{{range .Data.Types}}<option value="{{.}}" {{if eq $.Data.Type .}}selected{{end}}>{{t (printf "admin_logs.%s" .)}}</option>{{end}}</select></label>
     <label>{{t "admin_logs.last_n"}}<select name="limit">{{range .Data.LimitOptions}}<option value="{{.Value}}" {{if eq $.Data.Limit .Value}}selected{{end}}>{{.Display}}</option>{{end}}</select></label>
-    <label>{{t "admin_logs.search"}}<input type="search" name="search" value="{{.Data.Search}}"></label>
+    <label>{{t "admin_logs.search"}}<input type="search" name="q" value="{{.Data.Search}}"></label>
+    <label>{{t "admin_logs.since"}}<input name="since" value="{{.Data.Since}}" placeholder="2026-01-02T03:04:05Z"></label>
+    <label>{{t "admin_logs.until"}}<input name="until" value="{{.Data.Until}}" placeholder="2026-01-02T03:04:05Z"></label>
     <label><input type="checkbox" name="refresh" value="1" {{if .Data.AutoRefresh}}checked{{end}}> {{t "admin_logs.refresh"}}</label>
     <button type="submit">{{t "admin_logs.filter"}}</button>
   </form>
   <div class="admin-log-lines" role="region" aria-label="{{t "admin_logs.title"}}">{{if .Data.Lines}}<ol>{{range .Data.Lines}}<li><code class="long-string">{{.}}</code></li>{{end}}</ol>{{else}}<p>{{t "admin_logs.empty"}}</p>{{end}}</div>
   <nav class="admin-pagination" aria-label="{{t "admin_logs.pagination"}}">
-    {{if gt .Data.Page 1}}<a href="{{.Base}}/logs?type={{urlquery .Data.Type}}&amp;search={{urlquery .Data.Search}}&amp;limit={{.Data.Limit}}&amp;page={{.Data.Previous}}">{{t "admin_logs.previous"}}</a>{{end}}
+    {{if gt .Data.Page 1}}<a href="{{.Base}}/logs/{{urlquery .Data.Type}}?q={{urlquery .Data.Search}}&amp;since={{urlquery .Data.Since}}&amp;until={{urlquery .Data.Until}}&amp;page={{.Data.Previous}}">{{t "admin_logs.previous"}}</a>{{end}}
     <span>{{t "admin_logs.page"}} {{.Data.PageDisplay}} {{t "admin_logs.of"}} {{.Data.PagesDisplay}}</span>
-    {{if lt .Data.Page .Data.Pages}}<a href="{{.Base}}/logs?type={{urlquery .Data.Type}}&amp;search={{urlquery .Data.Search}}&amp;limit={{.Data.Limit}}&amp;page={{.Data.Next}}">{{t "admin_logs.next"}}</a>{{end}}
+    {{if lt .Data.Page .Data.Pages}}<a href="{{.Base}}/logs/{{urlquery .Data.Type}}?q={{urlquery .Data.Search}}&amp;since={{urlquery .Data.Since}}&amp;until={{urlquery .Data.Until}}&amp;page={{.Data.Next}}">{{t "admin_logs.next"}}</a>{{end}}
   </nav>
-  <div class="admin-actions"><a href="{{.Base}}/logs/download?type={{urlquery .Data.Type}}">{{t "admin_logs.download"}}</a>
+  <form method="get" action="{{.Base}}/logs/{{urlquery .Data.Type}}/export" class="admin-form admin-inline-form">
+    <input type="hidden" name="q" value="{{.Data.Search}}">
+    <input type="hidden" name="since" value="{{.Data.Since}}">
+    <input type="hidden" name="until" value="{{.Data.Until}}">
+    <label>{{t "admin_logs.export_format"}}<select name="format">{{range .Data.ExportFormats}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
+    <label>{{t "admin_logs.export_limit"}}<input type="number" name="limit" min="1" max="100000" value="{{.Data.ExportLimit}}" required></label>
+    <button type="submit">{{t "admin_logs.export"}}</button>
+  </form>
+  <div class="admin-actions"><a href="{{.Base}}/logs/{{urlquery .Data.Type}}/download">{{t "admin_logs.download"}}</a>
     {{if .Data.CanClear}}<form method="post" action="{{.Base}}/logs/{{.Data.Type}}/clear"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label>{{t "admin_logs.clear_confirm"}}<input name="confirm" autocomplete="off" required></label><button type="submit">{{t "admin_logs.clear"}}</button></form>{{end}}
   </div>
 </section>

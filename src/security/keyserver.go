@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +29,11 @@ type keyserverState map[string]map[string]keyserverRecord
 // PublishSecurityKey submits one public key to each configured keyserver,
 // preserving retry state across process restarts.
 func PublishSecurityKey(ctx context.Context, configDir, fingerprint, armored string, servers []string, now time.Time) error {
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return publishSecurityKeyWithClient(ctx, configDir, fingerprint, armored, servers, now, client)
+}
+
+func publishSecurityKeyWithClient(ctx context.Context, configDir, fingerprint, armored string, servers []string, now time.Time, client *http.Client) error {
 	statePath := filepath.Join(configDir, "security", "keyservers.state")
 	state, err := readKeyserverState(statePath)
 	if err != nil {
@@ -35,7 +42,6 @@ func PublishSecurityKey(ctx context.Context, configDir, fingerprint, armored str
 	if state[fingerprint] == nil {
 		state[fingerprint] = make(map[string]keyserverRecord)
 	}
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var firstErr error
 	for _, host := range servers {
 		if err := ctx.Err(); err != nil {
@@ -46,16 +52,13 @@ func PublishSecurityKey(ctx context.Context, configDir, fingerprint, armored str
 			continue
 		}
 		record.Attempts++
-		status, err := submitKeyserver(ctx, client, host, armored)
+		status, err, retryBeforeSend := submitKeyserver(ctx, client, host, armored)
 		if err == nil && status == http.StatusOK {
 			record.PublishedAt, record.NextAttempt = now.UTC(), time.Time{}
-		} else if err != nil || status == http.StatusTooManyRequests || status >= 500 {
+		} else if err != nil && retryBeforeSend {
 			record.NextAttempt = now.Add(keyserverBackoff(record.Attempts)).UTC()
 			if record.Attempts >= 8 {
 				record.NextAttempt = time.Time{}
-			}
-			if err == nil {
-				err = fmt.Errorf("keyserver returned HTTP %d", status)
 			}
 			if firstErr == nil {
 				firstErr = fmt.Errorf("publish to %s: %w", host, err)
@@ -63,7 +66,11 @@ func PublishSecurityKey(ctx context.Context, configDir, fingerprint, armored str
 		} else {
 			record.Final = true
 			if firstErr == nil {
-				firstErr = fmt.Errorf("keyserver %s rejected key with HTTP %d", host, status)
+				if err != nil {
+					firstErr = fmt.Errorf("publish to %s: %w", host, err)
+				} else {
+					firstErr = fmt.Errorf("keyserver %s rejected key with HTTP %d", host, status)
+				}
 			}
 		}
 		state[fingerprint][host] = record
@@ -85,13 +92,13 @@ func keyserverBackoff(attempt int) time.Duration {
 	return delay
 }
 
-func submitKeyserver(ctx context.Context, client *http.Client, host, armored string) (int, error) {
+func submitKeyserver(ctx context.Context, client *http.Client, host, armored string) (int, error, bool) {
 	var request *http.Request
 	var err error
 	if host == "keys.openpgp.org" {
 		body, marshalErr := json.Marshal(map[string]string{"keytext": armored})
 		if marshalErr != nil {
-			return 0, marshalErr
+			return 0, marshalErr, false
 		}
 		request, err = http.NewRequestWithContext(ctx, http.MethodPost, "https://keys.openpgp.org/vks/v1/upload", bytes.NewReader(body))
 		if err == nil {
@@ -105,11 +112,15 @@ func submitKeyserver(ctx context.Context, client *http.Client, host, armored str
 		}
 	}
 	if err != nil {
-		return 0, err
+		return 0, err, false
 	}
+	var requestWritten atomic.Bool
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { requestWritten.Store(true) },
+	}))
 	response, err := client.Do(request)
 	if err != nil {
-		return 0, err
+		return 0, err, !requestWritten.Load()
 	}
 	defer func() { _ = response.Body.Close() }()
 	if host == "keys.openpgp.org" && response.StatusCode == http.StatusOK {
@@ -119,15 +130,15 @@ func submitKeyserver(ctx context.Context, client *http.Client, host, armored str
 		}
 		decoder := json.NewDecoder(io.LimitReader(response.Body, 64<<10))
 		if err := decoder.Decode(&result); err != nil {
-			return response.StatusCode, fmt.Errorf("decode VKS response: %w", err)
+			return response.StatusCode, fmt.Errorf("decode VKS response: %w", err), false
 		}
 		if result.Fingerprint == "" || result.Status == "" {
-			return response.StatusCode, fmt.Errorf("VKS response omitted key_fpr or status")
+			return response.StatusCode, fmt.Errorf("VKS response omitted key_fpr or status"), false
 		}
-		return response.StatusCode, nil
+		return response.StatusCode, nil, false
 	}
 	_, readErr := io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
-	return response.StatusCode, readErr
+	return response.StatusCode, readErr, false
 }
 
 func readKeyserverState(path string) (keyserverState, error) {

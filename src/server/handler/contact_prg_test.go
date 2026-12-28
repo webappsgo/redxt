@@ -24,10 +24,26 @@ func TestContactCompletionUsesPostRedirectGet(t *testing.T) {
 	h.securityID = func(context.Context, string, time.Time) (string, int64, bool, error) {
 		return "", 0, false, nil
 	}
+	macCalls := 0
+	captchaCalls := 0
 	h.SetContactProviders(nil, nil, func(context.Context, string, string) (string, bool, error) {
+		macCalls++
 		return "signature", true, nil
-	}, func(context.Context) (string, string, error) { return "captcha-id", "question", nil },
+	}, func(context.Context) (string, string, error) {
+		captchaCalls++
+		return "captcha-id", "question", nil
+	},
 		func(context.Context, string, string) (bool, error) { return true, nil }, nil, nil, nil, nil)
+	jsonRequest := httptest.NewRequest(http.MethodGet, "/server/contact?type=privacy", nil)
+	jsonRequest.Header.Set("Accept", "application/json")
+	jsonResponse := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(jsonResponse, jsonRequest)
+	if jsonResponse.Code != http.StatusOK || !strings.Contains(jsonResponse.Body.String(), `"form_token"`) || !strings.Contains(jsonResponse.Body.String(), `"captcha_id": "captcha-id"`) {
+		t.Fatalf("JSON contact form = %d: %s", jsonResponse.Code, jsonResponse.Body.String())
+	}
+	if macCalls != 1 || captchaCalls != 1 {
+		t.Fatalf("JSON contact form issued MAC %d times and CAPTCHA %d times; want one issuance each", macCalls, captchaCalls)
+	}
 	csrfHandler := middleware.CSRF(middleware.CSRFOptions{Enabled: true})(h.SecurityWeb())
 	initial := httptest.NewRecorder()
 	initialRequest := httptest.NewRequest(http.MethodGet, "/server/contact?type=privacy", nil)

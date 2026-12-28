@@ -6,6 +6,8 @@
     {{if .MultiUserEnabled}}<a href="{{.Base}}/users" {{if eq .AdminSection "users"}}aria-current="page"{{end}}>Users</a>{{end}}
     <a href="{{.Base}}/privacy" {{if eq .AdminSection "privacy"}}aria-current="page"{{end}}>Privacy</a>
     <a href="{{.Base}}/network/geoip" {{if eq .AdminSection "geoip"}}aria-current="page"{{end}}>{{t "admin_geoip.title"}}</a>
+    <a href="{{.Base}}/network/tor" {{if eq .AdminSection "tor"}}aria-current="page"{{end}}>{{t "admin_tor.title"}}</a>
+    <a href="{{.Base}}/network/i2p" {{if eq .AdminSection "i2p"}}aria-current="page"{{end}}>{{t "admin_i2p.nav"}}</a>
     <a href="{{.Base}}/boot-assets" {{if eq .AdminSection "boot_assets"}}aria-current="page"{{end}}>{{t "admin_boot_assets.nav"}}</a>
     <a href="{{.Base}}/tftp/access" {{if eq .AdminSection "tftp"}}aria-current="page"{{end}}>{{t "admin_tftp.nav"}}</a>
     <a href="{{.Base}}/dns/forwarding" {{if eq .AdminSection "dns_forwarding"}}aria-current="page"{{end}}>{{t "admin_dns_forwarding.nav"}}</a>
@@ -17,6 +19,8 @@
     <a href="{{.Base}}/agents" {{if eq .AdminSection "agents"}}aria-current="page"{{end}}>{{t "admin_agents.nav"}}</a>
     <a href="{{.Base}}/scheduler" {{if eq .AdminSection "scheduler"}}aria-current="page"{{end}}>{{t "admin_scheduler.nav"}}</a>
     <a href="{{.Base}}/logs" {{if eq .AdminSection "logs"}}aria-current="page"{{end}}>{{t "admin_logs.nav"}}</a>
+    <a href="{{.Base}}/logs/settings" {{if eq .AdminSection "logs"}}aria-current="page"{{end}}>{{t "admin_log_settings.nav"}}</a>
+    <a href="{{.Base}}/logs/security/fail2ban" {{if eq .AdminSection "logs"}}aria-current="page"{{end}}>{{t "admin_fail2ban.nav"}}</a>
     <a href="{{.Base}}/email" {{if eq .AdminSection "email"}}aria-current="page"{{end}}>{{t "admin_email.nav"}}</a>
     <a href="{{.Base}}/security/reports" {{if eq .AdminSection "security"}}aria-current="page"{{end}}>Security reports</a>
     <a href="{{.Base}}/security/locked-accounts" {{if eq .AdminSection "locked_accounts"}}aria-current="page"{{end}}>{{t "admin_security.locked_accounts"}}</a>

@@ -80,7 +80,7 @@ func (s *Store) UserActivationValid(ctx context.Context, tokenHash string, at ti
 func (s *Store) ActivateUser(ctx context.Context, tokenHash, passwordHash string, activatedAt time.Time) error {
 	return database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET password_hash = ?, account_status = 'active', password_changed_at = ?, updated_at = ?
+			`UPDATE users SET password_hash = ?, email_verified = 1, account_status = 'active', password_changed_at = ?, updated_at = ?
 			 WHERE id = (SELECT user_id FROM user_activations
 			   WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)
 			 AND account_status = 'pending_activation'`,

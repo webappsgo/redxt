@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,14 +35,15 @@ import (
 
 // Log format names from the PART 11 format tables.
 const (
-	FormatApacheName   = "apache"
-	FormatNginxName    = "nginx"
-	FormatJSONName     = "json"
-	FormatTextName     = "text"
-	FormatCustomName   = "custom"
-	FormatFail2banName = "fail2ban"
-	FormatSyslogName   = "syslog"
-	FormatCEFName      = "cef"
+	FormatApacheName       = "apache"
+	FormatApacheCommonName = "apache_common"
+	FormatNginxName        = "nginx"
+	FormatJSONName         = "json"
+	FormatTextName         = "text"
+	FormatCustomName       = "custom"
+	FormatFail2banName     = "fail2ban"
+	FormatSyslogName       = "syslog"
+	FormatCEFName          = "cef"
 )
 
 // healthCheckEndpoints are the health endpoint names PART 13 exposes
@@ -58,6 +60,14 @@ var ConsoleMu sync.Mutex
 // Options carries the process-level settings the configuration tree
 // does not hold.
 type Options struct {
+	// Mode supplies the effective application mode when log.level is empty.
+	Mode string
+	// ConfigDir contains the private ssl directory for syslog TLS material.
+	ConfigDir string
+	// Loki configures the optional outbound Loki sink.
+	Loki config.RemoteLoki
+	// SensitiveValues are scrubbed from remote log payloads.
+	SensitiveValues []string
 	// Debug forces debug-level logging and disables health-check
 	// suppression, matching the PART 11 rule that no health-check
 	// request is suppressed while debug is enabled.
@@ -116,8 +126,9 @@ func (d *destination) write(line plainLine) error {
 // Logger is the process-wide logging facade. It owns the six PART 11
 // destinations and is safe for concurrent use.
 type Logger struct {
-	level slog.Level
-	debug bool
+	level              slog.Level
+	debug              bool
+	syslogForwardDebug bool
 
 	consoleOut   io.Writer
 	consoleColor bool
@@ -126,8 +137,7 @@ type Logger struct {
 	nodeID   string
 	version  string
 
-	logHealthChecks bool
-	auditEnabled    bool
+	auditEnabled bool
 
 	access   *destination
 	server   *destination
@@ -135,6 +145,15 @@ type Logger struct {
 	audit    *destination
 	security *destination
 	debugLog *destination
+
+	remoteSyslog       *syslogSink
+	remoteLoki         *lokiSink
+	sensitiveValues    []string
+	remoteWarnMu       sync.Mutex
+	remoteWarnAt       map[string]time.Time
+	remoteDropMu       sync.Mutex
+	remoteDropReported map[string]uint64
+	remoteDropObserver func(uint64)
 
 	closeMu sync.Mutex
 	closed  bool
@@ -146,15 +165,16 @@ type Logger struct {
 // table.
 func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 	l := &Logger{
-		level:           parseLevel(cfg.Level),
-		debug:           opts.Debug,
-		consoleOut:      opts.Console,
-		consoleColor:    opts.ConsoleColor,
-		hostname:        opts.Hostname,
-		nodeID:          opts.NodeID,
-		version:         opts.Version,
-		logHealthChecks: cfg.Access.LogHealthChecks,
-		auditEnabled:    cfg.Audit.Enabled,
+		level:              configuredLevel(cfg.Level, opts.Mode),
+		debug:              opts.Debug,
+		syslogForwardDebug: cfg.Syslog.ForwardDebug,
+		consoleOut:         opts.Console,
+		consoleColor:       opts.ConsoleColor,
+		hostname:           opts.Hostname,
+		nodeID:             opts.NodeID,
+		version:            opts.Version,
+		sensitiveValues:    append([]string(nil), opts.SensitiveValues...),
+		auditEnabled:       cfg.Audit.Enabled,
 	}
 	if opts.Debug {
 		l.level = slog.LevelDebug
@@ -167,6 +187,12 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 
 	var opened []*File
 	fail := func(err error) (*Logger, error) {
+		if l.remoteSyslog != nil {
+			l.remoteSyslog.Close()
+		}
+		if l.remoteLoki != nil {
+			l.remoteLoki.Close()
+		}
 		for _, f := range opened {
 			_ = f.Close()
 		}
@@ -183,27 +209,45 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 	}
 
 	var err error
-	if l.access, err = open(cfg.Access.LogFile, false, logFileMode); err != nil {
+	if l.access, err = open(cfg.Access.LogFile, cfg.Compress, logFileMode); err != nil {
 		return fail(err)
 	}
-	if l.server, err = open(cfg.Server, false, logFileMode); err != nil {
+	if l.server, err = open(cfg.Server, cfg.Compress, logFileMode); err != nil {
 		return fail(err)
 	}
-	if l.errorLog, err = open(cfg.Error, false, logFileMode); err != nil {
+	if l.errorLog, err = open(cfg.Error, cfg.Compress, logFileMode); err != nil {
 		return fail(err)
 	}
 	auditMode := opts.AuditFileMode
 	if auditMode == 0 {
 		auditMode = logFileMode
 	}
-	if l.audit, err = open(cfg.Audit.LogFile, cfg.Audit.Compress, auditMode); err != nil {
+	auditCompress := cfg.Compress
+	if strings.EqualFold(strings.TrimSpace(cfg.Audit.Compress), "true") {
+		auditCompress = true
+	} else if strings.EqualFold(strings.TrimSpace(cfg.Audit.Compress), "false") {
+		auditCompress = false
+	}
+	if l.audit, err = open(cfg.Audit.LogFile, auditCompress, auditMode); err != nil {
 		return fail(err)
 	}
-	if l.security, err = open(cfg.Security, false, logFileMode); err != nil {
+	if l.security, err = open(cfg.Security, cfg.Compress, logFileMode); err != nil {
 		return fail(err)
 	}
 	if cfg.Debug.Enabled {
-		if l.debugLog, err = open(cfg.Debug.LogFile, false, logFileMode); err != nil {
+		if l.debugLog, err = open(cfg.Debug.LogFile, cfg.Compress, logFileMode); err != nil {
+			return fail(err)
+		}
+	}
+	if cfg.Syslog.Enabled {
+		l.remoteSyslog, err = newSyslogSink(cfg.Syslog, opts.ConfigDir, l.reportSyslogFailure)
+		if err != nil {
+			return fail(err)
+		}
+	}
+	if opts.Loki.Enabled {
+		l.remoteLoki, err = newLokiSink(opts.Loki)
+		if err != nil {
 			return fail(err)
 		}
 	}
@@ -252,12 +296,22 @@ func (l *Logger) Log(ctx context.Context, level slog.Level, msg string, attrs ..
 
 	if level >= l.level {
 		l.emit(l.server, now, level, msg, attrs)
+		l.forwardSyslog("server", now, level, FormatText(now, level, msg, attrs))
+		l.forwardLoki(now, level, FormatText(now, level, msg, attrs))
 		if level >= slog.LevelWarn {
 			l.emit(l.errorLog, now, level, msg, attrs)
+			l.forwardSyslog("error", now, level, FormatText(now, level, msg, attrs))
+			l.forwardLoki(now, level, FormatText(now, level, msg, attrs))
 		}
 		l.writeConsole(level, msg, attrs)
 	}
 	l.emit(l.debugLog, now, level, msg, attrs)
+	if l.debug && l.syslogForwardDebug {
+		l.forwardSyslog("debug", now, level, FormatText(now, level, msg, attrs))
+	}
+	if l.debug && l.remoteLoki != nil && l.remoteLoki.config.Debug {
+		l.forwardLoki(now, level, FormatText(now, level, msg, attrs))
+	}
 }
 
 // Status writes an operator-requested status dump. It bypasses the
@@ -269,6 +323,14 @@ func (l *Logger) Status(msg string, attrs ...slog.Attr) {
 	now := time.Now()
 	l.emit(l.server, now, slog.LevelInfo, msg, attrs)
 	l.emit(l.debugLog, now, slog.LevelInfo, msg, attrs)
+	l.forwardSyslog("server", now, slog.LevelInfo, FormatText(now, slog.LevelInfo, msg, attrs))
+	l.forwardLoki(now, slog.LevelInfo, FormatText(now, slog.LevelInfo, msg, attrs))
+	if l.debug && l.syslogForwardDebug {
+		l.forwardSyslog("debug", now, slog.LevelInfo, FormatText(now, slog.LevelInfo, msg, attrs))
+	}
+	if l.debug && l.remoteLoki != nil && l.remoteLoki.config.Debug {
+		l.forwardLoki(now, slog.LevelInfo, FormatText(now, slog.LevelInfo, msg, attrs))
+	}
 	l.writeConsole(slog.LevelInfo, msg, attrs)
 }
 
@@ -284,6 +346,8 @@ func (l *Logger) Access(e Entry) {
 
 	var line string
 	switch l.access.format {
+	case FormatApacheCommonName:
+		line = FormatApacheCommon(e)
 	case FormatNginxName:
 		line = FormatNginx(e)
 	case FormatJSONName:
@@ -294,13 +358,16 @@ func (l *Logger) Access(e Entry) {
 		}
 		line = string(encoded)
 	case FormatCustomName:
-		line = FormatCustom(l.access.custom, e)
+		line = FormatCustomAccess(l.access.custom, e)
 	default:
 		line = FormatApache(e)
 	}
 	if err := l.access.write(newPlainLine(line)); err != nil {
 		l.reportWriteFailure("access", err)
+		return
 	}
+	l.forwardSyslog("access", e.Time, slog.LevelInfo, line)
+	l.forwardLoki(e.Time, slog.LevelInfo, line)
 }
 
 // suppressAccess reports whether an access record is a successful
@@ -308,9 +375,6 @@ func (l *Logger) Access(e Entry) {
 // response is never suppressed, and no request at all is suppressed
 // while debug is enabled.
 func (l *Logger) suppressAccess(e Entry) bool {
-	if l.logHealthChecks || l.debug {
-		return false
-	}
 	if e.Status < 200 || e.Status > 299 {
 		return false
 	}
@@ -380,13 +444,16 @@ func (l *Logger) Security(event string, attrs ...slog.Attr) {
 	case FormatSyslogName:
 		line = FormatSyslog(now, slog.LevelWarn, l.hostname, CEFProduct, joinMessage(event, attrs))
 	case FormatCEFName:
-		line = FormatCEF(l.version, event, event, cefDefaultSeverity, cefExtensions(attrs))
+		line = FormatCEF(l.version, event, event, cefDefaultSeverity, cefExtensions(attrs, now))
 	default:
 		line = FormatFail2ban(now, joinMessage(event, attrs))
 	}
 	if err := l.security.write(newPlainLine(line)); err != nil {
 		l.reportWriteFailure("security", err)
+		return
 	}
+	l.forwardSyslog("security", now, slog.LevelWarn, line)
+	l.forwardLoki(now, slog.LevelWarn, line)
 }
 
 // Slog returns a *slog.Logger whose records are routed through this
@@ -419,6 +486,70 @@ func (l *Logger) Reopen() error {
 	return errors.Join(errs...)
 }
 
+// forwardSyslog queues one already formatted event without waiting for I/O.
+func (l *Logger) forwardSyslog(category string, at time.Time, level slog.Level, line string) {
+	if l.remoteSyslog == nil {
+		return
+	}
+	line = redactRemoteLogLine(line, l.sensitiveValues)
+	if l.remoteSyslog.enqueue(syslogMessage{at: at, level: int(level), category: category, line: line}) {
+		return
+	}
+	l.observeRemoteDrops("syslog", l.remoteSyslog.Dropped())
+}
+
+func (l *Logger) observeRemoteDrops(sink string, dropped uint64) {
+	l.remoteDropMu.Lock()
+	if l.remoteDropReported == nil {
+		l.remoteDropReported = make(map[string]uint64)
+	}
+	previous := l.remoteDropReported[sink]
+	if dropped > previous {
+		delta := dropped - previous
+		l.remoteDropReported[sink] = dropped
+		if l.remoteDropObserver != nil {
+			l.remoteDropObserver(delta)
+		}
+	}
+	l.remoteDropMu.Unlock()
+}
+
+// SetRemoteSyslogDropObserver reports each newly dropped syslog event.
+func (l *Logger) SetRemoteSyslogDropObserver(observer func(uint64)) {
+	l.remoteDropMu.Lock()
+	l.remoteDropObserver = observer
+	l.remoteDropMu.Unlock()
+}
+
+// reportSyslogFailure writes a rate-limited local warning without recursing.
+func (l *Logger) reportSyslogFailure(err error) {
+	l.reportRemoteFailure("syslog", err)
+}
+
+func (l *Logger) reportRemoteFailure(sink string, err error) {
+	now := time.Now()
+	l.remoteWarnMu.Lock()
+	if l.remoteWarnAt == nil {
+		l.remoteWarnAt = make(map[string]time.Time)
+	}
+	previous := l.remoteWarnAt[sink]
+	if !previous.IsZero() && now.Sub(previous) < time.Minute {
+		l.remoteWarnMu.Unlock()
+		return
+	}
+	l.remoteWarnAt[sink] = now
+	l.remoteWarnMu.Unlock()
+	l.emit(l.errorLog, now, slog.LevelWarn, "remote "+sink+" delivery failed: "+err.Error(), nil)
+}
+
+// RemoteSyslogDropped reports the number of events dropped by the sink queue.
+func (l *Logger) RemoteSyslogDropped() uint64 {
+	if l.remoteSyslog == nil {
+		return 0
+	}
+	return l.remoteSyslog.Dropped()
+}
+
 // Close closes every open log file. It is idempotent and returns the
 // joined errors of all destinations, so one failing file never hides
 // another.
@@ -439,6 +570,12 @@ func (l *Logger) Close() error {
 		if err := d.file.Close(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if l.remoteSyslog != nil {
+		l.remoteSyslog.Close()
+	}
+	if l.remoteLoki != nil {
+		l.remoteLoki.Close()
 	}
 	return errors.Join(errs...)
 }
@@ -549,8 +686,8 @@ func joinMessage(msg string, attrs []slog.Attr) string {
 
 // cefExtensions flattens a redacted attribute set into CEF extension
 // pairs.
-func cefExtensions(attrs []slog.Attr) map[string]string {
-	out := make(map[string]string)
+func cefExtensions(attrs []slog.Attr, at time.Time) map[string]string {
+	out := map[string]string{"rt": strconv.FormatInt(at.UnixMilli(), 10)}
 	flattenFields("", security.RedactMap(attrsToMap(attrs)), out)
 	return out
 }
@@ -569,6 +706,16 @@ func parseLevel(name string) slog.Level {
 	default:
 		return slog.LevelWarn
 	}
+}
+
+func configuredLevel(name, mode string) slog.Level {
+	if strings.TrimSpace(name) != "" {
+		return parseLevel(name)
+	}
+	if strings.EqualFold(strings.TrimSpace(mode), "development") || strings.EqualFold(strings.TrimSpace(mode), "debug") {
+		return slog.LevelDebug
+	}
+	return slog.LevelInfo
 }
 
 // handler is the slog.Handler that routes standard structured logging

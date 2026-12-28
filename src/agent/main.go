@@ -10,17 +10,6 @@ import (
 	"github.com/webappsgo/redxt/src/common/version"
 )
 
-// Version, CommitID, BuildEpoch, and OfficialSite are stamped at build
-// time via -ldflags (see Makefile), matching the root server binary's
-// and redxt-cli's contract so a single LDFLAGS variable stamps every
-// binary.
-var (
-	Version      = "devel"
-	CommitID     = "N/A"
-	BuildEpoch   = "0"
-	OfficialSite = ""
-)
-
 func main() {
 	version.Set(Version, CommitID, BuildEpoch, OfficialSite)
 	ctx, cancel := agentSignalContext()

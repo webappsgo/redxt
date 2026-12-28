@@ -461,6 +461,7 @@ func TestTorManagerMonitorRestartsUnhealthyProcess(t *testing.T) {
 	tmp := t.TempDir()
 	p := paths.Paths{Config: filepath.Join(tmp, "config"), Data: filepath.Join(tmp, "data"), Logs: filepath.Join(tmp, "logs")}
 	cfg := baseTorConfig()
+	cfg.Enabled = true
 
 	hsDir := filepath.Join(p.Data, "tor", "site")
 	if err := os.MkdirAll(hsDir, 0o700); err != nil {

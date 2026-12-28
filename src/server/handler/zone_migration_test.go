@@ -54,8 +54,8 @@ func TestBINDMigrationPreviewRejectsMalformedConfiguration(t *testing.T) {
 	request.AddCookie(cookie)
 	response := httptest.NewRecorder()
 	ts.mux.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("malformed migration preview: status = %d (%s), want 400", response.Code, response.Body.String())
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("malformed migration preview: status = %d (%s), want 422", response.Code, response.Body.String())
 	}
 }
 

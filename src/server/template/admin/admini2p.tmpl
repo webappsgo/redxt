@@ -1,0 +1,79 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_i2p.title"}}</h1></header>
+<p class="admin-muted">{{t "admin_i2p.lead"}}</p>
+{{if .Notice}}<p class="admin-notice" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="admin-error" role="alert">{{.Error}}</p>{{end}}
+
+<section class="admin-panel" aria-labelledby="i2p-status-title">
+  <h2 id="i2p-status-title">{{t "admin_i2p.status_section"}}</h2>
+  <dl class="admin-details">
+    <dt>{{t "admin_i2p.status"}}</dt>
+    <dd>
+      {{if eq .Data.Status.State "running"}}<span class="status status-ok"><span aria-hidden="true">●</span> {{t "admin_i2p.state_running"}}</span>
+      {{else if eq .Data.Status.State "starting"}}<span class="status status-info"><span aria-hidden="true">◌</span> {{t "admin_i2p.state_starting"}}</span>
+      {{else if eq .Data.Status.State "disabled"}}<span class="status status-neutral"><span aria-hidden="true">○</span> {{t "admin_i2p.state_disabled"}}</span>
+      {{else if eq .Data.Status.State "no_provider"}}<span class="status status-warning"><span aria-hidden="true">○</span> {{t "admin_i2p.state_no_provider"}}</span>
+      {{else}}<span class="status status-error"><span aria-hidden="true">⚠</span> {{t "admin_i2p.state_error"}}</span>{{end}}
+    </dd>
+    <dt>{{t "admin_i2p.provider"}}</dt>
+    <dd>{{if .Data.Status.Provider}}{{.Data.Status.Provider}}{{else}}{{t "admin_i2p.none"}}{{end}}</dd>
+    <dt>{{t "admin_i2p.binary_path"}}</dt>
+    <dd>{{if .Data.Status.BinaryPath}}<code class="long-string">{{.Data.Status.BinaryPath}}</code>{{else}}{{t "admin_i2p.unavailable"}}{{end}}</dd>
+    <dt>{{t "admin_i2p.sam_address"}}</dt>
+    <dd>{{if .Data.Status.SAMAddress}}<code class="long-string">{{.Data.Status.SAMAddress}}</code>{{else}}{{t "admin_i2p.none"}}{{end}}</dd>
+    <dt>{{t "admin_i2p.uptime"}}</dt>
+    <dd>{{if gt .Data.Status.UptimeSeconds 0}}{{.Data.Status.UptimeSeconds}} {{t "admin_i2p.seconds"}}{{else}}{{t "admin_i2p.unavailable"}}{{end}}</dd>
+  </dl>
+
+  <h3>{{t "admin_i2p.address"}}</h3>
+  {{if .Data.Status.Address}}
+  <div class="admin-code-block">
+    <code class="copy-value i2p-address">{{.Data.Status.Address}}</code>
+    <button class="copy-btn" type="button" data-js-copy data-copied-label="{{t "common.copied"}}" data-copy-error-label="{{t "tokens.copy_error"}}" aria-label="{{t "tokens.copy_button"}}" hidden><span class="copy-text">{{t "tokens.copy_button"}}</span></button>
+  </div>
+  {{else}}<p class="admin-muted">{{t "admin_i2p.address_unavailable"}}</p>{{end}}
+
+  <div class="i2p-actions">
+    <form method="post" action="{{.Base}}/network/i2p/restart">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <button type="submit">{{t "admin_i2p.restart"}}</button>
+    </form>
+    <details class="admin-confirm">
+      <summary>{{t "admin_i2p.regenerate"}}</summary>
+      <p>{{t "admin_i2p.regenerate_help"}}</p>
+      <form method="post" action="{{.Base}}/network/i2p/regenerate" class="admin-form">
+        <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+        <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_i2p.regenerate_confirm"}}</label>
+        <button type="submit" class="i2p-danger">{{t "admin_i2p.regenerate_submit"}}</button>
+      </form>
+    </details>
+  </div>
+</section>
+
+<section class="admin-panel" aria-labelledby="i2p-config-title">
+  <h2 id="i2p-config-title">{{t "admin_i2p.configuration"}}</h2>
+  <form method="post" action="{{.Base}}/network/i2p" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label class="toggle">
+      <input class="toggle-input" type="checkbox" name="enabled" value="true" role="switch" {{if .Data.Enabled}}checked{{end}}>
+      <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+      <span class="toggle-label">{{t "admin_i2p.enabled"}}</span>
+    </label>
+    <div class="i2p-config-grid">
+      <label>{{t "admin_i2p.binary"}}
+        <input type="text" name="binary" value="{{.Data.Binary}}" autocomplete="off" spellcheck="false" aria-describedby="i2p-binary-help">
+        <span id="i2p-binary-help" class="admin-muted">{{t "admin_i2p.binary_help"}}</span>
+      </label>
+      <label>{{t "admin_i2p.sam_address"}}
+        <input type="text" name="sam_address" value="{{.Data.SAMAddress}}" autocomplete="off" spellcheck="false" aria-describedby="i2p-sam-help">
+        <span id="i2p-sam-help" class="admin-muted">{{t "admin_i2p.sam_address_help"}}</span>
+      </label>
+    </div>
+    <p class="admin-muted">{{t "admin_i2p.restart_note"}}</p>
+    <div class="i2p-actions">
+      <button type="submit" formaction="{{.Base}}/network/i2p/validate">{{t "admin_i2p.validate"}}</button>
+      <button type="submit">{{t "admin_i2p.save"}}</button>
+    </div>
+  </form>
+</section>
+{{end}}

@@ -22,7 +22,10 @@ func TestOIDCAPIExchangeEncryptsAndConsumesSessionResult(t *testing.T) {
 	ts.handler.config.Server.Security.EncryptionKey = key
 	ts.handler.config.Server.Security.EncryptionKeyVersion = 1
 	ts.handler.config.Server.Auth.OIDC.Enabled = true
-	ts.handler.config.Server.Auth.OIDC.Providers = []map[string]any{{"name": "corp", "enabled": true}}
+	ts.handler.config.Server.Auth.OIDC.Providers = []map[string]any{{
+		"name": "corp", "enabled": true,
+		"issuer": "https://idp.example.test", "client_id": "redxt-test", "client_secret": "test-secret",
+	}}
 
 	const requestID = "native-request-id"
 	if err := externalauth.SaveAPITransaction(context.Background(), adminService.ServerDB(), "corp", "state", "nonce", "verifier", requestID, 5*time.Minute); err != nil {

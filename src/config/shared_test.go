@@ -182,12 +182,12 @@ func TestPreserveRestartRequiredKeepsRunningApplicationDirectories(t *testing.T)
 	active := DefaultConfig()
 	active.Data.Dir = "/srv/redxt/data"
 	active.CachePath.Dir = "/srv/redxt/cache"
-	active.LogPath.Dir = "/srv/redxt/log"
+	active.Logs.Dir = "/srv/redxt/log"
 	active.BackupPath.Dir = "/srv/redxt/backup"
 	candidate := DefaultConfig()
 	candidate.Data.Dir = "/tmp/redxt-data"
 	candidate.CachePath.Dir = "/tmp/redxt-cache"
-	candidate.LogPath.Dir = "/tmp/redxt-log"
+	candidate.Logs.Dir = "/tmp/redxt-log"
 	candidate.BackupPath.Dir = "/tmp/redxt-backup"
 
 	reasons, err := candidate.PreserveRestartRequired(active)
@@ -198,8 +198,8 @@ func TestPreserveRestartRequiredKeepsRunningApplicationDirectories(t *testing.T)
 	if !reflect.DeepEqual(reasons, want) {
 		t.Fatalf("restart reasons = %v, want %v", reasons, want)
 	}
-	if candidate.Data.Dir != active.Data.Dir || candidate.CachePath.Dir != active.CachePath.Dir || candidate.LogPath.Dir != active.LogPath.Dir || candidate.BackupPath.Dir != active.BackupPath.Dir {
-		t.Fatalf("active directories changed before restart: data=%q cache=%q log=%q backup=%q", candidate.Data.Dir, candidate.CachePath.Dir, candidate.LogPath.Dir, candidate.BackupPath.Dir)
+	if candidate.Data.Dir != active.Data.Dir || candidate.CachePath.Dir != active.CachePath.Dir || candidate.Logs.Dir != active.Logs.Dir || candidate.BackupPath.Dir != active.BackupPath.Dir {
+		t.Fatalf("active directories changed before restart: data=%q cache=%q log=%q backup=%q", candidate.Data.Dir, candidate.CachePath.Dir, candidate.Logs.Dir, candidate.BackupPath.Dir)
 	}
 }
 
@@ -207,7 +207,7 @@ func TestSharedValuesExcludesApplicationDirectories(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Data.Dir = "/srv/redxt/data"
 	cfg.CachePath.Dir = "/srv/redxt/cache"
-	cfg.LogPath.Dir = "/srv/redxt/log"
+	cfg.Logs.Dir = "/srv/redxt/log"
 	cfg.BackupPath.Dir = "/srv/redxt/backup"
 	values, err := cfg.SharedValues()
 	if err != nil {

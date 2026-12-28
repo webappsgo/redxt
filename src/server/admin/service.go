@@ -599,6 +599,41 @@ func (s *Service) OpenExternalSession(ctx context.Context, adminID int64, ip, ag
 	return s.openSessionWithIdentity(ctx, adminID, ip, agent, twoFactorOK, source, idpSID, idpSub)
 }
 
+// ExternalSessionByToken returns the provider attribution for a live admin session.
+func (s *Service) ExternalSessionByToken(ctx context.Context, token string) (Session, error) {
+	if token == "" {
+		return Session{}, ErrInvalidCredentials
+	}
+	session, err := s.store.SessionByHash(ctx, security.HashToken(token))
+	if err != nil || session.Expired(time.Now().UTC()) {
+		return Session{}, ErrInvalidCredentials
+	}
+	return session, nil
+}
+
+// ExternalLogoutIdentity returns the stable external identity and latest matching IdP session.
+func (s *Service) ExternalLogoutIdentity(ctx context.Context, adminID int64) (string, string, string, error) {
+	account, err := s.store.AdminByID(ctx, adminID)
+	if err != nil || account.Source == "local" || account.Source == "" || account.ExternalID == "" {
+		return "", "", "", ErrInvalidCredentials
+	}
+	sessions, err := s.store.ListSessions(ctx, adminID)
+	if err != nil {
+		return "", "", "", err
+	}
+	for _, session := range sessions {
+		if session.Source == account.Source && session.IDPSID != "" {
+			return account.Source, account.ExternalID, session.IDPSID, nil
+		}
+	}
+	return account.Source, account.ExternalID, "", nil
+}
+
+// RevokeIDPSessions ends external admin sessions matching an IdP identity.
+func (s *Service) RevokeIDPSessions(ctx context.Context, source, sid, sub string) (int64, error) {
+	return s.store.RevokeIDPSessions(ctx, source, sid, sub)
+}
+
 func (s *Service) openSessionWithIdentity(ctx context.Context, adminID int64, ip, agent string, twoFactorOK bool, source, idpSID, idpSub string) (string, error) {
 	token, err := security.RandomString(security.RandomLength)
 	if err != nil {

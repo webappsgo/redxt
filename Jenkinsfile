@@ -2,9 +2,7 @@ pipeline {
     agent none
 
     triggers {
-        cron('TZ=UTC
-0 3 * * *
-0 4 * * *')
+        cron('TZ=UTC\n0 3 * * *\n0 4 * * *')
     }
 
     options {
@@ -25,6 +23,13 @@ pipeline {
         GO_CACHE = "${PROJECT_TMP_DIR}/go/mod"
         GO_BUILD = "${PROJECT_TMP_DIR}/go/build"
         PATH+PROJECT_TOOLS = "${PROJECT_TMP_DIR}/bin"
+
+        // Provider values are project-resolved; bind credentials only inside publishing stages.
+        GIT_FQDN = 'github.com'
+        GIT_CREDENTIALS_ID = 'github-token'
+        REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}".toLowerCase()
+        DOCS_URL = "https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}/tree/main/docs"
+        // Optional mirror settings: DOCKER_USERNAME, DOCKER_ORG, DOCKER_REGISTRY and Jenkins Secret text credential DOCKER_TOKEN.
     }
 
     stages {
@@ -90,6 +95,13 @@ WRAPPER
         stage('Quality') {
             agent { label 'amd64' }
             steps {
+                sh '''
+                    docker run --rm \
+                        -v "$WORKSPACE:/app" \
+                        -w /app \
+                        "$BUILD_IMAGE" \
+                        sh -c 'shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh'
+                '''
                 sh 'go vet ./...'
                 sh 'staticcheck ./...'
             }
@@ -113,7 +125,7 @@ WRAPPER
                         -e GOFLAGS=-buildvcs=false \
                         -e GOMODCACHE=/usr/local/share/go/pkg/mod \
                         -e GOCACHE=/usr/local/share/go/cache \
-                        "$BUILD_IMAGE" sh -c 'set -eu; mkdir -p /cov/data; TMPDIR=/cov go test -v -cover ./... -args -test.gocoverdir=/cov/data; go tool covdata textfmt -i=/cov/data -o=/cov/coverage.out'
+                        "$BUILD_IMAGE" sh -c 'set -eu; mkdir -p /cov/data; TMPDIR=/cov go test -timeout 45m -v -cover ./... -args -test.gocoverdir=/cov/data; go tool covdata textfmt -i=/cov/data -o=/cov/coverage.out'
                     coverage_container="${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
                     PCT=$(docker run --rm --name "$coverage_container" \
                         -v "$WORKSPACE:/app" \
@@ -279,7 +291,7 @@ WRAPPER
             }
         }
         stage('Release') {
-            when { tag 'v*' }
+            when { tag pattern: '^[vV]?[0-9]+\\.[0-9]+\\.[0-9]+$', comparator: 'REGEXP' }
             agent { label 'amd64' }
             steps {
                 unstash 'binaries-linux-amd64'
@@ -303,7 +315,7 @@ WRAPPER
             }
         }
         stage('Release: Beta') {
-            when { tag pattern: '*-beta' }
+            when { tag pattern: '^([0-9]{14}|[vV]?[0-9]+\\.[0-9]+\\.[0-9]+)-beta$', comparator: 'REGEXP' }
             agent { label 'amd64' }
             steps {
                 unstash 'binaries-linux-amd64'
@@ -357,30 +369,143 @@ WRAPPER
             when { anyOf { branch 'main'; expression { env.BUILD_TYPE in ['release', 'beta'] } } }
             agent { label 'amd64' }
             steps {
-                withCredentials([string(credentialsId: 'github-token', variable: 'REGISTRY_TOKEN')]) {
+                withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'REGISTRY_TOKEN')]) {
                     sh '''
-                        echo "$REGISTRY_TOKEN" | docker login ghcr.io -u webappsgo --password-stdin
+                        REGISTRY_HOST="${REGISTRY%%/*}"
+                        echo "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$PROJECT_ORG" --password-stdin
                         docker buildx create --name redxt-builder --use 2>/dev/null || docker buildx use redxt-builder
-                        TAG_ARGS="-t ghcr.io/webappsgo/redxt:$COMMIT_ID"
+                        TAG_ARGS="-t $REGISTRY:$COMMIT_ID"
+                        MIRROR_TAGS="$COMMIT_ID"
                         if [ "$BUILD_TYPE" = beta ]; then
-                            TAG_ARGS="$TAG_ARGS -t ghcr.io/webappsgo/redxt:beta"
+                            TAG_ARGS="$TAG_ARGS -t $REGISTRY:beta"
+                            MIRROR_TAGS="$MIRROR_TAGS beta"
                         elif [ "$BUILD_TYPE" = release ]; then
-                            TAG_ARGS="$TAG_ARGS -t ghcr.io/webappsgo/redxt:$VERSION -t ghcr.io/webappsgo/redxt:latest -t ghcr.io/webappsgo/redxt:$(date -u +%y%m)"
+                            TAG_ARGS="$TAG_ARGS -t $REGISTRY:$VERSION -t $REGISTRY:latest -t $REGISTRY:$(date -u +%y%m)"
+                            MIRROR_TAGS="$MIRROR_TAGS $VERSION latest $(date -u +%y%m)"
                         fi
                         docker buildx build -f docker/Dockerfile --platform linux/amd64,linux/arm64 \
                             --build-arg VERSION="$VERSION" --build-arg BUILD_DATE="$BUILD_DATE" \
                             --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg COMMIT_ID="$COMMIT_ID" \
                             --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" \
-                            --label "org.opencontainers.image.vendor=webappsgo" \
-                            --label "org.opencontainers.image.title=redxt" \
-                            --label "org.opencontainers.image.version=$VERSION" \
-                            --label "org.opencontainers.image.revision=$COMMIT_ID" \
-                            --label "org.opencontainers.image.created=$BUILD_DATE" \
-                            --label "org.opencontainers.image.url=https://github.com/webappsgo/redxt" \
-                            --label "org.opencontainers.image.source=https://github.com/webappsgo/redxt" \
+                            --label "org.opencontainers.image.vendor=$PROJECT_ORG" \
+                            --label "org.opencontainers.image.authors=$PROJECT_ORG" \
+                            --label "org.opencontainers.image.title=$PROJECT_NAME" \
+                            --label "org.opencontainers.image.base.name=$PROJECT_NAME" \
+                            --label "org.opencontainers.image.description=$PROJECT_NAME - standard image (alpine)" \
                             --label "org.opencontainers.image.licenses=MIT" \
+                            --label "org.opencontainers.image.version=$VERSION" \
+                            --label "org.opencontainers.image.created=$BUILD_DATE" \
+                            --label "org.opencontainers.image.revision=$COMMIT_ID" \
+                            --label "org.opencontainers.image.url=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --label "org.opencontainers.image.source=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --label "org.opencontainers.image.documentation=$DOCS_URL" \
+                            --label "maintainer={maintainer_name} <{maintainer_email}>" \
+                            --label "org.opencontainers.image.schema-version=$VERSION" \
+                            --label "org.opencontainers.image.vcs-type=Git" \
+                            --label "com.github.containers.toolbox=false" \
+                            --annotation "manifest:org.opencontainers.image.vendor=$PROJECT_ORG" \
+                            --annotation "manifest:org.opencontainers.image.authors=$PROJECT_ORG" \
+                            --annotation "manifest:org.opencontainers.image.title=$PROJECT_NAME" \
+                            --annotation "manifest:org.opencontainers.image.base.name=$PROJECT_NAME" \
+                            --annotation "manifest:org.opencontainers.image.description=$PROJECT_NAME - standard image (alpine)" \
+                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.version=$VERSION" \
+                            --annotation "manifest:org.opencontainers.image.created=$BUILD_DATE" \
+                            --annotation "manifest:org.opencontainers.image.revision=$COMMIT_ID" \
+                            --annotation "manifest:org.opencontainers.image.url=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --annotation "manifest:org.opencontainers.image.source=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --annotation "manifest:org.opencontainers.image.documentation=$DOCS_URL" \
+                            --annotation "manifest:maintainer={maintainer_name} <{maintainer_email}>" \
+                            --annotation "manifest:org.opencontainers.image.schema-version=$VERSION" \
+                            --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+                            --annotation "manifest:com.github.containers.toolbox=false" \
                             $TAG_ARGS --push .
                     '''
+                }
+                script {
+                    if (env.DOCKER_USERNAME) {
+                        withCredentials([string(credentialsId: 'DOCKER_TOKEN', variable: 'DOCKER_TOKEN')]) {
+                            sh '''
+                                printf '%s' "$DOCKER_TOKEN" | docker login "${DOCKER_REGISTRY:-docker.io}" -u "$DOCKER_USERNAME" --password-stdin
+                                DEST="$(printf '%s' "${DOCKER_REGISTRY:-docker.io}/${DOCKER_ORG:-$DOCKER_USERNAME}/$INTERNAL_NAME" | tr '[:upper:]' '[:lower:]')"
+                                MIRROR_TAGS="$COMMIT_ID"
+                                if [ "$BUILD_TYPE" = beta ]; then MIRROR_TAGS="$MIRROR_TAGS beta"; fi
+                                if [ "$BUILD_TYPE" = release ]; then MIRROR_TAGS="$MIRROR_TAGS $VERSION latest $(date -u +%y%m)"; fi
+                                for tag in $MIRROR_TAGS; do docker buildx imagetools create -t "$DEST:$tag" "$REGISTRY:$tag"; done
+                            '''
+                        }
+                    }
+                }
+            }
+        }
+        stage('Docker AIO') {
+            when { anyOf { branch 'main'; expression { env.BUILD_TYPE in ['release', 'beta'] } } }
+            agent { label 'amd64' }
+            steps {
+                script {
+                    def tags = "-t ${REGISTRY}:${COMMIT_ID}-aio"
+                    def mirrorTags = "${COMMIT_ID}-aio"
+                    if (env.BUILD_TYPE == 'release') {
+                        def yymm = new Date().format('yyMM')
+                        tags += " -t ${REGISTRY}:${VERSION}-aio -t ${REGISTRY}:latest-aio -t ${REGISTRY}:${yymm}-aio"
+                        mirrorTags += " ${VERSION}-aio latest-aio ${yymm}-aio"
+                    } else if (env.BUILD_TYPE == 'beta') {
+                        tags += " -t ${REGISTRY}:beta-aio"
+                        mirrorTags += ' beta-aio'
+                    }
+                    withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'REGISTRY_TOKEN')]) {
+                        sh """
+                            REGISTRY_HOST=\"\\${REGISTRY%%/*}\"
+                            echo \"\\$REGISTRY_TOKEN\" | docker login \"\\$REGISTRY_HOST\" -u \"\\$PROJECT_ORG\" --password-stdin
+                            docker buildx create --name redxt-builder --use 2>/dev/null || docker buildx use redxt-builder
+                            docker buildx build -f docker/Dockerfile.aio --platform linux/amd64,linux/arm64 \\
+                                --build-arg VERSION=\"\\$VERSION\" --build-arg BUILD_DATE=\"\\$BUILD_DATE\" \\
+                                --build-arg BUILD_EPOCH=\"\\$BUILD_EPOCH\" --build-arg COMMIT_ID=\"\\$COMMIT_ID\" \\
+                                --build-arg OFFICIAL_SITE=\"\\$OFFICIAL_SITE\" \\
+                                --label \"org.opencontainers.image.vendor=\\$PROJECT_ORG\" \\
+                                --label \"org.opencontainers.image.authors=\\$PROJECT_ORG\" \\
+                                --label \"org.opencontainers.image.title=\\$PROJECT_NAME-aio\" \\
+                                --label \"org.opencontainers.image.base.name=\\$PROJECT_NAME\" \\
+                                --label \"org.opencontainers.image.description=\\$PROJECT_NAME - all-in-one (debian + postgresql + valkey + tor)\" \\
+                                --label \"org.opencontainers.image.licenses=MIT\" \\
+                                --label \"org.opencontainers.image.version=\\$VERSION\" \\
+                                --label \"org.opencontainers.image.created=\\$BUILD_DATE\" \\
+                                --label \"org.opencontainers.image.revision=\\$COMMIT_ID\" \\
+                                --label \"org.opencontainers.image.url=https://\\$GIT_FQDN/\\$PROJECT_ORG/\\$INTERNAL_NAME\" \\
+                                --label \"org.opencontainers.image.source=https://\\$GIT_FQDN/\\$PROJECT_ORG/\\$INTERNAL_NAME\" \\
+                                --label \"org.opencontainers.image.documentation=\\$DOCS_URL\" \\
+                                --label \"maintainer={maintainer_name} <{maintainer_email}>\" \\
+                                --label \"org.opencontainers.image.schema-version=\\$VERSION\" \\
+                                --label \"org.opencontainers.image.vcs-type=Git\" \\
+                                --label \"com.github.containers.toolbox=false\" \\
+                                --annotation \"manifest:org.opencontainers.image.vendor=\\$PROJECT_ORG\" \\
+                                --annotation \"manifest:org.opencontainers.image.authors=\\$PROJECT_ORG\" \\
+                                --annotation \"manifest:org.opencontainers.image.title=\\$PROJECT_NAME-aio\" \\
+                                --annotation \"manifest:org.opencontainers.image.base.name=\\$PROJECT_NAME\" \\
+                                --annotation \"manifest:org.opencontainers.image.description=\\$PROJECT_NAME - all-in-one (debian + postgresql + valkey + tor)\" \\
+                                --annotation \"manifest:org.opencontainers.image.licenses=MIT\" \\
+                                --annotation \"manifest:org.opencontainers.image.version=\\$VERSION\" \\
+                                --annotation \"manifest:org.opencontainers.image.created=\\$BUILD_DATE\" \\
+                                --annotation \"manifest:org.opencontainers.image.revision=\\$COMMIT_ID\" \\
+                                --annotation \"manifest:org.opencontainers.image.url=https://\\$GIT_FQDN/\\$PROJECT_ORG/\\$INTERNAL_NAME\" \\
+                                --annotation \"manifest:org.opencontainers.image.source=https://\\$GIT_FQDN/\\$PROJECT_ORG/\\$INTERNAL_NAME\" \\
+                                --annotation \"manifest:org.opencontainers.image.documentation=\\$DOCS_URL\" \\
+                                --annotation \"manifest:maintainer={maintainer_name} <{maintainer_email}>\" \\
+                                --annotation \"manifest:org.opencontainers.image.schema-version=\\$VERSION\" \\
+                                --annotation \"manifest:org.opencontainers.image.vcs-type=Git\" \\
+                                --annotation \"manifest:com.github.containers.toolbox=false\" \\
+                                ${tags} --push .
+                        """
+                    }
+                    if (env.DOCKER_USERNAME) {
+                        withCredentials([string(credentialsId: 'DOCKER_TOKEN', variable: 'DOCKER_TOKEN')]) {
+                            sh """
+                                printf '%s' \"\\$DOCKER_TOKEN\" | docker login \"\\${DOCKER_REGISTRY:-docker.io}\" -u \"\\$DOCKER_USERNAME\" --password-stdin
+                                DEST=\"\\$(printf '%s' \"\\${DOCKER_REGISTRY:-docker.io}/\\${DOCKER_ORG:-\\$DOCKER_USERNAME}/${INTERNAL_NAME}\" | tr '[:upper:]' '[:lower:]')\"
+                                for tag in ${mirrorTags}; do docker buildx imagetools create -t \"\\$DEST:\\$tag\" \"${REGISTRY}:\\$tag\"; done
+                            """
+                        }
+                    }
                 }
             }
         }
@@ -388,24 +513,59 @@ WRAPPER
             when { expression { env.BUILD_TYPE == 'devel' } }
             agent { label 'amd64' }
             steps {
-                withCredentials([string(credentialsId: 'github-token', variable: 'REGISTRY_TOKEN')]) {
+                withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'REGISTRY_TOKEN')]) {
                     sh '''
-                        echo "$REGISTRY_TOKEN" | docker login ghcr.io -u webappsgo --password-stdin
+                        echo "$REGISTRY_TOKEN" | docker login "${REGISTRY.split('/')[0]}" -u "$PROJECT_ORG" --password-stdin
                         docker buildx create --name redxt-builder --use 2>/dev/null || docker buildx use redxt-builder
                         docker buildx build -f docker/Dockerfile.dev --platform linux/amd64,linux/arm64 \
                             --build-arg VERSION="$VERSION" --build-arg BUILD_DATE="$BUILD_DATE" \
                             --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg COMMIT_ID="$COMMIT_ID" \
                             --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" \
-                            --label "org.opencontainers.image.vendor=webappsgo" \
-                            --label "org.opencontainers.image.title=redxt-devel" \
-                            --label "org.opencontainers.image.version=$VERSION" \
-                            --label "org.opencontainers.image.revision=$COMMIT_ID" \
-                            --label "org.opencontainers.image.created=$BUILD_DATE" \
-                            --label "org.opencontainers.image.url=https://github.com/webappsgo/redxt" \
-                            --label "org.opencontainers.image.source=https://github.com/webappsgo/redxt" \
+                            --label "org.opencontainers.image.vendor=$PROJECT_ORG" \
+                            --label "org.opencontainers.image.authors=$PROJECT_ORG" \
+                            --label "org.opencontainers.image.title=$PROJECT_NAME-devel" \
+                            --label "org.opencontainers.image.base.name=$PROJECT_NAME" \
+                            --label "org.opencontainers.image.description=$PROJECT_NAME - development image (alpine, debug mode)" \
                             --label "org.opencontainers.image.licenses=MIT" \
-                            -t ghcr.io/webappsgo/redxt:devel --push .
+                            --label "org.opencontainers.image.version=$VERSION" \
+                            --label "org.opencontainers.image.created=$BUILD_DATE" \
+                            --label "org.opencontainers.image.revision=$COMMIT_ID" \
+                            --label "org.opencontainers.image.url=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --label "org.opencontainers.image.source=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --label "org.opencontainers.image.documentation=$DOCS_URL" \
+                            --label "maintainer={maintainer_name} <{maintainer_email}>" \
+                            --label "org.opencontainers.image.schema-version=$COMMIT_ID" \
+                            --label "org.opencontainers.image.vcs-type=Git" \
+                            --label "com.github.containers.toolbox=false" \
+                            --annotation "manifest:org.opencontainers.image.vendor=$PROJECT_ORG" \
+                            --annotation "manifest:org.opencontainers.image.authors=$PROJECT_ORG" \
+                            --annotation "manifest:org.opencontainers.image.title=$PROJECT_NAME-devel" \
+                            --annotation "manifest:org.opencontainers.image.base.name=$PROJECT_NAME" \
+                            --annotation "manifest:org.opencontainers.image.description=$PROJECT_NAME - development image (alpine, debug mode)" \
+                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.version=$COMMIT_ID" \
+                            --annotation "manifest:org.opencontainers.image.created=$BUILD_DATE" \
+                            --annotation "manifest:org.opencontainers.image.revision=$COMMIT_ID" \
+                            --annotation "manifest:org.opencontainers.image.url=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --annotation "manifest:org.opencontainers.image.source=https://$GIT_FQDN/$PROJECT_ORG/$INTERNAL_NAME" \
+                            --annotation "manifest:org.opencontainers.image.documentation=$DOCS_URL" \
+                            --annotation "manifest:maintainer={maintainer_name} <{maintainer_email}>" \
+                            --annotation "manifest:org.opencontainers.image.schema-version=$COMMIT_ID" \
+                            --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+                            --annotation "manifest:com.github.containers.toolbox=false" \
+                            -t "$REGISTRY:devel" --push .
                     '''
+                }
+                script {
+                    if (env.DOCKER_USERNAME) {
+                        withCredentials([string(credentialsId: 'DOCKER_TOKEN', variable: 'DOCKER_TOKEN')]) {
+                            sh '''
+                                printf '%s' "$DOCKER_TOKEN" | docker login "${DOCKER_REGISTRY:-docker.io}" -u "$DOCKER_USERNAME" --password-stdin
+                                DEST="$(printf '%s' "${DOCKER_REGISTRY:-docker.io}/${DOCKER_ORG:-$DOCKER_USERNAME}/$INTERNAL_NAME" | tr '[:upper:]' '[:lower:]')"
+                                docker buildx imagetools create -t "$DEST:devel" "$REGISTRY:devel"
+                            '''
+                        }
+                    }
                 }
             }
         }

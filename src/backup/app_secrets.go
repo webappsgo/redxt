@@ -229,35 +229,64 @@ func restoreAppSecrets(ctx context.Context, db *database.DB, data []byte) error 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN (`+placeholders+`)`, args...); err != nil {
 			return fmt.Errorf("backup: replace application secrets: %w", err)
 		}
-		previousUntil := make(map[string]time.Time)
-		for _, row := range rows {
-			if strings.HasSuffix(row.Name, "_previous_until") {
-				until, _ := time.Parse(time.RFC3339, row.Value)
-				previousUntil[strings.TrimSuffix(row.Name, "_previous_until")] = until
-			}
-		}
-		for _, row := range rows {
-			if strings.HasSuffix(row.Name, "_previous_until") {
-				continue
-			}
-			updated, _ := time.Parse(time.RFC3339, row.UpdatedAt)
-			name := row.Name
-			expiresAt := any(nil)
-			if strings.HasSuffix(name, "_previous") {
-				base := strings.TrimSuffix(name, "_previous")
-				if isCurrentAppSecretName(base) {
-					name = base
-				}
-				if until, ok := previousUntil[base]; ok {
-					expiresAt = database.FormatTime(until)
-				}
-			}
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO app_secrets (name, version, value, created_at, expires_at, revoked_for_node)
-				 VALUES (?, ?, ?, ?, ?, NULL)`, name, row.Version, row.Value, database.FormatTime(updated), expiresAt); err != nil {
-				return fmt.Errorf("backup: restore application secret row %s: %w", row.Name, err)
-			}
-		}
-		return nil
+		return insertRestoredAppSecrets(ctx, tx, rows, "app_secrets")
 	})
+}
+
+func restoreRemoteAppSecretsIfEmpty(ctx context.Context, db *database.DB, data []byte) error {
+	rows, err := validateAppSecrets(data)
+	if err != nil {
+		return err
+	}
+	return database.WithTransactionOpts(ctx, db, &sql.TxOptions{Isolation: sql.LevelSerializable}, func(tx *sql.Tx) error {
+		if err := database.LockRemoteAppSecrets(ctx, tx, db); err != nil {
+			return err
+		}
+		var found int
+		query := `SELECT 1 FROM srv_app_secrets LIMIT 1`
+		if db.Driver() == database.DriverMSSQL {
+			query = `SELECT TOP 1 1 FROM srv_app_secrets`
+		}
+		err := tx.QueryRowContext(ctx, query).Scan(&found)
+		if err == nil {
+			return nil
+		}
+		if err != sql.ErrNoRows {
+			return fmt.Errorf("backup: inspect remote application secrets: %w", err)
+		}
+		return insertRestoredAppSecrets(ctx, tx, rows, "srv_app_secrets")
+	})
+}
+
+func insertRestoredAppSecrets(ctx context.Context, tx *sql.Tx, rows []appSecretBackupRow, table string) error {
+	previousUntil := make(map[string]time.Time)
+	for _, row := range rows {
+		if strings.HasSuffix(row.Name, "_previous_until") {
+			until, _ := time.Parse(time.RFC3339, row.Value)
+			previousUntil[strings.TrimSuffix(row.Name, "_previous_until")] = until
+		}
+	}
+	for _, row := range rows {
+		if strings.HasSuffix(row.Name, "_previous_until") {
+			continue
+		}
+		updated, _ := time.Parse(time.RFC3339, row.UpdatedAt)
+		name := row.Name
+		expiresAt := any(nil)
+		if strings.HasSuffix(name, "_previous") {
+			base := strings.TrimSuffix(name, "_previous")
+			if isCurrentAppSecretName(base) {
+				name = base
+			}
+			if until, ok := previousUntil[base]; ok {
+				expiresAt = database.FormatTime(until)
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO `+table+` (name, version, value, created_at, expires_at, revoked_for_node)
+			 VALUES (?, ?, ?, ?, ?, NULL)`, name, row.Version, row.Value, database.FormatTime(updated), expiresAt); err != nil {
+			return fmt.Errorf("backup: restore application secret row %s: %w", row.Name, err)
+		}
+	}
+	return nil
 }

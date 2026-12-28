@@ -21,6 +21,7 @@ func (s *Server) startBackup() {
 		Paths:          s.Paths,
 		Config:         s.Config.Server.Backup,
 		DatabaseConfig: s.Config.Server.Database,
+		AppSecretsDB:   s.ServerDB,
 		RestoreConfig:  s.Config.Server.Restore,
 		Retention:      s.Config.Server.Backup.Retention,
 		SecurityLock:   &s.securityMu,

@@ -249,7 +249,9 @@ func TestAdminPathReloadUsesRunningRootRouter(t *testing.T) {
 	oldBase := o.Config.AdminBasePath()
 	o.Config.Server.AdminPath = "control-room"
 	newBase := o.Config.AdminBasePath()
-	client := &http.Client{Timeout: 5 * time.Second}
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	for _, tc := range []struct {
 		path string
 		want int

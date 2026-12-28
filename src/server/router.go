@@ -171,7 +171,7 @@ func NewRouter(o Options) *http.ServeMux {
 		mux.Handle("GET /server/docs/graphql", routes.GraphQLUI)
 	}
 
-	if routes.Metrics != nil {
+	if routes.Metrics != nil && o.Config.Metrics.Enabled {
 		mount(mux, "GET", routes.Metrics,
 			"/server/metrics",
 			"/server/metrics/{service}",
@@ -183,7 +183,7 @@ func NewRouter(o Options) *http.ServeMux {
 		// The root alias defaults to enabled per PART 14, but stays
 		// gated the same way /healthz is, on the same handler value
 		// rather than a redirect.
-		if o.Config.Server.Metrics.Root.Enabled {
+		if o.Config.Metrics.Root.Enabled {
 			mount(mux, "GET", routes.Metrics,
 				"/metrics",
 				"/metrics/{service}",

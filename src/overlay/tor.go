@@ -20,6 +20,7 @@ import (
 
 	"github.com/cretz/bine/control"
 	"github.com/cretz/bine/tor"
+	"github.com/cretz/bine/torutil/ed25519"
 	"github.com/pires/go-proxyproto"
 	"golang.org/x/net/proxy"
 
@@ -320,6 +321,30 @@ func (r *realTorProcess) Healthy() error {
 	return err
 }
 
+// Status returns Tor's running version and the number of active circuits.
+func (r *realTorProcess) Status() (string, int, error) {
+	versionInfo, err := r.ctrl.GetInfo("version")
+	if err != nil {
+		return "", 0, fmt.Errorf("read Tor version: %w", err)
+	}
+	if len(versionInfo) == 0 {
+		return "", 0, fmt.Errorf("read Tor version: no value returned")
+	}
+	circuitInfo, err := r.ctrl.GetInfo("circuit-status")
+	if err != nil {
+		return versionInfo[0].Val, 0, fmt.Errorf("read Tor circuits: %w", err)
+	}
+	circuits := 0
+	if len(circuitInfo) > 0 {
+		for _, line := range strings.Split(circuitInfo[0].Val, "\n") {
+			if strings.TrimSpace(line) != "" {
+				circuits++
+			}
+		}
+	}
+	return versionInfo[0].Val, circuits, nil
+}
+
 func (r *realTorProcess) Close() error {
 	return stopTor(r)
 }
@@ -499,6 +524,17 @@ type TorService struct {
 	onionAddress   string
 	torBackendPort int
 	dialer         *tor.Dialer
+	startedAt      time.Time
+}
+
+// TorStatus describes the observable state of the app-owned Tor process.
+type TorStatus struct {
+	State          string
+	BinaryPath     string
+	BinaryVersion  string
+	OnionAddress   string
+	UptimeSeconds  int64
+	CircuitsActive int
 }
 
 // OnionAddress returns the full .onion address.
@@ -559,12 +595,16 @@ func NewTorBackendListener(port int) (net.Listener, error) {
 
 // startDedicatedTor resolves the tor binary first; if none is found it
 // returns an error and NO backend port is allocated (Tor stays disabled).
-// Otherwise it allocates a dedicated PROXY-protocol-aware loopback listener
-// port, regenerates torrc, starts a dedicated tor process, waits for
+// Otherwise it uses the supplied backend port or allocates one, regenerates
+// torrc, starts a dedicated tor process, waits for
 // bootstrap, and reads the .onion from the HiddenServiceDir hostname file.
-// Hidden service is ALWAYS enabled if a tor binary is found - no toggle.
-func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log Logger, debugMode bool) (*TorService, error) {
+// Callers start it only when the server's tor.enabled setting is true.
+func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log Logger, debugMode bool, backendPorts ...int) (*TorService, error) {
 	log = orDiscard(log)
+	backendPort := 0
+	if len(backendPorts) > 0 {
+		backendPort = backendPorts[0]
+	}
 
 	torBinary, err := resolveTorBinary(cfg)
 	if err != nil {
@@ -584,7 +624,10 @@ func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log 
 
 	// Allocate the dedicated PROXY-protocol loopback port only now that Tor
 	// is confirmed available. Not persisted: a fresh port each run.
-	torBackendPort := config.RandomUnusedPort()
+	torBackendPort := backendPort
+	if torBackendPort == 0 {
+		torBackendPort = config.RandomUnusedPort()
+	}
 
 	torrcPath := filepath.Join(p.Config, "tor", "torrc")
 	torDataDir := filepath.Join(p.Data, "tor")
@@ -639,6 +682,7 @@ func startDedicatedTor(ctx context.Context, cfg *config.Tor, p paths.Paths, log 
 		proc:           proc,
 		onionAddress:   onionAddress,
 		torBackendPort: torBackendPort,
+		startedAt:      time.Now(),
 	}
 
 	if cfg.UseNetwork || cfg.AllowUserPreference {
@@ -700,20 +744,26 @@ func ShouldUseTor(cfg *config.Tor, userPref *bool) bool {
 // handles start/restart/regenerate/apply-keys operations. Server binary
 // fully owns the Tor process - starts/stops/restarts it as needed.
 type TorManager struct {
-	mu      sync.Mutex
-	service *TorService
-	config  *config.Tor
-	paths   paths.Paths
-	log     Logger
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	mu          sync.Mutex
+	service     *TorService
+	config      *config.Tor
+	paths       paths.Paths
+	backendPort int
+	log         Logger
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	vanityMu    sync.Mutex
+	vanity      *torVanitySearch
 }
 
 // NewTorManager creates a new Tor manager with the given configuration. The
 // dedicated PROXY-protocol backend port is allocated inside
 // startDedicatedTor (only when a tor binary is found), not by the caller.
 func NewTorManager(ctx context.Context, cfg *config.Tor, p paths.Paths, log Logger) *TorManager {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return &TorManager{
 		config: cfg,
 		paths:  p,
@@ -722,8 +772,8 @@ func NewTorManager(ctx context.Context, cfg *config.Tor, p paths.Paths, log Logg
 	}
 }
 
-// Start initializes Tor if a binary is found and starts the health monitor.
-// Hidden service is ALWAYS enabled if a tor binary exists.
+// Start initializes Tor if enabled and a binary is found, then starts the
+// health monitor.
 func (tm *TorManager) Start() error {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -736,11 +786,17 @@ func (tm *TorManager) Start() error {
 
 // startLocked starts Tor. Must be called with mu held.
 func (tm *TorManager) startLocked() error {
-	service, err := startDedicatedTor(tm.ctx, tm.config, tm.paths, tm.log, false)
+	if tm.config == nil || !tm.config.Enabled {
+		return nil
+	}
+	service, err := startDedicatedTor(tm.ctx, tm.config, tm.paths, tm.log, false, tm.backendPort)
 	if err != nil {
 		return err
 	}
 	tm.service = service
+	if service != nil {
+		tm.backendPort = service.BackendPort()
+	}
 	return nil
 }
 
@@ -803,24 +859,34 @@ func (tm *TorManager) RegenerateAddress() (string, error) {
 // ApplyKeys stops Tor, writes an imported hidden-service private key, and
 // restarts Tor with it.
 func (tm *TorManager) ApplyKeys(privateKey []byte) (string, error) {
-	tm.mu.Lock()
-	defer tm.mu.Unlock()
-	if tm.service != nil {
-		_ = tm.service.Close()
-		tm.service = nil
-	}
-	keysDir := filepath.Join(tm.paths.Data, "tor", "site")
-	if err := ensureDir(keysDir); err != nil {
+	address, err := ValidateTorKeyFiles(privateKey, nil, nil)
+	if err != nil {
 		return "", err
 	}
-	keyPath := filepath.Join(keysDir, "hs_ed25519_secret_key")
-	if err := writeSecureFile(keyPath, privateKey); err != nil {
-		return "", fmt.Errorf("failed to write key: %w", err)
-	}
-	if err := tm.startLocked(); err != nil {
+	key := ed25519.PrivateKey(privateKey[32:]).KeyPair()
+	vanityDir := filepath.Join(tm.paths.Data, "tor", torVanityDirName)
+	if err := ensureDir(vanityDir); err != nil {
 		return "", err
 	}
-	return tm.service.OnionAddress(), nil
+	staging, err := os.MkdirTemp(vanityDir, ".import-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(staging, 0o700); err != nil {
+		_ = os.RemoveAll(staging)
+		return "", err
+	}
+	for name, contents := range map[string][]byte{
+		"hs_ed25519_secret_key": privateKey,
+		"hs_ed25519_public_key": torKeyFile(torPublicKeyHeader, key.PublicKey()),
+		"hostname":              []byte(address + "\n"),
+	} {
+		if err := writeSecureFile(filepath.Join(staging, name), contents); err != nil {
+			_ = os.RemoveAll(staging)
+			return "", fmt.Errorf("failed to stage key file %s: %w", name, err)
+		}
+	}
+	return tm.applyTorCandidate(address, staging)
 }
 
 // OnionAddress returns the current .onion address (empty if not running).
@@ -842,6 +908,50 @@ func (tm *TorManager) Service() *TorService {
 	}
 	defer tm.mu.Unlock()
 	return tm.service
+}
+
+// Status returns a snapshot without exposing Tor control credentials.
+func (tm *TorManager) Status() TorStatus {
+	status := TorStatus{State: "starting"}
+	if tm == nil {
+		status.State = "not_installed"
+		return status
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tm.config != nil && !tm.config.Enabled {
+		status.State = "disabled"
+		return status
+	}
+	if tm.config == nil {
+		status.State = "not_installed"
+		return status
+	}
+	if binary, err := resolveTorBinary(tm.config); err == nil {
+		status.BinaryPath = binary
+	} else {
+		status.State = "not_installed"
+		return status
+	}
+	if tm.service == nil {
+		return status
+	}
+	status.State = "connected"
+	if err := tm.service.HealthCheck(tm.ctx); err != nil {
+		status.State = "error"
+	}
+	status.OnionAddress = tm.service.onionAddress
+	status.UptimeSeconds = int64(time.Since(tm.service.startedAt).Seconds())
+	if processStatus, ok := tm.service.proc.(interface {
+		Status() (string, int, error)
+	}); ok {
+		version, circuits, err := processStatus.Status()
+		if err == nil {
+			status.BinaryVersion = version
+			status.CircuitsActive = circuits
+		}
+	}
+	return status
 }
 
 // GetHTTPClient returns an HTTP client, optionally routed through Tor,

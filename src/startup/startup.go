@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	osuser "os/user"
 	"path/filepath"
@@ -74,6 +75,8 @@ const (
 	ExitUsage = 2
 	// ExitUnavailable reports a missing host capability required by the command.
 	ExitUnavailable = 69
+	// ExitIOError reports a failed read or write of requested command output.
+	ExitIOError = 74
 	// ExitRestart asks a supervising service manager to restart the server.
 	ExitRestart = 75
 )
@@ -189,9 +192,6 @@ type Server struct {
 	// per-service bearer tokens gate who can read it, not whether it
 	// exists.
 	Metrics *metrics.Registry
-	// MetricsLoki backs the PART 21 loki metrics service with a bounded
-	// window of recent log lines.
-	MetricsLoki *metrics.LokiBuffer
 	// GeoIP is the always-on PART 20 lookup service.
 	GeoIP             *geoip.Service
 	geoIPUpdateCancel context.CancelFunc
@@ -240,12 +240,15 @@ type Server struct {
 	I2P *overlay.I2PManager
 	// overlayMu protects the manager pointers and lifecycle states because
 	// overlay bootstrap runs after HTTP begins serving health requests.
-	overlayMu     sync.RWMutex
-	torState      string
-	i2pState      string
-	overlayCancel context.CancelFunc
-	overlayWG     sync.WaitGroup
-	securityMu    sync.Mutex
+	overlayMu        sync.RWMutex
+	torState         string
+	i2pState         string
+	overlayContext   context.Context
+	torListenerBound bool
+	i2pListener      net.Listener
+	overlayCancel    context.CancelFunc
+	overlayWG        sync.WaitGroup
+	securityMu       sync.Mutex
 	// scheduler is the PART 19 internal task runner, held so Shutdown
 	// can drain it before the databases it writes to close.
 	scheduler                 *scheduler.Scheduler
@@ -576,6 +579,9 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	if err != nil {
 		return nil, err
 	}
+	// The path resolver has already enforced private configuration modes before
+	// reading directory settings; this peek supplies the channel for step 7b.
+	s.earlySettings = config.PeekStartupSettings(s.Paths, cliPorts, opts.Address)
 	currentBinary, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("update: resolve running binary: %w", err)
@@ -597,7 +603,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	}
 	if s.systemPrivilegeMode && !pending.Candidate && !pending.RolledBack {
 		applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		applied, applyErr := update.NewClient().ApplyStagedUpdate(applyCtx, s.Paths.Data, currentBinary, version.Version(), int(s.serviceIdentity.UID))
+		applied, applyErr := update.NewClient().ApplyStagedUpdate(applyCtx, s.Paths.Data, currentBinary, version.Version(), s.earlySettings.UpdateBranch, int(s.serviceIdentity.UID))
 		cancel()
 		if applyErr != nil {
 			s.stagedUpdateWarning = true
@@ -623,7 +629,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	var permissionRepairs []string
 	var auditGroupID int
 	var auditGroupEnabled bool
-	auditFilename := filepath.Join(s.Paths.Logs, config.DefaultConfig().Server.Logs.Audit.Filename)
+	auditFilename := filepath.Join(s.Paths.Logs, config.DefaultConfig().Logs.Audit.Filename)
 	if s.systemPrivilegeMode {
 		auditPermissions := config.PeekAuditPermissions(s.Paths)
 		auditFilename = filepath.Join(s.Paths.Logs, auditPermissions.Filename)
@@ -655,6 +661,13 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		return nil, err
 	}
 	if s.systemPrivilegeMode {
+		if legacyName := legacyDarwinServiceAccountName(runtime.GOOS, paths.InternalName()); legacyName != "" {
+			if _, lookupErr := osuser.Lookup(legacyName); lookupErr == nil {
+				privilegeWarnings = append(privilegeWarnings, fmt.Sprintf(
+					"legacy macOS service account %s exists; startup uses %s and reassigns application directories, remove the legacy account manually when it is no longer needed",
+					legacyName, paths.InternalName()))
+			}
+		}
 		warn := func(format string, values ...any) {
 			privilegeWarnings = append(privilegeWarnings, fmt.Sprintf(format, values...))
 		}
@@ -677,7 +690,6 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	// server.yml is never consulted before its private mode is enforced.
 	s.Mode = mode.Resolve(resolveModeSource(opts.Mode, s.Paths), opts.DebugFlag())
 
-	s.earlySettings = config.PeekStartupSettings(s.Paths, cliPorts, opts.Address)
 	if opts.Mode != "" {
 		s.earlySettings.Mode = string(s.Mode.Mode)
 		s.earlySettings.ModeSource = "command-line flag --mode"
@@ -751,12 +763,16 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	// Step 10: bring logging up on the defaults so that every later
 	// step has somewhere to report a failure.
 	defaults := config.DefaultConfig()
-	logger, err := logging.New(defaults.Server.Logs, s.Paths.Logs, logging.Options{
-		Debug:         s.Mode.Debug,
-		Console:       streams.Out,
-		ConsoleColor:  useColor,
-		Version:       version.Version(),
-		AuditFileMode: auditLogMode(s.systemPrivilegeMode, auditGroupEnabled),
+	logger, err := logging.New(defaults.Logs, s.Paths.Logs, logging.Options{
+		Debug:           s.Mode.Debug,
+		Mode:            string(s.Mode.Mode),
+		ConfigDir:       s.Paths.Config,
+		Loki:            defaults.Metrics.Loki,
+		SensitiveValues: defaults.RedactionValues(),
+		Console:         streams.Out,
+		ConsoleColor:    useColor,
+		Version:         version.Version(),
+		AuditFileMode:   auditLogMode(s.systemPrivilegeMode, auditGroupEnabled),
 	})
 	if err != nil {
 		return nil, err
@@ -869,16 +885,16 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 			})
 		}
 	}
-	if s.systemPrivilegeMode && cfg.Server.Logs.Audit.Group != "" && !auditGroupEnabled {
-		cfg.Server.Logs.Audit.Group = ""
+	if s.systemPrivilegeMode && cfg.Logs.Audit.Group != "" && !auditGroupEnabled {
+		cfg.Logs.Audit.Group = ""
 	}
-	if !s.systemPrivilegeMode && cfg.Server.Logs.Audit.Group != "" {
-		s.Log.Warnf("server.logs.audit.group is ignored outside system service mode")
-		cfg.Server.Logs.Audit.Group = ""
+	if !s.systemPrivilegeMode && cfg.Logs.Audit.Group != "" {
+		s.Log.Warnf("log.audit.group is ignored outside system service mode")
+		cfg.Logs.Audit.Group = ""
 	}
 	if !s.systemPrivilegeMode && runtime.GOOS != "windows" {
 		identity := svcmgr.Identity{UID: os.Getuid(), GID: os.Getgid()}
-		filename := filepath.Join(s.Paths.Logs, cfg.Server.Logs.Audit.Filename)
+		filename := filepath.Join(s.Paths.Logs, cfg.Logs.Audit.Filename)
 		if err := prepareAuditLogPermissions(s.Paths.Logs, filename, identity, 0, false); err != nil {
 			return nil, s.unwind(err)
 		}
@@ -1105,12 +1121,16 @@ func (s *Server) writePIDFile() error {
 // only once its replacement is open, so no window exists in which a
 // failure has nowhere to be reported.
 func (s *Server) reconfigureLogging(streams IO, useColor bool) error {
-	replacement, err := logging.New(s.Config.Server.Logs, s.Paths.Logs, logging.Options{
-		Debug:         s.Mode.Debug,
-		Console:       streams.Out,
-		ConsoleColor:  useColor,
-		Version:       version.Version(),
-		AuditFileMode: auditLogMode(s.systemPrivilegeMode, s.Config.Server.Logs.Audit.Group != ""),
+	replacement, err := logging.New(s.Config.Logs, s.Paths.Logs, logging.Options{
+		Debug:           s.Mode.Debug,
+		Mode:            string(s.Mode.Mode),
+		ConfigDir:       s.Paths.Config,
+		Loki:            s.Config.Metrics.Loki,
+		SensitiveValues: s.Config.RedactionValues(),
+		Console:         streams.Out,
+		ConsoleColor:    useColor,
+		Version:         version.Version(),
+		AuditFileMode:   auditLogMode(s.systemPrivilegeMode, s.Config.Logs.Audit.Group != ""),
 	})
 	if err != nil {
 		return err

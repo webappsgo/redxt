@@ -15,6 +15,11 @@ import (
 // they start.
 func (s *Server) startMetrics() {
 	s.Metrics = metrics.New(paths.ProjectName())
+	if s.Log != nil {
+		s.Log.SetRemoteSyslogDropObserver(func(delta uint64) {
+			s.Metrics.Counter("log_remote_dropped_events_total", "Remote log events dropped because a sink queue was full.", nil, float64(delta))
+		})
+	}
 	s.Metrics.RegisterApp(metrics.AppInfo{
 		Version:   version.Version(),
 		Commit:    version.Commit(),
@@ -35,8 +40,6 @@ func (s *Server) startMetrics() {
 		return s.UsersDB.Stats()
 	})
 
-	loki := s.Config.Server.Metrics.Loki
-	s.MetricsLoki = metrics.NewLokiBuffer(loki.MaxEntries, loki.MaxAge.Duration())
 	s.recordDNSForwarderMetrics()
 }
 

@@ -47,7 +47,7 @@ func TestHandlerServesStampedAssetsAndUncachedWorker(t *testing.T) {
 			t.Errorf("worker does not use the configured cache prefix: missing %q", want)
 		}
 	}
-	for _, want := range []string{"OFFLINE_VARIANT", "X-Offline-Variant", "/__offline/", "current-variant", "fetchNavigation", "error?.name === 'TimeoutError'"} {
+	for _, want := range []string{"OFFLINE_VARIANT", "DISABLE_OFFLINE", "OFFLINE_DISABLED", "pendingFetches", "X-Offline-Variant", "/__offline/", "current-variant", "fetchNavigation", "error?.name === 'TimeoutError'"} {
 		if !strings.Contains(worker.Body.String(), want) {
 			t.Errorf("worker does not implement offline variant handling: missing %q", want)
 		}
@@ -67,6 +67,8 @@ func TestHandlerServesStampedAssetsAndUncachedWorker(t *testing.T) {
 		"document.visibilityState === 'visible'",
 		"window.addEventListener('online', checkForUpdate)",
 		"async function removeServiceWorkers()",
+		"function disableWorker(worker)",
+		"type: 'DISABLE_OFFLINE'",
 		"name.startsWith(prefix)",
 	} {
 		if !strings.Contains(app.Body.String(), want) {

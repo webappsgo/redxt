@@ -83,11 +83,15 @@ func doWindowsInstall(ctx Context) error {
 }
 
 func prepareWindowsServicePaths(ctx Context) error {
+	dbDir := ctx.databaseDir()
+	if dbDir == "" {
+		dbDir = filepath.Join(ctx.ConfigDir, "db")
+	}
 	p := apppaths.Paths{
 		Config: ctx.ConfigDir, ConfigFile: filepath.Join(ctx.ConfigDir, "server.yml"),
 		Data: ctx.DataDir, Cache: ctx.CacheDir, Logs: ctx.LogDir, Backup: ctx.BackupDir,
 		PIDFile: ctx.PIDFile, SSL: filepath.Join(ctx.ConfigDir, "ssl"),
-		Security: filepath.Join(ctx.DataDir, "security"), DB: filepath.Join(ctx.ConfigDir, "db"),
+		Security: filepath.Join(ctx.DataDir, "security"), DB: dbDir,
 	}
 	if err := apppaths.EnsureAll(p); err != nil {
 		return fmt.Errorf("service: preparing Windows application directories: %w", err)

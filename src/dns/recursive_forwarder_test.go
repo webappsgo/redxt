@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -335,6 +338,56 @@ func TestDNSForwarderAddressUsesTransportDefaultPorts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDNSOverHTTPSRetriesOnlyTransientStatuses(t *testing.T) {
+	request := new(mdns.Msg)
+	request.SetQuestion("retry.example.test.", mdns.TypeA)
+	request.Id = 9401
+	t.Run("does not retry 503 after request delivery", func(t *testing.T) {
+		attempts := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/dns-message" {
+				t.Errorf("request method/content type = %s/%q", r.Method, r.Header.Get("Content-Type"))
+			}
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Errorf("read DNS request: %v", err)
+			}
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "temporary", http.StatusServiceUnavailable)
+		}))
+		defer server.Close()
+		endpoint, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := exchangeRecursiveHTTPSForwarder(context.Background(), request, endpoint); err == nil {
+			t.Fatal("exchangeRecursiveHTTPSForwarder succeeded after HTTP 503")
+		}
+		if attempts != 1 {
+			t.Fatalf("attempt count = %d, want 1", attempts)
+		}
+	})
+
+	t.Run("does not retry 500", func(t *testing.T) {
+		attempts := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			http.Error(w, "internal", http.StatusInternalServerError)
+		}))
+		defer server.Close()
+		endpoint, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := exchangeRecursiveHTTPSForwarder(context.Background(), request, endpoint); err == nil {
+			t.Fatal("exchangeRecursiveHTTPSForwarder succeeded after HTTP 500")
+		}
+		if attempts != 1 {
+			t.Fatalf("attempt count = %d, want 1", attempts)
+		}
+	})
 }
 
 func TestDNSCryptForwarderUsesAuthenticatedStampAndEncryptedQuery(t *testing.T) {

@@ -1,6 +1,12 @@
 package service
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
 
 // InitSystem identifies a host's service supervisor.
 type InitSystem string
@@ -11,6 +17,7 @@ const (
 	InitOpenRC     InitSystem = "openrc"
 	InitSysVinit   InitSystem = "sysvinit"
 	InitRunit      InitSystem = "runit"
+	InitS6         InitSystem = "s6"
 	InitRcd        InitSystem = "rcd"
 	InitLaunchd    InitSystem = "launchd"
 	InitWindowsSCM InitSystem = "windowsscm"
@@ -35,27 +42,101 @@ func DetectInit(goos string, fl FileLookup, pl PathLookup) (InitSystem, error) {
 	}
 }
 
-// detectLinuxInit implements the Linux detection order: systemd, then
-// OpenRC, then runit, then SysVinit - per AI.md PART 25's SysVinit
-// detection rule: "the binary picks SysVinit only when /sbin/openrc-run
-// is absent, systemctl is absent, and /etc/init.d/ exists with a working
-// update-rc.d or chkconfig."
+// detectLinuxInit implements the Linux init-system selection order in AI.md.
 func detectLinuxInit(fl FileLookup, pl PathLookup) (InitSystem, error) {
-	if available(pl, "systemctl") && fl.Exists("/run/systemd/system") {
+	return detectLinuxInitAt(fl, pl, "")
+}
+
+func detectLinuxInitAt(fl FileLookup, pl PathLookup, root string) (InitSystem, error) {
+	if fl.Exists("/run/systemd/system") {
 		return InitSystemd, nil
 	}
-	if fl.Exists("/sbin/openrc-run") {
+	if fl.Exists("/sbin/openrc-run") && fl.Exists("/run/openrc") {
 		return InitOpenRC, nil
 	}
-	if fl.Exists("/etc/sv") && (available(pl, "sv") || available(pl, "runsvdir")) {
+	if fl.Exists("/etc/runit") || available(pl, "sv") {
 		return InitRunit, nil
 	}
-	if !fl.Exists("/sbin/openrc-run") && !available(pl, "systemctl") && fl.Exists("/etc/init.d") &&
+	if available(pl, "s6-svc") && s6SupervisorRunning(root) {
+		return InitS6, nil
+	}
+	if fl.Exists("/etc/init.d") &&
 		(available(pl, "update-rc.d") || available(pl, "chkconfig")) {
 		return InitSysVinit, nil
 	}
 	return "", fmt.Errorf("service: no supported init system detected " +
-		"(checked systemd, OpenRC, runit, SysVinit)")
+		"(checked systemd, OpenRC, runit, s6, SysVinit)")
+}
+
+func s6SupervisorRunning(root string) bool {
+	procDir := root + "/proc"
+	entries, err := os.ReadDir(procDir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		procPath := filepath.Join(procDir, entry.Name())
+		data, err := os.ReadFile(filepath.Join(procPath, "cmdline"))
+		if err == nil {
+			args := strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
+			if len(args) > 0 && filepath.Base(args[0]) == "s6-svscan" {
+				return true
+			}
+		}
+		comm, err := os.ReadFile(filepath.Join(procPath, "comm"))
+		if err == nil && strings.TrimSpace(string(comm)) == "s6-svscan" {
+			return true
+		}
+	}
+	return false
+}
+
+func supervisorScanDir(root, process string, fallback []string) string {
+	procDir := root + "/proc"
+	entries, err := os.ReadDir(procDir)
+	if err == nil {
+		for _, entry := range entries {
+			if _, err := strconv.Atoi(entry.Name()); err != nil {
+				continue
+			}
+			procPath := filepath.Join(procDir, entry.Name())
+			data, err := os.ReadFile(filepath.Join(procPath, "cmdline"))
+			if err != nil {
+				comm, commErr := os.ReadFile(filepath.Join(procPath, "comm"))
+				if commErr == nil && strings.TrimSpace(string(comm)) == process {
+					break
+				}
+				continue
+			}
+			args := strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
+			if len(args) == 0 || filepath.Base(args[0]) != process {
+				continue
+			}
+			found := false
+			for _, arg := range args[1:] {
+				if arg == "" || strings.HasPrefix(arg, "-") {
+					continue
+				}
+				if filepath.IsAbs(arg) {
+					return root + filepath.Clean(arg)
+				}
+				found = true
+			}
+			if !found {
+				break
+			}
+		}
+	}
+	for _, path := range fallback {
+		resolved := root + path
+		if statExists(resolved) {
+			return resolved
+		}
+	}
+	return ""
 }
 
 // UnitPath returns the absolute install path(s) for name under init, or
@@ -70,11 +151,19 @@ func UnitPath(init InitSystem, root, name, plistName string) string {
 		return root + "/etc/init.d/" + name
 	case InitRcd:
 		return root + "/usr/local/etc/rc.d/" + name
+	case InitS6:
+		return root + "/etc/s6/sv/" + name + "/run"
 	case InitLaunchd:
 		return root + "/Library/LaunchDaemons/" + plistName + ".plist"
 	default:
 		return ""
 	}
+}
+
+// S6Paths returns the service run script and logging run script paths.
+func S6Paths(root, name string) (runScript, logRunScript string) {
+	dir := root + "/etc/s6/sv/" + name
+	return dir + "/run", dir + "/log/run"
 }
 
 // UserUnitPath returns a supported per-user service definition path.

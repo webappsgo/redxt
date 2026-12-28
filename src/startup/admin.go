@@ -15,6 +15,7 @@ import (
 	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/logging"
 	"github.com/webappsgo/redxt/src/notify"
+	"github.com/webappsgo/redxt/src/overlay"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/rotation"
 	"github.com/webappsgo/redxt/src/scheduler"
@@ -115,6 +116,17 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 		}(),
 		URLVars:          s.URLVars,
 		OverlayAddresses: s.overlayAddresses,
+		TorManager: func() *overlay.TorManager {
+			tor, _, _, _ := s.overlaySnapshot()
+			return tor
+		},
+		TorConfigChanged: s.applyTorConfig,
+		I2PManager: func() *overlay.I2PManager {
+			_, i2p, _, _ := s.overlaySnapshot()
+			return i2p
+		},
+		I2PConfigChanged: s.applyI2PConfig,
+		I2PRegenerate:    s.regenerateI2P,
 		ResolveOrigin: func(req *http.Request) (string, string) {
 			proto, host, port := s.URLVars.URLVars(req)
 			if host == "" {
@@ -390,6 +402,7 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 				Details: details, Result: result, Source: auditSource(ctx),
 			})
 		},
+		LogSettingsChanged: s.reconfigureLoggerFromCurrentConfig,
 		FQDN: func() string {
 			if s.SSL == nil {
 				return ""

@@ -95,6 +95,23 @@ func loadAreaDropIns(cfg *Config, configDir string, shadowed ...map[string]struc
 				}
 			}
 		}
+		overlayChanged := false
+		for _, migrateOverlay := range []func([]byte) ([]byte, bool, error){migrateLegacyTorYAML, migrateLegacyI2PYAML} {
+			migrated, changed, migrationErr := migrateOverlay(data)
+			if migrationErr != nil {
+				cfg.warnf("ignoring config drop-in %s: overlay migration failed: %v", path, migrationErr)
+				data = nil
+				break
+			}
+			data = migrated
+			overlayChanged = overlayChanged || changed
+		}
+		if data == nil {
+			continue
+		}
+		if overlayChanged && !cfg.readOnlyLoad {
+			cfg.persistLegacyKeyMigration(resolved, original, data)
+		}
 		lowerLayer := cloneConfigForLayer(cfg)
 		candidate := *cfg
 		if err := unmarshalConfigYAML(data, &candidate, *lowerLayer, resolved); err != nil {

@@ -120,18 +120,34 @@ func (h *Handler) dpoContact() (string, string) {
 	return name, email
 }
 
+func (h *Handler) dpoContactForRequest(r *http.Request) (string, string) {
+	name, email := h.dpoContact()
+	if h.resolveOrigin == nil {
+		return name, email
+	}
+	_, origin := h.resolveOrigin(r)
+	host := strings.ToLower(requestHost(origin))
+	if strings.HasSuffix(host, ".onion") {
+		return name, strings.TrimSpace(h.config.Server.Tor.ContactEmail)
+	}
+	if isI2POrigin(origin) {
+		return name, ""
+	}
+	return name, email
+}
+
 func (h *Handler) webDPO(w http.ResponseWriter, r *http.Request) {
 	if wantsFrontendJSON(r) {
 		h.apiDPO(w, r)
 		return
 	}
 	lang := h.requestLanguage(w, r)
-	name, email := h.dpoContact()
+	name, email := h.dpoContactForRequest(r)
 	h.render(w, r, http.StatusOK, "dpo", i18n.Translate(lang, "public.dpo.title"), dpoPageData{Name: name, Email: email})
 }
 
 func (h *Handler) apiDPO(w http.ResponseWriter, r *http.Request) {
-	name, email := h.dpoContact()
+	name, email := h.dpoContactForRequest(r)
 	origin := ""
 	if h.resolveOrigin != nil {
 		_, origin = h.resolveOrigin(r)
@@ -157,7 +173,7 @@ func (h *Handler) webPrivacy(w http.ResponseWriter, r *http.Request) {
 	if epoch := version.BuildEpoch(); epoch != 0 {
 		buildDateTime = commonformat.FormatDateWithPreferences(time.Unix(epoch, 0).In(zone), lang, "auto")
 	}
-	dpoName, dpoEmail := h.dpoContact()
+	dpoName, dpoEmail := h.dpoContactForRequest(r)
 	privacy := h.config.Server.Privacy
 	privacy.ThirdParty.Services = h.privacyThirdPartyServices()
 	trackingSnippet, trackingEnabled := tracking.Build(h.config.Server.Tracking)

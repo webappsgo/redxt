@@ -284,6 +284,18 @@ func TestURLVars(t *testing.T) {
 			wantPort:  "",
 		},
 		{
+			name: "I2P alias bypasses proxy headers and resolves to the published eepsite",
+			mutate: func(o *Options) {
+				o.I2PAddress = "own.b32.i2p"
+			},
+			host:      "alias.i2p:8080",
+			remote:    trustedPeer,
+			headers:   map[string]string{HeaderForwardedProto: "https", HeaderForwardedHost: "clearnet.example.org", HeaderForwardedPort: "8443"},
+			wantProto: ProtoHTTP,
+			wantFQDN:  "own.b32.i2p",
+			wantPort:  "",
+		},
+		{
 			name: "domain env first entry wins over hostname",
 			mutate: func(o *Options) {
 				o.Domain = "primary.example.com, secondary.example.com"
@@ -414,6 +426,32 @@ func TestURLVars(t *testing.T) {
 					proto, fqdn, port, tc.wantProto, tc.wantFQDN, tc.wantPort)
 			}
 		})
+	}
+}
+
+func TestI2PAddressCanBePublishedAfterResolverCreation(t *testing.T) {
+	isolateEnv(t)
+	resolver := New(baseOptions())
+	request := newRequest("own.b32.i2p", untrustedPeer, nil)
+	if proto, fqdn, port := resolver.URLVars(request); proto != ProtoHTTP || fqdn != "example.com" || port != "8080" {
+		t.Fatalf("unpublished I2P URLVars = %q, %q, %q", proto, fqdn, port)
+	}
+	resolver.SetI2PAddress("own.b32.i2p")
+	if proto, fqdn, port := resolver.URLVars(request); proto != ProtoHTTP || fqdn != "own.b32.i2p" || port != "" {
+		t.Fatalf("published I2P URLVars = %q, %q, %q", proto, fqdn, port)
+	}
+}
+
+func TestOnionAddressCanBePublishedAfterResolverCreation(t *testing.T) {
+	isolateEnv(t)
+	resolver := New(baseOptions())
+	request := newRequest("hidden.onion", untrustedPeer, nil)
+	if proto, fqdn, port := resolver.URLVars(request); proto != ProtoHTTP || fqdn != "example.com" || port != "8080" {
+		t.Fatalf("unpublished onion URLVars = %q, %q, %q", proto, fqdn, port)
+	}
+	resolver.SetOnionAddress("hidden.onion")
+	if proto, fqdn, port := resolver.URLVars(request); proto != ProtoHTTP || fqdn != "hidden.onion" || port != "" {
+		t.Fatalf("published onion URLVars = %q, %q, %q", proto, fqdn, port)
 	}
 }
 

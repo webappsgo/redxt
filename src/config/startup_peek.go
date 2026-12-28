@@ -18,10 +18,10 @@ type AuditPermissions struct {
 	Filename string
 }
 
-// PeekAuditPermissions reads only server.logs.audit.group and filename.
+// PeekAuditPermissions reads only log.audit.group and filename.
 // Later files in the normal ordered config view override earlier files.
 func PeekAuditPermissions(p paths.Paths) AuditPermissions {
-	permissions := AuditPermissions{Filename: DefaultConfig().Server.Logs.Audit.Filename}
+	permissions := AuditPermissions{Filename: DefaultConfig().Logs.Audit.Filename}
 	for _, path := range earlyConfigFiles(p) {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -75,6 +75,7 @@ func asciiAlphaNumeric(char byte) bool {
 // StartupSettings contains only the values needed before full configuration
 // loading to select and bind listeners.
 type StartupSettings struct {
+	UpdateBranch      string
 	HTTPPort          int
 	HTTPSPort         int
 	PortOverride      bool
@@ -105,12 +106,13 @@ type StartupSettings struct {
 func PeekStartupSettings(p paths.Paths, cliPorts []int, cliAddress string) StartupSettings {
 	defaults := DefaultConfig()
 	settings := StartupSettings{
-		Listen:  defaults.Server.Listen,
-		PIDFile: defaults.Server.PIDFile,
-		DNS:     defaults.DNS,
-		DHCPv4:  defaults.DHCPv4,
-		DHCPv6:  defaults.DHCPv6,
-		TFTP:    defaults.TFTP,
+		UpdateBranch: defaults.Server.Update.Branch,
+		Listen:       defaults.Server.Listen,
+		PIDFile:      defaults.Server.PIDFile,
+		DNS:          defaults.DNS,
+		DHCPv4:       defaults.DHCPv4,
+		DHCPv6:       defaults.DHCPv6,
+		TFTP:         defaults.TFTP,
 	}
 	for _, path := range earlyConfigFiles(p) {
 		data, err := os.ReadFile(path)
@@ -231,6 +233,14 @@ func (s StartupSettings) ListenerConfig() *Config {
 }
 
 func applyStartupPeekNode(root *yaml.Node, settings *StartupSettings, defaults *Config) {
+	update, _, hasUpdate := mappingValue(root, "update")
+	if hasUpdate && update.Kind == yaml.MappingNode {
+		if branch, _, ok := mappingValue(update, "branch"); ok && branch.Kind == yaml.ScalarNode && branch.Tag == "!!str" {
+			if canonical, valid := NormalizeUpdateBranch(branch.Value); valid {
+				settings.UpdateBranch = canonical
+			}
+		}
+	}
 	server, _, hasServer := mappingValue(root, "server")
 	if hasServer {
 		if server.Kind != yaml.MappingNode {

@@ -101,7 +101,7 @@ func TestSIG0APIRejectsNonUpdateGrant(t *testing.T) {
 	request.AddCookie(cookie)
 	response := httptest.NewRecorder()
 	ts.mux.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("non-update SIG(0) grant status = %d, want %d: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("non-update SIG(0) grant status = %d, want %d: %s", response.Code, http.StatusUnprocessableEntity, response.Body.String())
 	}
 }

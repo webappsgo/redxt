@@ -12,15 +12,6 @@ import (
 	"github.com/webappsgo/redxt/src/startup"
 )
 
-// Version, CommitID, BuildEpoch, and OfficialSite are stamped at build
-// time via -ldflags (see Makefile).
-var (
-	Version      = "devel"
-	CommitID     = "N/A"
-	BuildEpoch   = "0"
-	OfficialSite = ""
-)
-
 func main() {
 	version.Set(Version, CommitID, BuildEpoch, OfficialSite)
 

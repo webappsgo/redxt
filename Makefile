@@ -57,6 +57,8 @@ RELDIR = $(PROJECT_TMP_DIR)/go/release
 # Go module and build caches are isolated to this project.
 GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
+GO_BUILD_MAX_MB ?= 20480
+TRIM_GO_BUILD = { [ $$(du -sm $$GOCACHE | cut -f1) -lt $(GO_BUILD_MAX_MB) ] || go clean -cache; }
 
 # Build targets (space-separated — consumed by shell for-loops; all 8 platforms)
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64
@@ -66,6 +68,7 @@ DOCKER_MEM        ?= 8g
 DOCKER_CPUS       ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT    ?= 3600
+GO_TEST_TIMEOUT   ?= 45m
 
 # Docker - Set REGISTRY based on your platform (ghcr.io, registry.gitlab.com, git.example.com)
 REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
@@ -97,6 +100,7 @@ build: clean
 	# Tidy, download, local build and every platform in one toolchain container.
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c ' \
 		set -e; \
+		$(TRIM_GO_BUILD); \
 		go mod tidy; \
 		go mod download; \
 		echo "Building $(PROJECT_NAME) (local platform)..."; \
@@ -137,6 +141,7 @@ release:
 	@echo "Building production binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c ' \
 		set -e; \
+		$(TRIM_GO_BUILD); \
 		go mod tidy; \
 		go mod download; \
 		for platform in $(PLATFORMS); do \
@@ -205,13 +210,14 @@ test:
 		mkdir -p "$$PROJECT_TMP_DIR/runs"; \
 		COVDIR=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); \
 		trap '\''rm -r -- "$$COVDIR"'\'' EXIT; \
+		$(TRIM_GO_BUILD); \
 		go mod download; \
 		go vet ./...; \
 		staticcheck ./...; \
 		GOMEMLIMIT=4GiB govulncheck ./...; \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi; \
 		mkdir -p "$$COVDIR/data"; \
-		TMPDIR="$$COVDIR" go test -v -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
+		TMPDIR="$$COVDIR" go test -timeout $(GO_TEST_TIMEOUT) -v -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
 		go tool covdata textfmt -i="$$COVDIR/data" -o="$$COVDIR/coverage.out"; \
 		COVERAGE=$$(go tool cover -func="$$COVDIR/coverage.out" | grep "^total:" | awk '\''{print $$3}'\'' | sed "s/%//"); \
 		echo "Coverage: $$COVERAGE%"; \

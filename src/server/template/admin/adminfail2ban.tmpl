@@ -1,0 +1,39 @@
+{{define "content"}}
+<header class="page-header">
+  <h1 class="page-title">{{t "admin_fail2ban.title"}}</h1>
+  <p class="admin-muted">{{t "admin_fail2ban.lead"}}</p>
+</header>
+{{if .Data.Error}}<section class="admin-panel" aria-labelledby="fail2ban-error-title"><h2 id="fail2ban-error-title">{{t "admin_fail2ban.error_title"}}</h2><p role="alert" aria-live="assertive">{{.Data.Error}}</p></section>{{end}}
+{{if .Data.Conflict}}
+<section class="admin-panel" aria-labelledby="fail2ban-unavailable-title">
+  <h2 id="fail2ban-unavailable-title">{{t "admin_fail2ban.unavailable_title"}}</h2>
+  <p>{{t "admin_fail2ban.unavailable"}}</p>
+  <p><a href="{{.Base}}/logs/settings">{{t "admin_fail2ban.settings_link"}}</a></p>
+</section>
+{{else}}
+<section class="admin-panel" aria-labelledby="fail2ban-operator-title">
+  <h2 id="fail2ban-operator-title">{{t "admin_fail2ban.operator_steps_heading"}}</h2>
+  <p>{{t "admin_fail2ban.operator_steps"}}</p>
+  <p>{{t "admin_fail2ban.install_notice"}}</p>
+</section>
+<section class="admin-panel" aria-labelledby="fail2ban-filter-title">
+  <h2 id="fail2ban-filter-title">{{.Data.Filter.File}}</h2>
+  <p><strong>{{t "admin_fail2ban.copy_to"}}</strong> <code class="long-string">{{.Data.Filter.InstallTo}}</code></p>
+  <pre class="log-settings-output"><code id="fail2ban-filter-content">{{.Data.Filter.Content}}</code></pre>
+  <div class="log-settings-actions">
+    <a href="{{.Base}}/logs/security/fail2ban/download?part=filter">{{t "admin_fail2ban.download_filter"}}</a>
+    <button type="button" data-copy-target="fail2ban-filter-content" data-copy-success="{{t "common.copied"}}" data-copy-fallback="{{t "common.copy_fallback"}}">{{t "common.copy"}}</button>
+  </div>
+</section>
+<section class="admin-panel" aria-labelledby="fail2ban-jail-title">
+  <h2 id="fail2ban-jail-title">{{.Data.Jail.File}}</h2>
+  <p><strong>{{t "admin_fail2ban.copy_to"}}</strong> <code class="long-string">{{.Data.Jail.InstallTo}}</code></p>
+  <pre class="log-settings-output"><code id="fail2ban-jail-content">{{.Data.Jail.Content}}</code></pre>
+  <div class="log-settings-actions">
+    <a href="{{.Base}}/logs/security/fail2ban/download?part=jail">{{t "admin_fail2ban.download_jail"}}</a>
+    <button type="button" data-copy-target="fail2ban-jail-content" data-copy-success="{{t "common.copied"}}" data-copy-fallback="{{t "common.copy_fallback"}}">{{t "common.copy"}}</button>
+  </div>
+</section>
+<span id="preference-sync-copy-status" role="status" aria-live="polite"></span>
+{{end}}
+{{end}}

@@ -1,0 +1,108 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_tor.title"}}</h1></header>
+<p class="admin-muted">{{t "admin_tor.lead"}}</p>
+{{if .Notice}}<p class="admin-notice" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="admin-error" role="alert">{{.Error}}</p>{{end}}
+
+<section class="admin-panel" aria-labelledby="tor-status-title">
+  <h2 id="tor-status-title">{{t "admin_tor.status_section"}}</h2>
+  <dl class="admin-details">
+    <dt>{{t "admin_tor.status"}}</dt>
+    <dd><span class="status-indicator {{if eq .Data.Status "connected"}}status-ok{{else if eq .Data.Status "not_installed"}}status-warning{{else}}status-error{{end}}" aria-hidden="true">{{if eq .Data.Status "connected"}}●{{else if eq .Data.Status "not_installed"}}○{{else}}⚠{{end}}</span> {{if eq .Data.Status "connected"}}{{t "admin_tor.connected"}}{{else if eq .Data.Status "not_installed"}}{{t "admin_tor.not_installed"}}{{else if eq .Data.Status "disabled"}}{{t "admin_tor.disabled"}}{{else}}{{t "admin_tor.error"}}{{end}}</dd>
+    <dt>{{t "admin_tor.binary_path"}}</dt><dd>{{if .Data.BinaryPath}}<code class="long-string">{{.Data.BinaryPath}}</code>{{else}}{{t "admin_tor.unavailable"}}{{end}}</dd>
+    <dt>{{t "admin_tor.binary_version"}}</dt><dd>{{if .Data.BinaryVersion}}{{.Data.BinaryVersion}}{{else}}{{t "admin_tor.unavailable"}}{{end}}</dd>
+    <dt>{{t "admin_tor.uptime"}}</dt><dd>{{if .Data.Uptime}}{{.Data.Uptime}}{{else}}{{t "admin_tor.unavailable"}}{{end}}</dd>
+    <dt>{{t "admin_tor.circuits_active"}}</dt><dd>{{.Data.CircuitsActive}}</dd>
+  </dl>
+  <h3>{{t "admin_tor.onion_address"}}</h3>
+  {{if .Data.OnionAddress}}
+  <div class="admin-code-block"><code class="copy-value onion-address long-string">{{.Data.OnionAddress}}</code>
+    <button class="copy-btn" type="button" data-js-copy data-copied-label="{{t "common.copied"}}" data-copy-error-label="{{t "tokens.copy_error"}}" aria-label="{{t "tokens.copy_button"}}" hidden><span class="copy-text">{{t "tokens.copy_button"}}</span></button>
+  </div>
+  {{else}}<p class="admin-muted">{{t "admin_tor.address_unavailable"}}</p>{{end}}
+  {{if .Data.ManagerAvailable}}
+  <details class="admin-confirm">
+    <summary>{{t "admin_tor.regenerate"}}</summary>
+    <p>{{t "admin_tor.regenerate_warning"}}</p>
+    <form method="post" action="{{.Base}}/network/tor/regenerate" class="admin-inline-form">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_tor.confirm_regenerate"}}</label>
+      <button type="submit">{{t "admin_tor.regenerate_confirm"}}</button>
+    </form>
+  </details>
+  {{end}}
+</section>
+
+<section class="admin-panel" aria-labelledby="tor-vanity-title">
+  <h2 id="tor-vanity-title">{{t "admin_tor.vanity_title"}}</h2>
+  {{if .Data.ManagerAvailable}}
+    <p role="status"><strong>{{t "admin_tor.vanity_state"}}:</strong> {{if eq .Data.Vanity.State "running"}}{{t "admin_tor.vanity_running"}}{{else if eq .Data.Vanity.State "found"}}{{t "admin_tor.vanity_found"}}{{else}}{{t "admin_tor.vanity_idle"}}{{end}}</p>
+    {{if eq .Data.Vanity.State "running"}}
+    <dl class="admin-details">
+      <dt>{{t "admin_tor.vanity_prefix"}}</dt><dd><code>{{.Data.Vanity.Prefix}}</code></dd>
+      <dt>{{t "admin_tor.vanity_workers"}}</dt><dd>{{.Data.Vanity.Workers}}</dd>
+      <dt>{{t "admin_tor.vanity_attempts"}}</dt><dd>{{.Data.Vanity.Attempts}}</dd>
+      <dt>{{t "admin_tor.vanity_rate"}}</dt><dd>{{.Data.Vanity.Rate}}</dd>
+      <dt>{{t "admin_tor.vanity_elapsed"}}</dt><dd>{{.Data.VanityElapsed}}</dd>
+    </dl>
+    <form method="post" action="{{.Base}}/network/tor/vanity/cancel" class="admin-inline-form">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <button type="submit">{{t "admin_tor.vanity_cancel"}}</button>
+    </form>
+    {{else if eq .Data.Vanity.State "idle"}}
+    <form method="post" action="{{.Base}}/network/tor/vanity" class="admin-form">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <label>{{t "admin_tor.vanity_prefix"}}<input type="text" name="prefix" minlength="1" maxlength="6" pattern="[a-z2-7]{1,6}" autocapitalize="none" spellcheck="false" required></label>
+      <label>{{t "admin_tor.vanity_workers"}}<input type="number" name="workers" min="1" max="{{.Data.MaxWorkers}}" value="{{.Data.DefaultWorkers}}" required></label>
+      <p class="admin-muted">{{t "admin_tor.vanity_prefix_help"}}</p>
+      <button type="submit">{{t "admin_tor.vanity_start"}}</button>
+    </form>
+    {{end}}
+    {{if .Data.Vanity.Candidates}}
+    <h3>{{t "admin_tor.vanity_candidates"}}</h3>
+    <ul>
+      {{range .Data.Vanity.Candidates}}
+      <li><code class="onion-address long-string">{{.}}</code>
+        <form method="post" action="{{$.Base}}/network/tor/vanity/apply" class="admin-inline-form">
+          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+          <input type="hidden" name="address" value="{{.}}">
+          <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_tor.vanity_confirm_apply"}}</label>
+          <button type="submit">{{t "admin_tor.vanity_apply"}}</button>
+        </form>
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+    <form method="get" action="{{.Base}}/network/tor" class="admin-inline-form"><button type="submit">{{t "admin_tor.vanity_refresh"}}</button></form>
+  {{else}}
+    <p class="admin-muted">{{t "admin_tor.unavailable"}}</p>
+  {{end}}
+</section>
+
+<section class="admin-panel" aria-labelledby="tor-import-title">
+  <h2 id="tor-import-title">{{t "admin_tor.import_title"}}</h2>
+  <p>{{t "admin_tor.import_help"}}</p>
+  <form method="post" action="{{.Base}}/network/tor/import" class="admin-form" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <label>{{t "admin_tor.keys_file"}}<input type="file" name="keys" accept=".zip,application/zip,application/octet-stream" required></label>
+    <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_tor.confirm_import"}}</label>
+    <button type="submit" {{if not .Data.ManagerAvailable}}disabled{{end}}>{{t "admin_tor.import_action"}}</button>
+  </form>
+</section>
+
+<section class="admin-panel" aria-labelledby="tor-config-title">
+  <h2 id="tor-config-title">{{t "admin_tor.configuration"}}</h2>
+  <form method="post" action="{{.Base}}/network/tor" class="admin-form">
+    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    <fieldset><legend>{{t "admin_tor.outbound_network"}}</legend>
+      <label>{{t "admin_tor.use_network"}}<select name="use_network"><option value="false" {{if not .Data.UseNetwork}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.UseNetwork}}selected{{end}}>{{t "common.yes"}}</option></select></label>
+      <label>{{t "admin_tor.allow_user_preference"}}<select name="allow_user_preference"><option value="false" {{if not .Data.AllowUserPreference}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.AllowUserPreference}}selected{{end}}>{{t "common.yes"}}</option></select></label>
+    </fieldset>
+    <fieldset><legend>{{t "admin_tor.hidden_service"}}</legend>
+      <label>{{t "admin_tor.enabled"}}<select name="enabled"><option value="false" {{if not .Data.Enabled}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.Enabled}}selected{{end}}>{{t "common.yes"}}</option></select></label>
+    </fieldset>
+    <p class="admin-muted">{{t "admin_tor.restart_note"}}</p>
+    <button type="submit">{{t "admin_tor.save"}}</button>
+  </form>
+</section>
+{{end}}

@@ -30,6 +30,13 @@ func migrateLegacyConfigYAMLCore(data []byte) ([]byte, bool, error) {
 	var legacy *yaml.Node
 	changed := false
 	if hasServer {
+		changed = migrateLegacyMetrics(root, server) || changed
+		if logs, _, ok := mappingValue(server, "logs"); ok && logs.Kind == yaml.MappingNode {
+			changed = migrateLegacyLoki(root, logs) || changed
+		}
+		if logs, _, ok := mappingValue(server, "logging"); ok && logs.Kind == yaml.MappingNode {
+			changed = migrateLegacyLoki(root, logs) || changed
+		}
 		changed = migrateLegacyRateLimit(root, server) || changed
 		changed = migrateLegacyRequestLimits(root, server) || changed
 		if address, index, ok := mappingValue(server, "address"); ok {
@@ -71,6 +78,15 @@ func migrateLegacyConfigYAMLCore(data []byte) ([]byte, bool, error) {
 					changed = true
 				}
 			}
+		}
+	}
+	if logs, index, ok := mappingValue(root, "logs"); ok && logs.Kind == yaml.MappingNode {
+		if migrateLegacyLoki(root, logs) {
+			changed = true
+		}
+		if len(logs.Content) == 0 {
+			removeMappingEntry(root, index)
+			changed = true
 		}
 	}
 	if hasServer {
@@ -188,27 +204,14 @@ func migrateLegacyConfigYAMLCore(data []byte) ([]byte, bool, error) {
 		}
 	}
 	if hasServer {
+		if logs, index, ok := mappingValue(server, "logs"); ok {
+			removeMappingEntry(server, index)
+			mergeLogSection(root, normalizeLegacyLogs(logs))
+			changed = true
+		}
 		if logging, index, ok := mappingValue(server, "logging"); ok {
 			removeMappingEntry(server, index)
-			legacyLogs := emptyYAMLMap()
-			if logging.Kind == yaml.MappingNode {
-				legacyLogs = cloneYAMLNode(logging)
-				if accessFormat, accessIndex, hasAccessFormat := mappingValue(legacyLogs, "access_format"); hasAccessFormat {
-					removeMappingEntry(legacyLogs, accessIndex)
-					logs, _, hasLogs := mappingValue(server, "logs")
-					if !hasLogs || logs.Kind != yaml.MappingNode {
-						logs = emptyYAMLMap()
-					}
-					if _, hasCanonical := yamlPathValue(logs, []string{"access", "format"}); !hasCanonical {
-						setYAMLPath(legacyLogs, []string{"access", "format"}, cloneYAMLNode(accessFormat))
-					}
-				}
-			}
-			logs, _, hasLogs := mappingValue(server, "logs")
-			if !hasLogs || logs.Kind != yaml.MappingNode {
-				logs = emptyYAMLMap()
-			}
-			setMappingValue(server, "logs", mergeYAMLMaps(legacyLogs, logs))
+			mergeLogSection(root, normalizeLegacyLogs(logging))
 			changed = true
 		}
 		if schedule, index, ok := mappingValue(server, "schedule"); ok {
@@ -297,6 +300,101 @@ func migrateLegacyConfigYAMLCore(data []byte) ([]byte, bool, error) {
 	}
 	migrated, err := yaml.Marshal(&document)
 	return migrated, true, err
+}
+
+func migrateLegacyMetrics(root, server *yaml.Node) bool {
+	legacy, legacyIndex, ok := mappingValue(server, "metrics")
+	if !ok || legacy.Kind != yaml.MappingNode {
+		return false
+	}
+	changed := false
+	current, _, ok := mappingValue(root, "metrics")
+	if !ok || current.Kind != yaml.MappingNode {
+		current = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setMappingValue(root, "metrics", current)
+	}
+	for _, name := range []string{"enabled", "root", "include_system", "include_runtime", "duration_buckets", "size_buckets"} {
+		changed = moveYAMLKey(legacy, current, name, name) || changed
+	}
+	if auth, _, exists := mappingValue(legacy, "auth"); exists && auth.Kind == yaml.MappingNode {
+		changed = moveYAMLKey(auth, current, "allow_unauthenticated", "allow_unauthenticated") || changed
+		if tokens, _, hasTokens := mappingValue(auth, "tokens"); hasTokens && tokens.Kind == yaml.MappingNode {
+			if _, _, present := mappingValue(tokens, "prometheus"); present {
+				changed = moveYAMLKey(tokens, ensureYAMLMap(current, "prometheus"), "prometheus", "token") || changed
+			}
+			if _, _, present := mappingValue(tokens, "grafana"); present {
+				changed = moveYAMLKey(tokens, ensureYAMLMap(current, "grafana"), "grafana", "token") || changed
+			}
+			if _, _, present := mappingValue(tokens, "loki"); present {
+				loki := ensureYAMLMap(current, "loki")
+				changed = moveYAMLKey(tokens, ensureYAMLMap(loki, "token"), "loki", "pull") || changed
+			}
+			if len(tokens.Content) == 0 {
+				if _, tokenIndex, present := mappingValue(auth, "tokens"); present {
+					removeMappingEntry(auth, tokenIndex)
+					changed = true
+				}
+			}
+		}
+		if len(auth.Content) == 0 {
+			if _, index, present := mappingValue(legacy, "auth"); present {
+				removeMappingEntry(legacy, index)
+			}
+		}
+	}
+	if loki, index, exists := mappingValue(legacy, "loki"); exists {
+		removeMappingEntry(legacy, index)
+		if loki.Kind == yaml.MappingNode {
+			for _, key := range []string{"max_entries", "max_age"} {
+				if _, fieldIndex, found := mappingValue(loki, key); found {
+					removeMappingEntry(loki, fieldIndex)
+					changed = true
+				}
+			}
+		}
+	}
+	if len(legacy.Content) == 0 {
+		removeMappingEntry(server, legacyIndex)
+		changed = true
+	}
+	return changed
+}
+
+func moveYAMLKey(source, target *yaml.Node, sourceKey, targetKey string) bool {
+	value, index, ok := mappingValue(source, sourceKey)
+	if !ok {
+		return false
+	}
+	removeMappingEntry(source, index)
+	if _, _, exists := mappingValue(target, targetKey); !exists {
+		setMappingValue(target, targetKey, cloneYAMLNode(value))
+	}
+	return true
+}
+
+func migrateLegacyLoki(root, oldLogs *yaml.Node) bool {
+	oldLoki, _, ok := mappingValue(oldLogs, "loki")
+	if !ok || oldLoki.Kind != yaml.MappingNode {
+		return false
+	}
+	metrics := ensureYAMLMap(root, "metrics")
+	loki := ensureYAMLMap(metrics, "loki")
+	changed := false
+	for _, key := range []string{"enabled", "debug", "environment", "username", "password"} {
+		changed = moveYAMLKey(oldLoki, loki, key, key) || changed
+	}
+	changed = moveYAMLKey(oldLoki, loki, "url", "url") || changed
+	changed = moveYAMLKey(oldLoki, loki, "push_url", "url") || changed
+	changed = moveYAMLKey(oldLoki, loki, "tenant", "tenant") || changed
+	changed = moveYAMLKey(oldLoki, loki, "tenant_id", "tenant") || changed
+	token := ensureYAMLMap(loki, "token")
+	changed = moveYAMLKey(oldLoki, token, "auth_bearer_token", "push") || changed
+	if len(oldLoki.Content) == 0 {
+		if _, index, exists := mappingValue(oldLogs, "loki"); exists {
+			removeMappingEntry(oldLogs, index)
+		}
+	}
+	return changed
 }
 
 func migrateLegacyRateLimit(root, server *yaml.Node) bool {
@@ -425,4 +523,58 @@ func mergeWebHSTS(root, incoming *yaml.Node) {
 		current = emptyYAMLMap()
 	}
 	setMappingValue(web, "hsts", mergeYAMLMaps(incoming, current))
+}
+
+func normalizeLegacyLogs(input *yaml.Node) *yaml.Node {
+	if input == nil || input.Kind != yaml.MappingNode {
+		return emptyYAMLMap()
+	}
+	logs := cloneYAMLNode(input)
+	if accessFormat, index, ok := mappingValue(logs, "access_format"); ok {
+		removeMappingEntry(logs, index)
+		if _, exists := yamlPathValue(logs, []string{"access", "type"}); !exists {
+			setYAMLPath(logs, []string{"access", "type"}, cloneYAMLNode(accessFormat))
+		}
+	}
+	normalizeLegacyLogFields(logs)
+	return logs
+}
+
+func normalizeLegacyLogFields(node *yaml.Node) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); {
+		key, value := node.Content[index], node.Content[index+1]
+		switch key.Value {
+		case "format", "filename":
+			newName := "type"
+			if key.Value == "filename" {
+				newName = "file"
+			}
+			removeMappingEntry(node, index)
+			if _, _, exists := mappingValue(node, newName); !exists {
+				setMappingValue(node, newName, cloneYAMLNode(value))
+			}
+		case "access_format":
+			removeMappingEntry(node, index)
+			access := ensureYAMLMap(node, "access")
+			if _, _, exists := mappingValue(access, "type"); !exists {
+				setMappingValue(access, "type", cloneYAMLNode(value))
+			}
+		default:
+			if value.Kind == yaml.MappingNode {
+				normalizeLegacyLogFields(value)
+			}
+			index += 2
+		}
+	}
+}
+
+func mergeLogSection(root, legacy *yaml.Node) {
+	current, _, ok := mappingValue(root, "log")
+	if !ok || current.Kind != yaml.MappingNode {
+		current = emptyYAMLMap()
+	}
+	setMappingValue(root, "log", mergeYAMLMaps(legacy, current))
 }

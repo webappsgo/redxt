@@ -10,15 +10,18 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ameshkov/dnscrypt/v2"
 	mdns "github.com/miekg/dns"
 	quic "github.com/quic-go/quic-go"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 type UpstreamForwarder struct {
@@ -691,29 +694,51 @@ func exchangeRecursiveHTTPSForwarder(ctx context.Context, request *mdns.Msg, end
 	}
 	ctx, cancel := context.WithTimeout(ctx, iterativeExchangeTimeout)
 	defer cancel()
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(packed))
-	if err != nil {
-		return nil, err
-	}
-	httpRequest.Header.Set("Accept", "application/dns-message")
-	httpRequest.Header.Set("Content-Type", "application/dns-message")
 	client := &http.Client{Timeout: iterativeExchangeTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	httpResponse, err := client.Do(httpRequest)
+	var response *mdns.Msg
+	policy := retry.DefaultPolicy()
+	var wroteRequest atomic.Bool
+	policy.Retryable = func(err error) bool { return !wroteRequest.Load() && retry.IsNetworkError(err) }
+	err = retry.DoWithPolicy(ctx, policy, func() error {
+		wroteRequest.Store(false)
+		httpRequest, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(packed))
+		if requestErr != nil {
+			return requestErr
+		}
+		httpRequest = httpRequest.WithContext(httptrace.WithClientTrace(httpRequest.Context(), &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) { wroteRequest.Store(true) },
+		}))
+		httpRequest.Header.Set("Accept", "application/dns-message")
+		httpRequest.Header.Set("Content-Type", "application/dns-message")
+		httpResponse, requestErr := client.Do(httpRequest)
+		if requestErr != nil {
+			return requestErr
+		}
+		defer func() { _ = httpResponse.Body.Close() }()
+		statusErr := retry.HTTPError(httpResponse)
+		if retry.IsRetryable(statusErr) {
+			return statusErr
+		}
+		if httpResponse.StatusCode != http.StatusOK || !strings.HasPrefix(httpResponse.Header.Get("Content-Type"), "application/dns-message") {
+			return fmt.Errorf("DNS-over-HTTPS returned an invalid response")
+		}
+		body, readErr := io.ReadAll(io.LimitReader(httpResponse.Body, 65536))
+		if readErr != nil {
+			return readErr
+		}
+		if len(body) > 65535 {
+			return fmt.Errorf("DNS-over-HTTPS response exceeds DNS message size")
+		}
+		response = new(mdns.Msg)
+		if unpackErr := response.Unpack(body); unpackErr != nil {
+			response = nil
+			return unpackErr
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = httpResponse.Body.Close() }()
-	if httpResponse.StatusCode != http.StatusOK || !strings.HasPrefix(httpResponse.Header.Get("Content-Type"), "application/dns-message") {
-		return nil, fmt.Errorf("DNS-over-HTTPS returned an invalid response")
-	}
-	body, err := io.ReadAll(io.LimitReader(httpResponse.Body, 65536))
-	if err != nil || len(body) > 65535 {
-		return nil, fmt.Errorf("DNS-over-HTTPS response exceeds DNS message size")
-	}
-	response := new(mdns.Msg)
-	if err := response.Unpack(body); err != nil {
 		return nil, err
 	}
 	return response, nil

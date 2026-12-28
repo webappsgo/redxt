@@ -147,6 +147,22 @@ var apiTypes = []swagger.ObjectType{
 		Fields: []swagger.Field{{Name: "status", Kind: swagger.KindString}, {Name: "token", Kind: swagger.KindString}, {Name: "partial_token", Kind: swagger.KindString}, {Name: "requires_2fa", Kind: swagger.KindBool}},
 	},
 	{
+		Name: "LDAPLoginInput", Description: "LDAP credentials for direct user sign-in.", Input: true,
+		Fields: []swagger.Field{{Name: "username", Kind: swagger.KindString, Required: true}, {Name: "password", Kind: swagger.KindString, Required: true}},
+	},
+	{
+		Name: "SAMLLogout", Description: "Local sign-out result and optional IdP logout redirect.",
+		Fields: []swagger.Field{{Name: "redirect_url", Kind: swagger.KindString}},
+	},
+	{
+		Name: "ExternalAuthProviderSummary", Description: "Public identifier and display name for an enabled external authentication provider.",
+		Fields: []swagger.Field{{Name: "id", Kind: swagger.KindString, Required: true}, {Name: "display_name", Kind: swagger.KindString, Required: true}},
+	},
+	{
+		Name: "ExternalAuthProviders", Description: "Enabled external authentication provider summaries.",
+		Fields: []swagger.Field{{Name: "providers", Kind: swagger.KindObject, Ref: "ExternalAuthProviderSummary", List: true, Required: true}},
+	},
+	{
 		Name: "CVERecord", Description: "Public summary fields from one NVD CVE object.",
 		Fields: []swagger.Field{
 			{Name: "id", Kind: swagger.KindString, Required: true, Description: "Stable CVE identifier."},
@@ -848,6 +864,10 @@ var apiTypes = []swagger.ObjectType{
 	{
 		Name: "VerifyEmailInput", Description: "A one-time email-verification token. The raw token is never returned.", Input: true,
 		Fields: []swagger.Field{{Name: "token", Kind: swagger.KindString, Required: true, Description: "Single-use token from the verification email."}},
+	},
+	{
+		Name: "VerifyEmailFormDescriptor", Description: "A validated one-time email-verification form token.",
+		Fields: []swagger.Field{{Name: "token", Kind: swagger.KindString, Required: true, Description: "Single-use token carried by the verification page path."}},
 	},
 	{
 		Name: "VerifiedResult", Description: "Confirmation that the email address was verified.",
@@ -1868,6 +1888,14 @@ var apiTypes = []swagger.ObjectType{
 		},
 	},
 	{
+		Name: "RegisterFormDescriptor", Description: "Public registration availability and the invitation code, when one is required.",
+		Fields: []swagger.Field{
+			{Name: "closed", Kind: swagger.KindBool, Required: true},
+			{Name: "invite_required", Kind: swagger.KindBool, Required: true},
+			{Name: "code", Kind: swagger.KindString, Required: true},
+		},
+	},
+	{
 		Name: "ActivationInput", Description: "Password selected by the account owner to complete activation.", Input: true,
 		Fields: []swagger.Field{{Name: "password", Kind: swagger.KindString, Required: true, Description: "New account password; stored as an Argon2id hash."}},
 	},
@@ -1887,6 +1915,28 @@ var apiTypes = []swagger.ObjectType{
 			{Name: "identifier", Kind: swagger.KindString, Required: true, Description: "Username or email address."},
 			{Name: "password", Kind: swagger.KindString, Required: true, Description: "The account password."},
 		},
+	},
+	{
+		Name: "LoginFormProvider", Description: "An enabled external sign-in provider shown on the login page.",
+		Fields: []swagger.Field{
+			{Name: "name", Kind: swagger.KindString, Required: true},
+			{Name: "display_name", Kind: swagger.KindString, Required: true},
+		},
+	},
+	{
+		Name: "LoginFormDescriptor", Description: "Public sign-in form fields and registration availability.",
+		Fields: []swagger.Field{
+			{Name: "registration_open", Kind: swagger.KindBool, Required: true},
+			{Name: "external_providers", Kind: swagger.KindObject, Ref: "LoginFormProvider", List: true, Required: true},
+		},
+	},
+	{
+		Name: "ForgotPasswordFormDescriptor", Description: "Initial identifier field for a password-reset request.",
+		Fields: []swagger.Field{{Name: "identifier", Kind: swagger.KindString, Required: true}},
+	},
+	{
+		Name: "ResetPasswordFormDescriptor", Description: "Password-reset token carried by the current reset form URL.",
+		Fields: []swagger.Field{{Name: "token", Kind: swagger.KindString, Required: true}},
 	},
 	{
 		Name:        "TwoFactorCodeInput",
@@ -2321,6 +2371,19 @@ var apiTypes = []swagger.ObjectType{
 		Fields:      []swagger.Field{{Name: "entries", Kind: swagger.KindObject, Ref: "SecurityThanksEntry", List: true, Required: true}},
 	},
 	{
+		Name:        "SecurityReportReceived",
+		Description: "Public confirmation details for a submitted security report.",
+		Fields: []swagger.Field{
+			{Name: "tracking_id", Kind: swagger.KindString, Required: true},
+			{Name: "ack_sent", Kind: swagger.KindBool, Required: true},
+		},
+	},
+	{
+		Name:        "ContactReceived",
+		Description: "The configured public contact form success message.",
+		Fields:      []swagger.Field{{Name: "message", Kind: swagger.KindString, Required: true}},
+	},
+	{
 		Name:        "SecurityThanksEntry",
 		Description: "A public researcher acknowledgment.",
 		Fields: []swagger.Field{
@@ -2478,6 +2541,14 @@ func apiRoutes() []apiRoute {
 			handler: func(h *Handler) http.HandlerFunc { return h.apiSecurityThanks },
 		},
 		{
+			op:      swagger.Operation{ID: "server.security.report.received", Method: "GET", Scope: swagger.ScopeAPI, Path: "/server/security/report-received", Tag: "server", Auth: swagger.AuthNone, Summary: "Read security report receipt", Description: "Returns the tracking identifier and acknowledgment status for a submitted security report.", ResponseKind: swagger.KindObject, ResponseType: "SecurityReportReceived"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiSecurityReportReceived },
+		},
+		{
+			op:      swagger.Operation{ID: "server.contact.received", Method: "GET", Scope: swagger.ScopeAPI, Path: "/server/contact/received", Tag: "server", Auth: swagger.AuthNone, Summary: "Read contact form receipt", Description: "Returns the configured success message shown after a contact form submission.", ResponseKind: swagger.KindObject, ResponseType: "ContactReceived"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiContactReceived },
+		},
+		{
 			op:      swagger.Operation{ID: "server.preferences.sync.export", Method: "GET", Scope: swagger.ScopeAPI, Path: "/server/preferences/sync", Tag: "server", Auth: swagger.AuthNone, Summary: "Export guest preferences", Description: "Returns stateless guest preference values and their shareable URL and code.", ResponseKind: swagger.KindObject, ResponseType: "GuestPreferenceSync", Personalized: true},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiPreferenceSync },
 		},
@@ -2494,18 +2565,72 @@ func apiRoutes() []apiRoute {
 			handler: func(h *Handler) http.HandlerFunc { return h.apiSaveGuestPreferences },
 		},
 		{
-			op: swagger.Operation{ID: "server.auth.oidc.native.start", Method: "GET", Scope: swagger.ScopeAPI, ErrorStatuses: []int{http.StatusNotFound},
+			op: swagger.Operation{ID: "server.auth.oidc.native.start", Method: "GET", Scope: swagger.ScopeAPI, MountedWhen: "auth.oidc.has_enabled_provider", ErrorStatuses: []int{http.StatusNotFound},
 				Path: "/server/auth/oidc/{provider}", Tag: "auth", Auth: swagger.AuthNone,
 				Summary: "Begin native OIDC login", Description: "Mounted only for an enabled provider. Creates a five-minute server-held state, nonce, PKCE verifier, and request binding; the redirect uses the fixed browser callback. Disabled providers return 404.",
 				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, ResponseKind: swagger.KindObject, ResponseType: "OIDCNativeLogin"},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiOIDCStart },
 		},
 		{
-			op: swagger.Operation{ID: "server.auth.oidc.native.exchange", Method: "POST", Scope: swagger.ScopeAPI, ErrorStatuses: []int{http.StatusBadRequest, http.StatusNotFound},
+			op: swagger.Operation{ID: "server.auth.oidc.native.exchange", Method: "POST", Scope: swagger.ScopeAPI, MountedWhen: "auth.oidc.has_enabled_provider", ErrorStatuses: []int{http.StatusBadRequest, http.StatusNotFound},
 				Path: "/server/auth/oidc/{provider}/callback", Tag: "auth", Auth: swagger.AuthNone,
 				Summary: "Exchange native OIDC login", Description: "Mounted only for an enabled provider. Returns 202 with pending until the browser callback or onboarding completes, then 200 with the normal login or MFA response. Invalid, expired, mismatched, or replayed state, request IDs, and codes return 400 INVALID_REQUEST and invalidate the transaction.",
 				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, RequestType: "OIDCNativeExchangeInput", ResponseKind: swagger.KindObject, ResponseType: "OIDCNativeExchange"},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiOIDCCallbackExchange },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.saml.providers", Method: "GET", Scope: swagger.ScopeAPI, MountedWhen: "auth.saml.has_enabled_provider", ErrorStatuses: []int{http.StatusNotFound},
+				Path: "/server/auth/saml", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "List enabled SAML providers", Description: "Returns enabled SAML provider identifiers and display names.", ResponseKind: swagger.KindObject, ResponseType: "ExternalAuthProviders"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiSAMLProviders },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.ldap.providers", Method: "GET", Scope: swagger.ScopeAPI, MountedWhen: "auth.ldap.has_enabled_provider", ErrorStatuses: []int{http.StatusNotFound},
+				Path: "/server/auth/ldap", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "List enabled LDAP providers", Description: "Returns enabled LDAP provider identifiers and display names.", ResponseKind: swagger.KindObject, ResponseType: "ExternalAuthProviders"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiLDAPProviders },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.ldap.login", Method: "POST", Scope: swagger.ScopeAPI, MountedWhen: "auth.ldap.has_enabled_provider", ErrorStatuses: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusUnauthorized},
+				Path: "/server/auth/ldap/{provider}", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Sign in with LDAP", Description: "Verifies directory credentials and returns a bearer token or MFA challenge. A new account receives a browser username-confirmation handoff.",
+				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, RequestType: "LDAPLoginInput", ResponseKind: swagger.KindObject, ResponseType: "OIDCNativeExchange"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiLDAPLogin },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.ldap.exchange", Method: "POST", Scope: swagger.ScopeAPI, MountedWhen: "auth.ldap.has_enabled_provider", ErrorStatuses: []int{http.StatusBadRequest, http.StatusNotFound},
+				Path: "/server/auth/ldap/{provider}/exchange", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Exchange LDAP onboarding", Description: "Polls a browser-completed username confirmation and returns 202 while pending or the normal login response once the account exists.",
+				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, RequestType: "OIDCNativeExchangeInput", ResponseKind: swagger.KindObject, ResponseType: "OIDCNativeExchange"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiLDAPExchange },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.saml.native.start", Method: "GET", Scope: swagger.ScopeAPI, MountedWhen: "auth.saml.has_enabled_provider", ErrorStatuses: []int{http.StatusNotFound},
+				Path: "/server/auth/saml/{provider}", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Begin native SAML login", Description: "Creates a five-minute browser-bound SAML request and returns its redirect URL and native request identifier.",
+				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, ResponseKind: swagger.KindObject, ResponseType: "OIDCNativeLogin"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiSAMLStart },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.saml.metadata", Method: "GET", Scope: swagger.ScopeAPI, MountedWhen: "auth.saml.has_enabled_provider", ErrorStatuses: []int{http.StatusNotFound},
+				Path: "/server/auth/saml/{provider}/metadata", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Read SAML SP metadata", Description: "Returns public SP metadata XML for an enabled provider.",
+				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, ResponseKind: swagger.KindString},
+			handler: func(h *Handler) http.HandlerFunc { return h.samlMetadata },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.saml.native.exchange", Method: "POST", Scope: swagger.ScopeAPI, MountedWhen: "auth.saml.has_enabled_provider", ErrorStatuses: []int{http.StatusBadRequest, http.StatusNotFound},
+				Path: "/server/auth/saml/{provider}/exchange", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Exchange native SAML login", Description: "Polls the browser-completed SAML transaction and returns 202 while pending or the standard login or MFA response after completion.",
+				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, RequestType: "OIDCNativeExchangeInput", ResponseKind: swagger.KindObject, ResponseType: "OIDCNativeExchange"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiSAMLandExchange },
+		},
+		{
+			op: swagger.Operation{ID: "server.auth.saml.logout", Method: "POST", Scope: swagger.ScopeAPI, MountedWhen: "auth.saml.has_enabled_provider", ErrorStatuses: []int{http.StatusNotFound, http.StatusUnauthorized},
+				Path: "/server/auth/saml/{provider}/slo", Tag: "auth", Auth: swagger.AuthBearer,
+				Summary: "Sign out of SAML", Description: "Ends the current local session and returns an IdP logout URL when SAML single logout is enabled.",
+				Params: []swagger.Param{{Name: "provider", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}}, ResponseKind: swagger.KindObject, ResponseType: "SAMLLogout"},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiSAMLLogout },
 		},
 		{
 			op: swagger.Operation{ID: "users.activation.validate", Method: "GET", Scope: swagger.ScopeAPI,
@@ -2522,6 +2647,25 @@ func apiRoutes() []apiRoute {
 				Params:      []swagger.Param{{Name: "token", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}},
 				RequestType: "ActivationInput", ResponseKind: swagger.KindObject, ResponseType: "ActivationResult"},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiCompleteUserActivation },
+		},
+		{
+			op: swagger.Operation{
+				ID: "users.register.form", Method: "GET", Scope: swagger.ScopeAPI,
+				Path: "/server/auth/register", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Read registration form descriptor", Description: "Returns current registration availability and whether an invitation is required.",
+				ResponseKind: swagger.KindObject, ResponseType: "RegisterFormDescriptor",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiRegisterForm },
+		},
+		{
+			op: swagger.Operation{
+				ID: "users.register.invite.form", Method: "GET", Scope: swagger.ScopeAPI,
+				Path: "/server/auth/invite/user/{code}", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Read invitation registration form descriptor", Description: "Returns current registration availability and the invitation code carried by the route.",
+				Params:       []swagger.Param{{Name: "code", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}},
+				ResponseKind: swagger.KindObject, ResponseType: "RegisterFormDescriptor",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiRegisterForm },
 		},
 		{
 			op: swagger.Operation{
@@ -2543,6 +2687,15 @@ func apiRoutes() []apiRoute {
 				RequestType: "RegisterInput", ResponseKind: swagger.KindObject, ResponseType: "User",
 			},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiRegisterWithInvite },
+		},
+		{
+			op: swagger.Operation{
+				ID: "users.login.form", Method: "GET", Scope: swagger.ScopeAPI,
+				Path: "/server/auth/login", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Read sign-in form descriptor", Description: "Returns registration availability and enabled external sign-in providers.",
+				ResponseKind: swagger.KindObject, ResponseType: "LoginFormDescriptor",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiLoginForm },
 		},
 		{
 			op: swagger.Operation{
@@ -2636,6 +2789,15 @@ func apiRoutes() []apiRoute {
 		},
 		{
 			op: swagger.Operation{
+				ID: "users.password.forgot.form", Method: "GET", Scope: swagger.ScopeAPI,
+				Path: "/server/auth/password/forgot", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Read password-reset request form descriptor", Description: "Returns the empty identifier field for a password-reset request without checking account existence.",
+				ResponseKind: swagger.KindObject, ResponseType: "ForgotPasswordFormDescriptor",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiForgotPasswordForm },
+		},
+		{
+			op: swagger.Operation{
 				ID: "users.password.forgot", Method: "POST", Scope: swagger.ScopeAPI,
 				Path: "/server/auth/password/forgot", Tag: "auth", Auth: swagger.AuthNone,
 				Summary:     "Request a password reset",
@@ -2646,6 +2808,15 @@ func apiRoutes() []apiRoute {
 		},
 		{
 			op: swagger.Operation{
+				ID: "users.password.reset.form", Method: "GET", Scope: swagger.ScopeAPI,
+				Path: "/server/auth/password/reset", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Read password-reset form descriptor", Description: "Returns the reset token carried by the current form URL.",
+				ResponseKind: swagger.KindObject, ResponseType: "ResetPasswordFormDescriptor",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiResetPasswordForm },
+		},
+		{
+			op: swagger.Operation{
 				ID: "users.password.reset", Method: "POST", Scope: swagger.ScopeAPI,
 				Path: "/server/auth/password/reset", Tag: "auth", Auth: swagger.AuthNone,
 				Summary:     "Reset a password",
@@ -2653,6 +2824,16 @@ func apiRoutes() []apiRoute {
 				RequestType: "ResetPasswordInput", ResponseKind: swagger.KindObject, ResponseType: "UpdateResult",
 			},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiPasswordReset },
+		},
+		{
+			op: swagger.Operation{
+				ID: "users.email.verify.form", Method: "GET", Scope: swagger.ScopeAPI,
+				Path: "/server/auth/verify/{code}", Tag: "auth", Auth: swagger.AuthNone,
+				Summary: "Read email verification form descriptor", Description: "Validates the single-use token from the verification message without consuming it.",
+				Params:       []swagger.Param{{Name: "code", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}},
+				ResponseKind: swagger.KindObject, ResponseType: "VerifyEmailFormDescriptor",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiEmailVerifyForm },
 		},
 		{
 			op: swagger.Operation{

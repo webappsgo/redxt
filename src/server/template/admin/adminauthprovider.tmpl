@@ -20,6 +20,30 @@
 <button type="submit">{{t "common.save"}}</button></section>
 </form>
 {{if not .Data.New}}
+{{if eq .Data.Kind "ldap"}}
+{{if eq .Data.TestResult "failed"}}<p class="form-error" role="alert">LDAP live test failed. Check the provider transport, bind credentials, and directory mappings.</p>{{else if eq .Data.TestResult "success"}}<p role="status">LDAP live test succeeded.</p>{{end}}
+<form method="post" action="{{.Data.Base}}/{{urlquery .Data.Provider}}/test" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
+<label>Test username <input name="username" autocomplete="username" required></label>
+<label>Test password <input type="password" name="password" autocomplete="current-password" required></label>
+<button type="submit">Test LDAP connection</button>
+</form>
+{{end}}
+{{if eq .Data.Kind "saml"}}
+<section class="admin-card"><h2>{{t "admin_security.keypair"}}</h2>
+<form method="post" action="{{.Data.Base}}/{{urlquery .Data.Provider}}/certificate" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
+<input type="hidden" name="mode" value="generate">
+<button type="submit">{{t "admin_security.generate_keypair"}}</button>
+</form>
+<form method="post" action="{{.Data.Base}}/{{urlquery .Data.Provider}}/certificate" class="admin-form" enctype="multipart/form-data">
+<input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
+<input type="hidden" name="mode" value="upload">
+<label>{{t "admin_ssl.certificate_file"}} <input type="file" name="certificate" accept=".pem,.crt,.cer,application/x-pem-file" required></label>
+<label>{{t "admin_ssl.private_key_file"}} <input type="file" name="private_key" accept=".pem,.key,application/x-pem-file" required></label>
+<button type="submit">{{t "common.save"}}</button>
+</form></section>
+{{end}}
 <form method="post" action="{{.Data.Base}}/{{urlquery .Data.Provider}}/remove" class="admin-form">
 <input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
 <label>Type {{.Data.Provider}} to remove this provider <input name="confirm" autocomplete="off" required></label>

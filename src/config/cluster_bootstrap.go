@@ -67,14 +67,16 @@ func (c *Config) ApplyClusterBootstrap(input ClusterBootstrap) error {
 		c.Server.Agents.SigningKey = value
 	}
 	if value := clusterBootstrapSecret(input.Secrets, "metrics.prometheus.token", "server.metrics.auth.tokens.prometheus"); value != "" {
-		c.Server.Metrics.Auth.Tokens.Prometheus = value
+		c.Metrics.Prometheus.Token = value
 	}
 	if value := clusterBootstrapSecret(input.Secrets, "metrics.grafana.token", "server.metrics.auth.tokens.grafana"); value != "" {
-		c.Server.Metrics.Auth.Tokens.Grafana = value
+		c.Metrics.Grafana.Token = value
 	}
 	if value := clusterBootstrapSecret(input.Secrets, "metrics.loki.token.pull", "server.metrics.auth.tokens.loki"); value != "" {
-		c.Server.Metrics.Auth.Tokens.Loki = value
+		c.Metrics.Loki.Token.Pull = value
 	}
+	c.Metrics.Auth.Tokens = MetricsTokens{Prometheus: c.Metrics.Prometheus.Token, Grafana: c.Metrics.Grafana.Token, Loki: c.Metrics.Loki.Token.Pull}
+	c.Server.Metrics.Auth = c.Metrics.Auth
 	c.Server.Security.EncryptionKey = input.EncryptionKey
 	if c.Server.Security.EncryptionKey == "" {
 		*c = previous

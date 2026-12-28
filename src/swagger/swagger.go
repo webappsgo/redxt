@@ -91,6 +91,7 @@ type OperationObject struct {
 	RequestBody *RequestBody          `json:"requestBody,omitempty"`
 	Responses   map[string]APIResult  `json:"responses"`
 	Security    []map[string][]string `json:"security,omitempty"`
+	MountedWhen string                `json:"x-mounted-when,omitempty"`
 }
 
 // Parameter is one OpenAPI parameter object.
@@ -178,6 +179,8 @@ type Options struct {
 	ServerURL func(*http.Request) string
 	// URLPath resolves same-origin links with this request's proxy prefix.
 	URLPath func(*http.Request, string) string
+	// IsMounted evaluates a route's runtime condition for the served document.
+	IsMounted func(string) bool
 	// Theme is ThemeAuto, ThemeDark, or ThemeLight. An empty value
 	// means ThemeAuto.
 	Theme string
@@ -230,6 +233,9 @@ func BuildDocument(o Options) (*Document, error) {
 
 	tags := make(map[string]bool)
 	for _, op := range o.Registry.Operations() {
+		if op.MountedWhen != "" && o.IsMounted != nil && !o.IsMounted(op.MountedWhen) {
+			continue
+		}
 		tags[op.TagOrDefault()] = true
 		path := operationPath(o, op)
 		item := doc.Paths[path]
@@ -427,6 +433,7 @@ func operationObject(op Operation) *OperationObject {
 		Description: op.Description,
 		Tags:        []string{op.TagOrDefault()},
 		Responses:   make(map[string]APIResult),
+		MountedWhen: op.MountedWhen,
 	}
 
 	for _, p := range op.Params {

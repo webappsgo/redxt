@@ -3,6 +3,7 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -103,10 +104,9 @@ func (e Entry) target() string {
 	return path
 }
 
-// FormatApache renders an entry in Apache Combined Log Format. Every
-// field that has no value is written as "-".
+// FormatApache renders Apache Combined Log Format with a trailing request ID.
 func FormatApache(e Entry) string {
-	return fmt.Sprintf("%s - - [%s] %q %s %s %q %q",
+	return fmt.Sprintf("%s - - [%s] %q %s %s %q %q %q",
 		orDash(e.RemoteIP),
 		e.Time.Format(apacheTimeLayout),
 		orDash(e.Method)+" "+e.target()+" "+orDash(e.Protocol),
@@ -114,18 +114,33 @@ func FormatApache(e Entry) string {
 		bytesField(e.Bytes),
 		orDash(e.Referer),
 		orDash(e.UserAgent),
+		orDash(e.RequestID),
 	)
 }
 
-// FormatNginx renders an entry in Nginx Common Log Format, which is
-// the Apache Combined line without the referer and user-agent pair.
-func FormatNginx(e Entry) string {
-	return fmt.Sprintf("%s - - [%s] %q %s %s",
+// FormatApacheCommon renders Apache Common Log Format with a trailing request ID.
+func FormatApacheCommon(e Entry) string {
+	return fmt.Sprintf("%s - - [%s] %q %s %s %q",
 		orDash(e.RemoteIP),
 		e.Time.Format(apacheTimeLayout),
 		orDash(e.Method)+" "+e.target()+" "+orDash(e.Protocol),
 		statusField(e.Status),
 		bytesField(e.Bytes),
+		orDash(e.RequestID),
+	)
+}
+
+// FormatNginx renders the Nginx combined-style access line with a trailing request ID.
+func FormatNginx(e Entry) string {
+	return fmt.Sprintf("%s - - [%s] %q %s %s %q %q %q",
+		orDash(e.RemoteIP),
+		e.Time.Format(apacheTimeLayout),
+		orDash(e.Method)+" "+e.target()+" "+orDash(e.Protocol),
+		statusField(e.Status),
+		bytesField(e.Bytes),
+		orDash(e.Referer),
+		orDash(e.UserAgent),
+		orDash(e.RequestID),
 	)
 }
 
@@ -133,26 +148,28 @@ func FormatNginx(e Entry) string {
 // by the AI.md PART 11 example and is preserved by declaring the
 // struct fields in that order.
 type accessJSON struct {
-	IP     string `json:"ip"`
-	Time   string `json:"time"`
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Status int    `json:"status"`
-	Size   int64  `json:"size"`
-	UA     string `json:"ua"`
+	IP        string `json:"ip"`
+	Time      string `json:"time"`
+	Method    string `json:"method"`
+	Path      string `json:"path"`
+	Status    int    `json:"status"`
+	Size      int64  `json:"size"`
+	UA        string `json:"ua"`
+	RequestID string `json:"request_id"`
 }
 
 // FormatAccessJSON renders an entry as a single JSON access-log
 // record with the exact key set and order the spec shows.
 func FormatAccessJSON(e Entry) ([]byte, error) {
 	rec := accessJSON{
-		IP:     sanitize(e.RemoteIP),
-		Time:   e.Time.UTC().Format(time.RFC3339),
-		Method: sanitize(e.Method),
-		Path:   e.target(),
-		Status: e.Status,
-		Size:   e.Bytes,
-		UA:     sanitize(e.UserAgent),
+		IP:        sanitize(e.RemoteIP),
+		Time:      e.Time.UTC().Format(time.RFC3339),
+		Method:    sanitize(e.Method),
+		Path:      e.target(),
+		Status:    e.Status,
+		Size:      e.Bytes,
+		UA:        sanitize(e.UserAgent),
+		RequestID: sanitize(e.RequestID),
 	}
 	out, err := json.Marshal(rec)
 	if err != nil {
@@ -193,6 +210,43 @@ func FormatCustom(tmpl string, e Entry) string {
 		i += end + 1
 	}
 	return b.String()
+}
+
+// FormatCustomAccess appends the request ID when the custom layout omits it.
+func FormatCustomAccess(tmpl string, e Entry) string {
+	line := FormatCustom(tmpl, e)
+	if strings.Contains(tmpl, "{request_id}") {
+		return line
+	}
+	return line + " request_id=" + orDash(e.RequestID)
+}
+
+// ValidateCustomFormat rejects malformed braces and placeholders that are
+// not part of the custom access-log variable table in AI.md PART 11.
+func ValidateCustomFormat(tmpl string) error {
+	if len(tmpl) == 0 || len(tmpl) > 4096 {
+		return errors.New("custom format length is invalid")
+	}
+	vars := customVars(Entry{})
+	for i := 0; i < len(tmpl); {
+		if tmpl[i] == '}' {
+			return errors.New("custom format has an unmatched closing brace")
+		}
+		if tmpl[i] != '{' {
+			i++
+			continue
+		}
+		end := strings.IndexByte(tmpl[i+1:], '}')
+		if end < 0 {
+			return errors.New("custom format has an unmatched opening brace")
+		}
+		name := tmpl[i+1 : i+1+end]
+		if _, ok := vars[name]; !ok {
+			return errors.New("custom format has an unknown variable")
+		}
+		i += end + 2
+	}
+	return nil
 }
 
 // customVars builds the substitution table for FormatCustom. Every

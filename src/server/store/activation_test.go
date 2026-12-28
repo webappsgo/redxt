@@ -31,7 +31,7 @@ func TestUserActivationConsumesTokenAndSetsPasswordAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.AccountStatus != model.StatusActive || got.PasswordHash != "argon2id-hash" || !got.PasswordChangedAt.Equal(now.Add(time.Minute)) {
+	if got.AccountStatus != model.StatusActive || !got.EmailVerified || got.PasswordHash != "argon2id-hash" || !got.PasswordChangedAt.Equal(now.Add(time.Minute)) {
 		t.Fatalf("activated user = %+v", got)
 	}
 	if err := s.ActivateUser(ctx, "sha256-digest", "other-hash", now.Add(2*time.Minute)); !errors.Is(err, ErrProofRequired) {

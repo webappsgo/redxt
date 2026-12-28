@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -75,7 +76,36 @@ func TestClusterDropInLoadsAfterOperatorDropIns(t *testing.T) {
 	}
 	cfg := DefaultConfig()
 	loadAreaDropIns(cfg, configDir)
-	if cfg.Server.Logs.Level != "debug" {
-		t.Fatalf("logs.level = %q, want cluster.yml value debug", cfg.Server.Logs.Level)
+	if cfg.Logs.Level != "debug" {
+		t.Fatalf("logs.level = %q, want cluster.yml value debug", cfg.Logs.Level)
+	}
+}
+
+func TestLoadAreaDropInsMigratesTopLevelOverlaySettings(t *testing.T) {
+	configDir := t.TempDir()
+	dir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "50-overlays.yml")
+	contents := "tor:\n  enabled: false\ni2p:\n  enabled: true\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	loadAreaDropIns(cfg, configDir)
+	if cfg.Server.Tor.Enabled {
+		t.Fatal("top-level tor.enabled = true, want migrated false")
+	}
+	if !cfg.Server.I2P.Enabled {
+		t.Fatalf("migrated i2p settings = %+v, want enabled", cfg.Server.I2P)
+	}
+	migrated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(migrated), "server:\n    tor:") || !strings.Contains(string(migrated), "i2p:") || strings.Contains(string(migrated), "\ntor:") {
+		t.Fatalf("drop-in was not migrated to the server area:\n%s", migrated)
 	}
 }

@@ -30,6 +30,20 @@ func TestIsOwnOriginUsesConfiguredAndSelfIdentities(t *testing.T) {
 	}
 }
 
+func TestIsOwnOriginRecognizesOverlayOriginsWithoutListenerPort(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	resolver := New(Options{
+		Listen: "0.0.0.0", Port: 8080,
+		OnionAddress: "hidden.onion", I2PAddress: "own.b32.i2p",
+		SkipPublicIPDetection: true,
+	})
+	for _, origin := range []string{"http://hidden.onion", "http://own.b32.i2p"} {
+		if !resolver.IsOwnOrigin(origin, nil) {
+			t.Errorf("IsOwnOrigin(%q) = false, want overlay origin", origin)
+		}
+	}
+}
+
 func TestIsOwnOriginUsesConfiguredPublicAndDomainOrigins(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	resolver := New(Options{

@@ -44,7 +44,7 @@ func TestDNSClientGroupsAPIReplacesGroupsAndAppliesOverrides(t *testing.T) {
 		t.Fatalf("GET client groups = %d %s", read.Code, read.Body.String())
 	}
 	invalid := request(http.MethodPatch, `{"groups":[{"name":"bad","match_type":"subnet","match_value":"192.168.4.1/24","primary":{"profile":"cloudflare-standard","transport":"udp"},"secondary":{"profile":"google","transport":"udp"}}]}`)
-	if invalid.Code != http.StatusBadRequest || len(applied) != 1 || applied[0].Name != "office" {
+	if invalid.Code != http.StatusUnprocessableEntity || len(applied) != 1 || applied[0].Name != "office" {
 		t.Fatalf("invalid PATCH client groups = %d %s; active groups=%+v", invalid.Code, invalid.Body.String(), applied)
 	}
 	unknown := request(http.MethodPatch, `{"groups":[],"unknown":true}`)

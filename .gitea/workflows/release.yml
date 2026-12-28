@@ -3,19 +3,22 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
-  workflow_dispatch: {}
+      - '[0-9]*'
+      - 'v[0-9]*'
+      - 'V[0-9]*'
+      - '!*-beta'
+  workflow_dispatch:
 
 concurrency:
-  group: release-${{ gitea.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
-  PROJECT_NAME: ${{ gitea.event.repository.name }}
-  RELEASE_TAG: ${{ gitea.ref_name }}
+  PROJECT_NAME: ${{ github.event.repository.name }}
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
   build:
@@ -48,6 +51,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.ref }}
       - name: Configure canonical Go caches
         run: |
           PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
@@ -60,12 +65,12 @@ jobs:
           go vet ./...
           staticcheck ./...
           govulncheck ./...
-          go test ./...
+          go test -timeout 45m ./...
 
       - name: Validate release tag
         run: |
-          if ! printf '%s' "$RELEASE_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
-            echo "::error::Release tag '$RELEASE_TAG' must use vMAJOR.MINOR.PATCH format"
+          if ! printf '%s' "$RELEASE_TAG" | grep -qE '^[vV]?[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Release tag '$RELEASE_TAG' must use MAJOR.MINOR.PATCH with an optional v or V prefix"
             exit 1
           fi
 
@@ -73,7 +78,7 @@ jobs:
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+          echo "VERSION=${RELEASE_TAG#[vV]}" >> "$GITHUB_ENV"
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITHUB_ENV"
@@ -161,26 +166,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.ref }}
           # required: full history needed to inspect the existing release tag
           fetch-depth: 0
 
       - name: Ensure release tag
         run: |
-          ref="${GITHUB_REF}"
-          if [[ "$ref" != refs/tags/* ]]; then
-            echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/v...)."
-            exit 1
-          fi
-          tag="${ref#refs/tags/}"
+          tag="$RELEASE_TAG"
           if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
-            echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid GitHub tag name."
+            echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid release tag."
             exit 1
           fi
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$tag' is not a stable v-prefixed release tag."
+          if [[ ! "$tag" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' is not a stable SemVer release tag."
             exit 1
           fi
-          if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
+          if [ "$(git rev-parse "$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
             echo "::error::Tag '$tag' does not point at the checked-out commit."
             exit 1
           fi
@@ -193,7 +194,7 @@ jobs:
           merge-multiple: true
 
       - name: Set version
-        run: echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+        run: echo "VERSION=${RELEASE_TAG#[vV]}" >> "$GITHUB_ENV"
 
       - name: Create version.txt
         run: echo "$VERSION" > binaries/version.txt

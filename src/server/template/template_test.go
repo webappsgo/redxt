@@ -571,11 +571,15 @@ func TestDPOPageUsesTheSharedPageShell(t *testing.T) {
 type loginPayload struct {
 	RegistrationOpen  bool
 	ExternalProviders []loginProviderLink
+	ChooserProviders  []loginProviderLink
+	LDAPProvider      string
+	LDAPDisplayName   string
 }
 
 type loginProviderLink struct {
 	Name        string
 	DisplayName string
+	Path        string
 }
 
 type accountUser struct {

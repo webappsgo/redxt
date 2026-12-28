@@ -301,9 +301,13 @@
     const appScope = new URL('/', window.location.href).href;
     try {
       const registrations = await navigator.serviceWorker.getRegistrations();
-      await Promise.allSettled(registrations
-        .filter(registration => registration.scope === appScope)
-        .map(registration => registration.unregister()));
+      const appRegistrations = registrations.filter(registration => registration.scope === appScope);
+      const workers = new Set([
+        navigator.serviceWorker.controller,
+        ...appRegistrations.flatMap(registration => [registration.active, registration.waiting, registration.installing]),
+      ].filter(Boolean));
+      await Promise.allSettled(Array.from(workers, worker => disableWorker(worker)));
+      await Promise.allSettled(appRegistrations.map(registration => registration.unregister()));
     } catch (_) {
       // Registration storage may be unavailable; cache cleanup still proceeds.
     }
@@ -314,6 +318,27 @@
     } catch (_) {
       // Cache storage may be unavailable; the page remains usable without a service worker.
     }
+  }
+
+  function disableWorker(worker) {
+    return new Promise(resolve => {
+      const channel = new MessageChannel();
+      const finish = () => {
+        window.clearTimeout(timeout);
+        channel.port1.close();
+        resolve();
+      };
+      const timeout = window.setTimeout(finish, 2000);
+      channel.port1.onmessage = event => {
+        if (event.data?.type !== 'OFFLINE_DISABLED') return;
+        finish();
+      };
+      try {
+        worker.postMessage({ type: 'DISABLE_OFFLINE' }, [channel.port2]);
+      } catch (_) {
+        finish();
+      }
+    });
   }
 
   function offlineStrings() {

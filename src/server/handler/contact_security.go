@@ -88,6 +88,10 @@ type contactReviewResponse struct {
 }
 
 func (h *Handler) webContact(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiContact(w, r)
+		return
+	}
 	if !h.config.Server.Pages.Contact.Enabled {
 		http.NotFound(w, r)
 		return
@@ -124,10 +128,14 @@ func (h *Handler) webContact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	form.FormToken = formToken
-	h.renderContact(w, r, securityFormPage{Mode: "form", Form: form, CaptchaID: captchaID, CaptchaQuestion: question, AbuseEmail: h.publicAbuseEmail()})
+	h.renderContact(w, r, securityFormPage{Mode: "form", Form: form, CaptchaID: captchaID, CaptchaQuestion: question, AbuseEmail: h.publicAbuseEmailForRequest(r)})
 }
 
 func (h *Handler) webContactReceived(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiContactReceived(w, r)
+		return
+	}
 	if !h.config.Server.Pages.Contact.Enabled {
 		http.NotFound(w, r)
 		return
@@ -139,17 +147,25 @@ func (h *Handler) webContactReceived(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) apiContactReceived(w http.ResponseWriter, r *http.Request) {
+	if !h.config.Server.Pages.Contact.Enabled {
+		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+		return
+	}
+	_ = apierror.SendOK(w, map[string]string{"message": h.config.Server.Pages.Contact.SuccessMessage})
+}
+
 func (h *Handler) webSecurityReportReceived(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiSecurityReportReceived(w, r)
+		return
+	}
 	if !h.config.Server.Pages.Contact.Enabled {
 		http.NotFound(w, r)
 		return
 	}
-	trackingID := r.URL.Query().Get("tracking_id")
-	if len(trackingID) != 20 || !strings.HasPrefix(trackingID, "sec_") {
-		http.NotFound(w, r)
-		return
-	}
-	if _, err := hex.DecodeString(strings.TrimPrefix(trackingID, "sec_")); err != nil {
+	trackingID, ok := securityReportTrackingID(r)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -161,9 +177,36 @@ func (h *Handler) webSecurityReportReceived(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (h *Handler) apiSecurityReportReceived(w http.ResponseWriter, r *http.Request) {
+	if !h.config.Server.Pages.Contact.Enabled {
+		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+		return
+	}
+	trackingID, ok := securityReportTrackingID(r)
+	if !ok {
+		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
+		return
+	}
+	_ = apierror.SendOK(w, map[string]any{
+		"tracking_id": trackingID,
+		"ack_sent":    r.URL.Query().Get("ack_sent") == "1",
+	})
+}
+
+func securityReportTrackingID(r *http.Request) (string, bool) {
+	trackingID := r.URL.Query().Get("tracking_id")
+	if len(trackingID) != 20 || !strings.HasPrefix(trackingID, "sec_") {
+		return "", false
+	}
+	if _, err := hex.DecodeString(strings.TrimPrefix(trackingID, "sec_")); err != nil {
+		return "", false
+	}
+	return trackingID, true
+}
+
 func (h *Handler) webContactChooser(w http.ResponseWriter, r *http.Request) {
 	lang := h.requestLanguage(w, r)
-	h.renderContact(w, r, securityFormPage{Mode: "chooser", AbuseEmail: h.publicAbuseEmail(), Types: []contactTypeLink{
+	h.renderContact(w, r, securityFormPage{Mode: "chooser", AbuseEmail: h.publicAbuseEmailForRequest(r), Types: []contactTypeLink{
 		{Name: i18n.Translate(lang, "public.security.report_abuse"), Path: "/server/contact?type=abuse"},
 		{Name: i18n.Translate(lang, "public.security.send_dmca"), Path: "/server/contact?type=dmca"},
 		{Name: i18n.Translate(lang, "public.security.privacy_request"), Path: "/server/contact?type=privacy"},
@@ -224,7 +267,7 @@ func (h *Handler) apiContact(w http.ResponseWriter, r *http.Request) {
 		"fields": fields, "captcha": map[string]string{"provider": "simple", "captcha_id": id, "question": question},
 		"form_token": token, "types": types,
 		"security_url": h.absoluteURL(r, "/server/security"),
-		"abuse_email":  h.publicAbuseEmail(),
+		"abuse_email":  h.publicAbuseEmailForRequest(r),
 	})
 }
 
@@ -1175,6 +1218,10 @@ func (h *Handler) webSecurityReportStatus(w http.ResponseWriter, r *http.Request
 	if r.Method == http.MethodHead {
 		w = headOnlyResponseWriter{ResponseWriter: w}
 	}
+	if wantsFrontendJSON(r) {
+		_ = apierror.SendErrorCode(w, apierror.CodeNotAcceptable)
+		return
+	}
 	if h.securityStatus == nil {
 		http.NotFound(w, r)
 		return
@@ -1220,6 +1267,23 @@ func (h *Handler) publicAbuseEmail() string {
 		return email
 	}
 	return strings.TrimSpace(h.config.Server.Contact.General.Email)
+}
+
+func (h *Handler) publicAbuseEmailForRequest(r *http.Request) string {
+	origin := ""
+	if h.resolveOrigin != nil {
+		_, origin = h.resolveOrigin(r)
+	}
+	if origin == "" && r != nil {
+		origin = "http://" + r.Host
+	}
+	if strings.HasSuffix(strings.ToLower(requestHost(origin)), ".onion") {
+		return strings.TrimSpace(h.config.Server.Tor.ContactEmail)
+	}
+	if isI2POrigin(origin) {
+		return ""
+	}
+	return h.publicAbuseEmail()
 }
 
 func (h *Handler) generalRecipient(kind string) string {

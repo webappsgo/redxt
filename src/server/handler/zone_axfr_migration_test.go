@@ -43,8 +43,8 @@ func TestBINDAXFRMigrationBlocksPrivateTargetsByDefault(t *testing.T) {
 	request.AddCookie(cookie)
 	response := httptest.NewRecorder()
 	ts.mux.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("private migration target: status = %d (%s), want 400", response.Code, response.Body.String())
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("private migration target: status = %d (%s), want 422", response.Code, response.Body.String())
 	}
 	if strings.Contains(response.Body.String(), secret) {
 		t.Fatal("migration error exposed the request TSIG secret")

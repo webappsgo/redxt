@@ -13,6 +13,7 @@ package service
 
 import (
 	"os/exec"
+	"path/filepath"
 )
 
 // Logger is the subset of *logging.Logger this package needs. A narrow
@@ -100,10 +101,11 @@ type Context struct {
 	AppName string
 	// BinaryPath is the absolute path the unit file execs.
 	BinaryPath string
-	// ConfigDir, DataDir, CacheDir, LogDir, BackupDir are the resolved
+	// ConfigDir, DataDir, DBDir, CacheDir, LogDir and BackupDir are the resolved
 	// privileged-mode directories (paths.Paths fields for a privileged run).
 	ConfigDir string
 	DataDir   string
+	DBDir     string
 	CacheDir  string
 	LogDir    string
 	BackupDir string
@@ -130,12 +132,20 @@ func (c Context) serviceName() string {
 	return c.InternalName
 }
 
-// plistName returns the reverse-DNS style launchd label derived from
-// InternalOrg/InternalName, e.g. "org.webappsgo.redxt". AI.md PART 24/25
-// reference {plist_name} without dictating its exact format; reverse-DNS
-// is the documented launchd convention.
+func (c Context) databaseDir() string {
+	if c.DBDir != "" {
+		return filepath.Clean(c.DBDir)
+	}
+	if c.DataDir != "" {
+		return filepath.Join(c.DataDir, "db")
+	}
+	return ""
+}
+
+// plistName returns the launchd label derived from the stable internal
+// identifiers using the format defined by AI.md PART 0.
 func (c Context) plistName() string {
-	return "org." + c.InternalOrg + "." + c.serviceName()
+	return "io.github." + c.InternalOrg + "." + c.serviceName()
 }
 
 // Manager drives service install/uninstall/status for the detected

@@ -267,7 +267,7 @@ func TestSetupAPIConfigStepValidatesAndPersists(t *testing.T) {
 	if err != nil || progress.Config != "done" {
 		t.Fatalf("setup progress = %+v, error = %v", progress, err)
 	}
-	if got := request("/setup/config", `{"application_name":"DNS Service","fqdn":"invalid","mode":"production"}`); got.Code != http.StatusBadRequest {
+	if got := request("/setup/config", `{"application_name":"DNS Service","fqdn":"invalid","mode":"production"}`); got.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid FQDN response = %d %s; want validation failure", got.Code, got.Body.String())
 	}
 }

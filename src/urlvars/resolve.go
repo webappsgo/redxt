@@ -138,6 +138,8 @@ type Options struct {
 	TrustedProxies config.TrustedProxies
 	// OnionAddress is tor.onion_address; empty disables Tor detection.
 	OnionAddress string
+	// I2PAddress is the published .b32.i2p address; empty disables I2P detection.
+	I2PAddress string
 	// Mode is the resolved application mode. Anything other than
 	// production is treated as development for host validation.
 	Mode mode.Mode
@@ -193,6 +195,7 @@ type Resolver struct {
 	httpsPort          string
 	baseURL            string
 	onion              string
+	i2p                string
 	appMode            mode.Mode
 	projectName        string
 
@@ -241,6 +244,7 @@ func New(opts Options) *Resolver {
 		learnedProxyScheme:   normalizeScheme(opts.LearnedProxyScheme),
 		httpsServing:         opts.HTTPSServing,
 		onion:                strings.ToLower(strings.TrimSpace(opts.OnionAddress)),
+		i2p:                  strings.ToLower(strings.TrimSpace(opts.I2PAddress)),
 		appMode:              opts.Mode,
 		projectName:          strings.TrimSpace(opts.ProjectName),
 		hostname:             strings.TrimSpace(opts.Hostname),
@@ -401,8 +405,11 @@ func (r *Resolver) URLVars(req *http.Request) (proto, fqdn, port string) {
 	reqHost, reqPort := splitHostPort(req.Host)
 
 	// Priority 0: a Tor request bypasses the proxy-header gate entirely.
-	if r.isOnion(reqHost) {
-		return ProtoHTTP, r.onion, ""
+	if address := r.onionAddressForHost(reqHost); address != "" {
+		return ProtoHTTP, address, ""
+	}
+	if address := r.i2PAddressForHost(reqHost); address != "" {
+		return ProtoHTTP, address, ""
 	}
 
 	trusted := r.IsTrustedProxy(req.RemoteAddr)
@@ -438,8 +445,8 @@ func (r *Resolver) URLVars(req *http.Request) (proto, fqdn, port string) {
 		return proto, "", ""
 	}
 
-	if r.isOnion(fqdn) {
-		return ProtoHTTP, r.onion, ""
+	if address := r.onionAddressForHost(fqdn); address != "" {
+		return ProtoHTTP, address, ""
 	}
 
 	fqdn = r.observe(fqdn, fromProxy)
@@ -714,11 +721,37 @@ func (r *Resolver) resolvePort(req *http.Request, trusted bool, hostPort string)
 }
 
 // isOnion reports whether host is the configured Tor hidden service.
-func (r *Resolver) isOnion(host string) bool {
-	if r.onion == "" || host == "" {
-		return false
+func (r *Resolver) onionAddressForHost(host string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.onion == "" || host == "" || !strings.EqualFold(strings.TrimSuffix(host, "."), r.onion) {
+		return ""
 	}
-	return strings.EqualFold(strings.TrimSuffix(host, "."), r.onion)
+	return r.onion
+}
+
+// SetOnionAddress publishes the active hidden-service address to request resolution.
+func (r *Resolver) SetOnionAddress(address string) {
+	r.mu.Lock()
+	r.onion = strings.ToLower(strings.TrimSpace(address))
+	r.mu.Unlock()
+}
+
+func (r *Resolver) i2PAddressForHost(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" || !strings.HasSuffix(host, ".i2p") {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.i2p
+}
+
+// SetI2PAddress publishes the active eepsite address to request resolution.
+func (r *Resolver) SetI2PAddress(address string) {
+	r.mu.Lock()
+	r.i2p = strings.ToLower(strings.TrimSpace(address))
+	r.mu.Unlock()
 }
 
 // BuildURL returns the absolute URL for path, using the request's

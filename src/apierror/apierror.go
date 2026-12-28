@@ -26,6 +26,8 @@ const (
 	CodeValidationFailed = "VALIDATION_FAILED"
 	// CodeUnauthorized reports a request that carried no usable credentials.
 	CodeUnauthorized = "UNAUTHORIZED"
+	// CodeInvalidCredentials hides LDAP username, password, and account-state failures.
+	CodeInvalidCredentials = "INVALID_CREDENTIALS"
 	// CodeTokenExpired reports a credential that is no longer valid due to age.
 	CodeTokenExpired = "TOKEN_EXPIRED"
 	// CodeTokenInvalid reports a credential that failed verification.
@@ -56,6 +58,8 @@ const (
 	CodeInvalidActivation = "INVALID_ACTIVATION"
 	// CodeMethodNotAllowed reports an HTTP method the route does not accept.
 	CodeMethodNotAllowed = "METHOD_NOT_ALLOWED"
+	// CodeNotAcceptable reports that a page has no representation for the requested format.
+	CodeNotAcceptable = "NOT_ACCEPTABLE"
 	// CodeConflict reports a uniqueness or state conflict with an existing resource.
 	CodeConflict = "CONFLICT"
 	// CodeClusterNotReady reports that cluster prerequisites are not complete.
@@ -104,11 +108,13 @@ type Response struct {
 // http.StatusInternalServerError.
 func HTTPStatus(code string) int {
 	switch code {
-	case CodeBadRequest, CodeValidationFailed, CodeInvalidVerificationToken, CodeDomainLimit:
+	case CodeBadRequest, CodeInvalidVerificationToken, CodeDomainLimit:
 		return http.StatusBadRequest
+	case CodeValidationFailed:
+		return http.StatusUnprocessableEntity
 	case CodeRecipientRequired:
 		return http.StatusUnprocessableEntity
-	case CodeUnauthorized, CodeTokenExpired, CodeTokenInvalid, CodeTokenRevoked, CodeTwoFactorRequired, CodeTwoFactorInvalid, CodeReauthenticationRequired:
+	case CodeUnauthorized, CodeInvalidCredentials, CodeTokenExpired, CodeTokenInvalid, CodeTokenRevoked, CodeTwoFactorRequired, CodeTwoFactorInvalid, CodeReauthenticationRequired:
 		return http.StatusUnauthorized
 	case CodeForbidden, CodeAccountLocked:
 		return http.StatusForbidden
@@ -116,6 +122,8 @@ func HTTPStatus(code string) int {
 		return http.StatusNotFound
 	case CodeMethodNotAllowed:
 		return http.StatusMethodNotAllowed
+	case CodeNotAcceptable:
+		return http.StatusNotAcceptable
 	case CodeConflict, CodeSetupStepOrder, CodeOrgOwnershipTransferRequired, CodeClusterNotReady:
 		return http.StatusConflict
 	case CodeRateLimited:
@@ -142,6 +150,8 @@ func DefaultMessage(code string) string {
 		return "Validation failed"
 	case CodeUnauthorized:
 		return "Authentication required"
+	case CodeInvalidCredentials:
+		return "Invalid credentials"
 	case CodeTokenExpired:
 		return "Token has expired"
 	case CodeTokenInvalid:
@@ -168,6 +178,8 @@ func DefaultMessage(code string) string {
 		return "Resource not found"
 	case CodeMethodNotAllowed:
 		return "Method not allowed"
+	case CodeNotAcceptable:
+		return "No representation matches the Accept header"
 	case CodeConflict:
 		return "Resource already exists"
 	case CodeClusterNotReady:

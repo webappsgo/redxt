@@ -20,20 +20,24 @@ const (
 )
 
 type logPageData struct {
-	Type         string
-	Types        []string
-	Search       string
-	Lines        []string
-	Page         int
-	PageDisplay  string
-	Pages        int
-	PagesDisplay string
-	Previous     int
-	Next         int
-	Limit        int
-	LimitOptions []logLimitOption
-	CanClear     bool
-	AutoRefresh  bool
+	Type          string
+	Types         []string
+	Search        string
+	Since         string
+	Until         string
+	ExportLimit   int
+	ExportFormats []string
+	Lines         []string
+	Page          int
+	PageDisplay   string
+	Pages         int
+	PagesDisplay  string
+	Previous      int
+	Next          int
+	Limit         int
+	LimitOptions  []logLimitOption
+	CanClear      bool
+	AutoRefresh   bool
 }
 
 type logLimitOption struct {
@@ -42,9 +46,10 @@ type logLimitOption struct {
 }
 
 func (h *Handler) logTypes() map[string]string {
-	logs := h.config.Server.Logs
+	logs := h.config.Logs
 	result := map[string]string{
 		"access":   logs.Access.Filename,
+		"server":   logs.Server.Filename,
 		"error":    logs.Error.Filename,
 		"audit":    logs.Audit.Filename,
 		"security": logs.Security.Filename,
@@ -82,14 +87,43 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
-	kind := r.URL.Query().Get("type")
+	kind := r.PathValue("type")
+	if kind == "" {
+		kind = r.URL.Query().Get("type")
+	}
 	if r.URL.Path == h.config.AdminBasePath()+"/logs/audit" {
 		kind = "audit"
 	}
-	if _, ok := h.logPath(kind); !ok {
+	if kind == "" {
 		kind = "access"
 	}
-	data := logPageData{Type: kind, Search: strings.TrimSpace(r.URL.Query().Get("search")), Page: 1, Limit: 100, CanClear: kind != "audit", AutoRefresh: r.URL.Query().Get("refresh") == "1"}
+	if _, ok := h.logPath(kind); !ok {
+		http.NotFound(w, r)
+		return
+	}
+	q := r.URL.Query().Get("q")
+	if q == "" {
+		q = r.URL.Query().Get("search")
+	}
+	data := logPageData{Type: kind, Search: q, Since: r.URL.Query().Get("since"), Until: r.URL.Query().Get("until"), ExportLimit: 100000, Page: 1, Limit: 100, CanClear: kind != "audit", AutoRefresh: r.URL.Query().Get("refresh") == "1"}
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > maxLogExportEntries {
+			h.renderErr(w, r, http.StatusUnprocessableEntity, "adminlogs", h.translate(w, r, "admin_logs.title"), data, h.translate(w, r, "admin_logs.filter_error"))
+			return
+		}
+		data.ExportLimit = limit
+	}
+	since, err := parseOptionalUTC(data.Since)
+	if err != nil {
+		h.renderErr(w, r, http.StatusUnprocessableEntity, "adminlogs", h.translate(w, r, "admin_logs.title"), data, h.translate(w, r, "admin_logs.filter_error"))
+		return
+	}
+	until, err := parseOptionalUTC(data.Until)
+	if err != nil || !since.IsZero() && !until.IsZero() && since.After(until) {
+		h.renderErr(w, r, http.StatusUnprocessableEntity, "adminlogs", h.translate(w, r, "admin_logs.title"), data, h.translate(w, r, "admin_logs.filter_error"))
+		return
+	}
 	lang := requestLanguage(h.config, w, r)
 	for _, limit := range []int{100, 500, 1000} {
 		data.LimitOptions = append(data.LimitOptions, logLimitOption{Value: limit, Display: commonformat.CountInLanguage(int64(limit), lang)})
@@ -104,6 +138,10 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 		data.Types = append(data.Types, name)
 	}
 	sort.Strings(data.Types)
+	data.ExportFormats = []string{"text", "json"}
+	if kind == "security" && h.config.Logs.Security.Format == "cef" {
+		data.ExportFormats = append(data.ExportFormats, "cef")
+	}
 	if requested, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && requested > 0 {
 		data.Page = requested
 	}
@@ -117,9 +155,11 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 			scanner.Buffer(make([]byte, 64*1024), 1<<20)
 			for scanner.Scan() {
 				line := scanner.Text()
-				if data.Search == "" || strings.Contains(strings.ToLower(line), strings.ToLower(data.Search)) {
-					data.Lines = append(data.Lines, line)
+				at, hasTime := logLineTime(line)
+				if data.Search != "" && !strings.Contains(line, data.Search) || !since.IsZero() && (!hasTime || at.Before(since)) || !until.IsZero() && (!hasTime || at.After(until)) {
+					continue
 				}
+				data.Lines = append(data.Lines, line)
 			}
 			_ = f.Close()
 		}
@@ -129,6 +169,9 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(data.Lines) > data.Limit {
 		data.Lines = data.Lines[len(data.Lines)-data.Limit:]
+	}
+	for left, right := 0, len(data.Lines)-1; left < right; left, right = left+1, right-1 {
+		data.Lines[left], data.Lines[right] = data.Lines[right], data.Lines[left]
 	}
 	data.Pages = (len(data.Lines) + logPageSize - 1) / logPageSize
 	if data.Pages == 0 {
@@ -157,7 +200,7 @@ func (h *Handler) downloadLog(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireAdmin(w, r); !ok {
 		return
 	}
-	kind := r.URL.Query().Get("type")
+	kind := r.PathValue("type")
 	path, ok := h.logPath(kind)
 	if !ok {
 		http.NotFound(w, r)
@@ -171,6 +214,7 @@ func (h *Handler) downloadLog(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = f.Close() }()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(path)))
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, io.LimitReader(f, 64<<20))
 }
 
@@ -200,5 +244,5 @@ func (h *Handler) clearLog(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, h.translate(w, r, "admin_logs.clear_error"), http.StatusInternalServerError)
 		return
 	}
-	redirect(w, r, h.config.AdminBasePath()+"/logs?type="+kind)
+	redirect(w, r, h.config.AdminBasePath()+"/logs/"+kind)
 }

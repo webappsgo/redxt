@@ -56,16 +56,18 @@ func TestNegotiateFrontend(t *testing.T) {
 		want   Format
 		reason string
 	}{
-		{path: "/jokes/random", accept: "text/html", agent: "curl/8.5.0", want: FormatHTML, reason: "priority 1 Accept text/html beats curl"},
-		{path: "/jokes/random", accept: "text/html,application/xhtml+xml;q=0.9", agent: "", want: FormatHTML, reason: "priority 1 with a multi-entry Accept"},
-		{path: "/jokes/random", accept: "text/plain", agent: "Mozilla/5.0 Firefox/121.0", want: FormatText, reason: "priority 2 Accept text/plain beats browser"},
-		{path: "/jokes/random", accept: "", agent: "Mozilla/5.0 Firefox/121.0", want: FormatHTML, reason: "priority 3 browser user-agent"},
-		{path: "/jokes/random", accept: "", agent: "Lynx/2.8.9rel.1", want: FormatHTML, reason: "priority 3 text browsers get no-JS HTML"},
-		{path: "/jokes/random", accept: "", agent: "curl/8.5.0", want: FormatText, reason: "priority 4 curl"},
-		{path: "/jokes/random", accept: "*/*", agent: "Wget/1.21.4", want: FormatText, reason: "priority 4 wildcard accept, http tool"},
-		{path: "/jokes/random", accept: "", agent: "", want: FormatHTML, reason: "priority 5 missing user-agent defaults to html"},
-		{path: "/jokes/random", accept: "", agent: "SomeUnknownAgent/1.0", want: FormatHTML, reason: "priority 5 default"},
-		{path: "/jokes/random", accept: "application/json", agent: "Mozilla/5.0 Firefox/121.0", want: FormatHTML, reason: "priority 5 default, frontend chain has no JSON step"},
+		{path: "/jokes/random", accept: "text/html", agent: "curl/8.5.0", want: FormatHTML, reason: "priority 2 Accept text/html beats curl"},
+		{path: "/jokes/random", accept: "text/html,application/xhtml+xml;q=0.9", agent: "", want: FormatHTML, reason: "priority 2 with a multi-entry Accept"},
+		{path: "/jokes/random", accept: "text/plain", agent: "Mozilla/5.0 Firefox/121.0", want: FormatText, reason: "priority 3 Accept text/plain beats browser"},
+		{path: "/jokes/random", accept: "", agent: "Mozilla/5.0 Firefox/121.0", want: FormatHTML, reason: "priority 5 browser user-agent"},
+		{path: "/jokes/random", accept: "", agent: "Lynx/2.8.9rel.1", want: FormatHTML, reason: "priority 5 text browsers get no-JS HTML"},
+		{path: "/jokes/random", accept: "", agent: "curl/8.5.0", want: FormatText, reason: "priority 6 curl"},
+		{path: "/jokes/random", accept: "*/*", agent: "Wget/1.21.4", want: FormatText, reason: "priority 6 wildcard accept, http tool"},
+		{path: "/jokes/random", accept: "", agent: "", want: FormatHTML, reason: "priority 7 missing user-agent defaults to html"},
+		{path: "/jokes/random", accept: "", agent: "SomeUnknownAgent/1.0", want: FormatHTML, reason: "priority 7 default"},
+		{path: "/jokes/random", accept: "application/json", agent: "Mozilla/5.0 Firefox/121.0", want: FormatJSON, reason: "priority 1 explicit JSON beats browser detection"},
+		{path: "/jokes/random", accept: "application/json", agent: "curl/8.5.0", want: FormatJSON, reason: "priority 1 explicit JSON beats HTTP tool detection"},
+		{path: "/jokes/random", accept: "application/json;q=0", agent: "Mozilla/5.0 Firefox/121.0", want: FormatHTML, reason: "q zero means JSON was not explicitly accepted"},
 		{path: "/jokes/random.txt", accept: "", agent: "Mozilla/5.0 Firefox/121.0", want: FormatHTML, reason: "frontend routes do not honor the .txt extension"},
 	}
 
@@ -92,6 +94,8 @@ func TestAcceptsMediaType(t *testing.T) {
 		{accept: "application/json;q=0", mediaType: "application/json", want: false, reason: "zero quality is not acceptable"},
 		{accept: "application/json; charset=utf-8; Q=0.000", mediaType: "application/json", want: false, reason: "zero quality with other parameters is not acceptable"},
 		{accept: "application/json;q=0.5", mediaType: "application/json", want: true, reason: "positive quality remains acceptable"},
+		{accept: `application/json;q="0.5"`, mediaType: "application/json", want: true, reason: "quoted quality parameter is parsed"},
+		{accept: "application/json;q=invalid", mediaType: "application/json", want: false, reason: "invalid quality parameter is rejected"},
 		{accept: "  TEXT/PLAIN  ", mediaType: "text/plain", want: true, reason: "case and padding insensitive"},
 		{accept: "*/*", mediaType: "application/json", want: false, reason: "wildcard is not an explicit request"},
 		{accept: "application/jsonp", mediaType: "application/json", want: false, reason: "no prefix matching"},

@@ -63,7 +63,7 @@ func TestOrgBootProfileAPIEnforcesOwnershipAndReturnsSafeAssetMetadata(t *testin
 		"boot_selection": map[string]any{"path": "bootx64.efi", "windows_iso_asset_id": assetID}, "access_policy": map[string]string{},
 	})
 	invalidResponse := ts.doJSON(t, http.MethodPost, base, string(invalidWindowsISO), ownerCookie)
-	if invalidResponse.Code != http.StatusBadRequest {
+	if invalidResponse.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("profile accepted non-ISO Windows media: %d %s", invalidResponse.Code, invalidResponse.Body.String())
 	}
 	requestBody, _ := json.Marshal(map[string]any{

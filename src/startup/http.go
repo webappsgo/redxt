@@ -26,6 +26,7 @@ import (
 	"github.com/webappsgo/redxt/src/graphql"
 	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/metrics"
+	"github.com/webappsgo/redxt/src/notify"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/pwa"
 	"github.com/webappsgo/redxt/src/redirect"
@@ -324,6 +325,12 @@ func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handl
 			return s.URLVars.BuildURL(req, s.URLVars.BaseURLPrefix(req))
 		},
 		URLPath: func(req *http.Request, path string) string { return s.URLVars.BaseURLPrefix(req) + path },
+		IsMounted: func(condition string) bool {
+			if users != nil {
+				return users.ExternalAuthProviderCondition(condition)
+			}
+			return authProviderCondition(s.Config, condition)
+		},
 	}
 	var err error
 	if routes.SwaggerSpec, err = swagger.NewSpecHandler(specOptions); err != nil {
@@ -370,6 +377,50 @@ func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handl
 		return fmt.Errorf("build GraphiQL page: %w", err)
 	}
 	return nil
+}
+
+func authProviderCondition(cfg *config.Config, condition string) bool {
+	if cfg == nil {
+		return false
+	}
+	var family config.AuthProviderFamily
+	switch condition {
+	case "auth.oidc.has_enabled_provider":
+		family = cfg.Server.Auth.OIDC
+	case "auth.ldap.has_enabled_provider":
+		family = cfg.Server.Auth.LDAP
+	case "auth.saml.has_enabled_provider":
+		family = cfg.Server.Auth.SAML
+	default:
+		return true
+	}
+	if !family.Enabled {
+		return false
+	}
+	for _, provider := range family.Providers {
+		enabled, configured := provider["enabled"].(bool)
+		if (!configured || enabled) && authProviderConfigured(condition, provider) {
+			return true
+		}
+	}
+	return false
+}
+
+func authProviderConfigured(condition string, provider map[string]any) bool {
+	value := func(key string) string {
+		text, _ := provider[key].(string)
+		return strings.TrimSpace(text)
+	}
+	switch condition {
+	case "auth.oidc.has_enabled_provider":
+		return value("issuer") != "" && value("client_id") != "" && value("client_secret") != ""
+	case "auth.ldap.has_enabled_provider":
+		return value("name") != "" && value("server") != "" && value("base_dn") != "" && value("user_filter") != "" && (value("bind_dn") == "" || value("bind_password") != "")
+	case "auth.saml.has_enabled_provider":
+		return value("sp_entity_id") != "" && value("acs_url") != "" && (value("idp_metadata_url") != "" || value("idp_metadata_xml") != "")
+	default:
+		return true
+	}
 }
 
 func registerServerGraphQLResolvers(resolvers *graphql.Resolvers, healthAPI, autodiscover http.Handler) error {
@@ -596,6 +647,12 @@ func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Hand
 			return current != nil && current.MatchDomain(target)
 		}
 		opts.Blocklist.OnBlocked = s.Blocklists.RecordBlocked
+		opts.Blocklist.OnPolicyHit = func() {
+			_ = s.queueWebhookEvent(context.Background(), notify.WebhookEvent{
+				Role: "security", Event: "policy_hit", Subject: "HTTP request blocked by policy",
+				Body: "A blocked HTTP request matched a configured server policy.", Severity: "warning",
+			})
+		}
 		opts.Blocklist.Logf = func(ip, path string) {
 			s.Log.Warnf("Request blocked by blocklist client_ip=%s path=%q", ip, path)
 		}
@@ -661,7 +718,7 @@ func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Hand
 	if users != nil {
 		users.SetMCPDispatchMiddleware(chain)
 	}
-	metricsChain := metrics.Middleware(s.Metrics, s.Config.Server.Metrics.DurationBuckets, s.Config.Server.Metrics.SizeBuckets)
+	metricsChain := metrics.Middleware(s.Metrics, s.Config.Metrics.DurationBuckets, s.Config.Metrics.SizeBuckets)
 	return func(next http.Handler) http.Handler {
 		wrapped := next
 		if s.UsersDB != nil {
@@ -749,8 +806,10 @@ func mergeAdminRoutes(routes server.Routes, panel *admin.Handler, tlsManager *ss
 // (startMetrics is Step 16, ahead of Step 18), so this only decides
 // which per-service token gates each request.
 func (s *Server) mergeMetricsRoute(routes server.Routes) server.Routes {
-	routes.Metrics = metrics.NewHandler(s.Metrics, paths.ProjectName(), s.Config.Server.ApplicationName, s.MetricsLoki,
-		func() config.MetricsAuth { return s.Config.Server.Metrics.Auth })
+	metricsHandler := metrics.NewHandler(s.Metrics, paths.ProjectName(), s.Config.Server.ApplicationName,
+		func() config.MetricsAuth { return s.Config.Metrics.Auth })
+	metricsHandler.SetLokiStatus(s.Log.LokiStatus)
+	routes.Metrics = metricsHandler
 	return routes
 }
 

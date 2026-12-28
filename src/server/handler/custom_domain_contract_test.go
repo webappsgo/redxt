@@ -45,7 +45,7 @@ func TestCustomDomainVerificationAndSSLResponseContracts(t *testing.T) {
 	if err := json.Unmarshal(failed.Body.Bytes(), &failure); err != nil {
 		t.Fatal(err)
 	}
-	if failed.Code != http.StatusBadRequest || failure.OK || failure.Error != "VALIDATION_FAILED" ||
+	if failed.Code != http.StatusUnprocessableEntity || failure.OK || failure.Error != "VALIDATION_FAILED" ||
 		failure.Details["code"] != "TXT_RECORD_MISSING" || failure.Details["domain"] != "_verify.api.example.test" {
 		t.Fatalf("missing TXT verification response = %d %+v: %s", failed.Code, failure, failed.Body.String())
 	}

@@ -97,24 +97,21 @@ func TestIsHealthCheckPath(t *testing.T) {
 
 func TestAccessHealthCheckSuppression(t *testing.T) {
 	tests := []struct {
-		name            string
-		logHealthChecks bool
-		debug           bool
-		path            string
-		status          int
-		wantLogged      bool
+		name       string
+		debug      bool
+		path       string
+		status     int
+		wantLogged bool
 	}{
 		{name: "successful health check is suppressed", path: "/api/v1/server/healthz", status: 200, wantLogged: false},
 		{name: "failed health check is always logged", path: "/api/v1/server/healthz", status: 503, wantLogged: true},
-		{name: "health check logged when configured", logHealthChecks: true, path: "/healthz", status: 200, wantLogged: true},
-		{name: "health check logged in debug mode", debug: true, path: "/healthz", status: 200, wantLogged: true},
+		{name: "health check suppressed in debug mode", debug: true, path: "/healthz", status: 200, wantLogged: false},
 		{name: "ordinary request is logged", path: "/api/v1/zones", status: 200, wantLogged: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testLogs()
-			cfg.Access.LogHealthChecks = tc.logHealthChecks
 			logger, dir := newTestLogger(t, cfg, Options{Debug: tc.debug})
 
 			logger.Access(Entry{
@@ -287,8 +284,11 @@ func TestAccessJSONAndCustomFormats(t *testing.T) {
 		want   string
 	}{
 		{name: "json", format: FormatJSONName, want: `{"ip":"127.0.0.1",`},
-		{name: "nginx", format: FormatNginxName, want: `"GET /api/v1/zones HTTP/1.1" 200 12`},
+		{name: "apache", format: FormatApacheName, want: `"GET /api/v1/zones HTTP/1.1" 200 12 "-" "-" "req-9"`},
+		{name: "apache common", format: FormatApacheCommonName, want: `"GET /api/v1/zones HTTP/1.1" 200 12 "req-9"`},
+		{name: "nginx", format: FormatNginxName, want: `"GET /api/v1/zones HTTP/1.1" 200 12 "-" "-" "req-9"`},
 		{name: "custom", format: FormatCustomName, custom: "{remote_ip} {status} {request_id}", want: "127.0.0.1 200 req-9"},
+		{name: "custom adds request ID", format: FormatCustomName, custom: "{remote_ip} {status}", want: "127.0.0.1 200 request_id=req-9"},
 	}
 
 	for _, tc := range tests {
@@ -354,5 +354,23 @@ func TestParseLevel(t *testing.T) {
 				t.Errorf("parseLevel(%q) = %v, want %v", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestConfiguredLevelFollowsApplicationModeWhenUnset(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		want slog.Level
+	}{
+		{mode: "production", want: slog.LevelInfo},
+		{mode: "development", want: slog.LevelDebug},
+		{mode: "debug", want: slog.LevelDebug},
+	} {
+		if got := configuredLevel("", tc.mode); got != tc.want {
+			t.Errorf("configuredLevel(empty, %q) = %v, want %v", tc.mode, got, tc.want)
+		}
+	}
+	if got := configuredLevel("error", "development"); got != slog.LevelError {
+		t.Fatalf("explicit log level = %v, want %v", got, slog.LevelError)
 	}
 }

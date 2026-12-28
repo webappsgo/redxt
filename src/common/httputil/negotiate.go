@@ -1,6 +1,7 @@
 package httputil
 
 import (
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -55,31 +56,23 @@ func (f Format) ContentType() string {
 const TextExtension = ".txt"
 
 // acceptsMediaType reports whether the Accept header lists the given media
-// type. The header is comma-separated and each entry may carry parameters
-// after a semicolon (";q=0.9", ";charset=utf-8"), which are stripped
-// before comparison.
+// type, using the standard media-type parser for each range's parameters.
 //
 // Quality values are deliberately ignored for ordering: AI.md PART 14
 // fixes the precedence between media types itself, so the caller's stated
 // order wins rather than the client's q-values.
 func acceptsMediaType(accept, mediaType string) bool {
 	for _, entry := range strings.Split(accept, ",") {
-		parts := strings.Split(entry, ";")
-		if !strings.EqualFold(strings.TrimSpace(parts[0]), mediaType) {
+		parsedType, params, err := mime.ParseMediaType(strings.TrimSpace(entry))
+		if err != nil || !strings.EqualFold(parsedType, mediaType) {
 			continue
 		}
-		for _, parameter := range parts[1:] {
-			name, value, found := strings.Cut(strings.TrimSpace(parameter), "=")
-			if !found || !strings.EqualFold(strings.TrimSpace(name), "q") {
+		if quality, exists := params["q"]; exists {
+			if qualityValue, err := strconv.ParseFloat(quality, 64); err != nil || qualityValue <= 0 || qualityValue > 1 {
 				continue
-			}
-			quality, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-			if err != nil || quality <= 0 || quality > 1 {
-				goto nextEntry
 			}
 		}
 		return true
-	nextEntry:
 	}
 	return false
 }
@@ -104,9 +97,8 @@ func requestPath(r *http.Request) string {
 
 // AcceptsJSON reports whether the request explicitly asked for JSON.
 //
-// The frontend chain in PART 14 has no JSON step, but a handful of
-// frontend routes are documented as answering "JSON for API clients" —
-// /server/healthz among them — so those handlers consult this first.
+// AcceptsJSON reports whether the request explicitly accepts JSON. Frontend
+// routes use it as the highest-priority representation in PART 14.
 func AcceptsJSON(r *http.Request) bool {
 	return acceptsMediaType(acceptHeader(r), "application/json")
 }
@@ -153,36 +145,38 @@ func NegotiateAPI(r *http.Request) Format {
 // NegotiateFrontend resolves the response format for a frontend route
 // (/**), following the AI.md PART 14 priority table exactly:
 //
-//  1. Accept: text/html       -> html
-//  2. Accept: text/plain      -> text
-//  3. Browser User-Agent      -> html
-//  4. CLI/curl User-Agent     -> text
-//  5. Default                 -> html
+//  1. Accept: application/json -> json
+//  2. Accept: text/html        -> html
+//  3. Accept: text/plain       -> text
+//  4. Text browser or graphical browser -> html
+//  5. HTTP tool               -> text
+//  6. Default                 -> html
 //
 // Frontend text output is HTML2TextConverter output, not raw data.
-//
-// The chain has no JSON step because AI.md PART 14 routes our own client
-// past negotiation entirely: a handler checks IsOurCLIClient first and
-// answers it with JSON, and only then negotiates for everyone else.
 func NegotiateFrontend(r *http.Request) Format {
 	accept := acceptHeader(r)
 
-	// 1. An explicit HTML request.
+	// Explicit representation preferences take priority over client detection.
+	if acceptsMediaType(accept, "application/json") {
+		return FormatJSON
+	}
+
+	// 2. An explicit HTML request.
 	if acceptsMediaType(accept, "text/html") {
 		return FormatHTML
 	}
 
-	// 2. An explicit plain-text request.
+	// 3. An explicit plain-text request.
 	if acceptsMediaType(accept, "text/plain") {
 		return FormatText
 	}
 
-	// 3. Any browser, graphical or text-mode, gets HTML.
+	// Text and graphical browsers get HTML, including the no-JS text-browser variant.
 	if IsBrowser(r) {
 		return FormatHTML
 	}
 
-	// 4. Non-interactive HTTP tools get converted text.
+	// HTTP tools get converted text.
 	if IsHTTPTool(r) {
 		return FormatText
 	}

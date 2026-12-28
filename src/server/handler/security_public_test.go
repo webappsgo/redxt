@@ -17,6 +17,7 @@ import (
 func TestSecurityTextAndJSONUseSameContacts(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Contact.Security.Email = "security@example.test"
+	cfg.Server.Pages.Contact.Enabled = true
 	pages, err := template.New()
 	if err != nil {
 		t.Fatalf("template.New: %v", err)
@@ -70,6 +71,27 @@ func TestSecurityTextAndJSONUseSameContacts(t *testing.T) {
 	if response.Data.PGP.Available || response.Data.PGP.URL != nil || response.Data.PGP.Fingerprint != nil {
 		t.Fatalf("unexpected absent PGP metadata: %+v", response.Data.PGP)
 	}
+
+	for _, path := range []string{
+		"/server/security",
+		"/server/security/policy",
+		"/server/security/thanks",
+		"/server/security/report-received?tracking_id=sec_0123456789abcdef&ack_sent=1",
+		"/server/contact/received",
+	} {
+		pageJSON := httptest.NewRecorder()
+		pageRequest := httptest.NewRequest(http.MethodGet, path, nil)
+		pageRequest.Header.Set("Accept", "application/json")
+		h.SecurityWeb().ServeHTTP(pageJSON, pageRequest)
+
+		apiJSON := httptest.NewRecorder()
+		apiRequest := httptest.NewRequest(http.MethodGet, cfg.APIBasePath()+path, nil)
+		apiRequest.Header.Set("Accept", "application/json")
+		h.API().ServeHTTP(apiJSON, apiRequest)
+		if pageJSON.Code != apiJSON.Code || pageJSON.Body.String() != apiJSON.Body.String() {
+			t.Errorf("JSON page %s = %d %q, paired API = %d %q", path, pageJSON.Code, pageJSON.Body.String(), apiJSON.Code, apiJSON.Body.String())
+		}
+	}
 }
 
 func TestSecurityThanksAPIUsesISODateAndPageLocalizesDate(t *testing.T) {
@@ -92,6 +114,77 @@ func TestSecurityThanksAPIUsesISODateAndPageLocalizesDate(t *testing.T) {
 	h.SecurityAPI().ServeHTTP(api, apiRequest)
 	if api.Code != http.StatusOK || !strings.Contains(api.Body.String(), `"date": "2026-01-01"`) {
 		t.Fatalf("ISO security thanks API = %d: %s", api.Code, api.Body.String())
+	}
+}
+
+func TestI2PPublicContactResponsesOmitConfiguredEmails(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Pages.Contact.Enabled = true
+	cfg.Server.Contact.Abuse.Email = "abuse@example.test"
+	cfg.Server.Contact.General.Email = "general@example.test"
+	cfg.Server.Contact.Security.Email = "security@example.test"
+	cfg.Server.Tor.ContactEmail = "tor@example.onion"
+	pages, err := template.New()
+	if err != nil {
+		t.Fatalf("template.New: %v", err)
+	}
+	h := NewPublicSecurityHandler(cfg, pages, func(context.Context, string, time.Time) (string, int64, bool, error) {
+		return "0123456789abcdef", 8, true, nil
+	}, nil, func(*http.Request) (string, string) { return "http", "http://site.b32.i2p" })
+	h.SetContactProviders(nil, nil, func(context.Context, string, string) (string, bool, error) {
+		return "signature", true, nil
+	}, func(context.Context) (string, string, error) {
+		return "captcha-id", "question", nil
+	}, nil, nil, nil, nil, nil)
+
+	securityText := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(securityText, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
+	if securityText.Code != http.StatusOK || strings.Contains(securityText.Body.String(), "mailto:") {
+		t.Fatalf("I2P security.txt = %d: %s", securityText.Code, securityText.Body.String())
+	}
+
+	contactJSON := httptest.NewRecorder()
+	contactRequest := httptest.NewRequest(http.MethodGet, "/server/contact?type=abuse", nil)
+	contactRequest.Header.Set("Accept", "application/json")
+	h.SecurityWeb().ServeHTTP(contactJSON, contactRequest)
+	if contactJSON.Code != http.StatusOK || !strings.Contains(contactJSON.Body.String(), `"abuse_email": ""`) {
+		t.Fatalf("I2P contact JSON = %d: %s", contactJSON.Code, contactJSON.Body.String())
+	}
+	for _, email := range []string{"abuse@example.test", "general@example.test", "security@example.test", "tor@example.onion"} {
+		if strings.Contains(contactJSON.Body.String(), email) {
+			t.Errorf("I2P contact JSON exposed %q: %s", email, contactJSON.Body.String())
+		}
+	}
+	contactHTML := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(contactHTML, httptest.NewRequest(http.MethodGet, "/server/contact?type=abuse", nil))
+	if contactHTML.Code != http.StatusOK {
+		t.Fatalf("I2P contact HTML = %d: %s", contactHTML.Code, contactHTML.Body.String())
+	}
+	for _, email := range []string{"abuse@example.test", "general@example.test", "security@example.test", "tor@example.onion"} {
+		if strings.Contains(contactHTML.Body.String(), email) {
+			t.Errorf("I2P contact page exposed %q: %s", email, contactHTML.Body.String())
+		}
+	}
+
+	torHandler := NewPublicSecurityHandler(cfg, pages, func(context.Context, string, time.Time) (string, int64, bool, error) {
+		return "0123456789abcdef", 8, true, nil
+	}, nil, func(*http.Request) (string, string) { return "http", "http://hidden.onion" })
+	torHandler.SetContactProviders(nil, nil, func(context.Context, string, string) (string, bool, error) {
+		return "signature", true, nil
+	}, func(context.Context) (string, string, error) {
+		return "captcha-id", "question", nil
+	}, nil, nil, nil, nil, nil)
+	torContact := httptest.NewRecorder()
+	torRequest := httptest.NewRequest(http.MethodGet, "/server/contact?type=abuse", nil)
+	torRequest.Header.Set("Accept", "application/json")
+	torHandler.SecurityWeb().ServeHTTP(torContact, torRequest)
+	if torContact.Code != http.StatusOK || !strings.Contains(torContact.Body.String(), "tor@example.onion") {
+		t.Fatalf("Tor contact JSON omitted configured Tor contact: %d %s", torContact.Code, torContact.Body.String())
+	}
+	for _, email := range []string{"abuse@example.test", "general@example.test", "security@example.test"} {
+		if strings.Contains(torContact.Body.String(), email) {
+			t.Errorf("Tor contact JSON exposed clearnet address %q: %s", email, torContact.Body.String())
+		}
 	}
 }
 
@@ -141,5 +234,24 @@ func TestSecurityReportHeadDoesNotConsumeStatusToken(t *testing.T) {
 	}
 	if len(consumeValues) != 3 || consumeValues[0] || consumeValues[1] || !consumeValues[2] {
 		t.Fatalf("status token consume flags = %v, want [false false true]", consumeValues)
+	}
+}
+
+func TestSecurityReportStatusRejectsJSONWithoutReadingReport(t *testing.T) {
+	ts := newTestServer(t)
+	called := false
+	ts.handler.SetContactProviders(nil, func(context.Context, string, string, bool) (SecurityStatus, error) {
+		called = true
+		return SecurityStatus{Status: "triaged"}, nil
+	}, nil, nil, nil, nil, nil, nil, nil)
+	request := httptest.NewRequest(http.MethodGet, "/server/security/report/sec_0123456789abcdef?token=secret", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	ts.handler.SecurityWeb().ServeHTTP(response, request)
+	if response.Code != http.StatusNotAcceptable || !strings.Contains(response.Body.String(), `"error": "NOT_ACCEPTABLE"`) {
+		t.Fatalf("JSON report-status response = %d: %s", response.Code, response.Body.String())
+	}
+	if called {
+		t.Fatal("JSON report-status request read the one-shot report token")
 	}
 }

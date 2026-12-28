@@ -221,7 +221,7 @@ func (s *Server) applyClusterConfigSnapshot(snapshot database.ClusterConfigSnaps
 	if err != nil {
 		return err
 	}
-	oldLogs := s.Config.Server.Logs
+	oldLogs := s.Config.Logs
 	oldOutputColor := s.Config.Server.Output.Color
 	oldLimits := s.Config.Server.Limits
 	if s.HTTP != nil {
@@ -245,7 +245,7 @@ func (s *Server) applyClusterConfigSnapshot(snapshot database.ClusterConfigSnaps
 	if s.URLVars != nil {
 		s.URLVars.SetURLSettings(s.Config.Server.PublicOrigin, s.Config.Server.URLDetection)
 	}
-	if s.HTTP != nil && (!reflect.DeepEqual(oldLogs, s.Config.Server.Logs) || oldOutputColor != s.Config.Server.Output.Color) {
+	if s.HTTP != nil && (!reflect.DeepEqual(oldLogs, s.Config.Logs) || oldOutputColor != s.Config.Server.Output.Color) {
 		if err := s.reconfigureLoggerFromCurrentConfig(); err != nil {
 			return err
 		}
@@ -264,7 +264,7 @@ func (s *Server) bindClusterConfigWriter(cfg *config.Config, snapshot database.C
 		if err != nil {
 			return 0, err
 		}
-		if strings.HasPrefix(key, "server.logs.") || key == "server.output.color" {
+		if strings.HasPrefix(key, "log.") || key == "server.output.color" {
 			if err := s.reconfigureLoggerFromCurrentConfig(); err != nil {
 				s.Log.Warnf("Log settings changed but the active logger could not be replaced")
 			}

@@ -125,3 +125,18 @@ func TestAPILoginTransactionExpiryAndSingleUse(t *testing.T) {
 		t.Fatal("failed browser callback remained pollable")
 	}
 }
+
+func TestRecordSAMLAssertionRejectsReplayAndScopesIDsByProvider(t *testing.T) {
+	ctx := context.Background()
+	db := openTransactionTestDB(t)
+	expiresAt := time.Now().UTC().Add(time.Minute)
+	if err := RecordSAMLAssertion(ctx, db, "corp", "assertion-1", expiresAt); err != nil {
+		t.Fatalf("first assertion reservation failed: %v", err)
+	}
+	if err := RecordSAMLAssertion(ctx, db, "corp", "assertion-1", expiresAt); err == nil {
+		t.Fatal("replayed assertion ID was accepted")
+	}
+	if err := RecordSAMLAssertion(ctx, db, "other", "assertion-1", expiresAt); err != nil {
+		t.Fatalf("same assertion ID from another provider was rejected: %v", err)
+	}
+}

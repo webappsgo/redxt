@@ -132,6 +132,10 @@ type Handler struct {
 	contactStrikes        map[string][]time.Time
 	contactBans           map[string]time.Time
 	contactDuplicates     map[string]time.Time
+	samlClientsMu         sync.RWMutex
+	samlClients           map[string]samlClientCache
+	ldapClientsMu         sync.RWMutex
+	ldapClients           map[string]ldapClientCache
 }
 
 // SetMCPDispatchMiddleware installs the server middleware chain used when
@@ -182,7 +186,7 @@ func New(opts Options) (*Handler, error) {
 		})
 	}
 
-	return &Handler{
+	handler := &Handler{
 		brandingCacheDir:  opts.CacheDir,
 		brandingDataDir:   opts.DataDir,
 		dataDir:           opts.DataDir,
@@ -215,7 +219,13 @@ func New(opts Options) (*Handler, error) {
 		contactStrikes:    make(map[string][]time.Time),
 		contactBans:       make(map[string]time.Time),
 		contactDuplicates: make(map[string]time.Time),
-	}, nil
+		samlClients:       make(map[string]samlClientCache),
+		ldapClients:       make(map[string]ldapClientCache),
+	}
+	handler.initializeSAMLClients()
+	handler.initializeLDAPClients()
+	handler.initializeOIDCProviders()
+	return handler, nil
 }
 
 // SetOverlayAddresses installs the live overlay provider after startup

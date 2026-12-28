@@ -40,6 +40,9 @@ func TestCreateManualVerifyRestoreUnencrypted(t *testing.T) {
 	if report.Manifest.Type != "full" || report.Manifest.SnapshotAt.IsZero() {
 		t.Fatalf("manifest snapshot metadata = type %q at %s", report.Manifest.Type, report.Manifest.SnapshotAt)
 	}
+	if report.Manifest.SourceDriver != database.DriverSQLite {
+		t.Fatalf("manifest source driver = %q, want %q", report.Manifest.SourceDriver, database.DriverSQLite)
+	}
 	if len(report.Manifest.Files) == 0 || report.Manifest.SHA256 == "" {
 		t.Fatalf("manifest is missing file metadata or archive SHA-256: %+v", report.Manifest)
 	}
@@ -114,6 +117,108 @@ func TestCreateManualVerifyRestoreUnencrypted(t *testing.T) {
 	}
 	if string(got) != "port: 8080\n" {
 		t.Fatalf("restored server.yml content = %q", got)
+	}
+}
+
+func TestRemoteDatabaseBackupExportsLiveSecretsAndCanonicalDriver(t *testing.T) {
+	p := newTestPaths(t)
+	remote, err := database.OpenServer(config.Database{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	if err := database.EnsureServerSchema(t.Context(), remote); err != nil {
+		t.Fatal(err)
+	}
+	value := "c2VydmVyLWxpdmUtc2VjcmV0"
+	if _, err := remote.Exec(`INSERT INTO app_secrets (name, version, value, created_at)
+		VALUES ('installation_secret', 1, ?, ?)`, value, database.FormatTime(time.Now().UTC())); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := newTestBackupService(p)
+	svc.DatabaseConfig.Type = "mariadb"
+	svc.AppSecretsDB = remote
+	result, err := svc.CreateManual(CreateOptions{CreatedBy: "tester"})
+	if err != nil {
+		t.Fatalf("CreateManual: %v", err)
+	}
+	report, err := Verify(result.Path, "")
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if report.Manifest.SourceDriver != database.DriverMySQL {
+		t.Fatalf("manifest source_driver = %q, want %q", report.Manifest.SourceDriver, database.DriverMySQL)
+	}
+	archive, err := os.ReadFile(result.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, entries, err := extractArchive(archive, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name != appSecretsFile {
+			continue
+		}
+		rows, err := validateAppSecrets(entry.Data)
+		if err != nil {
+			t.Fatalf("validate archived app secrets: %v", err)
+		}
+		if len(rows) != 1 || rows[0].Value != value {
+			t.Fatalf("archived app secrets = %+v, want the live remote secret", rows)
+		}
+		return
+	}
+	t.Fatal("archive omitted app_secrets.json")
+}
+
+func TestRemoteDatabaseBackupRequiresLiveSecretsDatabase(t *testing.T) {
+	svc := newTestBackupService(newTestPaths(t))
+	svc.DatabaseConfig.Type = database.DriverPostgres
+	if _, err := svc.CreateManual(CreateOptions{CreatedBy: "tester"}); err == nil || !strings.Contains(err.Error(), "live postgres database is required") {
+		t.Fatalf("CreateManual error = %v, want missing live database error", err)
+	}
+}
+
+func TestRemoteIncrementalManifestUsesCanonicalDriver(t *testing.T) {
+	p := newTestPaths(t)
+	remote, err := database.OpenServer(config.Database{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	if err := database.EnsureServerSchema(t.Context(), remote); err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestBackupService(p)
+	svc.DatabaseConfig.Type = "mariadb"
+	svc.AppSecretsDB = remote
+	svc.DiskUsage = func(string) (uint64, uint64, error) { return 1 << 40, 1 << 39, nil }
+	now := time.Date(2025, time.January, 2, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	first, err := svc.RunDaily(RunOptions{CreatedBy: "tester"})
+	if err != nil {
+		t.Fatalf("first RunDaily: %v", err)
+	}
+	if first.Full == nil {
+		t.Fatal("first RunDaily did not create a full backup")
+	}
+	now = now.Add(24 * time.Hour)
+	second, err := svc.RunDaily(RunOptions{CreatedBy: "tester"})
+	if err != nil {
+		t.Fatalf("second RunDaily: %v", err)
+	}
+	if second.DailyIncremental == nil {
+		t.Fatal("second RunDaily did not create a daily incremental")
+	}
+	report, err := Verify(second.DailyIncremental.Path, "")
+	if err != nil {
+		t.Fatalf("Verify incremental: %v", err)
+	}
+	if report.Manifest.SourceDriver != database.DriverMySQL {
+		t.Fatalf("incremental source_driver = %q, want %q", report.Manifest.SourceDriver, database.DriverMySQL)
 	}
 }
 
@@ -505,10 +610,13 @@ func (f *fakeAdminRecovery) ClearAdminCredentials() error {
 func TestBackupIncludesReferencedTLSAndRelocatesExternalCertificate(t *testing.T) {
 	p := newTestPaths(t)
 	for name, content := range map[string]string{
-		"db-ca.pem":  "database ca",
-		"cache.crt":  "cache certificate",
-		"cache.key":  "cache key",
-		"unused.pem": "optional ssl tree only",
+		"db-ca.pem":     "database ca",
+		"cache.crt":     "cache certificate",
+		"cache.key":     "cache key",
+		"syslog-ca.pem": "syslog ca",
+		"syslog.crt":    "syslog certificate",
+		"syslog.key":    "syslog key",
+		"unused.pem":    "optional ssl tree only",
 	} {
 		if err := os.WriteFile(filepath.Join(p.SSL, name), []byte(content), 0o600); err != nil {
 			t.Fatalf("write SSL fixture %s: %v", name, err)
@@ -522,7 +630,7 @@ func TestBackupIncludesReferencedTLSAndRelocatesExternalCertificate(t *testing.T
 			t.Fatalf("write external TLS fixture: %v", err)
 		}
 	}
-	configYAML := "server:\n  ssl:\n    cert: " + externalCert + "\n    key: " + externalKey + "\n  database:\n    ssl_ca: db-ca.pem\n  cache:\n    tls_cert: cache.crt\n    tls_key: cache.key\n"
+	configYAML := "server:\n  ssl:\n    cert: " + externalCert + "\n    key: " + externalKey + "\n  database:\n    ssl_ca: db-ca.pem\n  cache:\n    tls_cert: cache.crt\n    tls_key: cache.key\nlog:\n  syslog:\n    enabled: true\n    transport: tls\n    address: logs.example.test\n    tls_ca_file: syslog-ca.pem\n    tls_client_cert_file: syslog.crt\n    tls_client_key_file: syslog.key\n"
 	if err := os.WriteFile(p.ConfigFile, []byte(configYAML), 0o600); err != nil {
 		t.Fatalf("write TLS config: %v", err)
 	}
@@ -545,6 +653,9 @@ func TestBackupIncludesReferencedTLSAndRelocatesExternalCertificate(t *testing.T
 		"ssl/db-ca.pem":     "database ca",
 		"ssl/cache.crt":     "cache certificate",
 		"ssl/cache.key":     "cache key",
+		"ssl/syslog-ca.pem": "syslog ca",
+		"ssl/syslog.crt":    "syslog certificate",
+		"ssl/syslog.key":    "syslog key",
 		"ssl-external/cert": "external cert",
 		"ssl-external/key":  "external key",
 	} {
@@ -573,5 +684,14 @@ func TestBackupIncludesReferencedTLSAndRelocatesExternalCertificate(t *testing.T
 	}
 	if mode := mustFileMode(t, restored.Server.SSL.Key); mode != 0o600 {
 		t.Fatalf("restored external key mode = %04o, want 0600", mode)
+	}
+	for name, want := range map[string]string{"syslog-ca.pem": "syslog ca", "syslog.crt": "syslog certificate", "syslog.key": "syslog key"} {
+		path := filepath.Join(restorePaths.SSL, name)
+		if got := string(mustReadFile(t, path)); got != want {
+			t.Fatalf("restored syslog TLS file %s = %q, want %q", name, got, want)
+		}
+	}
+	if mode := mustFileMode(t, filepath.Join(restorePaths.SSL, "syslog.key")); mode != 0o600 {
+		t.Fatalf("restored syslog client key mode = %04o, want 0600", mode)
 	}
 }

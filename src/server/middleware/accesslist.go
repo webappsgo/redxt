@@ -55,6 +55,8 @@ type BlocklistOptions struct {
 	MatchDomain func(target string) bool
 	// OnBlocked records a rejected request for aggregate blocklist statistics.
 	OnBlocked func()
+	// OnPolicyHit queues a summary-only webhook for a rejected HTTP request.
+	OnPolicyHit func()
 	// CurrentSettings returns the current hot-reloaded policy when configured.
 	CurrentSettings func() BlocklistRuntimeSettings
 }
@@ -132,6 +134,9 @@ func Blocklist(opts BlocklistOptions) Middleware {
 			if !IsAllowlisted(req.Context()) && (blockedIP || blockedDomain) {
 				if opts.OnBlocked != nil {
 					opts.OnBlocked()
+				}
+				if opts.OnPolicyHit != nil {
+					opts.OnPolicyHit()
 				}
 				if settings.LogBlocked && opts.Logf != nil {
 					opts.Logf(ip, req.URL.Path)

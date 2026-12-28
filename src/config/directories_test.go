@@ -9,7 +9,7 @@ func TestDirectorySettingsValidateFilesystemPaths(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Data.Dir = "../outside"
 	cfg.CachePath.Dir = "/var/cache/redxt"
-	cfg.LogPath.Dir = "relative/logs"
+	cfg.Logs.Dir = "relative/logs"
 	cfg.BackupPath.Dir = "backup\npath"
 
 	if !cfg.Validate() {
@@ -18,8 +18,8 @@ func TestDirectorySettingsValidateFilesystemPaths(t *testing.T) {
 	if cfg.Data.Dir != "" || cfg.BackupPath.Dir != "" {
 		t.Fatalf("invalid paths were not reset to platform defaults: data=%q backup=%q", cfg.Data.Dir, cfg.BackupPath.Dir)
 	}
-	if cfg.CachePath.Dir != "/var/cache/redxt" || cfg.LogPath.Dir != "relative/logs" {
-		t.Fatalf("valid paths changed during validation: cache=%q log=%q", cfg.CachePath.Dir, cfg.LogPath.Dir)
+	if cfg.CachePath.Dir != "/var/cache/redxt" || cfg.Logs.Dir != "relative/logs" {
+		t.Fatalf("valid paths changed during validation: cache=%q log=%q", cfg.CachePath.Dir, cfg.Logs.Dir)
 	}
 	warnings := strings.Join(cfg.Warnings(), " ")
 	if !strings.Contains(warnings, "data.dir") || !strings.Contains(warnings, "backup.dir") {

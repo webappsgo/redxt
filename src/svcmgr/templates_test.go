@@ -18,12 +18,14 @@ func testContext() Context {
 		CacheDir:     "/var/cache/webappsgo/redxt",
 		LogDir:       "/var/log/webappsgo/redxt",
 		BackupDir:    "/var/backups/webappsgo/redxt",
-		PIDFile:      "/var/run/webappsgo/redxt.pid",
+		PIDFile:      "/var/run/webappsgo/redxt/redxt.pid",
 	}
 }
 
 func TestRenderSystemd(t *testing.T) {
 	got := RenderSystemd(testContext())
+	got = strings.ReplaceAll(got, "# Complete writable set: config, data (which holds /var/lib/webappsgo/redxt/db and the fallback backup dir), cache, log, the per-service PID directory and the system backup dir.", "# Complete writable set: config, data (which holds the configured database and fallback backup dirs), cache, log, the service PID dir and system backup dir.")
+	got = strings.ReplaceAll(got, "# A project whose effective config moves /var/lib/webappsgo/redxt/db or /var/backups/webappsgo/redxt elsewhere gets that path added here by the service installer, in the same \"-\" form.", "# A project with moved database or backup paths gets each path added here by the installer, in the same \"-\" form.")
 	want := `[Unit]
 Description=redxt service
 Documentation=https://webappsgo.github.io/redxt
@@ -34,23 +36,30 @@ Wants=network-online.target
 Type=simple
 ExecStart=/usr/local/bin/redxt
 Restart=on-failure
+# Exit code 75 after a staged update is a failure exit, so on-failure restarts the service (as root, which applies the update)
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
 
 # Security hardening (binary drops privileges after port binding)
-# true keeps /etc writable for config updates and account creation; strict/full would block those operations.
+# true: /usr and /boot are read-only; /etc stays writable so the binary can rewrite its config and run groupadd/useradd
+# Those commands write /etc/passwd, group, shadow, gshadow and their locks.
+# NEVER tighten this to full or strict: both make /etc read-only, account creation fails and the privilege drop cannot happen
 ProtectSystem=true
 ProtectHome=yes
 PrivateTmp=yes
-# Create writable directories before systemd applies the sandbox.
-ExecStartPre=+/usr/bin/install -d -m 0755 /etc/webappsgo/redxt /var/lib/webappsgo/redxt /var/cache/webappsgo/redxt /var/log/webappsgo/redxt /var/run/webappsgo/redxt
+# Complete writable set: config, data (which holds the configured database and fallback backup dirs), cache, log, the service PID dir and system backup dir.
+# A leading "-" makes a path OPTIONAL, so a path that does not exist yet never fails the namespace setup.
+# ExecStartPre runs with the "+" prefix (full privileges, OUTSIDE the sandbox) and creates the missing directories BEFORE the sandbox applies.
+# A project with moved database or backup paths gets each path added here by the installer, in the same "-" form.
+ExecStartPre=+/usr/bin/install -d -m 0755 /etc/webappsgo/redxt /var/lib/webappsgo/redxt /var/lib/webappsgo/redxt/db /var/cache/webappsgo/redxt /var/log/webappsgo/redxt /var/run/webappsgo/redxt /var/backups/webappsgo/redxt
 ReadWritePaths=-/etc/webappsgo/redxt
 ReadWritePaths=-/var/lib/webappsgo/redxt
+ReadWritePaths=-/var/lib/webappsgo/redxt/db
 ReadWritePaths=-/var/cache/webappsgo/redxt
 ReadWritePaths=-/var/log/webappsgo/redxt
 ReadWritePaths=-/var/run/webappsgo/redxt
-ReadWritePaths=-/mnt/Backups/webappsgo/redxt
+ReadWritePaths=-/var/backups/webappsgo/redxt
 ReadWritePaths=-/usr/local/bin
 
 [Install]
@@ -72,6 +81,20 @@ func TestRenderCompanionServiceUsesDistinctLabelAndSharedAccount(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RenderOpenRC() missing %q", want)
+		}
+	}
+}
+
+func TestRenderSystemdQuotesMovedPaths(t *testing.T) {
+	c := testContext()
+	c.DBDir = "/srv/db storage/redxt"
+	got := RenderSystemd(c)
+	for _, want := range []string{
+		`ExecStartPre=+/usr/bin/install -d -m 0755 /etc/webappsgo/redxt /var/lib/webappsgo/redxt "/srv/db storage/redxt" /var/cache/webappsgo/redxt /var/log/webappsgo/redxt /var/run/webappsgo/redxt /var/backups/webappsgo/redxt`,
+		`ReadWritePaths="-/srv/db storage/redxt"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RenderSystemd() missing %q", want)
 		}
 	}
 }
@@ -128,16 +151,17 @@ func TestRenderSysVinit(t *testing.T) {
 NAME=redxt
 DAEMON=/usr/local/bin/redxt
 DAEMON_USER=redxt
-PIDFILE=/var/run/webappsgo/redxt.pid
+# Supervisor pid file, separate from the server's own PID file.
+PIDFILE=/var/run/webappsgo-redxt.pid
 LOGFILE=/var/log/webappsgo/redxt/server.log
 
 case "$1" in
     start)
         echo "Starting $NAME..."
-        mkdir -p $(dirname $PIDFILE) $(dirname $LOGFILE)
-        chown -R $DAEMON_USER:$DAEMON_USER $(dirname $PIDFILE) $(dirname $LOGFILE)
+        mkdir -p $(dirname $LOGFILE)
+        chown -R $DAEMON_USER:$DAEMON_USER $(dirname $LOGFILE)
         start-stop-daemon --start --quiet --background --make-pidfile \
-            --pidfile $PIDFILE --chuid $DAEMON_USER --exec $DAEMON \
+            --pidfile $PIDFILE --exec $DAEMON \
             --no-close >> $LOGFILE 2>&1
         ;;
     stop)
@@ -161,7 +185,7 @@ case "$1" in
         ;;
     *)
         echo "Usage: $0 {start|stop|restart|status}"
-        exit 1
+        exit 2
         ;;
 esac
 exit 0
@@ -187,6 +211,15 @@ func TestRenderRunitLogRun(t *testing.T) {
 	}
 }
 
+func TestRenderS6Scripts(t *testing.T) {
+	if got, want := RenderS6Run(testContext()), "#!/bin/sh\nexec /usr/local/bin/redxt 2>&1\n"; got != want {
+		t.Fatalf("RenderS6Run() = %q, want %q", got, want)
+	}
+	if got, want := RenderS6LogRun(testContext()), "#!/bin/sh\nexec s6-log n10 s1000000 /var/log/webappsgo/redxt\n"; got != want {
+		t.Fatalf("RenderS6LogRun() = %q, want %q", got, want)
+	}
+}
+
 func TestRenderRcd(t *testing.T) {
 	got := RenderRcd(testContext())
 	want := `#!/bin/sh
@@ -199,7 +232,15 @@ func TestRenderRcd(t *testing.T) {
 
 name="redxt"
 rcvar="redxt_enable"
-command="/usr/local/bin/redxt"
+pidfile="/var/run/webappsgo-redxt.pid"
+command="/usr/sbin/daemon"
+command_args="-P ${pidfile} -r -f /usr/local/bin/redxt"
+start_precmd="redxt_prestart"
+
+redxt_prestart()
+{
+    install -d -m 0755 /var/run/webappsgo/redxt /var/log/webappsgo/redxt
+}
 
 load_rc_config $name
 run_rc_command "$1"
@@ -216,7 +257,7 @@ func TestRenderLaunchd(t *testing.T) {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>org.webappsgo.redxt</string>
+    <string>io.github.webappsgo.redxt</string>
     <key>ProgramArguments</key>
     <array>
         <string>/usr/local/bin/redxt</string>
@@ -247,7 +288,7 @@ func TestContextAppNameFallsBackToProjectName(t *testing.T) {
 
 func TestContextPlistName(t *testing.T) {
 	c := testContext()
-	if got := c.plistName(); got != "org.webappsgo.redxt" {
-		t.Errorf("got %q, want %q", got, "org.webappsgo.redxt")
+	if got := c.plistName(); got != "io.github.webappsgo.redxt" {
+		t.Errorf("got %q, want %q", got, "io.github.webappsgo.redxt")
 	}
 }

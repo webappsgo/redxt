@@ -92,6 +92,27 @@ func TestPeekStartupSettingsReadsDNSUpdateFileFromLastDropIn(t *testing.T) {
 	}
 }
 
+func TestPeekStartupSettingsReadsUpdateBranchFromMergedConfig(t *testing.T) {
+	p := testPaths(t)
+	if err := os.WriteFile(p.ConfigFile, []byte("update:\n  branch: beta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(p.Config, "server.d")
+	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropInDir, "10-update.yml"), []byte("update:\n  branch: daily\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropInDir, "20-invalid-update.yml"), []byte("update:\n  branch: nightly\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := PeekStartupSettings(p, nil, "")
+	if settings.UpdateBranch != "devel" {
+		t.Fatalf("update branch = %q, want devel from the last valid drop-in", settings.UpdateBranch)
+	}
+}
+
 func TestPeekStartupSettingsAppliesEnvironmentThenCLI(t *testing.T) {
 	p := testPaths(t)
 	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  port: 8080\n  listen: 127.0.0.1\ndns:\n  port: 5353\n"), 0o600); err != nil {

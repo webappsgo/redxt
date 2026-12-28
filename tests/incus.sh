@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
+# @@License : MIT
+##@Version           :  202612240121-git
+# @@File             :  incus.sh
+# @@Description      :  Full application validation in systemd and OpenRC Incus containers.
+export VERSION="202612240121-git"
 set -eo pipefail
 
 # Full application validation under systemd and OpenRC Incus containers.
@@ -26,6 +32,8 @@ PROJECT_ORG="${PROJECT_PARENT##*/}"
 INTERNAL_NAME="${INTERNAL_NAME:-$PROJECT_NAME}"
 INTERNAL_ORG="${INTERNAL_ORG:-$PROJECT_ORG}"
 CONTAINERS=()
+NETWORK=""
+NETWORK_CREATED=0
 
 __random_suffix() {
   head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8
@@ -38,9 +46,9 @@ ALPINE_STABLE="${ALPINE_STABLE:-3.25}"
 INCUS_IMAGE_SYSTEMD="images:debian/trixie"
 INCUS_IMAGE_OPENRC="images:alpine/${ALPINE_STABLE}"
 
-# Resource caps for every instance (the counterparts of DOCKER_CPUS and DOCKER_MEM); override from the environment
-INCUS_CPUS="${INCUS_CPUS:-2}"
-INCUS_MEM="${INCUS_MEM:-6GiB}"
+# Resource caps for each Incus instance.
+INCUS_CPUS=2
+INCUS_MEM=4GiB
 
 # CPU priority for a container (0 lowest, 10 highest, the Incus default); only matters while CPU is contended
 INCUS_CPU_PRIORITY="${INCUS_CPU_PRIORITY:-2}"
@@ -53,6 +61,9 @@ INCUS_RUN_TIMEOUT="${INCUS_RUN_TIMEOUT:-3600}"
 __cleanup() {
   local c
   for c in "${CONTAINERS[@]}"; do incus delete "$c" --force 2>/dev/null || true; done
+  if [ "$NETWORK_CREATED" -eq 1 ]; then
+    incus network delete "$NETWORK" 2>/dev/null || true
+  fi
 }
 trap __cleanup EXIT INT TERM
 
@@ -102,6 +113,9 @@ REMOTE_LIB=$(
 INTERNAL_NAME="${INTERNAL_NAME:-$PROJECT_NAME}"
 INTERNAL_ORG="${INTERNAL_ORG:-$PROJECT_ORG}"
 FAILURES=0
+PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}}"
+mkdir -p "$PROJECT_TMP_DIR/runs"
+chmod 0700 "$PROJECT_TMP_DIR" "$PROJECT_TMP_DIR/runs"
 __fail() { echo "✗ FAILED: $*" >&2; FAILURES=$((FAILURES + 1)); }
 __pass() { echo "✓ $*"; }
 __check() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then __pass "$d"; else __fail "$d"; fi; }
@@ -174,10 +188,12 @@ dns:
   enabled: false
 server:
   port: 8080
-  tor:
-    expose: true
-  i2p:
-    expose: true
+tor:
+  enabled: false
+  expose: true
+i2p:
+  enabled: false
+  expose: true
 SERVER_CONFIG_EOF
 chown "$INTERNAL_NAME:$INTERNAL_NAME" "$CONFIG_FILE"
 chmod 0600 "$CONFIG_FILE"
@@ -185,19 +201,19 @@ ${PROJECT_NAME} --service start
 __check "service active after install" __wait_for 30 __svc_active
 __check "health endpoint answers after install" __wait_for 60 __healthz_up
 __check "service account exists" getent passwd "$INTERNAL_NAME"
-__check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(svc_pid))" = "$INTERNAL_NAME"
+__check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(__svc_pid))" = "$INTERNAL_NAME"
 
 echo "=== [$INIT_MODE] Service restart ==="
-OLD_PID=$(svc_pid)
+OLD_PID=$(__svc_pid)
 ${PROJECT_NAME} --service restart
 __check "service active after restart" __wait_for 30 __svc_active
 __check "health endpoint answers after restart" __wait_for 60 __healthz_up
-__check "restart replaced the process" test "$(svc_pid)" != "$OLD_PID"
+__check "restart replaced the process" test "$(__svc_pid)" != "$OLD_PID"
 
 echo "=== [$INIT_MODE] Service stop and start ==="
 ${PROJECT_NAME} --service stop
 __check "service stopped" __wait_for 30 __svc_stopped
-__check_not "health endpoint is down while stopped" curl -q -LSsf --max-time 3 "$(api)"
+__check_not "health endpoint is down while stopped" curl -q -LSsf --max-time 3 "$(__api)"
 ${PROJECT_NAME} --service start
 __check "service active after start" __wait_for 30 __svc_active
 __check "health endpoint answers after start" __wait_for 60 __healthz_up
@@ -270,7 +286,20 @@ if [ -f /usr/local/bin/${PROJECT_NAME}-cli ]; then
     fi
 
     echo '--- CLI Full Functionality Tests ---'
-    ${PROJECT_NAME}-cli --server "http://localhost:$(__port)" health || __fail "CLI health"
+    CLI_HEALTH_STATUS=$(__healthz | jq -r '.status')
+    CLI_HEALTH_EXPECTED_EXIT=1
+    [ "$CLI_HEALTH_STATUS" = "healthy" ] && CLI_HEALTH_EXPECTED_EXIT=0
+    CLI_HEALTH_EXIT=0
+    if CLI_HEALTH_OUTPUT=$(${PROJECT_NAME}-cli --lang en --server "http://localhost:$(__port)" health 2>&1); then
+      CLI_HEALTH_EXIT=0
+    else
+      CLI_HEALTH_EXIT=$?
+    fi
+    if [ "$CLI_HEALTH_EXIT" = "$CLI_HEALTH_EXPECTED_EXIT" ] && printf '%s\n' "$CLI_HEALTH_OUTPUT" | grep -F -- 'Status:' >/dev/null; then
+      __pass "CLI health exit and output match server status ($CLI_HEALTH_STATUS)"
+    else
+      __fail "CLI health did not match server status ($CLI_HEALTH_STATUS)"
+    fi
 else
     echo 'client not installed - skipping'
 fi
@@ -293,14 +322,21 @@ fi
 echo "=== [$INIT_MODE] Tor hidden service (tor is installed in this container) ==="
 DATA_ROOT="/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}"
 CONF_ROOT="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}"
+mkdir -p "${CONF_ROOT}/server.d"
+printf 'tor:\n  enabled: true\n  expose: true\n' > "${CONF_ROOT}/server.d/40-tor.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/40-tor.yml"
+chmod 0700 "${CONF_ROOT}/server.d"
+chmod 0600 "${CONF_ROOT}/server.d/40-tor.yml"
+${PROJECT_NAME} --service restart
+__wait_for 60 __healthz_up
 __check "tor binary is installed" command -v tor
-__check "features.tor.enabled is true" test "$(__overlay tor enabled)" = "true"
 case "$(__overlay tor status)" in
     disabled|starting|healthy|unavailable) __pass "features.tor.status is one of the four contract words" ;;
     *) __fail "features.tor.status is not one of the four contract words" ;;
 esac
 # Bootstrap needs outbound network. REQUIRE_OVERLAY=1 makes a missing network a failure instead of a SKIP.
 for _ in $(seq 1 "${TOR_WAIT:-300}"); do [ "$(__overlay tor status)" = "healthy" ] && break; sleep 1; done
+__check "features.tor.enabled is true" test "$(__overlay tor enabled)" = "true"
 if [ "$(__overlay tor status)" = "healthy" ]; then
     if [[ "$(__overlay tor hostname)" =~ ^[a-z2-7]{56}\.onion$ ]]; then __pass "tor hostname is a v3 onion address"; else __fail "tor hostname is not a v3 onion address"; fi
     __check "features.tor.running is true" test "$(__overlay tor running)" = "true"
@@ -344,19 +380,19 @@ __check "checks.i2p is omitted by default" test "$(__healthz | jq '(.checks | ha
 
 echo "=== [$INIT_MODE] I2P enabled by a drop-in (opt-in, i2pd is installed) ==="
 mkdir -p "${CONF_ROOT}/server.d"
-printf 'server:\n  i2p:\n    enabled: true\n    bootstrap_timeout: 30\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
+printf 'i2p:\n  enabled: true\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
 chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/50-i2p.yml"
 chmod 0700 "${CONF_ROOT}/server.d"
 chmod 0600 "${CONF_ROOT}/server.d/50-i2p.yml"
 ${PROJECT_NAME} --service restart
 __wait_for 60 __healthz_up
+for _ in $(seq 1 "${I2P_WAIT:-600}"); do [ "$(__overlay i2p status)" = "healthy" ] && break; sleep 1; done
 __check "features.i2p.enabled is true after opting in" test "$(__overlay i2p enabled)" = "true"
 __check "features.i2p.provider is i2pd" test "$(__overlay i2p provider)" = "i2pd"
 case "$(__overlay i2p status)" in
     starting|healthy|unavailable) __pass "features.i2p.status is a contract word for an enabled network" ;;
     *) __fail "features.i2p.status is not valid for an enabled network" ;;
 esac
-for _ in $(seq 1 "${I2P_WAIT:-600}"); do [ "$(__overlay i2p status)" = "healthy" ] && break; sleep 1; done
 if [ "$(__overlay i2p status)" = "healthy" ]; then
     if [[ "$(__overlay i2p hostname)" =~ ^[a-z2-7]{52}\.b32\.i2p$ ]]; then __pass "i2p hostname is a .b32.i2p address"; else __fail "i2p hostname is not a .b32.i2p address"; fi
     __check "features.i2p.running is true" test "$(__overlay i2p running)" = "true"
@@ -370,7 +406,7 @@ fi
 if __healthz | grep -Eq -- '/(etc|var|home|config|data)/'; then __fail "health response leaks a filesystem path"; else __pass "health response carries no filesystem path"; fi
 
 echo "=== [$INIT_MODE] I2P opted out through a drop-in ==="
-printf 'server:\n  i2p:\n    enabled: false\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
+printf 'i2p:\n  enabled: false\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
 chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d/50-i2p.yml"
 chmod 0600 "${CONF_ROOT}/server.d/50-i2p.yml"
 ${PROJECT_NAME} --service restart
@@ -380,7 +416,7 @@ __check "I2P status is disabled after opt-out" test "$(__overlay i2p status)" = 
 __check "I2P check is omitted after opt-out" test "$(__healthz | jq '(.checks | has("i2p"))')" = "false"
 
 echo "=== [$INIT_MODE] I2P provider removed while enabled ==="
-printf 'server:\n  i2p:\n    enabled: true\n    bootstrap_timeout: 30\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
+printf 'i2p:\n  enabled: true\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
 chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d/50-i2p.yml"
 chmod 0600 "${CONF_ROOT}/server.d/50-i2p.yml"
 I2PD_BIN=$(readlink -f "$(command -v i2pd)")
@@ -490,7 +526,7 @@ __run_mode() {
   CONTAINERS+=("$container")
 
   echo "=== [$init] Launching Incus container ($image) ==="
-  incus launch "$image" "$container" -c limits.cpu="$INCUS_CPUS" -c limits.memory="$INCUS_MEM" -c limits.cpu.priority="$INCUS_CPU_PRIORITY"
+  incus launch "$image" "$container" --network "$NETWORK" -c limits.cpu="$INCUS_CPUS" -c limits.memory="$INCUS_MEM" -c limits.cpu.priority="$INCUS_CPU_PRIORITY"
   __wait_boot "$container" "$init"
 
   echo "=== [$init] Installing test tools, tor and i2pd ==="
@@ -531,6 +567,9 @@ __run_mode_list() {
     __run_mode "$init"
   done
 }
+NETWORK="${PROJECT_NAME:0:6}-$(__random_suffix)"
+incus network create "$NETWORK"
+NETWORK_CREATED=1
 __run_mode_list
 
 echo "Incus tests completed successfully ($MODES)"

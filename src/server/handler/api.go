@@ -120,7 +120,9 @@ func (h *Handler) APIPrefixes() []string {
 		base + "/server/terms",
 		base + "/server/dpo",
 		base + "/server/security",
+		base + "/server/security/report-received",
 		base + "/server/security/",
+		base + "/server/contact/received",
 		base + "/server/preferences",
 		base + "/server/preferences/",
 		base + "/server/auth/",
@@ -189,7 +191,7 @@ func (h *Handler) IsPublicPath(path string) bool {
 		if strings.HasPrefix(clean, base+"/data/") {
 			return true
 		}
-		if clean == base+"/server/about" || clean == base+"/server/help" || clean == base+"/server/help/mcp" || clean == base+"/server/privacy" || clean == base+"/server/terms" || clean == base+"/server/dpo" || clean == base+"/server/security" || clean == base+"/server/security/policy" || clean == base+"/server/security/thanks" || clean == base+"/server/preferences" || clean == base+"/server/preferences/sync" || strings.HasPrefix(clean, base+"/server/preferences/sync/") {
+		if clean == base+"/server/about" || clean == base+"/server/help" || clean == base+"/server/help/mcp" || clean == base+"/server/privacy" || clean == base+"/server/terms" || clean == base+"/server/dpo" || clean == base+"/server/security" || clean == base+"/server/security/policy" || clean == base+"/server/security/thanks" || clean == base+"/server/security/report-received" || clean == base+"/server/contact/received" || clean == base+"/server/preferences" || clean == base+"/server/preferences/sync" || strings.HasPrefix(clean, base+"/server/preferences/sync/") {
 			return true
 		}
 		if strings.HasPrefix(clean, base+"/server/auth/") {
@@ -601,6 +603,16 @@ func readRegister(r *http.Request) (registerBody, error) {
 	return body, nil
 }
 
+// apiRegisterForm describes registration availability and an optional invite code.
+func (h *Handler) apiRegisterForm(w http.ResponseWriter, r *http.Request) {
+	data := h.registerPageData(r.PathValue("code"))
+	sendOK(w, map[string]any{
+		"closed":          data.Closed,
+		"invite_required": data.InviteRequired,
+		"code":            data.Code,
+	})
+}
+
 // apiRegister creates a Regular User account.
 func (h *Handler) apiRegister(w http.ResponseWriter, r *http.Request) {
 	body, err := readRegister(r)
@@ -636,6 +648,32 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request, body register
 		return
 	}
 	sendOK(w, h.requestUserView(r, account))
+}
+
+// apiLoginForm describes the available fields and external sign-in providers.
+func (h *Handler) apiLoginForm(w http.ResponseWriter, _ *http.Request) {
+	mode := h.svc.RegistrationMode()
+	providers := h.externalLoginProviders()
+	providerData := make([]map[string]string, 0, len(providers))
+	for _, provider := range providers {
+		providerData = append(providerData, map[string]string{
+			"name": provider.Name, "display_name": provider.DisplayName,
+		})
+	}
+	sendOK(w, map[string]any{
+		"registration_open":  mode.SelfServiceAllowed() || mode.InviteAllowed(),
+		"external_providers": providerData,
+	})
+}
+
+// apiForgotPasswordForm describes the identifier field without checking whether it exists.
+func (h *Handler) apiForgotPasswordForm(w http.ResponseWriter, _ *http.Request) {
+	sendOK(w, map[string]string{"identifier": ""})
+}
+
+// apiResetPasswordForm returns the reset token carried by the current form URL.
+func (h *Handler) apiResetPasswordForm(w http.ResponseWriter, r *http.Request) {
+	sendOK(w, map[string]string{"token": r.URL.Query().Get("token")})
 }
 
 // apiLogin verifies a password and opens a session.
@@ -922,6 +960,16 @@ func (h *Handler) apiPasswordReset(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiEmailVerify confirms an address from a verification token.
+func (h *Handler) apiEmailVerifyForm(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("code")
+	if err := h.svc.ValidateEmailVerification(r.Context(), token); err != nil &&
+		(h.admin == nil || h.admin.ValidateEmailVerification(r.Context(), token) != nil) {
+		_ = apierror.SendErrorCode(w, apierror.CodeInvalidVerificationToken)
+		return
+	}
+	sendOK(w, map[string]string{"token": token})
+}
+
 func (h *Handler) apiEmailVerify(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token string `json:"token"`
@@ -931,8 +979,10 @@ func (h *Handler) apiEmailVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.svc.CompleteEmailVerification(r.Context(), body.Token); err != nil {
-		_ = apierror.SendErrorCode(w, apierror.CodeInvalidVerificationToken)
-		return
+		if h.admin == nil || h.admin.CompleteEmailVerification(r.Context(), body.Token) != nil {
+			_ = apierror.SendErrorCode(w, apierror.CodeInvalidVerificationToken)
+			return
+		}
 	}
 	sendOK(w, map[string]bool{"verified": true})
 }
@@ -1648,8 +1698,11 @@ func (h *Handler) apiUserProfile(w http.ResponseWriter, r *http.Request) {
 		sendErr(w, err)
 		return
 	}
-	if h.trackingOverlayRequest(r) && strings.HasPrefix(profile.AvatarURL, "https://www.gravatar.com/") {
-		profile.AvatarURL = "/static/icons/icon-128.png"
+	if h.trackingOverlayRequest(r) {
+		profile.Email = ""
+		if strings.HasPrefix(profile.AvatarURL, "https://www.gravatar.com/") {
+			profile.AvatarURL = "/static/icons/icon-128.png"
+		}
 	}
 	sendOK(w, map[string]any{
 		"username":     profile.Username,

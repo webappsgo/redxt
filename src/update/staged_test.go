@@ -59,7 +59,7 @@ func TestApplyStagedUpdateReopensAndIndependentlyVerifiesAsset(t *testing.T) {
 	if err := client.StageUpdate(context.Background(), &release, dataDir, currentPath); err != nil {
 		t.Fatalf("StageUpdate() error = %v", err)
 	}
-	applied, err := client.ApplyStagedUpdate(context.Background(), dataDir, currentPath, "v1.1.0", int(os.Geteuid()))
+	applied, err := client.ApplyStagedUpdate(context.Background(), dataDir, currentPath, "v1.1.0", "stable", int(os.Geteuid()))
 	if err != nil || !applied {
 		t.Fatalf("ApplyStagedUpdate() = %v, %v; want true, nil", applied, err)
 	}
@@ -102,7 +102,7 @@ func TestApplyStagedUpdateRejectsSymlinkedStageAndRemovesIt(t *testing.T) {
 	if err := os.WriteFile(stagedPath+".version", []byte("v1.2.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := (&Client{}).ApplyStagedUpdate(context.Background(), dataDir, currentPath, "v1.1.0", int(os.Geteuid()))
+	applied, err := (&Client{}).ApplyStagedUpdate(context.Background(), dataDir, currentPath, "v1.1.0", "stable", int(os.Geteuid()))
 	if err == nil || applied {
 		t.Fatalf("ApplyStagedUpdate() = %v, %v; want rejection", applied, err)
 	}

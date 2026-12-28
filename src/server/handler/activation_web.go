@@ -15,6 +15,14 @@ func (h *Handler) webUserActivation(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if wantsFrontendJSON(r) {
+		if r.Method == http.MethodGet {
+			h.apiValidateUserActivation(w, r)
+			return
+		}
+		if r.Method == http.MethodPost {
+			h.apiCompleteUserActivation(w, r)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}

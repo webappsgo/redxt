@@ -297,6 +297,233 @@ func TestWebPagesAreReachableWithoutCredentials(t *testing.T) {
 	}
 }
 
+func TestLoginPageJSONMatchesItsAPIFormDescriptor(t *testing.T) {
+	ts := newTestServer(t)
+	pageRequest := httptest.NewRequest(http.MethodGet, "/server/auth/login", nil)
+	pageRequest.Header.Set("Accept", "application/json")
+	page := httptest.NewRecorder()
+	ts.mux.ServeHTTP(page, pageRequest)
+
+	apiRequest := httptest.NewRequest(http.MethodGet, ts.base+"/server/auth/login", nil)
+	apiRequest.Header.Set("Accept", "application/json")
+	api := httptest.NewRecorder()
+	ts.mux.ServeHTTP(api, apiRequest)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("login page JSON = %d %q, API form descriptor = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestRegistrationPageJSONMatchesItsAPIFormDescriptor(t *testing.T) {
+	ts := newTestServer(t)
+	for _, path := range []string{
+		"/server/auth/register",
+		"/server/auth/invite/user/invite-code",
+	} {
+		pageRequest := httptest.NewRequest(http.MethodGet, path, nil)
+		pageRequest.Header.Set("Accept", "application/json")
+		page := httptest.NewRecorder()
+		ts.mux.ServeHTTP(page, pageRequest)
+
+		apiRequest := httptest.NewRequest(http.MethodGet, ts.base+path, nil)
+		apiRequest.Header.Set("Accept", "application/json")
+		api := httptest.NewRecorder()
+		ts.mux.ServeHTTP(api, apiRequest)
+		if page.Code != api.Code || page.Body.String() != api.Body.String() {
+			t.Errorf("registration page JSON %s = %d %q, API form descriptor = %d %q", path, page.Code, page.Body.String(), api.Code, api.Body.String())
+		}
+	}
+}
+
+func TestPasswordRecoveryPageJSONMatchesItsAPIFormDescriptor(t *testing.T) {
+	ts := newTestServer(t)
+	for _, path := range []string{
+		"/server/auth/password/forgot",
+		"/server/auth/password/reset?token=reset-token-value",
+	} {
+		pageRequest := httptest.NewRequest(http.MethodGet, path, nil)
+		pageRequest.Header.Set("Accept", "application/json")
+		page := httptest.NewRecorder()
+		ts.mux.ServeHTTP(page, pageRequest)
+
+		apiRequest := httptest.NewRequest(http.MethodGet, ts.base+path, nil)
+		apiRequest.Header.Set("Accept", "application/json")
+		api := httptest.NewRecorder()
+		ts.mux.ServeHTTP(api, apiRequest)
+		if page.Code != api.Code || page.Body.String() != api.Body.String() {
+			t.Errorf("password recovery page JSON %s = %d %q, API form descriptor = %d %q", path, page.Code, page.Body.String(), api.Code, api.Body.String())
+		}
+	}
+}
+
+func TestTwoFactorPageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	body := `{"partial_token":"invalid-partial-token","code":"123456"}`
+	page := ts.doJSON(t, http.MethodPost, "/server/auth/2fa", body)
+	api := ts.doJSON(t, http.MethodPost, ts.base+"/server/auth/2fa", body)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("2FA page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestLoginRecoveryPageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	body := `{"partial_token":"invalid-partial-token","recovery_key":"invalid-recovery-key"}`
+	page := ts.doJSON(t, http.MethodPost, "/server/auth/recovery/use", body)
+	api := ts.doJSON(t, http.MethodPost, ts.base+"/server/auth/recovery/use", body)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("recovery page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestLogoutPageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	page := ts.doJSON(t, http.MethodPost, "/server/auth/logout", `{}`)
+	api := ts.doJSON(t, http.MethodPost, ts.base+"/server/auth/logout", `{}`)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("logout page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestPasswordChangePageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	body := `{"current_password":"invalid","new_password":"Valid-Password-93"}`
+	page := ts.doJSON(t, http.MethodPost, "/users/security/password", body)
+	api := ts.doJSON(t, http.MethodPost, ts.base+"/users/security/password", body)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("password change page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestRequiredPasswordPageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	body := `{"new_password":"Valid-Password-93"}`
+	page := ts.doJSON(t, http.MethodPost, "/server/auth/password/change-required", body)
+	api := ts.doJSON(t, http.MethodPost, ts.base+"/server/auth/password/change-required", body)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("required password page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestPublicAuthActionsJSONMatchTheirAPIs(t *testing.T) {
+	ts := newTestServer(t)
+	tests := []struct {
+		path string
+		body string
+	}{
+		{path: "/server/auth/register", body: `{}`},
+		{path: "/server/auth/password/forgot", body: `{"identifier":"missing@example.test"}`},
+		{path: "/server/auth/password/reset", body: `{"token":"invalid-reset-token","password":"Valid-Password-93"}`},
+	}
+	for _, test := range tests {
+		page := ts.doJSON(t, http.MethodPost, test.path, test.body)
+		api := ts.doJSON(t, http.MethodPost, ts.base+test.path, test.body)
+		if page.Code != api.Code || page.Body.String() != api.Body.String() {
+			t.Errorf("auth page JSON %s = %d %q, API = %d %q", test.path, page.Code, page.Body.String(), api.Code, api.Body.String())
+		}
+	}
+}
+
+func TestLoginActionJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	body := `{"identifier":"missing-account","password":"Invalid-Password-93"}`
+	page := ts.doJSON(t, http.MethodPost, "/server/auth/login", body)
+	api := ts.doJSON(t, http.MethodPost, ts.base+"/server/auth/login", body)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("login page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestAccountSecurityActionsJSONMatchTheirAPIs(t *testing.T) {
+	ts := newTestServer(t)
+	paths := []struct{ page, api string }{
+		{page: "/users/security/2fa/start", api: "/users/security/2fa/start"},
+		{page: "/users/security/2fa/verify", api: "/users/security/2fa/verify"},
+		{page: "/users/security/recovery-keys/ack", api: "/users/security/recovery-keys/ack"},
+		{page: "/users/security/2fa/disable", api: "/users/security/2fa/disable"},
+		{page: "/users/security/recovery/regenerate", api: "/users/security/recovery/regenerate"},
+		{page: "/users/security/sessions/session-id/revoke", api: "/users/security/sessions/session-id"},
+		{page: "/users/tokens", api: "/users/tokens"},
+		{page: "/users/tokens/token-id/revoke", api: "/users/tokens/token-id"},
+		{page: "/users/tokens/token-id/rotate", api: "/users/tokens/token-id/rotate"},
+	}
+	for _, path := range paths {
+		page := ts.doJSON(t, http.MethodPost, path.page, `{}`)
+		method := http.MethodPost
+		if strings.HasSuffix(path.api, "session-id") || strings.HasSuffix(path.api, "token-id") {
+			method = http.MethodDelete
+		}
+		api := ts.doJSON(t, method, ts.base+path.api, `{}`)
+		if page.Code != api.Code || page.Body.String() != api.Body.String() {
+			t.Errorf("account security page JSON %s = %d %q, API %s %s = %d %q", path.page, page.Code, page.Body.String(), method, path.api, api.Code, api.Body.String())
+		}
+	}
+}
+
+func TestNotificationPagesAndActionsJSONMatchTheirAPIs(t *testing.T) {
+	ts := newTestServer(t)
+	tests := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodGet, path: "/users/notifications?unread=true&page=2&limit=10"},
+		{method: http.MethodPost, path: "/users/notifications/notification-id/read", body: `{}`},
+		{method: http.MethodPost, path: "/users/notifications/read-all", body: `{}`},
+	}
+	for _, test := range tests {
+		page := ts.doJSON(t, test.method, test.path, test.body)
+		api := ts.doJSON(t, test.method, ts.base+test.path, test.body)
+		if page.Code != api.Code || page.Body.String() != api.Body.String() {
+			t.Errorf("notification page JSON %s %s = %d %q, API = %d %q", test.method, test.path, page.Code, page.Body.String(), api.Code, api.Body.String())
+		}
+	}
+}
+
+func TestNotificationPreferencesPageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	page := ts.doJSON(t, http.MethodGet, "/users/settings/notifications", "")
+	api := ts.doJSON(t, http.MethodGet, ts.base+"/users/notifications/preferences", "")
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("notification preferences page JSON = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+	body := `{"webui":{"profile_updated":false}}`
+	page = ts.doJSON(t, http.MethodPost, "/users/settings/notifications", body)
+	api = ts.doJSON(t, http.MethodPatch, ts.base+"/users/notifications/preferences", body)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("notification preferences page JSON POST = %d %q, API PATCH = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestNotificationClearAndPasskeyRevokeJSONMatchTheirAPIs(t *testing.T) {
+	ts := newTestServer(t)
+	page := ts.doJSON(t, http.MethodPost, "/users/notifications/clear", `{}`)
+	api := ts.doJSON(t, http.MethodDelete, ts.base+"/users/notifications", `{}`)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("notification clear page JSON = %d %q, API DELETE = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+	body := `{"current_password":"invalid"}`
+	page = ts.doJSON(t, http.MethodPost, "/users/security/passkeys/17/revoke", body)
+	api = ts.doJSON(t, http.MethodDelete, ts.base+"/users/security/passkeys/17", body)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("passkey revoke page JSON = %d %q, API DELETE = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
+func TestEmailVerificationPageJSONMatchesItsAPI(t *testing.T) {
+	ts := newTestServer(t)
+	path := "/server/auth/verify/invalid-verification-token"
+	page := ts.doJSON(t, http.MethodGet, path, "")
+	api := ts.doJSON(t, http.MethodGet, ts.base+path, "")
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("verification page JSON = %d %q, API form descriptor = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+	page = ts.doJSON(t, http.MethodPost, path, `{}`)
+	api = ts.doJSON(t, http.MethodPost, ts.base+"/server/auth/verify", `{"token":"invalid-verification-token"}`)
+	if page.Code != api.Code || page.Body.String() != api.Body.String() {
+		t.Fatalf("verification page JSON POST = %d %q, API = %d %q", page.Code, page.Body.String(), api.Code, api.Body.String())
+	}
+}
+
 func TestUserNotificationCenterAndAPIStayOwnerScoped(t *testing.T) {
 	ts := newTestServer(t)
 	firstSession := ts.account(t, "notifyfirst")
@@ -475,6 +702,14 @@ func TestUserTokensPageManagesTokensAndMatchesJSONAPI(t *testing.T) {
 	if canonicalPage.Code != http.StatusOK || !strings.Contains(canonicalPage.Body.String(), `href="/server/preferences">`) {
 		t.Fatalf("canonical preferences token page = %d, body=%s", canonicalPage.Code, canonicalPage.Body.String())
 	}
+	canonicalJSONRequest := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	canonicalJSONRequest.Header.Set("Accept", "application/json")
+	canonicalJSONRequest.AddCookie(session)
+	canonicalJSON := httptest.NewRecorder()
+	ts.mux.ServeHTTP(canonicalJSON, canonicalJSONRequest)
+	if canonicalJSON.Code != http.StatusNotAcceptable || !strings.Contains(canonicalJSON.Body.String(), `"error": "NOT_ACCEPTABLE"`) {
+		t.Fatalf("canonical preferences token JSON = %d, body=%s; want NOT_ACCEPTABLE", canonicalJSON.Code, canonicalJSON.Body.String())
+	}
 
 	var csrf *http.Cookie
 	for _, candidate := range page.Result().Cookies() {
@@ -600,17 +835,17 @@ func TestRegistrationRejectsInvalidInput(t *testing.T) {
 		{
 			name:  "empty username",
 			form:  url.Values{"username": {""}, "email": {"a@example.test"}, "password": {"Correct-Horse9-Battery"}},
-			wants: http.StatusBadRequest,
+			wants: http.StatusUnprocessableEntity,
 		},
 		{
 			name:  "malformed email",
 			form:  url.Values{"username": {"bob"}, "email": {"not-an-address"}, "password": {"Correct-Horse9-Battery"}},
-			wants: http.StatusBadRequest,
+			wants: http.StatusUnprocessableEntity,
 		},
 		{
 			name:  "short password",
 			form:  url.Values{"username": {"bob"}, "email": {"bob@example.test"}, "password": {"x"}},
-			wants: http.StatusBadRequest,
+			wants: http.StatusUnprocessableEntity,
 		},
 		{
 			name:  "username already taken",

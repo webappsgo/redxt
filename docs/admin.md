@@ -179,8 +179,11 @@ security log) CEF exports; exports record an audit event and are capped at
 100,000 entries and 100 MiB. The log settings page configures allowed formats,
 custom access formatting, compression, and remote syslog settings. Access
 formats include Apache Combined, Apache Common, Nginx combined, JSON, and
-custom; every access record carries its request ID. Its format
-test renders one fixed sample without writing to a log. The Fail2ban page
+custom; every access record carries its request ID. The page also configures
+each DNS query, query-error, inbound/outbound transfer, update, notify,
+security, DNSSEC, and resolver stream, including its filename and JSON or text
+format. Each stream has a fixed format sample and its own log viewer and
+export. The format test renders one sample without writing to a log. The Fail2ban page
 generates filter and jail text for operators to install themselves; redxt does
 not configure Fail2ban or the firewall. Logs can be cleared except for Audit,
 which is append-only and removed only by its rotation policy. Auto-refresh

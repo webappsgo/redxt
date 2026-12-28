@@ -170,7 +170,15 @@ rotation, retention, and gzip compression. `log.access.rotate` and the audit
 rotation, retention, and compression settings can override those defaults.
 Every access format includes the request ID. The Server Admin log settings
 page edits log formats, custom access formats, compression, and syslog
-transport settings without restarting the server.
+transport settings without restarting the server. DNS has separate
+`log.protocol.dns.*` streams for `queries`, `query-errors`, `xfer-in`,
+`xfer-out`, `update`, `notify`, `security`, `dnssec`, and `resolver`. Each
+stream defaults to its `dns-{stream}.log` filename and JSON format; `text` is
+also available. Filenames must be unique safe basenames inside `{log_dir}`.
+Protocol streams use the shared `log.rotate`, `log.keep`, and `log.compress`
+settings. The same Server Admin page can change each stream's filename and
+format, render its sample record without writing a log, and open it in the log
+viewer or export it. DNS events are never written to `access.log`.
 Syslog TLS files are stored by name under `{config_dir}/ssl/`.
 
 Remote syslog delivery is disabled by default. It supports UDP, TCP with

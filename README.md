@@ -3,6 +3,7 @@
 [![CI](https://github.com/webappsgo/redxt/actions/workflows/ci.yml/badge.svg)](https://github.com/webappsgo/redxt/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/webappsgo/redxt)](https://github.com/webappsgo/redxt/releases)
 [![License](https://img.shields.io/github/license/webappsgo/redxt)](LICENSE.md)
+[![Docs](https://img.shields.io/badge/docs-repository-blue)](https://github.com/webappsgo/redxt/tree/main/docs)
 
 ## About
 

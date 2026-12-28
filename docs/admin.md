@@ -13,9 +13,12 @@ to `administration`.
 
 On first run, redxt prints a one-time setup token to an interactive operator
 terminal and stores only its SHA-256 hash in the owner-only
-`{config_dir}/setup_token.txt` file. If no terminal is available, root can
-rotate the pending token with `redxt --maintenance setup-token` from an
-interactive terminal. The file is removed after setup completes. Redxt serves
+`{config_dir}/setup_token.txt` file. In privileged service mode, the hash file
+is owned by the service account so the dropped-privilege server can validate
+the token. If no terminal is available, root can rotate the pending token
+with `redxt --maintenance setup-token` from an interactive terminal; rotation
+keeps the hash readable only by the service account. The file is removed after
+setup completes. Redxt serves
 the six-step, server-rendered setup wizard at
 `/server/{admin_path}/setup`. The wizard works without JavaScript, resumes
 from durable progress, and creates the Primary Admin only when setup finishes.
@@ -57,7 +60,9 @@ settings, editable SSL/TLS and ACME settings at
 `/server/{admin_path}/announcements`, Server Admin API token management at
 `/server/{admin_path}/security/tokens`, server information, theme choice, per-admin
 appearance preferences, scheduler controls, log viewer, email delivery
-settings, update controls, and logout. The Pages area at
+settings, update controls, and logout. Each administrator also has a personal
+notification center at `/server/{admin_path}/{admin_username}/notifications`,
+with server-rendered history, read controls, and clear confirmation. The Pages area at
 `/server/{admin_path}/pages` provides server-rendered editors for About,
 Privacy, Terms, and footer branding. Each editor supports save, sanitized
 preview, and reset to built-in content; footer content accepts strictly
@@ -68,6 +73,10 @@ The Bearer API provides
 page GET/PATCH operations, reset, and sanitizer preview; CAPTCHA secrets are
 omitted from every response. See [the API reference](api.md) for methods and
 access scopes.
+The IP blocks page at `/server/{admin_path}/security/blocked-ips` links to
+per-address or CIDR details at
+`/server/{admin_path}/security/blocked-ips/{ip}`, where an administrator can
+unblock a block, extend its duration, or make it permanent.
 The SSL/TLS form includes the complete lego DNS provider list. DNS-01
 credentials use separate password fields at `/server/{admin_path}/ssl/dns-credentials`;
 blank fields keep saved values, clearing removes all values, and each save

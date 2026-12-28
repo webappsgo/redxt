@@ -168,6 +168,9 @@ key handling, and public status page.
 - Webhook notification channels can be configured with the notification
   system. Outbound webhook payloads contain summaries and use a stable UUIDv7
   `X-Webhook-ID` across delivery attempts so receivers can deduplicate them.
+  Policy-hit events are sent only for HTTP requests rejected by a configured
+  server policy. DNS queries never trigger these events, and the summary does
+  not include client addresses, request URLs or DNS query names.
   Network failures, `408`, `429`, and all `5xx` responses retry on the
   1-minute, 5-minute, 15-minute, 1-hour, 6-hour, and 24-hour schedule before
   being dropped; a longer `Retry-After` delays the next attempt. Other `3xx`

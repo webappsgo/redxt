@@ -182,12 +182,13 @@ formats include Apache Combined, Apache Common, Nginx combined, JSON, and
 custom; every access record carries its request ID. The page also configures
 each DNS query, query-error, inbound/outbound transfer, update, notify,
 security, DNSSEC, and resolver stream, including its filename and JSON or text
-format. Each stream has a fixed format sample and its own log viewer and
-export. The format test renders one sample without writing to a log. The Fail2ban page
-generates filter and jail text for operators to install themselves; redxt does
-not configure Fail2ban or the firewall. Logs can be cleared except for Audit,
-which is append-only and removed only by its rotation policy. Auto-refresh
-reloads the current view every 15 seconds when enabled.
+format. It also configures DHCP transaction and error streams and TFTP access
+and error streams. Each stream has a fixed format sample and its own log
+viewer and export. The format test renders one sample without writing to a
+log. The Fail2ban page generates filter and jail text for operators to install
+themselves; redxt does not configure Fail2ban or the firewall. Logs can be
+cleared except for Audit, which is append-only and removed only by its rotation
+policy. Auto-refresh reloads the current view every 15 seconds when enabled.
 
 The internal metrics endpoints expose Prometheus text, a Grafana dashboard, and
 the outbound Loki delivery status. The Loki status endpoint reports queue depth

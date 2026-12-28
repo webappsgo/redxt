@@ -172,13 +172,34 @@ Every access format includes the request ID. The Server Admin log settings
 page edits log formats, custom access formats, compression, and syslog
 transport settings without restarting the server. DNS has separate
 `log.protocol.dns.*` streams for `queries`, `query-errors`, `xfer-in`,
-`xfer-out`, `update`, `notify`, `security`, `dnssec`, and `resolver`. Each
-stream defaults to its `dns-{stream}.log` filename and JSON format; `text` is
-also available. Filenames must be unique safe basenames inside `{log_dir}`.
-Protocol streams use the shared `log.rotate`, `log.keep`, and `log.compress`
-settings. The same Server Admin page can change each stream's filename and
-format, render its sample record without writing a log, and open it in the log
-viewer or export it. DNS events are never written to `access.log`.
+`xfer-out`, `update`, `notify`, `security`, `dnssec`, and `resolver`. DHCPv4
+and DHCPv6 share `log.protocol.dhcp.transactions` and `errors`. TFTP uses
+`log.protocol.tftp.access` and `errors`. Each stream defaults to its
+service-specific filename and JSON format; `text` is also available. Filenames
+must be unique safe basenames inside `{log_dir}`. Protocol streams use the
+shared `log.rotate`, `log.keep`, and `log.compress` settings. The same Server
+Admin page can change each stream's filename and format, render its sample
+record without writing a log, and open it in the log viewer or export it.
+Protocol events are never written to `access.log`.
+
+| Service | Stream | Default file | Default format | Allowed formats |
+|---|---|---|---|---|
+| DNS | `queries` | `dns-queries.log` | JSON | JSON, text |
+| DNS | `query-errors` | `dns-query-errors.log` | JSON | JSON, text |
+| DNS | `xfer-in` | `dns-xfer-in.log` | JSON | JSON, text |
+| DNS | `xfer-out` | `dns-xfer-out.log` | JSON | JSON, text |
+| DNS | `update` | `dns-update.log` | JSON | JSON, text |
+| DNS | `notify` | `dns-notify.log` | JSON | JSON, text |
+| DNS | `security` | `dns-security.log` | JSON | JSON, text |
+| DNS | `dnssec` | `dns-dnssec.log` | JSON | JSON, text |
+| DNS | `resolver` | `dns-resolver.log` | JSON | JSON, text |
+| DHCPv4 and DHCPv6 | `transactions` | `dhcp.log` | JSON | JSON, text |
+| DHCPv4 and DHCPv6 | `errors` | `dhcp-errors.log` | JSON | JSON, text |
+| TFTP | `access` | `tftp.log` | JSON | JSON, text |
+| TFTP | `errors` | `tftp-errors.log` | JSON | JSON, text |
+
+Each row maps to `log.protocol.{service_id}.{log_id}.file` and
+`log.protocol.{service_id}.{log_id}.type` for the service and stream shown.
 Syslog TLS files are stored by name under `{config_dir}/ssl/`.
 
 Remote syslog delivery is disabled by default. It supports UDP, TCP with

@@ -172,13 +172,21 @@ check for the latest channel release or explicitly confirm the verified
 install flow, which validates the release checksum before replacing the
 server binary and restarting the service.
 
-The log viewer at `/server/{admin_path}/logs` filters the configured Access,
-Error, Audit, Security, and (when enabled) Debug logs by text, selects the
-last 100, 500, or 1,000 matching entries, displays them with pagination, and
-supports download. It can clear
-any selected log except Audit; the audit log is append-only and may be removed
-only by its configured rotation policy. Auto-refresh reloads the current view
-every 15 seconds when enabled.
+The log viewer at `/server/{admin_path}/logs/{type}` shows the newest entries
+from one configured log and filters by a case-sensitive substring and UTC
+RFC 3339 time bounds. It supports bounded text, NDJSON, and (for a CEF-formatted
+security log) CEF exports; exports record an audit event and are capped at
+100,000 entries and 100 MiB. The log settings page configures allowed formats,
+custom access formatting, compression, and remote syslog settings. Its format
+test renders one fixed sample without writing to a log. The Fail2ban page
+generates filter and jail text for operators to install themselves; redxt does
+not configure Fail2ban or the firewall. Logs can be cleared except for Audit,
+which is append-only and removed only by its rotation policy. Auto-refresh
+reloads the current view every 15 seconds when enabled.
+
+The internal metrics endpoints expose Prometheus text, a Grafana dashboard, and
+the outbound Loki delivery status. The Loki status endpoint reports queue depth
+and the last delivery result without returning log lines or sink credentials.
 
 The Agents page at `/server/{admin_path}/agents` lists admin-scoped agents,
 their connection state, last-seen time, and health summary. `/agents/add`

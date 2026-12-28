@@ -38,8 +38,9 @@ answer, rejects mixed public/private results, and connects to a validated IP.
 `secrets.yml` is an optional private `0600` file merged last. It stores the
 operator token, encryption key, generated metrics credentials, SMTP/cache/
 database passwords and tokens, credential-bearing cache/database URLs, backup
-encryption password, CAPTCHA and CVE API secrets, contact webhook URLs and
-signing secrets, LDAP bind passwords, and OIDC client secrets. LDAP and OIDC
+encryption password, CAPTCHA and CVE API secrets, outbound Loki bearer or Basic
+credentials, metrics access tokens, contact webhook URLs and signing secrets,
+LDAP bind passwords, and OIDC client secrets. LDAP and OIDC
 provider credentials merge with providers by `name`. Supported credentials found in `server.yml` or a
 `server.d/` drop-in are written to `secrets.yml` before their source file is
 rewritten without those values. DNS-01 credentials use the flat
@@ -57,7 +58,9 @@ AES-256-GCM under `server.security.encryption_key` before it is written to
 the server key is available, then decrypted only in memory for scheduled runs.
 
 On first start, redxt creates `server.token` (`adm_` plus 32 random base62
-characters) and the three `mtr_` metrics tokens, stores them in `secrets.yml`,
+characters) and the metrics service tokens `metrics.prometheus.token`,
+`metrics.grafana.token`, and `metrics.loki.token.pull` (each `mtr_` plus 32
+random base62 characters), stores them in `secrets.yml`,
 and audits their key names without logging their values. The operator token
 is printed once to the startup console. Metrics tokens remain in the private
 file and authorize only their metrics service.
@@ -149,9 +152,41 @@ log and its rotated files are private (`0600`). User-mode installs ignore a
 configured group and keep the audit log private with a `0700` log directory.
 Without a valid group, a system-mode log directory remains `0755`.
 
-`log.audit.filename` must be a plain filename of 1–64 ASCII letters,
+`log.audit.file` must be a plain filename of 1–64 ASCII letters,
 digits, dots, underscores, or hyphens, beginning with a letter or digit. An
 invalid value falls back to `audit.log`.
+
+### Logging settings
+
+Logging settings live at the root `log` key. The access log uses
+`log.access.type` (`apache`, `nginx`, `json`, or `custom`), and the server,
+error, audit, security, and debug logs use their own `type` keys. The audit
+format is always JSON. An unset `log.level` follows the application mode:
+production uses `info`, while development and debug use `debug`; an explicit
+`debug`, `info`, `warn`, or `error` value overrides that default.
+
+`log.rotate`, `log.keep`, and `log.compress` are the defaults for log
+rotation, retention, and gzip compression. `log.access.rotate` and the audit
+rotation, retention, and compression settings can override those defaults.
+The Server Admin log settings page edits log formats, custom access formats,
+compression, and the syslog transport settings without restarting the server.
+Syslog TLS files are stored by name under `{config_dir}/ssl/`.
+
+Remote syslog delivery is disabled by default. It supports UDP, TCP with
+octet-counted framing, and TLS over TCP. TLS uses certificate and hostname
+verification by default; optional CA and mutual-TLS files stay under
+`{config_dir}/ssl/`, and the client key must be mode `0600`. An absolute Unix
+socket path is supported for UDP and TCP. `log.syslog.forward_debug` controls
+debug forwarding to syslog independently from application debug mode.
+
+The top-level `metrics` section controls the monitoring endpoints and outbound
+Loki delivery. The Prometheus, Grafana, and Loki status tokens are separate.
+`metrics.loki.url` is the full `/loki/api/v1/push` URL; credentials are kept in
+`secrets.yml` and never embedded in the URL. Plain HTTP is accepted only for a
+loopback or private-network destination. The Loki sink batches up to 1,000 log
+lines, flushes once per second, and keeps a bounded 10,000-event queue. Its
+read-only status is available at `/server/metrics/loki` and does not expose log
+content, target URL, tenant, credentials, or raw delivery errors.
 
 ## Maintenance Recovery
 

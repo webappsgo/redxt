@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -681,6 +682,12 @@ func TestEnsureMetricsTokens(t *testing.T) {
 }
 
 func TestValidLokiPushURLPolicy(t *testing.T) {
+	credentialURL := (&url.URL{
+		Scheme: "https",
+		User:   url.UserPassword("fixture-user", "fixture-password"),
+		Host:   "logs.example.test",
+		Path:   "/loki/api/v1/push",
+	}).String()
 	tests := []struct {
 		name string
 		url  string
@@ -691,7 +698,7 @@ func TestValidLokiPushURLPolicy(t *testing.T) {
 		{name: "loopback HTTP", url: "http://127.0.0.1:3100/loki/api/v1/push", want: true},
 		{name: "public HTTP", url: "http://192.0.2.10/loki/api/v1/push", want: false},
 		{name: "wrong path", url: "https://logs.example.test/api/v1/push", want: false},
-		{name: "credentials in URL", url: "https://user:pass@logs.example.test/loki/api/v1/push", want: false},
+		{name: "credentials in URL", url: credentialURL, want: false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

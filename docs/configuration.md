@@ -159,7 +159,7 @@ invalid value falls back to `audit.log`.
 ### Logging settings
 
 Logging settings live at the root `log` key. The access log uses
-`log.access.type` (`apache`, `nginx`, `json`, or `custom`), and the server,
+`log.access.type` (`apache`, `apache_common`, `nginx`, `json`, or `custom`), and the server,
 error, audit, security, and debug logs use their own `type` keys. The audit
 format is always JSON. An unset `log.level` follows the application mode:
 production uses `info`, while development and debug use `debug`; an explicit
@@ -168,8 +168,9 @@ production uses `info`, while development and debug use `debug`; an explicit
 `log.rotate`, `log.keep`, and `log.compress` are the defaults for log
 rotation, retention, and gzip compression. `log.access.rotate` and the audit
 rotation, retention, and compression settings can override those defaults.
-The Server Admin log settings page edits log formats, custom access formats,
-compression, and the syslog transport settings without restarting the server.
+Every access format includes the request ID. The Server Admin log settings
+page edits log formats, custom access formats, compression, and syslog
+transport settings without restarting the server.
 Syslog TLS files are stored by name under `{config_dir}/ssl/`.
 
 Remote syslog delivery is disabled by default. It supports UDP, TCP with

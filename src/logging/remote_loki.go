@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/metrics"
+	"github.com/webappsgo/redxt/src/retry"
 )
 
 const (
@@ -204,48 +206,72 @@ func (s *lokiSink) push(batch []lokiMessage) {
 		return
 	}
 	s.setState("sending")
-	var lastCode string
-	for attempt := 0; attempt < 3; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url.String(), bytes.NewReader(encoded))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			if s.config.Tenant != "" {
-				req.Header.Set("X-Scope-OrgID", s.config.Tenant)
-			}
-			if s.config.Token.Push != "" {
-				req.Header.Set("Authorization", "Bearer "+s.config.Token.Push)
-			} else if s.config.Username != "" {
-				req.SetBasicAuth(s.config.Username, s.config.Password)
-			}
-			response, requestErr := s.client.Do(req)
-			if requestErr == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-				_ = response.Body.Close()
-				cancel()
-				if response.StatusCode >= 200 && response.StatusCode < 300 {
-					s.setSuccess(time.Now().UTC())
-					return
-				}
-				if response.StatusCode >= 500 {
-					lastCode = "http_5xx"
-				} else {
-					lastCode = "http_4xx"
-					break
-				}
-			} else {
-				cancel()
-				lastCode = "network_error"
-			}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	err = pushLoki(ctx, s.client, s.url.String(), s.config, encoded, retry.DefaultPolicy())
+	cancel()
+	if err != nil {
+		var deliveryErr *lokiDeliveryError
+		if errors.As(err, &deliveryErr) {
+			s.setFailure(deliveryErr.code)
 		} else {
-			cancel()
-			lastCode = "request_error"
+			s.setFailure("request_error")
 		}
-		if attempt < 2 {
-			time.Sleep(time.Duration(100<<attempt) * time.Millisecond)
-		}
+		return
 	}
-	s.setFailure(lastCode)
+	s.setSuccess(time.Now().UTC())
+}
+
+type lokiDeliveryError struct {
+	code             string
+	err              error
+	failedBeforeSend bool
+}
+
+func (e *lokiDeliveryError) Error() string { return e.err.Error() }
+
+func (e *lokiDeliveryError) Unwrap() error { return e.err }
+
+func pushLoki(ctx context.Context, client *http.Client, target string, cfg config.RemoteLoki, encoded []byte, policy retry.Policy) error {
+	if client == nil {
+		return errors.New("loki HTTP client is required")
+	}
+	policy.Retryable = func(err error) bool {
+		var deliveryErr *lokiDeliveryError
+		return errors.As(err, &deliveryErr) && deliveryErr.failedBeforeSend && retry.IsRetryable(deliveryErr.err)
+	}
+	return retry.DoWithPolicy(ctx, policy, func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(encoded))
+		if err != nil {
+			return &lokiDeliveryError{code: "request_error", err: err}
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if cfg.Tenant != "" {
+			req.Header.Set("X-Scope-OrgID", cfg.Tenant)
+		}
+		if cfg.Token.Push != "" {
+			req.Header.Set("Authorization", "Bearer "+cfg.Token.Push)
+		} else if cfg.Username != "" {
+			req.SetBasicAuth(cfg.Username, cfg.Password)
+		}
+		var headersWritten atomic.Bool
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			WroteHeaders: func() { headersWritten.Store(true) },
+		}))
+		response, requestErr := client.Do(req)
+		if requestErr != nil {
+			return &lokiDeliveryError{code: "network_error", err: requestErr, failedBeforeSend: !headersWritten.Load()}
+		}
+		defer func() { _ = response.Body.Close() }()
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		if response.StatusCode >= 200 && response.StatusCode < 300 {
+			return nil
+		}
+		code := "http_4xx"
+		if response.StatusCode >= 500 {
+			code = "http_5xx"
+		}
+		return &lokiDeliveryError{code: code, err: retry.HTTPError(response)}
+	})
 }
 
 func (s *lokiSink) setState(state string) {

@@ -438,3 +438,36 @@ func TestMCPUsesRESTTokenScopeForEveryEligibleOperation(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRoutesCoverEveryEligibleSharedOperation(t *testing.T) {
+	registry := swagger.NewRegistry()
+	if err := swagger.RegisterServerOperations(registry, true, true); err != nil {
+		t.Fatalf("register fixed server operations: %v", err)
+	}
+	if err := RegisterAPIOperations(registry); err != nil {
+		t.Fatalf("register project API operations: %v", err)
+	}
+	if err := registry.Validate(); err != nil {
+		t.Fatalf("validate shared operations: %v", err)
+	}
+	handler := &Handler{}
+	handler.SetMCPOperationRegistry(registry, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), map[string]http.Handler{
+		"server.healthz": http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	})
+
+	routes := make(map[string]apiRoute)
+	for _, route := range handler.mcpRoutes() {
+		if _, exists := routes[route.op.ID]; exists {
+			t.Errorf("MCP route %q is registered more than once", route.op.ID)
+		}
+		routes[route.op.ID] = route
+	}
+	for _, operation := range registry.Operations() {
+		if !mcpOperationEligible(operation) {
+			continue
+		}
+		if _, exists := routes[operation.ID]; !exists {
+			t.Errorf("eligible shared API operation %q (%s %s) has no MCP tool route", operation.ID, operation.Method, operation.Path)
+		}
+	}
+}

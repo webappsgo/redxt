@@ -38,6 +38,7 @@ the setup token in the setup wizard to create the Primary Admin account.
 - Server-rendered public, account, organization, setup, and administration
   pages, with forms that work without JavaScript
 - Organization zone and record management, domain verification, and API tokens
+- Anonymous, rate-limited browser reporting sinks for CSP, NEL, and frontend errors
 - BIND configuration analysis, zone-file imports, and bounded live AXFR
   previews with explicit private-network opt-in
 - Backup administration, DNS query diagnostics, and installable PWA support

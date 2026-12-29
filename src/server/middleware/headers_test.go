@@ -303,3 +303,69 @@ func TestReportURLFunc(t *testing.T) {
 		t.Errorf("endpoint = %q, want %q: a TLS request must report to an https endpoint", got, want)
 	}
 }
+
+func TestReportingHeadersSeparateNELGroupAndUseLiveSettings(t *testing.T) {
+	cfg := config.DefaultConfig()
+	chain := SecurityHeaders(DefaultHeadersOptions(cfg))(okHandler)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "redxt.example.test"
+	first := httptest.NewRecorder()
+	chain.ServeHTTP(first, req)
+	if got, want := first.Header().Get(HeaderReportingEndpoints), `default="http://redxt.example.test/api/v1/server/reports/default", nel="http://redxt.example.test/api/v1/server/reports/nel"`; got != want {
+		t.Fatalf("Reporting-Endpoints = %q, want %q", got, want)
+	}
+	if got := first.Header().Get(HeaderReportTo); !strings.Contains(got, `"group":"default"`) || !strings.Contains(got, `"group":"nel"`) || !strings.Contains(got, `/server/reports/nel`) {
+		t.Fatalf("Report-To lacks separate default and NEL groups: %q", got)
+	}
+	if got, want := first.Header().Get(HeaderNEL), `{"report_to":"nel","max_age":2592000,"include_subdomains":true,"failure_fraction":1}`; got != want {
+		t.Fatalf("NEL = %q, want %q", got, want)
+	}
+	cfg.Web.Headers.NELEnabled = false
+	second := httptest.NewRecorder()
+	chain.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := second.Header().Get(HeaderNEL); got != "" {
+		t.Fatalf("disabled NEL header = %q, want omitted", got)
+	}
+}
+
+func TestCSPReportingCanBeDisabledWithoutChangingOtherPolicy(t *testing.T) {
+	cfg := config.DefaultConfig()
+	chain := SecurityHeaders(DefaultHeadersOptions(cfg))(okHandler)
+	cfg.Web.CSP.ReportsEnabled = false
+	rec := httptest.NewRecorder()
+	chain.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	policy := rec.Header().Get(HeaderCSP)
+	if strings.Contains(policy, "report-to") || strings.Contains(policy, "report-uri") {
+		t.Fatalf("disabled CSP reporting directives remain: %q", policy)
+	}
+	if !strings.Contains(policy, "default-src 'self'") {
+		t.Fatalf("disabling CSP reports changed the rest of the policy: %q", policy)
+	}
+}
+
+func TestServerTimingIsDebugOnlyAndConfigurable(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		debug   bool
+		enabled bool
+		want    bool
+	}{
+		{name: "production", debug: false, enabled: true, want: false},
+		{name: "debug enabled", debug: true, enabled: true, want: true},
+		{name: "debug disabled by config", debug: true, enabled: false, want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			opts := HeadersOptions{Debug: test.debug, CurrentWebHeaders: func() config.WebHeaders {
+				return config.WebHeaders{ServerTimingInDebugOnly: test.enabled}
+			}}
+			rec := httptest.NewRecorder()
+			SecurityHeaders(opts)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("ok"))
+			})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			got := rec.Header().Get("Server-Timing") != ""
+			if got != test.want {
+				t.Fatalf("Server-Timing present = %t, want %t", got, test.want)
+			}
+		})
+	}
+}

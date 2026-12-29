@@ -83,6 +83,8 @@ type Routes struct {
 	// when the Regular User subsystem is disabled.
 	SecurityWeb http.Handler
 	SecurityAPI http.Handler
+	// Reports accepts anonymous, rate-limited browser reports.
+	Reports http.Handler
 	// MCP exposes the authenticated API operations through Streamable HTTP.
 	MCP http.Handler
 	// PublicHost dispatches public virtual-host paths not claimed by the main router.
@@ -140,6 +142,9 @@ func NewRouter(o Options) *http.ServeMux {
 	}
 
 	api := o.Config.APIBasePath()
+	if routes.Reports != nil {
+		mux.Handle(api+"/server/reports/{name}", routes.Reports)
+	}
 	publicFiles := newPublicFiles(o.Config, o.URLVars, routes.SitemapPages, routes.SwaggerUI != nil, routes.GraphQLUI != nil, routes.APIRegistry, o.Paths.Data)
 	mux.Handle("/robots.txt", http.HandlerFunc(publicFiles.robots))
 	mux.Handle("/.well-known/llms.txt", http.HandlerFunc(publicFiles.llms))

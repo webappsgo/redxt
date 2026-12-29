@@ -242,6 +242,9 @@ func TestValidateWeb(t *testing.T) {
 			in: Web{
 				CORS:     "*",
 				HSTS:     HSTS{Enabled: true, MaxAge: DefaultHSTSMaxAge, Preload: true},
+				CSP:      def.Web.CSP,
+				Headers:  def.Web.Headers,
+				Reports:  def.Web.Reports,
 				Security: def.Web.Security,
 			},
 			check: func(t *testing.T, got Web, warnings []string) {

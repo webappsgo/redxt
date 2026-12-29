@@ -1,9 +1,13 @@
 package middleware
 
 import (
+	"bufio"
+	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/common/tracking"
 	"github.com/webappsgo/redxt/src/config"
@@ -116,6 +120,8 @@ type HeadersOptions struct {
 	CurrentHSTS func() config.HSTS
 	// CSPEnabled returns the live CSP enforcement switch when config reload is enabled.
 	CSPEnabled func() bool
+	// CSPReportsEnabled returns the live browser-report switch for CSP.
+	CSPReportsEnabled func() bool
 
 	// COOP, COEP and CORP override the cross-origin isolation defaults.
 	// Empty values select DefaultCOOP, DefaultCOEP and DefaultCORP.
@@ -139,6 +145,12 @@ type HeadersOptions struct {
 	// ReportURL builds the absolute reporting endpoint for a request.
 	// Nil selects a builder over the request's own scheme and host.
 	ReportURL func(*http.Request) string
+	// NELReportURL builds the dedicated NEL endpoint URL.
+	NELReportURL func(*http.Request) string
+	// CurrentWebHeaders returns the live browser reporting and timing policy.
+	CurrentWebHeaders func() config.WebHeaders
+	// Debug enables Server-Timing only for an explicitly debug-mode server.
+	Debug bool
 
 	// Revokes reports whether a response to this request revokes the
 	// session and must therefore carry Clear-Site-Data. Nil selects the
@@ -155,9 +167,12 @@ func DefaultHeadersOptions(cfg *config.Config) HeadersOptions {
 		HSTS:                  cfg.Web.HSTS,
 		CurrentHSTS:           func() config.HSTS { return cfg.Web.HSTS },
 		CSPEnabled:            func() bool { return cfg.Web.CSP.Enabled },
+		CSPReportsEnabled:     func() bool { return cfg.Web.CSP.ReportsEnabled },
 		ContentSecurityPolicy: trackingCSP(DefaultCSP(apiBase, nil), cfg.Server.Tracking),
 		PermissionsPolicy:     DefaultPermissionsPolicy(),
 		ReportURL:             ReportURLFunc(apiBase),
+		NELReportURL:          ReportURLForName(apiBase, "nel"),
+		CurrentWebHeaders:     func() config.WebHeaders { return cfg.Web.Headers },
 	}
 }
 
@@ -222,6 +237,13 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			webHeaders := config.WebHeaders{
+				ServerTimingInDebugOnly: true, NELEnabled: true,
+				NELMaxAgeSeconds: NELMaxAge, NELIncludeSubdomains: true, NELSampleRate: 1,
+			}
+			if opts.CurrentWebHeaders != nil {
+				webHeaders = opts.CurrentWebHeaders()
+			}
 			h := w.Header()
 			h.Set(HeaderContentTypeOptions, ValueNoSniff)
 			h.Set(HeaderFrameOptions, ValueSameOrigin)
@@ -234,14 +256,26 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 			h.Set(HeaderCORP, corp)
 			cspEnabled := opts.CSPEnabled == nil || opts.CSPEnabled()
 			if cspEnabled {
-				h.Set(cspHeader, csp)
+				policy := csp
+				if opts.CSPReportsEnabled != nil && !opts.CSPReportsEnabled() {
+					policy = withoutCSPReporting(policy)
+				}
+				h.Set(cspHeader, policy)
 			}
 			h.Set(HeaderPermissionsPolicy, permissions)
 
 			endpoint := reportURL(req)
-			h.Set(HeaderReportingEndpoints, `default="`+endpoint+`"`)
-			h.Set(HeaderReportTo, `{"group":"default","max_age":`+strconv.Itoa(ReportToMaxAge)+`,"endpoints":[{"url":"`+endpoint+`"}]}`)
-			h.Set(HeaderNEL, `{"report_to":"default","max_age":`+strconv.Itoa(NELMaxAge)+`,"include_subdomains":true}`)
+			nelEndpoint := strings.TrimSuffix(endpoint, "/default") + "/nel"
+			if opts.NELReportURL != nil {
+				nelEndpoint = opts.NELReportURL(req)
+			}
+			h.Set(HeaderReportingEndpoints, `default="`+endpoint+`", nel="`+nelEndpoint+`"`)
+			h.Set(HeaderReportTo, `{"group":"default","max_age":`+strconv.Itoa(ReportToMaxAge)+`,"endpoints":[{"url":"`+endpoint+`"}]}, {"group":"nel","max_age":`+strconv.Itoa(ReportToMaxAge)+`,"endpoints":[{"url":"`+nelEndpoint+`"}]}`)
+			if webHeaders.NELEnabled {
+				h.Set(HeaderNEL, `{"report_to":"nel","max_age":`+strconv.Itoa(webHeaders.NELMaxAgeSeconds)+`,"include_subdomains":`+strconv.FormatBool(webHeaders.NELIncludeSubdomains)+`,"failure_fraction":`+strconv.FormatFloat(webHeaders.NELSampleRate, 'f', -1, 64)+`}`)
+			} else {
+				h.Del(HeaderNEL)
+			}
 
 			if h.Get(urlvars.HeaderRequestID) == "" {
 				if id := urlvars.RequestIDFromContext(req.Context()); id != "" {
@@ -260,9 +294,29 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 				ClearSiteData(w)
 			}
 
+			if opts.Debug && webHeaders.ServerTimingInDebugOnly {
+				timed := &serverTimingWriter{ResponseWriter: w, started: time.Now()}
+				next.ServeHTTP(timed, req)
+				timed.finish()
+				return
+			}
 			next.ServeHTTP(w, req)
 		})
 	}
+}
+
+func withoutCSPReporting(policy string) string {
+	directives := strings.Split(policy, ";")
+	kept := directives[:0]
+	for _, directive := range directives {
+		directive = strings.TrimSpace(directive)
+		name := strings.ToLower(strings.SplitN(directive, " ", 2)[0])
+		if name == "report-to" || name == "report-uri" {
+			continue
+		}
+		kept = append(kept, directive)
+	}
+	return strings.Join(kept, "; ")
 }
 
 // ClearSiteData sets the PART 11 Clear-Site-Data header on a response
@@ -317,12 +371,69 @@ func hstsValue(cfg config.HSTS) string {
 // from the request so a server reachable on several hostnames reports to
 // the host the client actually used.
 func ReportURLFunc(apiBase string) func(*http.Request) string {
-	endpointPath := strings.TrimSuffix(apiBase, "/") + "/server/reports/default"
+	return ReportURLForName(apiBase, "default")
+}
+
+// ReportURLForName builds an absolute public-report endpoint for a route name.
+func ReportURLForName(apiBase, name string) func(*http.Request) string {
+	endpointPath := strings.TrimSuffix(apiBase, "/") + "/server/reports/" + name
 	return func(req *http.Request) string {
 		if req == nil || req.Host == "" {
 			return endpointPath
 		}
 		return requestScheme(req) + "://" + req.Host + endpointPath
+	}
+}
+
+type serverTimingWriter struct {
+	http.ResponseWriter
+	started time.Time
+	wrote   bool
+}
+
+func (w *serverTimingWriter) writeTiming() {
+	if w.wrote {
+		return
+	}
+	w.wrote = true
+	duration := float64(time.Since(w.started).Microseconds()) / 1000
+	w.Header().Set("Server-Timing", "total;dur="+strconv.FormatFloat(duration, 'f', 1, 64))
+}
+
+func (w *serverTimingWriter) WriteHeader(status int) {
+	w.writeTiming()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *serverTimingWriter) Write(body []byte) (int, error) {
+	w.writeTiming()
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *serverTimingWriter) Flush() {
+	w.writeTiming()
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *serverTimingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.writeTiming()
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("middleware: underlying ResponseWriter does not support hijacking")
+	}
+	return hijacker.Hijack()
+}
+
+func (w *serverTimingWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *serverTimingWriter) finish() {
+	if !w.wrote {
+		w.writeTiming()
+		w.ResponseWriter.WriteHeader(http.StatusOK)
 	}
 }
 

@@ -1005,6 +1005,7 @@ type Web struct {
 	Announcements SiteAnnouncements `yaml:"announcements" json:"announcements"`
 
 	HSTS     HSTS        `yaml:"hsts"`
+	Reports  WebReports  `yaml:"reports"`
 	CSP      CSP         `yaml:"csp"`
 	Security WebSecurity `yaml:"security"`
 	UI       WebUI       `yaml:"ui"`
@@ -1012,7 +1013,9 @@ type Web struct {
 
 // CSP controls whether the generated Content-Security-Policy is enforced.
 type CSP struct {
-	Enabled bool `yaml:"enabled"`
+	Enabled           bool    `yaml:"enabled"`
+	ReportsEnabled    bool    `yaml:"reports_enabled"`
+	ReportsSampleRate float64 `yaml:"reports_sample_rate"`
 }
 
 // LLMS configures optional generated llms.txt details.
@@ -1053,7 +1056,18 @@ type WebUI struct {
 
 // WebHeaders controls opt-in handling of legacy browser privacy signals.
 type WebHeaders struct {
-	HonorDNT bool `yaml:"honor_dnt"`
+	HonorDNT                bool    `yaml:"honor_dnt"`
+	ServerTimingInDebugOnly bool    `yaml:"server_timing_in_debug_only"`
+	NELEnabled              bool    `yaml:"nel_enabled"`
+	NELMaxAgeSeconds        int     `yaml:"nel_max_age_seconds"`
+	NELIncludeSubdomains    bool    `yaml:"nel_include_subdomains"`
+	NELSampleRate           float64 `yaml:"nel_sample_rate"`
+}
+
+// WebReports controls the shared anonymous browser-report rate limit.
+type WebReports struct {
+	RateLimitPerMinute  int `yaml:"rate_limit_per_minute"`
+	RateLimitPerIPBurst int `yaml:"rate_limit_per_ip_burst"`
 }
 
 // Robots holds the public crawler allow and deny path prefixes.

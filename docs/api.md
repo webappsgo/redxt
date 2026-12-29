@@ -46,6 +46,22 @@ operator-provisioned assets from `{data_dir}/cli/` (or
 `cli.binary_download.dir`) and publishes only files whose SHA-256 matches
 `sha256.txt`. Missing files and checksum mismatches are omitted.
 
+#### Browser reports
+
+| Method | Path | Authentication | Purpose |
+|---|---|---|---|
+| POST | `/api/{api_version}/server/reports/csp` | Public; per-IP rate-limited | Accept legacy `application/csp-report` or Reporting API `application/reports+json` CSP violations. |
+| POST | `/api/{api_version}/server/reports/nel` | Public; per-IP rate-limited | Accept Network Error Logging reports. |
+| POST | `/api/{api_version}/server/reports/deprecation`, `/intervention`, `/crash` | Public; per-IP rate-limited | Accept the matching Reporting API report type. |
+| POST | `/api/{api_version}/server/reports/error` | Public; per-IP rate-limited | Accept allow-listed frontend error fields as `application/json`. |
+| POST | `/api/{api_version}/server/reports/default` | Public; per-IP rate-limited | Accept CSP, deprecation, intervention, and crash reports from the default reporting group. |
+
+Supported media types receive `204 No Content`, including malformed payloads;
+unsupported media types receive `415`, unknown report names `404`, unsupported
+methods `405`, and exhausted per-IP buckets `429` with `Retry-After`. Every
+response is empty. The sink logs only allow-listed, sanitized fields and does
+not associate reports with authenticated users or write them to the database.
+
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
 | GET | `/api/{api_version}/cli/binaries/{project_name}-cli-{os}-{arch}[.exe]` | Public by default; Bearer token when `cli.binary_download.require_auth` is true | Download a verified CLI release binary. |

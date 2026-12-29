@@ -273,6 +273,18 @@ responses. The default enables a two-year max age with `includeSubDomains` and
 `preload`; tune it with `web.hsts.max_age_seconds`. Legacy `server.web.*`
 settings migrate into root `web.*` settings.
 
+Browser Reporting API sinks are anonymous POST endpoints under
+`/api/{api_version}/server/reports/{name}`. `web.reports.rate_limit_per_minute`
+sets the shared per-IP token refill rate (default `60`), and
+`web.reports.rate_limit_per_ip_burst` sets bucket capacity (default `10`).
+`web.headers.nel_enabled`, `nel_max_age_seconds`,
+`nel_include_subdomains`, and `nel_sample_rate` control the separate NEL
+reporting group. `web.csp.reports_enabled` controls CSP report directives and
+acceptance; `web.csp.reports_sample_rate` samples CSP violations. Reports are
+allow-listed and sanitized before logging, and report responses contain no
+request data. `web.headers.server_timing_in_debug_only` defaults to `true`;
+Server-Timing is emitted only in debug mode and can be disabled with `false`.
+
 `web.headers.honor_dnt` defaults to `false`. When enabled, `DNT: 1` disables
 non-essential cookies and personalization for that request and records the
 signal in the compliance audit. It does not create a CCPA sale/sharing opt-out;

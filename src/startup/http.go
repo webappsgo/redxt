@@ -152,6 +152,24 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		return err
 	}
 	routes := s.mergeMetricsRoute(mergeAdminRoutes(userRoutes(users), adminHandler, s.SSL))
+	routes.Reports = middleware.PublicReports(middleware.PublicReportOptions{
+		CurrentConfig:       func() config.WebReports { return s.Config.Web.Reports },
+		CSPReportsEnabled:   func() bool { return s.Config.Web.CSP.ReportsEnabled },
+		CSPReportSampleRate: func() float64 { return s.Config.Web.CSP.ReportsSampleRate },
+		ClientIP:            middleware.ClientIPFunc(s.URLVars),
+		Log: func(security bool, event, ip, userAgent, route, reportType string, fields map[string]any) {
+			attrs := []slog.Attr{
+				slog.String("ip", ip), slog.String("user_agent", userAgent),
+				slog.String("route", route), slog.String("report_type", reportType),
+				slog.Any("fields", fields),
+			}
+			if security {
+				s.Log.Security(event, attrs...)
+				return
+			}
+			s.Log.Log(context.Background(), slog.LevelWarn, event, attrs...)
+		},
+	})
 	var rdapStore *store.Store
 	if s.UsersDB != nil {
 		rdapStore = store.New(s.UsersDB)
@@ -598,6 +616,7 @@ func (s *Server) newResolver(learnedScheme string) *urlvars.Resolver {
 // stage authenticates nothing and every handler guards itself.
 func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Handler {
 	opts := middleware.DefaultOptions(s.Config, s.URLVars, s.allowlistLookup)
+	opts.Headers.Debug = s.Mode.Debug
 	opts.LoginAttempts.Begin = s.beginLoginAttempt
 	opts.LoginAttempts.Throttle = s.loginAttemptThrottle
 	opts.LoginAttempts.OnError = func(err error) {

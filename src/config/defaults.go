@@ -143,7 +143,15 @@ func DefaultConfig() *Config {
 				IncludeSubdomains: true,
 				Preload:           true,
 			},
-			CSP: CSP{Enabled: true},
+			CSP:     CSP{Enabled: true, ReportsEnabled: true, ReportsSampleRate: 1},
+			Reports: WebReports{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
+			Headers: WebHeaders{
+				ServerTimingInDebugOnly: true,
+				NELEnabled:              true,
+				NELMaxAgeSeconds:        2592000,
+				NELIncludeSubdomains:    true,
+				NELSampleRate:           1.0,
+			},
 		},
 		Limit: LimitSettings{
 			Read: LimitBucket{Requests: 120, Window: 60}, Write: LimitBucket{Requests: 10, Window: 60},

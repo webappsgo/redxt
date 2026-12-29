@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"math/rand"
 	"mime"
 	"net"
@@ -1773,6 +1774,26 @@ func (c *Config) validateWeb(def *Config) {
 	if w.HSTS.Preload && (!w.HSTS.IncludeSubdomains || w.HSTS.MaxAge < 31536000) {
 		c.warnf("web.hsts.preload requires include_subdomains and a max_age of at least 31536000, dropping preload")
 		w.HSTS.Preload = false
+	}
+	if w.Reports.RateLimitPerMinute <= 0 || w.Reports.RateLimitPerMinute > 60000 {
+		c.warnf("invalid web.reports.rate_limit_per_minute, using %d", d.Reports.RateLimitPerMinute)
+		w.Reports.RateLimitPerMinute = d.Reports.RateLimitPerMinute
+	}
+	if w.Reports.RateLimitPerIPBurst <= 0 || w.Reports.RateLimitPerIPBurst > 10000 {
+		c.warnf("invalid web.reports.rate_limit_per_ip_burst, using %d", d.Reports.RateLimitPerIPBurst)
+		w.Reports.RateLimitPerIPBurst = d.Reports.RateLimitPerIPBurst
+	}
+	if w.Headers.NELMaxAgeSeconds < 0 {
+		c.warnf("invalid web.headers.nel_max_age_seconds, using %d", d.Headers.NELMaxAgeSeconds)
+		w.Headers.NELMaxAgeSeconds = d.Headers.NELMaxAgeSeconds
+	}
+	if math.IsNaN(w.Headers.NELSampleRate) || math.IsInf(w.Headers.NELSampleRate, 0) || w.Headers.NELSampleRate < 0 || w.Headers.NELSampleRate > 1 {
+		c.warnf("invalid web.headers.nel_sample_rate, using %g", d.Headers.NELSampleRate)
+		w.Headers.NELSampleRate = d.Headers.NELSampleRate
+	}
+	if math.IsNaN(w.CSP.ReportsSampleRate) || math.IsInf(w.CSP.ReportsSampleRate, 0) || w.CSP.ReportsSampleRate < 0 || w.CSP.ReportsSampleRate > 1 {
+		c.warnf("invalid web.csp.reports_sample_rate, using %g", d.CSP.ReportsSampleRate)
+		w.CSP.ReportsSampleRate = d.CSP.ReportsSampleRate
 	}
 }
 

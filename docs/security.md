@@ -25,6 +25,15 @@ and binary discovery metadata, not secrets or configuration values. See the
 
 ## Security reporting
 
+Browser CSP, NEL, deprecation, intervention, crash, and frontend error reports
+are accepted by anonymous, per-IP rate-limited POST sinks at
+`/api/{api_version}/server/reports/{name}`. The server applies a report-type
+allow-list and sanitizes fields before writing to the security or server log;
+it does not echo report data, correlate it with an account, or store it in the
+application database. See the [API reference](api.md#browser-reports) and
+[configuration reference](configuration.md#web-policy) for endpoints and
+sampling controls.
+
 - `GET /.well-known/security.txt` serves the RFC 9116 reporting contacts and expiry.
 - `GET /server/security` shows the configured reporting channels and disclosure resources.
 - `GET /server/security/policy` publishes the coordinated-disclosure policy.

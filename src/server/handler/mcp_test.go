@@ -142,12 +142,18 @@ func TestMCPValidatesTransportAndDispatchesRegisteredTools(t *testing.T) {
 		t.Fatalf("bad Origin response = %d %s", badOrigin.Code, badOrigin.Body.String())
 	}
 
-	notification := call(http.MethodPost, "/mcp", "", "", "", "", `{"jsonrpc":"2.0","method":"notifications/cancelled"}`)
-	if notification.Code != http.StatusBadRequest || !strings.Contains(notification.Body.String(), `"code":-32600`) {
-		t.Fatalf("notification response = %d %s; want Invalid Request before header validation", notification.Code, notification.Body.String())
+	for _, protocol := range []string{"", "2025-11-25"} {
+		notification := call(http.MethodPost, "/mcp", protocol, "", "", "", `{"jsonrpc":"2.0","method":"notifications/cancelled"}`)
+		if notification.Code != http.StatusBadRequest || !strings.Contains(notification.Body.String(), `"code":-32000`) || !strings.Contains(notification.Body.String(), "supported version: "+mcpProtocolVersion) {
+			t.Fatalf("notification with protocol %q response = %d %s; want unsupported protocol version", protocol, notification.Code, notification.Body.String())
+		}
+	}
+	currentNotification := call(http.MethodPost, "/mcp", mcpProtocolVersion, "", "", "", `{"jsonrpc":"2.0","method":"notifications/cancelled"}`)
+	if currentNotification.Code != http.StatusBadRequest || !strings.Contains(currentNotification.Body.String(), `"code":-32600`) {
+		t.Fatalf("current-version notification response = %d %s; want Invalid Request before header validation", currentNotification.Code, currentNotification.Body.String())
 	}
 
-	nullID := call(http.MethodPost, "/mcp", "", "", "", "", `{"jsonrpc":"2.0","id":null,"method":"tools/list"}`)
+	nullID := call(http.MethodPost, "/mcp", mcpProtocolVersion, "", "", "", `{"jsonrpc":"2.0","id":null,"method":"tools/list"}`)
 	if nullID.Code != http.StatusBadRequest || !strings.Contains(nullID.Body.String(), `"code":-32020`) {
 		t.Fatalf("explicit null ID response = %d %s; null ID is present and must reach header validation", nullID.Code, nullID.Body.String())
 	}

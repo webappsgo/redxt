@@ -163,7 +163,7 @@ func (h *Handler) serveMCP(w http.ResponseWriter, r *http.Request) {
 		writeMCPTransportError(w, apierror.CodeValidationFailed)
 		return
 	}
-	if req.Method == "initialize" || (r.Header.Get("MCP-Protocol-Version") != "" && r.Header.Get("MCP-Protocol-Version") != mcpProtocolVersion) {
+	if req.Method == "initialize" || r.Header.Get("MCP-Protocol-Version") != mcpProtocolVersion {
 		writeMCPError(w, http.StatusBadRequest, req.ID, -32000, "Unsupported protocol version; supported version: "+mcpProtocolVersion)
 		return
 	}

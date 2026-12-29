@@ -471,3 +471,46 @@ func TestMCPRoutesCoverEveryEligibleSharedOperation(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRegistryScopeParityAcrossTokenOwners(t *testing.T) {
+	registry := swagger.NewRegistry()
+	if err := swagger.RegisterServerOperations(registry, true, true); err != nil {
+		t.Fatalf("register fixed server operations: %v", err)
+	}
+	if err := RegisterAPIOperations(registry); err != nil {
+		t.Fatalf("register project API operations: %v", err)
+	}
+	if err := registry.Validate(); err != nil {
+		t.Fatalf("validate shared operations: %v", err)
+	}
+	handler := &Handler{}
+	handler.SetMCPOperationRegistry(registry, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), map[string]http.Handler{
+		"server.healthz": http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	})
+
+	profiles := []middleware.AuthInfo{
+		{TokenOwnerType: "admin", TokenScope: "read"},
+		{TokenOwnerType: "admin", TokenScope: "read-write"},
+		{TokenOwnerType: "admin", TokenScope: "global"},
+		{TokenOwnerType: "user", TokenScope: "read"},
+		{TokenOwnerType: "user", TokenScope: "read-write"},
+		{TokenOwnerType: "user", TokenScope: "global"},
+		{TokenOwnerType: "org", TokenScope: "read"},
+		{TokenOwnerType: "org", TokenScope: "read-write"},
+		{TokenOwnerType: "org", TokenScope: "global"},
+	}
+	for _, route := range handler.mcpRoutes() {
+		if !mcpOperationEligible(route.op) {
+			continue
+		}
+		for _, profile := range profiles {
+			if !mcpOwnerRouteAllows(route.op, profile) {
+				continue
+			}
+			want := tokenScopeAllows(route.op, profile)
+			if got := mcpOperationAllowed(route.op, profile); got != want {
+				t.Errorf("MCP visibility for %s %s and %s/%s = %t, REST = %t", route.op.Method, route.op.Path, profile.TokenOwnerType, profile.TokenScope, got, want)
+			}
+		}
+	}
+}

@@ -48,6 +48,9 @@ func EnsureUsersSchema(ctx context.Context, db *DB, legacyTOTPEncryptors ...func
 	if err := migrateUserSessions(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateNotificationPublicIDs(ctx, db); err != nil {
+		return err
+	}
 	if err := migrateLegacyEmailVerifications(ctx, db); err != nil {
 		return err
 	}

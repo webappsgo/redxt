@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,7 +38,7 @@ type logPageData struct {
 	Limit         int
 	LimitOptions  []logLimitOption
 	CanClear      bool
-	AutoRefresh   bool
+	RefreshURL    string
 }
 
 type logLimitOption struct {
@@ -110,7 +111,7 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	if q == "" {
 		q = r.URL.Query().Get("search")
 	}
-	data := logPageData{Type: kind, Search: q, Since: r.URL.Query().Get("since"), Until: r.URL.Query().Get("until"), ExportLimit: 100000, Page: 1, Limit: 100, CanClear: kind != "audit", AutoRefresh: r.URL.Query().Get("refresh") == "1"}
+	data := logPageData{Type: kind, Search: q, Since: r.URL.Query().Get("since"), Until: r.URL.Query().Get("until"), ExportLimit: 100000, Page: 1, Limit: 100, CanClear: kind != "audit"}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err := strconv.Atoi(raw)
 		if err != nil || limit < 1 || limit > maxLogExportEntries {
@@ -135,9 +136,6 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if requested, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && (requested == 500 || requested == 1000) {
 		data.Limit = requested
-	}
-	if data.AutoRefresh {
-		w.Header().Set("Refresh", "15")
 	}
 	for name := range h.logTypes() {
 		data.Types = append(data.Types, name)
@@ -185,6 +183,7 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	if data.Page > data.Pages {
 		data.Page = data.Pages
 	}
+	data.RefreshURL = logRefreshURL(h.config.AdminBasePath(), kind, data)
 	data.PageDisplay = commonformat.CountInLanguage(int64(data.Page), lang)
 	data.PagesDisplay = commonformat.CountInLanguage(int64(data.Pages), lang)
 	data.Previous = data.Page - 1
@@ -199,6 +198,30 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	if err := h.templates.Render(w, http.StatusOK, "adminlogs", p); err != nil {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
 	}
+}
+
+func logRefreshURL(base, kind string, data logPageData) string {
+	query := url.Values{}
+	if data.Search != "" {
+		query.Set("q", data.Search)
+	}
+	if data.Since != "" {
+		query.Set("since", data.Since)
+	}
+	if data.Until != "" {
+		query.Set("until", data.Until)
+	}
+	if data.Limit != 100 {
+		query.Set("limit", strconv.Itoa(data.Limit))
+	}
+	if data.Page > 1 {
+		query.Set("page", strconv.Itoa(data.Page))
+	}
+	path := base + "/logs/" + url.PathEscape(kind)
+	if encoded := query.Encode(); encoded != "" {
+		return path + "?" + encoded
+	}
+	return path
 }
 
 func (h *Handler) downloadLog(w http.ResponseWriter, r *http.Request) {

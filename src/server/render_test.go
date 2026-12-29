@@ -141,6 +141,33 @@ func TestWriteNegotiatedHonorsTheStatus(t *testing.T) {
 	}
 }
 
+func TestWriteNegotiatedNoContentHasNoBodyForEveryRepresentation(t *testing.T) {
+	o := testOptions(t)
+	for _, test := range []struct {
+		name      string
+		negotiate Negotiator
+		headers   map[string]string
+	}{
+		{name: "json", negotiate: httputil.NegotiateAPI, headers: map[string]string{"Accept": "application/json"}},
+		{name: "text", negotiate: httputil.NegotiateAPI, headers: map[string]string{"Accept": "text/plain"}},
+		{name: "html", negotiate: httputil.NegotiateFrontend, headers: map[string]string{"User-Agent": "Mozilla/5.0"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/anything", nil)
+			for name, value := range test.headers {
+				req.Header.Set(name, value)
+			}
+			rec := httptest.NewRecorder()
+			WriteNegotiated(rec, req, o, test.negotiate, Payload{
+				JSON: map[string]string{"ok": "true"}, Text: "OK: changed", HTML: "<p>changed</p>", Status: http.StatusNoContent,
+			})
+			if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+				t.Fatalf("response = %d %q, want empty 204", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestWriteError(t *testing.T) {
 	o := testOptions(t)
 

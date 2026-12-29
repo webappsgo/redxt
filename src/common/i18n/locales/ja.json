@@ -1503,7 +1503,7 @@
     "type": "ログの種類",
     "last_n": "最新のログ数",
     "search": "検索",
-    "refresh": "15秒ごとに更新",
+    "refresh": "更新",
     "filter": "フィルターを適用",
     "access": "アクセス",
     "server": "サーバー",
@@ -2184,7 +2184,12 @@
       "dynamic_dns": "ダイナミック DNS",
       "redirects": "リダイレクト",
       "data_zones": "データゾーン",
-      "rdap": "RDAP"
+      "rdap": "RDAP",
+      "refresh": "更新",
+      "auto_refreshing_in": "自動更新まで",
+      "pause": "一時停止",
+      "resume": "再開",
+      "seconds_short": "秒"
     },
     "last_checked": "最終確認",
     "section": {

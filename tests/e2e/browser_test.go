@@ -384,6 +384,102 @@ func TestHomeHasNoConsoleErrors(t *testing.T) {
 	}
 }
 
+func TestHealthRefreshSupportsNoJavaScriptPauseAndReducedMotion(t *testing.T) {
+	base := testServer(t)
+
+	t.Run("no JavaScript fallback", func(t *testing.T) {
+		ctx := newBrowserCtx(t)
+		var html string
+		var refreshHref string
+		if err := chromedp.Run(ctx,
+			emulation.SetScriptExecutionDisabled(true),
+			chromedp.Navigate(base+"/server/healthz"),
+			chromedp.OuterHTML("html", &html),
+			chromedp.Evaluate(`document.querySelector('a[data-health-refresh]')?.getAttribute('href') || ''`, &refreshHref),
+		); err != nil {
+			t.Fatalf("open health page with JavaScript disabled: %v", err)
+		}
+		if refreshHref != "/server/healthz" {
+			t.Errorf("manual refresh link = %q, want the current health URL", refreshHref)
+		}
+		for _, want := range []string{"Last checked:", `<time datetime="`} {
+			if !strings.Contains(html, want) {
+				t.Errorf("server-rendered health page lacks %q", want)
+			}
+		}
+		if strings.Contains(html, `class="auto-refresh"`) || strings.Contains(strings.ToLower(html), "http-equiv=\"refresh\"") {
+			t.Fatal("health page emitted an automatic refresh without JavaScript")
+		}
+	})
+
+	t.Run("pause and resume", func(t *testing.T) {
+		ctx := newBrowserCtx(t)
+		var state struct {
+			InitialLabel string `json:"initialLabel"`
+			InitialState string `json:"initialState"`
+			PausedLabel  string `json:"pausedLabel"`
+			PausedState  string `json:"pausedState"`
+			PausedCount  string `json:"pausedCount"`
+			ResumeLabel  string `json:"resumeLabel"`
+			ResumeState  string `json:"resumeState"`
+		}
+		if err := chromedp.Run(ctx,
+			chromedp.Navigate(base+"/server/healthz"),
+			chromedp.WaitVisible("#countdown"),
+			chromedp.Evaluate(`(() => {
+				const button = document.querySelector('.auto-refresh button');
+				const initialLabel = button.textContent;
+				const initialState = button.getAttribute('aria-pressed');
+				button.click();
+				return { initialLabel, initialState, pausedLabel: button.textContent,
+					pausedState: button.getAttribute('aria-pressed'),
+					pausedCount: document.querySelector('#countdown').textContent };
+			})()`, &state),
+		); err != nil {
+			t.Fatalf("open and pause health refresh: %v", err)
+		}
+		if state.InitialLabel != "Pause" || state.InitialState != "false" || state.PausedLabel != "Resume" || state.PausedState != "true" {
+			t.Fatalf("health refresh pause state = %+v", state)
+		}
+		pausedCountBefore := state.PausedCount
+		time.Sleep(1200 * time.Millisecond)
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+			const button = document.querySelector('.auto-refresh button');
+			button.click();
+			return { pausedCount: document.querySelector('#countdown').textContent,
+				resumeLabel: button.textContent, resumeState: button.getAttribute('aria-pressed') };
+		})()`, &state)); err != nil {
+			t.Fatalf("resume health refresh: %v", err)
+		}
+		if state.PausedCount != pausedCountBefore || state.ResumeLabel != "Pause" || state.ResumeState != "false" {
+			t.Fatalf("health refresh resume state = %+v", state)
+		}
+	})
+
+	t.Run("reduced motion starts paused", func(t *testing.T) {
+		ctx := newBrowserCtx(t)
+		var state struct {
+			Label  string `json:"label"`
+			Paused string `json:"paused"`
+		}
+		features := []*emulation.MediaFeature{{Name: "prefers-reduced-motion", Value: "reduce"}}
+		if err := chromedp.Run(ctx,
+			emulation.SetEmulatedMedia().WithFeatures(features),
+			chromedp.Navigate(base+"/server/healthz"),
+			chromedp.WaitVisible("#countdown"),
+			chromedp.Evaluate(`(() => {
+				const button = document.querySelector('.auto-refresh button');
+				return { label: button.textContent, paused: button.getAttribute('aria-pressed') };
+			})()`, &state),
+		); err != nil {
+			t.Fatalf("open health page with reduced motion: %v", err)
+		}
+		if state.Label != "Resume" || state.Paused != "true" {
+			t.Fatalf("reduced-motion health refresh state = %+v, want paused", state)
+		}
+	})
+}
+
 // TestSingleSubmitStateCanRecoverAndRetry covers the progressive submit
 // enhancement and its error recovery in a real browser.
 func TestSingleSubmitStateCanRecoverAndRetry(t *testing.T) {

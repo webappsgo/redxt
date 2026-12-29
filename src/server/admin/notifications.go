@@ -352,12 +352,16 @@ func adminNotificationCenter(lang, base, username, csrf string, items []model.No
 		Items: make([]template.NotificationItem, 0, len(items)),
 	}
 	for _, item := range items {
+		link := item.Link
+		if !serverstore.ValidNotificationLink(link) {
+			link = ""
+		}
 		readURL := ""
 		if item.Unread() {
 			readURL = path + "/" + item.ID + "/read"
 		}
 		center.Items = append(center.Items, template.NotificationItem{
-			ID: item.ID, Type: item.Level, Title: item.Title, Message: item.Body, Link: item.Link,
+			ID: item.ID, Type: item.Level, Title: item.Title, Message: item.Body, Link: link,
 			Read: !item.Unread(), CreatedAtISO: item.CreatedAt.Format(time.RFC3339),
 			CreatedAtText: template.RelativeTime(lang, item.CreatedAt), MarkReadURL: readURL,
 		})

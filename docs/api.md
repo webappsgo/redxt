@@ -30,6 +30,10 @@ reports its provider. `status` is always `disabled`, `starting`, `healthy`,
 or `unavailable`, while `state` carries the operator lifecycle value.
 `checks.dns_listener` reports whether the configured Do53 service is bound.
 Unavailable overlays degrade health without taking down the clearnet server.
+The browser health page always includes a manual `Refresh` link and a
+`Last checked` timestamp. JavaScript adds a pausable 30-second refresh; users
+who prefer reduced motion start paused. The page never uses a timed meta
+refresh.
 
 `/api/autodiscover` is unversioned. Both it and `/api/{api_version}` use the
 standard `{"ok":true,"data":{...}}` JSON envelope and return the same discovery

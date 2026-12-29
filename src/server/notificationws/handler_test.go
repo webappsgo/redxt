@@ -87,10 +87,13 @@ func TestWebSocketSendsUnreadAndNewNotificationsAndHandlesReadAll(t *testing.T) 
 
 	store.mu.Lock()
 	store.items[7] = append(store.items[7], model.Notification{
-		ID: "new", OwnerID: 7, Level: "warning", Title: "New event", Body: "Details", CreatedAt: time.Now().UTC(),
+		ID: "new", OwnerID: 7, Level: "warning", Title: "New event", Body: "Details", Link: "/users/settings", CreatedAt: time.Now().UTC(),
 	})
 	store.mu.Unlock()
-	assertServerMessage(t, conn, "notification", -1, "new")
+	message := assertServerMessage(t, conn, "notification", -1, "new")
+	if message.Link != "/users/settings" {
+		t.Fatalf("notification frame link = %q, want same-origin path", message.Link)
+	}
 	assertServerMessage(t, conn, "unread_count", 1, "")
 }
 
@@ -167,6 +170,7 @@ type testServerMessage struct {
 	Level     string    `json:"level"`
 	Title     string    `json:"title"`
 	Body      string    `json:"body"`
+	Link      string    `json:"link"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

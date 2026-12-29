@@ -7,6 +7,7 @@
 <div class="admin-layout{{if .Maintenance}} admin-layout-maintenance{{end}}">
   {{if not .Maintenance}}{{template "admin/sidebar" .}}{{end}}
   <main id="main-content" class="admin-main site-main" tabindex="-1">
+    {{if .AdminBreadcrumb}}<nav class="breadcrumb" aria-label="Breadcrumb">{{range $index, $item := .AdminBreadcrumb}}{{if $index}} <span aria-hidden="true">&gt;</span> {{end}}{{if $item.URL}}<a href="{{$item.URL}}">{{$item.Label}}</a>{{else}}<span{{if $item.Current}} aria-current="page"{{end}}>{{$item.Label}}</span>{{end}}{{end}}</nav>{{end}}
     {{if .Notice}}<p class="admin-notice" role="status" aria-live="polite">{{.Notice}}</p>{{end}}
     {{if .Error}}<p class="admin-error" role="alert" aria-live="assertive">{{.Error}}</p>{{end}}
     <div class="container container-md">{{block "content" .}}{{end}}</div>

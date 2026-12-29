@@ -62,6 +62,22 @@ func TestHealthHTMLDisplaysDebugModeSuffix(t *testing.T) {
 	}
 }
 
+func TestHealthHTMLAlwaysRendersManualRefreshAndLastChecked(t *testing.T) {
+	stamp := time.Date(2026, time.December, 29, 15, 4, 5, 0, time.UTC)
+	page := healthHTML(health.Response{Timestamp: stamp}, "en", "/server/healthz?lang=de&view=full")
+	for _, want := range []string{
+		`<a data-health-refresh href="/server/healthz?lang=de&amp;view=full"`,
+		`Refresh</a><p>Last checked: <time datetime="2026-12-29T15:04:05Z">`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("health page lacks %q:\n%s", want, page)
+		}
+	}
+	if strings.Contains(strings.ToLower(page), "http-equiv=\"refresh\"") || strings.Contains(page, `class="auto-refresh"`) {
+		t.Fatal("server-rendered health page contains a timed refresh")
+	}
+}
+
 func TestHealthHTMLLocalizesVisibleHealthLabelsAndValues(t *testing.T) {
 	doc := health.Response{
 		Status: health.StatusHealthy,

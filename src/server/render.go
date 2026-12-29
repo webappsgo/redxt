@@ -59,6 +59,10 @@ func WriteNegotiated(w http.ResponseWriter, r *http.Request, o Options, negotiat
 	if status == 0 {
 		status = http.StatusOK
 	}
+	if status == http.StatusNoContent {
+		w.WriteHeader(status)
+		return
+	}
 
 	switch format {
 	case httputil.FormatText:

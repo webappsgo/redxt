@@ -1532,7 +1532,7 @@
     "type": "Tipo di registro",
     "last_n": "Ultime voci",
     "search": "Cerca",
-    "refresh": "Aggiorna ogni 15 secondi",
+    "refresh": "Aggiorna",
     "filter": "Applica filtri",
     "access": "Accesso",
     "server": "Server",
@@ -2213,7 +2213,12 @@
       "dynamic_dns": "DNS dinamico",
       "redirects": "Reindirizzamenti",
       "data_zones": "Zone dati",
-      "rdap": "RDAP"
+      "rdap": "RDAP",
+      "refresh": "Aggiorna",
+      "auto_refreshing_in": "Aggiornamento automatico tra",
+      "pause": "Pausa",
+      "resume": "Riprendi",
+      "seconds_short": "s"
     },
     "last_checked": "Ultimo controllo",
     "section": {

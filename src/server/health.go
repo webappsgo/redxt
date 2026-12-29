@@ -112,7 +112,7 @@ func NewHealthHandler(o Options, negotiate Negotiator) http.Handler {
 		WriteNegotiated(w, r, o, negotiate, Payload{
 			JSON:   doc,
 			Text:   text,
-			HTML:   healthHTML(doc, i18n.LangFromRequestCookie(r, o.Config.Server.I18n.CookieName)),
+			HTML:   healthHTML(doc, i18n.LangFromRequestCookie(r, o.Config.Server.I18n.CookieName), r.URL.RequestURI()),
 			Title:  doc.Project.Name + " - Health Status",
 			Status: health.HTTPStatus(doc.Status),
 		})
@@ -141,8 +141,12 @@ func healthProjectInfo(cfg *config.Config, language string) health.ProjectInfo {
 
 // healthHTML renders every public health field in the stable PART 13
 // section order. Dynamic values are escaped because the document is public.
-func healthHTML(doc health.Response, lang string) string {
+func healthHTML(doc health.Response, lang string, refreshURL ...string) string {
 	var b strings.Builder
+	refreshPath := "/server/healthz"
+	if len(refreshURL) > 0 && strings.HasPrefix(refreshURL[0], "/") && !strings.HasPrefix(refreshURL[0], "//") {
+		refreshPath = refreshURL[0]
+	}
 
 	b.WriteString(`<header class="health-header">` + "\n")
 	b.WriteString("  <h1>" + escapeHTML(doc.Project.Name) + "</h1>\n")
@@ -292,9 +296,9 @@ func healthHTML(doc health.Response, lang string) string {
 		healthHTMLCount(&b, lang, stat.Key, stat.Value)
 	}
 	b.WriteString("  </dl>\n</section>\n")
-	b.WriteString(`<footer class="health-footer"><p>` + escapeHTML(i18n.Translate(lang, "health.last_checked")) + `: `)
+	b.WriteString(`<footer class="health-footer"><div><a data-health-refresh href="` + escapeHTML(refreshPath) + `" data-auto-refresh-label="` + escapeHTML(healthUI(lang, "auto_refreshing_in")) + `" data-pause-label="` + escapeHTML(healthUI(lang, "pause")) + `" data-resume-label="` + escapeHTML(healthUI(lang, "resume")) + `" data-seconds-label="` + escapeHTML(healthUI(lang, "seconds_short")) + `">` + escapeHTML(healthUI(lang, "refresh")) + `</a><p>` + escapeHTML(i18n.Translate(lang, "health.last_checked")) + `: `)
 	b.WriteString(healthHTMLTimeElement(doc.Timestamp, lang))
-	b.WriteString("</p></footer>\n")
+	b.WriteString("</p></div></footer>\n")
 	return b.String()
 }
 

@@ -237,6 +237,23 @@ release:
     - mkdir -p binaries
     - export RELEASE_VERSION="${CI_COMMIT_TAG#v}"
     - echo "$RELEASE_VERSION" > binaries/version.txt
+    - git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+    - |
+      PREV_TAG="$(git describe --tags --abbrev=0 --match '[0-9]*' --match 'v[0-9]*' --match 'V[0-9]*' --exclude '*-beta' "${CI_COMMIT_TAG}^" 2>/dev/null || true)"
+      RANGE="$CI_COMMIT_TAG"
+      if [ -n "$PREV_TAG" ]; then RANGE="${PREV_TAG}..${CI_COMMIT_TAG}"; fi
+      {
+        echo "## Changes"
+        git log --no-merges --format='- %s (%h)' "$RANGE"
+        BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+        echo
+        echo "## Breaking changes"
+        echo "${BREAKING:-None.}"
+      } > binaries/release-notes.md
+      if grep -nE '\$\{|\{\{|\{(project_name|project_org|version)\}' binaries/release-notes.md; then
+        echo "::error::Release notes contain an unexpanded variable or placeholder."
+        exit 1
+      fi
     - tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='*.tar.gz' -czf "binaries/redxt-$CI_COMMIT_TAG-source.tar.gz" .
     - cd binaries && FILES="$(find . -maxdepth 1 -type f -printf '%f\n' | sort)" && sha256sum $FILES > SHA256SUMS && sha512sum $FILES > SHA512SUMS
   artifacts:
@@ -245,7 +262,7 @@ release:
   release:
     tag_name: $CI_COMMIT_TAG
     name: "Release $CI_COMMIT_TAG"
-    description: "Release artifacts for redxt. See the project changelog for breaking changes."
+    description: "./binaries/release-notes.md"
     assets:
       links:
         - name: "Checksums"

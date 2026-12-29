@@ -1573,7 +1573,7 @@
     "type": "نوع السجل",
     "last_n": "آخر الإدخالات",
     "search": "بحث",
-    "refresh": "تحديث كل 15 ثانية",
+    "refresh": "تحديث",
     "filter": "تطبيق عوامل التصفية",
     "access": "الوصول",
     "server": "الخادم",
@@ -2254,7 +2254,12 @@
       "dynamic_dns": "DNS ديناميكي",
       "redirects": "إعادة التوجيه",
       "data_zones": "مناطق البيانات",
-      "rdap": "RDAP"
+      "rdap": "RDAP",
+      "refresh": "تحديث",
+      "auto_refreshing_in": "التحديث التلقائي خلال",
+      "pause": "إيقاف مؤقت",
+      "resume": "استئناف",
+      "seconds_short": "ث"
     },
     "last_checked": "آخر تحقق",
     "section": {

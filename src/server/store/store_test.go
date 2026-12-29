@@ -9,6 +9,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/logging"
 	"github.com/webappsgo/redxt/src/server/model"
 	"github.com/webappsgo/redxt/src/user"
 )
@@ -142,6 +143,9 @@ func TestNotificationsAreOwnerScopedAndCapped(t *testing.T) {
 	if len(list) != notificationLimit {
 		t.Fatalf("notification count = %d, want %d", len(list), notificationLimit)
 	}
+	if _, err := logging.ParseULIDTime(strings.TrimPrefix(list[0].ID, "notif_")); err != nil || !strings.HasPrefix(list[0].ID, "notif_") {
+		t.Fatalf("notification id = %q, error = %v", list[0].ID, err)
+	}
 	if _, err := s.ListNotifications(ctx, AccountUser, second.ID, false); err != nil {
 		t.Fatalf("ListNotifications for other owner: %v", err)
 	} else if rows, _ := s.ListNotifications(ctx, AccountUser, second.ID, false); len(rows) != 0 {
@@ -163,6 +167,72 @@ func TestNotificationsAreOwnerScopedAndCapped(t *testing.T) {
 	list, err = s.ListNotifications(ctx, AccountUser, first.ID, false)
 	if err != nil || len(list) != 0 {
 		t.Fatalf("notifications after clear = %d, %v; want zero", len(list), err)
+	}
+}
+
+func TestNotificationLinkRequiresSafeSameOriginPath(t *testing.T) {
+	for _, test := range []struct {
+		link string
+		want bool
+	}{
+		{link: "", want: true},
+		{link: "/users/settings", want: true},
+		{link: "//example.test/path", want: false},
+		{link: "https://example.test/path", want: false},
+		{link: `/users\\settings`, want: false},
+		{link: "/users/\tsettings", want: false},
+		{link: "/users/\x7fsettings", want: false},
+		{link: "/users/\u0085settings", want: false},
+	} {
+		if got := ValidNotificationLink(test.link); got != test.want {
+			t.Errorf("ValidNotificationLink(%q) = %t, want %t", test.link, got, test.want)
+		}
+	}
+}
+
+func TestLegacyNotificationIDsUsePublicIDsWithoutChangingInternalKeys(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	account := makeUser(t, s, "legacy-notification", "legacy-notification@example.test")
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE user_notifications`); err != nil {
+		t.Fatalf("drop fresh notification table: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE user_notifications (
+		id INTEGER PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		level TEXT NOT NULL CHECK(level IN ('success', 'info', 'warning', 'error', 'security')),
+		title TEXT NOT NULL,
+		body TEXT NOT NULL DEFAULT '',
+		link TEXT NOT NULL DEFAULT '',
+		read_at TIMESTAMP,
+		created_at TIMESTAMP NOT NULL
+	)`); err != nil {
+		t.Fatalf("create legacy notification table: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO user_notifications (id, user_id, level, title, body, link, created_at)
+		VALUES (73, ?, 'info', 'Legacy', 'Preserved row', '/users/settings', ?)`, account.ID, database.FormatTime(time.Now().UTC())); err != nil {
+		t.Fatalf("seed legacy notification: %v", err)
+	}
+	if err := database.EnsureUsersSchema(ctx, s.db); err != nil {
+		t.Fatalf("upgrade legacy notification table: %v", err)
+	}
+	items, err := s.ListNotifications(ctx, AccountUser, account.ID, false)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("list upgraded notifications = %d, %v; want 1", len(items), err)
+	}
+	if !validNotificationID(items[0].ID) {
+		t.Fatalf("upgraded public id = %q, want notif_ ULID", items[0].ID)
+	}
+	if err := s.MarkNotificationRead(ctx, AccountUser, account.ID, items[0].ID); err != nil {
+		t.Fatalf("mark upgraded notification read: %v", err)
+	}
+	created, err := s.CreateNotification(ctx, AccountUser, model.Notification{OwnerID: account.ID, Level: "info", Title: "New"}, 30)
+	if err != nil || !validNotificationID(created.ID) {
+		t.Fatalf("create upgraded notification = %+v, %v", created, err)
+	}
+	var internalID int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM user_notifications WHERE public_id = ?`, items[0].ID).Scan(&internalID); err != nil || internalID != 73 {
+		t.Fatalf("legacy internal id = %d, error = %v; want 73", internalID, err)
 	}
 }
 

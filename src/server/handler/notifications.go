@@ -246,13 +246,17 @@ func (h *Handler) userNotificationCenter(lang, csrf string, items []model.Notifi
 		Items: make([]template.NotificationItem, 0, len(items)),
 	}
 	for _, item := range items {
+		link := item.Link
+		if !store.ValidNotificationLink(link) {
+			link = ""
+		}
 		readURL := ""
 		if item.Unread() {
 			readURL = "/users/notifications/" + item.ID + "/read"
 		}
 		center.Items = append(center.Items, template.NotificationItem{
 			ID: item.ID, Type: item.Level, Title: item.Title, Message: item.Body,
-			Link: item.Link, Read: !item.Unread(), CreatedAtISO: item.CreatedAt.Format(time.RFC3339),
+			Link: link, Read: !item.Unread(), CreatedAtISO: item.CreatedAt.Format(time.RFC3339),
 			CreatedAtText: template.RelativeTime(lang, item.CreatedAt),
 			MarkReadURL:   readURL,
 		})

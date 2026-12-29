@@ -776,6 +776,56 @@
     });
   }
 
+  function installHealthRefresh() {
+    const link = document.querySelector('[data-health-refresh]');
+    if (!link) return;
+
+    const line = document.createElement('p');
+    line.className = 'auto-refresh';
+    const label = document.createElement('span');
+    label.textContent = link.dataset.autoRefreshLabel || 'Auto-refreshing in';
+    const countdown = document.createElement('span');
+    countdown.id = 'countdown';
+    countdown.textContent = '30';
+    const seconds = document.createElement('span');
+    seconds.textContent = link.dataset.secondsLabel || 's';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button button-secondary';
+    const pauseLabel = link.dataset.pauseLabel || 'Pause';
+    const resumeLabel = link.dataset.resumeLabel || 'Resume';
+    let paused = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let remaining = 30;
+    let lastTick = Date.now();
+
+    const render = () => {
+      button.textContent = paused ? resumeLabel : pauseLabel;
+      button.setAttribute('aria-pressed', String(paused));
+      label.textContent = paused ? resumeLabel : (link.dataset.autoRefreshLabel || 'Auto-refreshing in');
+      countdown.textContent = String(remaining);
+      line.replaceChildren(label, document.createTextNode(' '), countdown, seconds, document.createTextNode(' '), button);
+    };
+    button.addEventListener('click', () => {
+      paused = !paused;
+      lastTick = Date.now();
+      render();
+    });
+    render();
+    link.insertAdjacentElement('afterend', line);
+    window.setInterval(() => {
+      if (paused) return;
+      const now = Date.now();
+      if (now - lastTick < 1000) return;
+      remaining -= Math.floor((now - lastTick) / 1000);
+      lastTick = now;
+      if (remaining <= 0) {
+        window.location.reload();
+        return;
+      }
+      countdown.textContent = String(remaining);
+    }, 250);
+  }
+
   function installNotificationChannel() {
     const bell = document.querySelector('.notification-bell[data-notification-ws][data-notification-history]');
     if (!bell || !window.WebSocket) return;
@@ -787,6 +837,30 @@
     let reconnectTimer = null;
     let pollTimer = null;
     let manuallyClosed = false;
+
+    function isSafeNotificationPath(value) {
+      if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f-\u009f]/.test(value)) return false;
+      try {
+        return new URL(value, window.location.origin).origin === window.location.origin;
+      } catch {
+        return false;
+      }
+    }
+
+    function removeUnsafeNotificationLinks(root) {
+      root.querySelectorAll('.notification-title[href]').forEach(link => {
+        if (!isSafeNotificationPath(link.getAttribute('href'))) link.removeAttribute('href');
+      });
+    }
+
+    removeUnsafeNotificationLinks(bell);
+    bell.addEventListener('click', event => {
+      const link = event.target.closest?.('.notification-title[href]');
+      if (link && !isSafeNotificationPath(link.getAttribute('href'))) {
+        event.preventDefault();
+        link.removeAttribute('href');
+      }
+    });
 
     function setUnreadCount(count) {
       const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
@@ -822,7 +896,10 @@
         setUnreadCount(Number(incomingBadge?.dataset.notificationCount || 0));
         const incomingDropdown = incomingBell?.querySelector('.notification-dropdown');
         const currentDropdown = bell.querySelector('.notification-dropdown');
-        if (incomingDropdown && currentDropdown) currentDropdown.replaceWith(incomingDropdown.cloneNode(true));
+        if (incomingDropdown && currentDropdown) {
+          removeUnsafeNotificationLinks(incomingDropdown);
+          currentDropdown.replaceWith(incomingDropdown.cloneNode(true));
+        }
       } catch {
         // A later poll or reconnect retries transient network failures.
       } finally {
@@ -915,6 +992,7 @@
     installConsentEnhancement();
     installNotificationChannel();
     initializeComponentGallery();
+    installHealthRefresh();
   }, { once: true });
   if (document.readyState === 'complete') registerWorker();
   else window.addEventListener('load', registerWorker, { once: true });

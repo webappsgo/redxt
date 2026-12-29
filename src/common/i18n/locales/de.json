@@ -1517,7 +1517,7 @@
     "type": "Protokolltyp",
     "last_n": "Letzte Einträge",
     "search": "Suchen",
-    "refresh": "Alle 15 Sekunden aktualisieren",
+    "refresh": "Aktualisieren",
     "filter": "Filter anwenden",
     "access": "Zugriff",
     "server": "Server",
@@ -2198,7 +2198,12 @@
       "dynamic_dns": "Dynamisches DNS",
       "redirects": "Weiterleitungen",
       "data_zones": "Datenzonen",
-      "rdap": "RDAP"
+      "rdap": "RDAP",
+      "refresh": "Aktualisieren",
+      "auto_refreshing_in": "Automatische Aktualisierung in",
+      "pause": "Pausieren",
+      "resume": "Fortsetzen",
+      "seconds_short": "s"
     },
     "last_checked": "Zuletzt geprüft",
     "section": {

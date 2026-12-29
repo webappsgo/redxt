@@ -78,6 +78,23 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
         echo \"ERROR: \$*\" >&2
         failures=\$((failures + 1))
     }
+    __health_contract() {
+        printf '%s' \"\$1\" | jq -e '
+          (.status == \"healthy\" or .status == \"degraded\" or .status == \"restart_required\") and
+          .checks.database == \"ok\" and .checks.scheduler == \"ok\" and
+          (.status != \"healthy\" or ([.checks[] | select(. != \"ok\")] | length == 0)) and
+          (.status != \"restart_required\" or .pending_restart == true) and
+          (.status != \"degraded\" or ((.degraded_reasons // [] | length > 0) or ([.checks[] | select(. == \"degraded\" or . == \"error\")] | length > 0))) and
+          ((.features.tor.enabled == false and .features.tor.status == \"disabled\" and .features.tor.running == false and .features.tor.hostname == \"\") or
+            (.features.tor.enabled == true and .features.tor.status == \"healthy\" and .features.tor.running == true and .checks.tor == \"ok\") or
+            (.features.tor.enabled == true and .features.tor.status == \"starting\" and .features.tor.running == false and .checks.tor == \"ok\") or
+            (.features.tor.enabled == true and .features.tor.status == \"unavailable\" and .features.tor.running == false and .checks.tor == \"degraded\")) and
+          ((.features.i2p.enabled == false and .features.i2p.status == \"disabled\" and .features.i2p.running == false and .features.i2p.hostname == \"\") or
+            (.features.i2p.enabled == true and .features.i2p.status == \"healthy\" and .features.i2p.running == true and .checks.i2p == \"ok\") or
+            (.features.i2p.enabled == true and .features.i2p.status == \"starting\" and .features.i2p.running == false and .checks.i2p == \"ok\") or
+            (.features.i2p.enabled == true and .features.i2p.status == \"unavailable\" and .features.i2p.running == false and .checks.i2p == \"degraded\"))
+        ' >/dev/null
+    }
 
     apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates util-linux-misc >/dev/null
 
@@ -123,9 +140,15 @@ SERVER_CONFIG_EOF
     SERVER_PID=\$!
     ATTEMPT=0
     HEALTH_CODE=
+    HEALTH_STATUS=
+    HEALTH_JSON=
     while [ \"\$ATTEMPT\" -lt 60 ]; do
         HEALTH_CODE=\$(curl -q -LSs -o /dev/null -w '%{http_code}' -H 'Accept: application/json' http://localhost:64580/server/healthz 2>/dev/null || true)
         if [ \"\$HEALTH_CODE\" = '200' ]; then
+            HEALTH_JSON=\$(curl -q -LSsf --max-time 10 -H 'Accept: application/json' http://localhost:64580/server/healthz 2>/dev/null || true)
+            HEALTH_STATUS=\$(printf '%s' \"\$HEALTH_JSON\" | jq -r '.status // empty' 2>/dev/null || true)
+        fi
+        if [ \"\$HEALTH_CODE\" = '200' ] && __health_contract \"\$HEALTH_JSON\"; then
             break
         fi
         if ! kill -0 \"\$SERVER_PID\" 2>/dev/null; then
@@ -134,8 +157,8 @@ SERVER_CONFIG_EOF
         ATTEMPT=\$((ATTEMPT + 1))
         sleep 1
     done
-    if [ \"\$HEALTH_CODE\" != '200' ]; then
-        __fail \"server did not become healthy (HTTP \$HEALTH_CODE after \$ATTEMPT seconds)\"
+    if [ \"\$HEALTH_CODE\" != '200' ] || ! __health_contract \"\$HEALTH_JSON\"; then
+        __fail \"server did not report a valid health state (HTTP \$HEALTH_CODE, status \$HEALTH_STATUS, after \$ATTEMPT seconds)\"
         sed -E 's/(setup token: )[[:xdigit:]]+/\1xxxxx/I; s/((token|password|secret)[=: ]+)[^ ,]+/\1xxxxx/I' \"\$TEST_DIR/server.log\" >&2
         exit 1
     fi

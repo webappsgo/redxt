@@ -696,7 +696,11 @@ func TestAdminLogsViewerAndAuditClearProtection(t *testing.T) {
 	h.config.Server.I18n.Enabled = true
 	session := createAdmin(t, svc, token)
 	h.logRoot = t.TempDir()
-	for filename, contents := range map[string]string{"access.log": "first entry\nsecond entry\n", "audit.log": "immutable audit\n"} {
+	var auditContent strings.Builder
+	for i := 0; i < logPageSize+1; i++ {
+		_, _ = auditContent.WriteString(`{"time":"2026-12-15T12:00:00Z","message":"immutable audit ` + strconv.Itoa(i) + `"}` + "\n")
+	}
+	for filename, contents := range map[string]string{"access.log": "first entry\nsecond entry\n", "audit.log": auditContent.String()} {
 		if err := os.WriteFile(filepath.Join(h.logRoot, filename), []byte(contents), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -709,6 +713,9 @@ func TestAdminLogsViewerAndAuditClearProtection(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "second entry") || strings.Contains(rec.Body.String(), "first entry") {
 		t.Fatalf("filtered logs page: status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if !strings.Contains(rec.Body.String(), `<nav class="breadcrumb" aria-label="Breadcrumb">`) || !strings.Contains(rec.Body.String(), `<a href="`+h.config.AdminBasePath()+`">Dashboard</a>`) {
+		t.Fatalf("admin section breadcrumb is missing: %s", rec.Body.String())
+	}
 	localizedReq := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs?type=access&limit=1000&lang=de", nil)
 	localizedReq.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	localizedRec := httptest.NewRecorder()
@@ -716,19 +723,35 @@ func TestAdminLogsViewerAndAuditClearProtection(t *testing.T) {
 	if localizedRec.Code != http.StatusOK || !strings.Contains(localizedRec.Body.String(), `<option value="1000" selected>1.000</option>`) || !strings.Contains(localizedRec.Body.String(), "Seite 1 von 1") {
 		t.Fatalf("localized logs count display: status=%d body=%s", localizedRec.Code, localizedRec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/audit?refresh=1", nil)
+	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/audit?q=immutable&since=2026-12-01T00%3A00%3A00Z&until=2026-12-30T00%3A00%3A00Z&limit=500&page=2", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Header().Get("Refresh") != "15" || !strings.Contains(rec.Body.String(), "immutable audit") || strings.Contains(rec.Body.String(), "/logs/audit/clear") {
+	if rec.Code != http.StatusOK || rec.Header().Get("Refresh") != "" || !strings.Contains(rec.Body.String(), "immutable audit 0") || strings.Contains(rec.Body.String(), "/logs/audit/clear") {
 		t.Fatalf("audit logs page: status=%d refresh=%q body=%s", rec.Code, rec.Header().Get("Refresh"), rec.Body.String())
+	}
+	for _, filter := range []string{"q=immutable", "since=2026-12-01T00%3A00%3A00Z", "until=2026-12-30T00%3A00%3A00Z", "limit=500", "page=2"} {
+		if !strings.Contains(rec.Body.String(), filter) {
+			t.Fatalf("audit refresh link does not preserve %q: %s", filter, rec.Body.String())
+		}
 	}
 	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/audit/download", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "immutable audit\n" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Disposition") == "" {
+	if rec.Code != http.StatusOK || rec.Body.String() != auditContent.String() || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Disposition") == "" {
 		t.Fatalf("audit download: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	admin, err := svc.CurrentAdmin(context.Background(), session)
+	if err != nil {
+		t.Fatalf("read current admin: %v", err)
+	}
+	ownPage := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/"+admin.Username+"/notifications/preferences", nil)
+	ownPage.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	ownRec := httptest.NewRecorder()
+	mux.ServeHTTP(ownRec, ownPage)
+	if ownRec.Code != http.StatusOK || !strings.Contains(ownRec.Body.String(), `>Dashboard</a>`) || !strings.Contains(ownRec.Body.String(), `>`+admin.Username+`</span>`) {
+		t.Fatalf("admin account breadcrumb: status=%d body=%s", ownRec.Code, ownRec.Body.String())
 	}
 	form := url.Values{"confirm": {"CLEAR"}}
 	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/logs/audit/clear", strings.NewReader(form.Encode()))

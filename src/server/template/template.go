@@ -205,6 +205,7 @@ type Page struct {
 	ToastRuntimeURL      string
 	// AdminSection identifies the current admin navigation item.
 	AdminSection string
+	AdminBreadcrumb []AdminBreadcrumbItem
 	// AdminName is the current Server Admin username; empty for setup pages.
 	AdminName string
 	// RequestPath is the local path used to return after a form action.
@@ -212,6 +213,13 @@ type Page struct {
 	// OperatorContent contains rendered, sanitized branding fragments.
 	OperatorContent        map[string]template.HTML
 	OperatorContentPresent map[string]bool
+}
+
+// AdminBreadcrumbItem is one translated label in the admin route trail.
+type AdminBreadcrumbItem struct {
+	Label   string
+	URL     string
+	Current bool
 }
 
 type FaviconVariantView struct {

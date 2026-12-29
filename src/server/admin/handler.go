@@ -890,6 +890,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		AdminTimeFormat:      prefs.TimeFormat,
 		AdminName:            adminName,
 		AdminSection:         section,
+		AdminBreadcrumb:      h.adminBreadcrumb(w, r, adminName, title),
 		MultiUserEnabled:     h.regularUsers != nil,
 		ToastDuration:        strconv.FormatFloat(h.config.Server.Notifications.WebUI.Duration.Duration().Seconds(), 'f', -1, 64),
 		ToastWarningDuration: strconv.FormatFloat(h.config.Server.Notifications.WebUI.WarningDuration.Duration().Seconds(), 'f', -1, 64),
@@ -920,6 +921,69 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		p.Notice = i18n.Translate(p.Language, "tokens.revoked_notice")
 	}
 	return p
+}
+
+func (h *Handler) adminBreadcrumb(w http.ResponseWriter, r *http.Request, adminName, title string) []template.AdminBreadcrumbItem {
+	base := strings.TrimRight(h.config.AdminBasePath(), "/")
+	if r.URL.Path == base || r.URL.Path == base+"/" || !strings.HasPrefix(r.URL.Path, base+"/") {
+		return nil
+	}
+	relative := strings.TrimPrefix(r.URL.Path, base+"/")
+	parts := strings.Split(relative, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		return nil
+	}
+	items := []template.AdminBreadcrumbItem{{Label: h.translate(w, r, "nav.dashboard"), URL: base}}
+	if adminName != "" && parts[0] == adminName {
+		return append(items,
+			template.AdminBreadcrumbItem{Label: adminName},
+			template.AdminBreadcrumbItem{Label: title, Current: true},
+		)
+	}
+	section := parts[0]
+	if !user.IsAdminSectionName(section) {
+		return nil
+	}
+	sectionPath := adminSectionRootPath(section, h.regularUsers != nil)
+	if sectionPath != "" {
+		sectionPath = base + sectionPath
+	}
+	items = append(items, template.AdminBreadcrumbItem{Label: h.adminSectionLabel(w, r, section), URL: sectionPath})
+	return append(items, template.AdminBreadcrumbItem{Label: title, Current: true})
+}
+
+func adminSectionRootPath(section string, multiUser bool) string {
+	switch section {
+	case "agents", "announcements", "backup", "boot-assets", "branding", "email", "info", "logs", "nodes", "pages", "privacy", "scheduler", "settings", "ssl", "tracking", "updates", "url":
+		return "/" + section
+	case "update":
+		return "/updates"
+	case "domains", "users":
+		if multiUser {
+			return "/" + section
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+func (h *Handler) adminSectionLabel(w http.ResponseWriter, r *http.Request, section string) string {
+	keys := map[string]string{
+		"agents": "admin_agents.nav", "announcements": "admin_announcements.title", "backup": "admin_backup.nav",
+		"boot-assets": "admin_boot_assets.title",
+		"dns":         "admin_dns_forwarding.nav", "email": "admin_email.nav",
+		"info": "admin_panel.server_information", "logs": "admin_logs.nav", "network": "admin_agents.network",
+		"nodes": "admin_cluster_nodes.title", "pages": "admin_pages.nav", "privacy": "admin_privacy.title",
+		"scheduler": "admin_scheduler.nav", "security": "admin_security.navigation", "settings": "nav.settings",
+		"ssl": "admin_ssl.nav", "tftp": "admin_tftp.nav", "tracking": "admin_tracking.nav",
+		"update": "admin_updates.nav", "updates": "admin_updates.nav", "url": "admin_url.title",
+		"users": "admin_users.title",
+	}
+	if key := keys[section]; key != "" {
+		return h.translate(w, r, key)
+	}
+	return strings.ToUpper(section[:1]) + section[1:]
 }
 
 // preferencesPage renders the authenticated administrator's own appearance

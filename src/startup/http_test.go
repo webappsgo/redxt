@@ -65,12 +65,39 @@ func TestStartBindsTheHTTPListener(t *testing.T) {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
 
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading the health document: %v", err)
+	}
 	var doc health.Response
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	if err := json.Unmarshal(responseBody, &doc); err != nil {
 		t.Fatalf("decoding the health document: %v", err)
 	}
+	var healthDetails struct {
+		Checks map[string]string `json:"checks"`
+	}
+	if err := json.Unmarshal(responseBody, &healthDetails); err != nil {
+		t.Fatalf("decoding health checks: %v", err)
+	}
 	if doc.Status != health.StatusDegraded && doc.Status != health.StatusHealthy {
-		t.Errorf("status = %q, want healthy or degraded depending on the first-run GeoIP refresh", doc.Status)
+		t.Fatalf("status = %q, want healthy or degraded", doc.Status)
+	}
+	if doc.Status == health.StatusHealthy {
+		for key, status := range healthDetails.Checks {
+			if status != health.CheckOK {
+				t.Errorf("healthy response checks.%s = %q, want %q", key, status, health.CheckOK)
+			}
+		}
+	} else {
+		degradedCheck := false
+		for _, status := range healthDetails.Checks {
+			if status != health.CheckOK {
+				degradedCheck = true
+			}
+		}
+		if !degradedCheck {
+			t.Fatalf("degraded response has no non-OK component check: checks=%v", healthDetails.Checks)
+		}
 	}
 	if doc.Checks.Database != health.CheckOK {
 		t.Errorf("checks.database = %q, want %q", doc.Checks.Database, health.CheckOK)

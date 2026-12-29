@@ -1517,7 +1517,7 @@
     "type": "Type de journal",
     "last_n": "Dernières entrées",
     "search": "Rechercher",
-    "refresh": "Actualiser toutes les 15 secondes",
+    "refresh": "Actualiser",
     "filter": "Appliquer les filtres",
     "access": "Accès",
     "server": "Serveur",
@@ -2198,7 +2198,12 @@
       "dynamic_dns": "DNS dynamique",
       "redirects": "Redirections",
       "data_zones": "Zones de données",
-      "rdap": "RDAP"
+      "rdap": "RDAP",
+      "refresh": "Actualiser",
+      "auto_refreshing_in": "Actualisation automatique dans",
+      "pause": "Pause",
+      "resume": "Reprendre",
+      "seconds_short": "s"
     },
     "last_checked": "Dernière vérification",
     "section": {

@@ -1517,7 +1517,7 @@
     "type": "Log type",
     "last_n": "Last entries",
     "search": "Search",
-    "refresh": "Refresh every 15 seconds",
+    "refresh": "Refresh",
     "filter": "Apply filters",
     "access": "Access",
     "server": "Server",
@@ -2367,7 +2367,12 @@
       "dynamic_dns": "Dynamic DNS",
       "redirects": "Redirects",
       "data_zones": "Data zones",
-      "rdap": "RDAP"
+      "rdap": "RDAP",
+      "refresh": "Refresh",
+      "auto_refreshing_in": "Auto-refreshing in",
+      "pause": "Pause",
+      "resume": "Resume",
+      "seconds_short": "s"
     },
     "last_checked": "Last checked",
     "section": {

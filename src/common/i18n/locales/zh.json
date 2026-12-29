@@ -1503,7 +1503,7 @@
     "type": "日志类型",
     "last_n": "最近条目数",
     "search": "搜索",
-    "refresh": "每 15 秒刷新",
+    "refresh": "刷新",
     "filter": "应用筛选",
     "access": "访问",
     "server": "服务器",
@@ -2184,7 +2184,12 @@
       "dynamic_dns": "动态 DNS",
       "redirects": "重定向",
       "data_zones": "数据区域",
-      "rdap": "RDAP"
+      "rdap": "RDAP",
+      "refresh": "刷新",
+      "auto_refreshing_in": "自动刷新倒计时",
+      "pause": "暂停",
+      "resume": "继续",
+      "seconds_short": "秒"
     },
     "last_checked": "上次检查",
     "section": {

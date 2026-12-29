@@ -132,7 +132,23 @@ __port() {
 __api() { echo "http://localhost:$(__port)/api/v1/server/healthz"; }
 # The health helper asks for JSON: without an Accept header a curl client gets plain text and every jq __check below would __fail
 __healthz() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$(__api)"; }
-__healthz_up() { __healthz | jq -e '.status' >/dev/null; }
+__healthz_up() {
+  __healthz | jq -e '
+    (.status == "healthy" or .status == "degraded" or .status == "restart_required") and
+    .checks.database == "ok" and .checks.scheduler == "ok" and
+    (.status != "healthy" or ([.checks[] | select(. != "ok")] | length == 0)) and
+    (.status != "restart_required" or .pending_restart == true) and
+    (.status != "degraded" or ((.degraded_reasons // [] | length > 0) or ([.checks[] | select(. == "degraded" or . == "error")] | length > 0))) and
+    ((.features.tor.enabled == false and .features.tor.status == "disabled" and .features.tor.running == false and .features.tor.hostname == "") or
+      (.features.tor.enabled == true and .features.tor.status == "healthy" and .features.tor.running == true and .checks.tor == "ok") or
+      (.features.tor.enabled == true and .features.tor.status == "starting" and .features.tor.running == false and .checks.tor == "ok") or
+      (.features.tor.enabled == true and .features.tor.status == "unavailable" and .features.tor.running == false and .checks.tor == "degraded")) and
+    ((.features.i2p.enabled == false and .features.i2p.status == "disabled" and .features.i2p.running == false and .features.i2p.hostname == "") or
+      (.features.i2p.enabled == true and .features.i2p.status == "healthy" and .features.i2p.running == true and .checks.i2p == "ok") or
+      (.features.i2p.enabled == true and .features.i2p.status == "starting" and .features.i2p.running == false and .checks.i2p == "ok") or
+      (.features.i2p.enabled == true and .features.i2p.status == "unavailable" and .features.i2p.running == false and .checks.i2p == "degraded"))
+  ' >/dev/null
+}
 __overlay() { __healthz | jq -r ".features.$1.$2"; }
 
 # One set of service helpers per init system; the test steps are identical for both
@@ -199,7 +215,7 @@ chown "$INTERNAL_NAME:$INTERNAL_NAME" "$CONFIG_FILE"
 chmod 0600 "$CONFIG_FILE"
 ${PROJECT_NAME} --service start
 __check "service active after install" __wait_for 30 __svc_active
-__check "health endpoint answers after install" __wait_for 60 __healthz_up
+__check "health response and enabled components satisfy their contracts after install" __wait_for 60 __healthz_up
 __check "service account exists" getent passwd "$INTERNAL_NAME"
 __check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(__svc_pid))" = "$INTERNAL_NAME"
 
@@ -207,7 +223,7 @@ echo "=== [$INIT_MODE] Service restart ==="
 OLD_PID=$(__svc_pid)
 ${PROJECT_NAME} --service restart
 __check "service active after restart" __wait_for 30 __svc_active
-__check "health endpoint answers after restart" __wait_for 60 __healthz_up
+__check "health response and enabled components satisfy their contracts after restart" __wait_for 60 __healthz_up
 __check "restart replaced the process" test "$(__svc_pid)" != "$OLD_PID"
 
 echo "=== [$INIT_MODE] Service stop and start ==="
@@ -216,7 +232,7 @@ __check "service stopped" __wait_for 30 __svc_stopped
 __check_not "health endpoint is down while stopped" curl -q -LSsf --max-time 3 "$(__api)"
 ${PROJECT_NAME} --service start
 __check "service active after start" __wait_for 30 __svc_active
-__check "health endpoint answers after start" __wait_for 60 __healthz_up
+__check "health response and enabled components satisfy their contracts after start" __wait_for 60 __healthz_up
 
 echo "=== API Endpoint Tests ==="
 # JSON response (default)
@@ -442,7 +458,7 @@ REMOTE_AFTER=$(
 echo "=== [$INIT_MODE] Boot persistence (container was restarted) ==="
 __check "service still enabled after reboot" __svc_enabled
 __check "service came back after reboot" __wait_for 120 __svc_active
-__check "health endpoint answers after reboot" __wait_for 120 __healthz_up
+__check "health response and enabled components satisfy their contracts after reboot" __wait_for 120 __healthz_up
 
 echo "=== [$INIT_MODE] Service disable (keeps the service file) ==="
 ${PROJECT_NAME} --service --disable
@@ -454,7 +470,7 @@ echo "=== [$INIT_MODE] Service re-install ==="
 ${PROJECT_NAME} --service --install
 __check "service enabled again" __svc_enabled
 __check "service active again" __wait_for 30 __svc_active
-__check "health endpoint answers again" __wait_for 60 __healthz_up
+__check "health response and enabled components satisfy their contracts after reinstall" __wait_for 60 __healthz_up
 
 echo "=== [$INIT_MODE] Service uninstall (confirmation prompt answered with y) ==="
 printf 'y\n' | ${PROJECT_NAME} --service --uninstall

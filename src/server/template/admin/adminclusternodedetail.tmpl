@@ -1,6 +1,5 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "admin_cluster_nodes.detail_title"}}</h1></header>
-<p><a href="{{.Base}}/nodes">{{t "admin_cluster_nodes.back"}}</a></p>
 <section class="admin-panel"><h2>{{t "admin_cluster_nodes.section_info"}}</h2><dl>
   <dt>{{t "admin_cluster_nodes.node_name"}}</dt><dd>{{if .Data.Node.DisplayName}}{{.Data.Node.DisplayName}}{{else}}{{.Data.Node.Hostname}}{{end}}</dd>
   <dt>{{t "admin_cluster_nodes.hostname"}}</dt><dd class="long-string">{{.Data.Node.Hostname}}</dd>

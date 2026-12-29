@@ -450,8 +450,11 @@ func TestRouterHealthAliasesPreserveSnapshotAcrossFormats(t *testing.T) {
 		}
 		if index == 0 {
 			canonicalHTML = body
-		} else if body != canonicalHTML {
-			t.Errorf("GET %s HTML response differs from /server/healthz", target)
+		} else {
+			canonicalized := strings.Replace(body, `data-health-refresh href="/healthz"`, `data-health-refresh href="/server/healthz"`, 1)
+			if canonicalized != canonicalHTML {
+				t.Errorf("GET %s HTML response differs beyond its route-local refresh link", target)
+			}
 		}
 	}
 }

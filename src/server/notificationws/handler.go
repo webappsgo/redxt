@@ -140,7 +140,7 @@ func (m *Manager) Serve(w http.ResponseWriter, r *http.Request, store Store, own
 					continue
 				}
 				known[item.ID] = struct{}{}
-				msg := serverMessage{Type: "notification", ID: item.ID, Level: item.Level, Title: item.Title, Body: item.Body, CreatedAt: item.CreatedAt}
+				msg := serverMessage{Type: "notification", ID: item.ID, Level: item.Level, Title: item.Title, Body: item.Body, Link: item.Link, CreatedAt: item.CreatedAt}
 				if writeJSON(ctx, conn, msg) != nil {
 					return
 				}
@@ -244,6 +244,7 @@ type serverMessage struct {
 	Level     string    `json:"level,omitempty"`
 	Title     string    `json:"title,omitempty"`
 	Body      string    `json:"body,omitempty"`
+	Link      string    `json:"link,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	Count     *int      `json:"count,omitempty"`
 }

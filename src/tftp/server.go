@@ -39,6 +39,7 @@ type Server struct {
 	Limits       OptionLimits
 	Timeout      time.Duration
 	MaxTransfers int
+	OnEvent      func(string)
 	policyState  *policyState
 }
 
@@ -133,10 +134,12 @@ func (s *Server) Serve(ctx context.Context, listener net.PacketConn) error {
 		}
 		packet := append([]byte(nil), buffer[:n]...)
 		if policy := state.current.Load(); policy == nil || !policy.Allows(peerIP(peer)) {
+			s.reportEvent("rejected")
 			continue
 		}
 		request, parseErr := ParseRequest(packet)
 		if parseErr != nil {
+			s.reportEvent("rejected")
 			code, message := uint16(errorIllegal), "Illegal TFTP operation"
 			if len(packet) >= 2 && binary.BigEndian.Uint16(packet[:2]) == requestWrite {
 				code, message = errorAccess, "Write requests are not permitted"
@@ -156,23 +159,28 @@ func (s *Server) Serve(ctx context.Context, listener net.PacketConn) error {
 			go func() {
 				defer active.Done()
 				defer func() { <-transfers }()
-				s.serveRequest(ctx, listener.LocalAddr(), peer, request)
+				if s.serveRequest(ctx, listener.LocalAddr(), peer, request) {
+					s.reportEvent("completed")
+				} else if ctx.Err() == nil {
+					s.reportEvent("failed")
+				}
 			}()
 		default:
+			s.reportEvent("rejected")
 			_ = sendTFTPError(listener, peer, errorUndefined, "Server is busy")
 		}
 	}
 }
 
-func (s *Server) serveRequest(ctx context.Context, local net.Addr, peer net.Addr, request Request) {
+func (s *Server) serveRequest(ctx context.Context, local net.Addr, peer net.Addr, request Request) bool {
 	transferConn, err := transferPacketConn(local, peer)
 	if err != nil {
-		return
+		return false
 	}
 	defer func() { _ = transferConn.Close() }()
 	if request.Opcode == requestWrite {
 		_ = sendTFTPError(transferConn, peer, errorAccess, "Write requests are not permitted")
-		return
+		return false
 	}
 	file, err := s.openAsset(ctx, request.Filename)
 	if err != nil {
@@ -181,26 +189,26 @@ func (s *Server) serveRequest(ctx context.Context, local net.Addr, peer net.Addr
 			code = errorNotFound
 		}
 		_ = sendTFTPError(transferConn, peer, code, "Unable to read requested file")
-		return
+		return false
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		_ = sendTFTPError(transferConn, peer, errorAccess, "Unable to read requested file")
-		return
+		return false
 	}
 	transferSize := info.Size()
 	if request.Mode == "netascii" {
 		transferSize, err = netasciiSize(file)
 		if err != nil {
 			_ = sendTFTPError(transferConn, peer, errorUndefined, "Unable to read requested file")
-			return
+			return false
 		}
 	}
 	options, err := NegotiateOptions(request, transferSize, s.Limits)
 	if err != nil {
 		_ = sendTFTPError(transferConn, peer, errorOption, "Option negotiation failed")
-		return
+		return false
 	}
 	defaultTimeout := s.Timeout
 	if defaultTimeout <= 0 {
@@ -213,17 +221,23 @@ func (s *Server) serveRequest(ctx context.Context, local net.Addr, peer net.Addr
 		oack, encodeErr := EncodeOptionAcknowledgement(options)
 		if encodeErr != nil {
 			_ = sendTFTPError(transferConn, peer, errorOption, "Option negotiation failed")
-			return
+			return false
 		}
 		if !s.awaitOptionAck(ctx, transferConn, peer, oack, timeout) {
-			return
+			return false
 		}
 	}
 	reader := io.Reader(file)
 	if request.Mode == "netascii" {
 		reader = newNetasciiReader(file)
 	}
-	s.transfer(ctx, transferConn, peer, reader, blockSize, windowSize, timeout)
+	return s.transfer(ctx, transferConn, peer, reader, blockSize, windowSize, timeout)
+}
+
+func (s *Server) reportEvent(outcome string) {
+	if s != nil && s.OnEvent != nil {
+		s.OnEvent(outcome)
+	}
 }
 
 func (s *Server) openAsset(ctx context.Context, filename string) (*os.File, error) {
@@ -264,7 +278,7 @@ func (s *Server) awaitOptionAck(ctx context.Context, conn net.PacketConn, peer n
 	return false
 }
 
-func (s *Server) transfer(ctx context.Context, conn net.PacketConn, peer net.Addr, reader io.Reader, blockSize, windowSize int, timeout time.Duration) {
+func (s *Server) transfer(ctx context.Context, conn net.PacketConn, peer net.Addr, reader io.Reader, blockSize, windowSize int, timeout time.Duration) bool {
 	block := uint16(0)
 	window := make([][]byte, 0, windowSize)
 	finalWindow := false
@@ -275,7 +289,7 @@ func (s *Server) transfer(ctx context.Context, conn net.PacketConn, peer net.Add
 			n, err := io.ReadFull(reader, data)
 			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 				_ = sendTFTPError(conn, peer, errorUndefined, "Unable to read requested file")
-				return
+				return false
 			}
 			block++
 			packet := make([]byte, 4+n)
@@ -289,9 +303,10 @@ func (s *Server) transfer(ctx context.Context, conn net.PacketConn, peer net.Add
 			}
 		}
 		if !s.sendWindow(ctx, conn, peer, window, block, timeout) {
-			return
+			return false
 		}
 	}
+	return true
 }
 
 func (s *Server) sendWindow(ctx context.Context, conn net.PacketConn, peer net.Addr, packets [][]byte, lastBlock uint16, timeout time.Duration) bool {

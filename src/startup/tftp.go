@@ -3,6 +3,7 @@ package startup
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -60,7 +61,19 @@ func (s *Server) startTFTP(ctx context.Context) error {
 	catalog := pxeCatalogOpener{
 		dataDir: s.Paths.Data, profiles: store.New(s.UsersDB), assets: admin.NewService(s.UsersDB, s.ServerDB),
 	}
-	service, err := tftpservice.Start(ctx, listener, &tftpservice.Server{Assets: assets, Catalog: catalog, Policy: policy})
+	service, err := tftpservice.Start(ctx, listener, &tftpservice.Server{
+		Assets: assets, Catalog: catalog, Policy: policy,
+		OnEvent: func(outcome string) {
+			switch outcome {
+			case "completed":
+				s.Log.Protocol("tftp", "access", slog.LevelInfo, "TFTP read transfer completed")
+			case "failed":
+				s.Log.Protocol("tftp", "errors", slog.LevelWarn, "TFTP read transfer failed")
+			case "rejected":
+				s.Log.Protocol("tftp", "errors", slog.LevelWarn, "TFTP request was rejected")
+			}
+		},
+	})
 	if err != nil {
 		_ = listener.Close()
 		_ = assets.Close()

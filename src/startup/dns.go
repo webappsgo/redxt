@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strconv"
 	"strings"
@@ -45,6 +46,21 @@ func (s *Server) startDNS() error {
 	queryLogStore := store.New(s.UsersDB)
 	queryLogRetention := time.Duration(s.Config.DNS.QueryLogRetentionDays) * 24 * time.Hour
 	authoritative.SetQueryAuditHandler(func(ctx context.Context, event dns.QueryAuditEvent) {
+		attrs := []slog.Attr{
+			slog.String("client_ip", event.ClientIP),
+			slog.String("qname", event.QName), slog.String("qtype", event.QType),
+			slog.String("qclass", event.QClass), slog.String("transport", event.Transport),
+			slog.String("rcode", event.RCode), slog.Int("answer_count", event.AnswerCount),
+			slog.Any("answers", event.Answer), slog.String("policy_hit", event.PolicyHit),
+			slog.Int64("latency_us", event.LatencyUS),
+		}
+		s.Log.Protocol("dns", "queries", slog.LevelInfo, "DNS query completed", attrs...)
+		if event.RCode != "NOERROR" {
+			s.Log.Protocol("dns", "query-errors", slog.LevelWarn, "DNS query returned an error response", attrs...)
+		}
+		if event.ZoneID == 0 {
+			s.Log.Protocol("dns", "resolver", slog.LevelInfo, "recursive DNS query completed", attrs...)
+		}
 		if err := queryLogStore.RecordDNSQuery(ctx, event, queryLogRetention); err != nil {
 			s.Log.Warnf("DNS query audit write failed")
 		}
@@ -99,6 +115,7 @@ func (s *Server) startDNS() error {
 	authoritative.SetDNSSECKeySource(func(ctx context.Context, zone dns.Zone) ([]dns.SigningKey, error) {
 		storedKeys, err := tsigs.DNSSECKeysByZone(ctx, zone.ID)
 		if err != nil {
+			s.Log.Protocol("dns", "dnssec", slog.LevelError, "DNSSEC key lookup failed", slog.String("zone", zone.Name))
 			return nil, errors.New("startup: DNSSEC keys are unavailable")
 		}
 		keys := make([]dns.SigningKey, 0, len(storedKeys))
@@ -126,18 +143,22 @@ func (s *Server) startDNS() error {
 			entry := dns.SigningKey{Public: public, Role: stored.Role}
 			if stored.State == "active" {
 				if s.EncryptionKeys == nil {
+					s.Log.Protocol("dns", "dnssec", slog.LevelError, "DNSSEC encryption keys are unavailable", slog.String("zone", zone.Name))
 					return nil, errors.New("startup: DNSSEC encryption keys are unavailable")
 				}
 				privateText, decryptErr := s.EncryptionKeys.DecryptString(stored.PrivateKeyEncrypted)
 				if decryptErr != nil {
+					s.Log.Protocol("dns", "dnssec", slog.LevelError, "DNSSEC private key could not be decrypted", slog.String("zone", zone.Name))
 					return nil, errors.New("startup: DNSSEC private key cannot be decrypted")
 				}
 				private, parseErr := public.ReadPrivateKey(strings.NewReader(privateText), "")
 				if parseErr != nil {
+					s.Log.Protocol("dns", "dnssec", slog.LevelError, "DNSSEC private key is invalid", slog.String("zone", zone.Name))
 					return nil, errors.New("startup: DNSSEC private key is invalid")
 				}
 				signer, ok := private.(crypto.Signer)
 				if !ok {
+					s.Log.Protocol("dns", "dnssec", slog.LevelError, "DNSSEC private key cannot sign", slog.String("zone", zone.Name))
 					return nil, errors.New("startup: DNSSEC private key cannot sign")
 				}
 				entry.Private = signer
@@ -186,16 +207,20 @@ func (s *Server) startDNS() error {
 	authoritative.SetNotifyHandler(func(ctx context.Context, keyName, zoneName string) (bool, error) {
 		zone, allowed, err := userservice.AuthorizeTSIGSecondaryNotify(ctx, tsigs, keyName, zoneName, time.Now().UTC())
 		if err != nil || !allowed {
+			s.Log.Protocol("dns", "notify", slog.LevelWarn, "DNS NOTIFY was rejected", slog.String("zone", zoneName))
 			return false, err
 		}
 		if err := tsigs.RequestSecondaryZoneTransfer(ctx, zone.ID); err != nil {
+			s.Log.Protocol("dns", "notify", slog.LevelError, "DNS NOTIFY could not queue a transfer", slog.String("zone", zoneName))
 			return false, err
 		}
 		if s.scheduler != nil {
 			if err := s.scheduler.RunNow("dns_secondary_sync"); err != nil && !errors.Is(err, scheduler.ErrTaskRunning) {
+				s.Log.Protocol("dns", "notify", slog.LevelError, "DNS NOTIFY could not start secondary synchronization", slog.String("zone", zoneName))
 				return false, err
 			}
 		}
+		s.Log.Protocol("dns", "notify", slog.LevelInfo, "DNS NOTIFY accepted", slog.String("zone", zoneName))
 		return true, nil
 	})
 	authoritative.SetZoneTransferAuditHandler(func(remoteIP, keyName, zoneName, outcome string) {
@@ -207,6 +232,11 @@ func (s *Server) startDNS() error {
 		if outcome == "completed" {
 			result, severity = logging.ResultSuccess, logging.SeverityInfo
 		}
+		level := slog.LevelWarn
+		if outcome == "completed" {
+			level = slog.LevelInfo
+		}
+		s.Log.Protocol("dns", "xfer-out", level, "DNS zone transfer "+outcome, slog.String("zone", zoneName), slog.String("peer", remoteIP), slog.String("outcome", outcome))
 		var target *logging.AuditTarget
 		if zoneName != "" {
 			target = &logging.AuditTarget{Type: "zone", ID: zoneName}
@@ -253,6 +283,7 @@ func (s *Server) startDNS() error {
 		s.Log.Warnf("GSS-TSIG is unavailable until the server FQDN is configured or detected")
 	}
 	authoritative.SetUpdateAuthFailureHandler(func(remoteIP, zoneName, reason string) {
+		s.Log.Protocol("dns", "security", slog.LevelWarn, "DNS UPDATE authentication failed", slog.String("zone", zoneName), slog.String("peer", remoteIP), slog.String("reason", reason))
 		var target *logging.AuditTarget
 		if zoneName != "" {
 			target = &logging.AuditTarget{Type: "zone", ID: zoneName}
@@ -297,6 +328,11 @@ func (s *Server) startDNS() error {
 		if message != nil && len(message.Question) > 0 {
 			zoneName = mdns.CanonicalName(message.Question[0].Name)
 		}
+		level := slog.LevelInfo
+		if err != nil || rcode != mdns.RcodeSuccess {
+			level = slog.LevelWarn
+		}
+		s.Log.Protocol("dns", "update", level, "DNS UPDATE completed", slog.String("zone", zoneName), slog.Int("rcode", rcode))
 		result, severity := logging.ResultSuccess, logging.SeverityInfo
 		if err != nil || rcode != mdns.RcodeSuccess {
 			result, severity = logging.ResultFailure, logging.SeverityWarn

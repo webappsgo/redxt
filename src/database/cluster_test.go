@@ -645,6 +645,33 @@ func TestParseTime(t *testing.T) {
 	}
 }
 
+func TestTimestampRoundTripsPastYear2038(t *testing.T) {
+	tests := []struct {
+		unix int64
+		text string
+	}{
+		{unix: 2147483647, text: "2038-01-19 03:14:07"},
+		{unix: 2147483648, text: "2038-01-19 03:14:08"},
+		{unix: 2208988800, text: "2040-01-01 00:00:00"},
+		{unix: 253402300799, text: "9999-12-31 23:59:59"},
+	}
+	for _, tt := range tests {
+		want := time.Unix(tt.unix, 0).UTC()
+		t.Run(tt.text, func(t *testing.T) {
+			if got := FormatTime(want); got != tt.text {
+				t.Fatalf("FormatTime(%d) = %q, want %q", tt.unix, got, tt.text)
+			}
+			if got := parseTime(tt.text); !got.Equal(want) {
+				t.Fatalf("parseTime(%q) = %v, want %v", tt.text, got, want)
+			}
+			rfc3339 := want.Format(time.RFC3339)
+			if got := parseTime(rfc3339); !got.Equal(want) {
+				t.Fatalf("parseTime(%q) = %v, want %v", rfc3339, got, want)
+			}
+		})
+	}
+}
+
 // TestToTime covers every concrete type a driver may hand back for a
 // TIMESTAMP column.
 func TestToTime(t *testing.T) {

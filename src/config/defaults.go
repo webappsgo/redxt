@@ -185,6 +185,7 @@ func DefaultConfig() *Config {
 		},
 		Logs: Logs{
 			Level: "", Rotate: "weekly,50MB", Keep: "none",
+			Protocol: DefaultProtocolLogs(),
 			Access:   AccessLog{LogFile: LogFile{Filename: "access.log", Format: "apache"}, Rotate: "monthly"},
 			Server:   LogFile{Filename: "server.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"},
 			Error:    LogFile{Filename: "error.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"},

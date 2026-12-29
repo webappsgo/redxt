@@ -2,9 +2,29 @@ package startup
 
 import (
 	"bytes"
+	"context"
+	"log/slog"
 	"net/netip"
 	"testing"
+
+	"github.com/webappsgo/redxt/src/dhcpv4"
+	"github.com/webappsgo/redxt/src/dhcpv6"
 )
+
+type dhcpProtocolCall struct {
+	service string
+	stream  string
+	level   slog.Level
+	message string
+}
+
+type dhcpProtocolCapture struct {
+	calls []dhcpProtocolCall
+}
+
+func (c *dhcpProtocolCapture) Protocol(service, stream string, level slog.Level, message string, _ ...slog.Attr) {
+	c.calls = append(c.calls, dhcpProtocolCall{service: service, stream: stream, level: level, message: message})
+}
 
 func TestDHCPServerDUIDIsStableAndValidUUIDType(t *testing.T) {
 	first := dhcpServerDUID("node-one")
@@ -46,5 +66,23 @@ func TestConfiguredDHCPServerAddressRequiresExplicitUsableFamilyAddress(t *testi
 	}
 	if got := configuredDHCPServerAddress("192.168.4.1", "ipv4"); got != netip.MustParseAddr("192.168.4.1") {
 		t.Fatalf("valid IPv4 advertised address = %s", got)
+	}
+}
+
+func TestLoggedDHCPHandlersRecordSuccessAndDroppedRequests(t *testing.T) {
+	capture := &dhcpProtocolCapture{}
+	v4 := loggedDHCPv4Handler(capture, func(context.Context, dhcpv4.Request) (*dhcpv4.Packet, error) {
+		return &dhcpv4.Packet{Options: map[byte][]byte{dhcpv4.OptionMessageType: {dhcpv4.MessageOffer}}}, nil
+	})
+	response, err := v4(context.Background(), dhcpv4.Request{Packet: dhcpv4.Packet{Options: map[byte][]byte{dhcpv4.OptionMessageType: {dhcpv4.MessageDiscover}}}})
+	if err != nil || response == nil || len(capture.calls) != 1 || capture.calls[0].service != "dhcp" || capture.calls[0].stream != "transactions" {
+		t.Fatalf("DHCPv4 logging result=%+v calls=%+v err=%v", response, capture.calls, err)
+	}
+	v6 := loggedDHCPv6Handler(capture, func(context.Context, dhcpv6.Request) (*dhcpv6.Packet, error) {
+		return nil, nil
+	})
+	_, err = v6(context.Background(), dhcpv6.Request{Packet: dhcpv6.Packet{MessageType: dhcpv6.MessageSolicit}})
+	if err != nil || len(capture.calls) != 2 || capture.calls[1].stream != "errors" || capture.calls[1].level != slog.LevelWarn {
+		t.Fatalf("DHCPv6 drop logging calls=%+v err=%v", capture.calls, err)
 	}
 }

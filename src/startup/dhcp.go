@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -70,7 +71,12 @@ func (s *Server) startDHCPv4(ctx context.Context) error {
 		_ = listener.Close()
 		return err
 	}
-	running, err := dhcpv4.Start(ctx, listener, &dhcpv4.Server{Handler: policy.OrgDHCPv4PacketHandler(resolver)})
+	running, err := dhcpv4.Start(ctx, listener, &dhcpv4.Server{
+		Handler: loggedDHCPv4Handler(s.Log, policy.OrgDHCPv4PacketHandler(resolver)),
+		OnError: func(error) {
+			s.Log.Protocol("dhcp", "errors", slog.LevelError, "DHCPv4 packet processing failed")
+		},
+	})
 	if err != nil {
 		_ = listener.Close()
 		return err
@@ -118,7 +124,12 @@ func (s *Server) startDHCPv6(ctx context.Context) error {
 		_ = listener.Close()
 		return err
 	}
-	running, err := dhcpv6.Start(ctx, listener, &dhcpv6.Server{Handler: policy.OrgDHCPv6PacketHandler(resolver)})
+	running, err := dhcpv6.Start(ctx, listener, &dhcpv6.Server{
+		Handler: loggedDHCPv6Handler(s.Log, policy.OrgDHCPv6PacketHandler(resolver)),
+		OnError: func(error) {
+			s.Log.Protocol("dhcp", "errors", slog.LevelError, "DHCPv6 packet processing failed")
+		},
+	})
 	if err != nil {
 		_ = listener.Close()
 		return err
@@ -127,6 +138,46 @@ func (s *Server) startDHCPv6(ctx context.Context) error {
 	s.DHCPv6 = running
 	s.dhcpv6HealthReady.Store(true)
 	return nil
+}
+
+func loggedDHCPv4Handler(logger interface {
+	Protocol(string, string, slog.Level, string, ...slog.Attr)
+}, handler dhcpv4.PacketHandler) dhcpv4.PacketHandler {
+	return func(ctx context.Context, request dhcpv4.Request) (*dhcpv4.Packet, error) {
+		requestType, _ := request.Packet.MessageType()
+		response, err := handler(ctx, request)
+		attrs := []slog.Attr{slog.String("family", "ipv4"), slog.Int("request_type", int(requestType))}
+		if err != nil {
+			return nil, err
+		}
+		if response == nil {
+			logger.Protocol("dhcp", "errors", slog.LevelWarn, "DHCPv4 request was dropped", attrs...)
+			return nil, nil
+		}
+		responseType, _ := response.MessageType()
+		attrs = append(attrs, slog.Int("response_type", int(responseType)))
+		logger.Protocol("dhcp", "transactions", slog.LevelInfo, "DHCPv4 request completed", attrs...)
+		return response, nil
+	}
+}
+
+func loggedDHCPv6Handler(logger interface {
+	Protocol(string, string, slog.Level, string, ...slog.Attr)
+}, handler dhcpv6.PacketHandler) dhcpv6.PacketHandler {
+	return func(ctx context.Context, request dhcpv6.Request) (*dhcpv6.Packet, error) {
+		attrs := []slog.Attr{slog.String("family", "ipv6"), slog.Int("request_type", int(request.Packet.MessageType))}
+		response, err := handler(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		if response == nil {
+			logger.Protocol("dhcp", "errors", slog.LevelWarn, "DHCPv6 request was dropped", attrs...)
+			return nil, nil
+		}
+		attrs = append(attrs, slog.Int("response_type", int(response.MessageType)))
+		logger.Protocol("dhcp", "transactions", slog.LevelInfo, "DHCPv6 request completed", attrs...)
+		return response, nil
+	}
 }
 
 func (s *Server) warnDHCPListenerUnavailable(family string, err error) {

@@ -789,3 +789,103 @@ func TestServerReportsMissingFile(t *testing.T) {
 		t.Fatalf("missing file response = %v, want file-not-found error", packet)
 	}
 }
+
+func TestServerReportsCompletedTransferEvent(t *testing.T) {
+	rootPath := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rootPath, "loader"), []byte("boot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenAssetRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	events := make(chan string, 1)
+	serverAddr := startTFTPTestServer(t, Server{Assets: root, Policy: SourcePolicy{all: true}, OnEvent: func(outcome string) { events <- outcome }})
+	client := openTFTPTestClient(t)
+	if _, err := client.WriteTo(encodeRequest(requestRead, "loader", "octet", nil), serverAddr); err != nil {
+		t.Fatal(err)
+	}
+	data, transferAddr := readTFTPTestPacket(t, client)
+	if len(data) < 4 || binary.BigEndian.Uint16(data[:2]) != dataOpcode {
+		t.Fatalf("read response = %v, want DATA", data)
+	}
+	if _, err := client.WriteTo([]byte{0, ackOpcode, 0, 1}, transferAddr); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case outcome := <-events:
+		if outcome != "completed" {
+			t.Fatalf("transfer outcome = %q, want completed", outcome)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("completed transfer event was not reported")
+	}
+}
+
+func TestServerDoesNotReportShutdownCancellationAsTransferFailure(t *testing.T) {
+	rootPath := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rootPath, "loader"), make([]byte, 1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenAssetRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	listener, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	events := make(chan string, 1)
+	server := Server{
+		Assets: root,
+		Policy: SourcePolicy{all: true},
+		OnEvent: func(outcome string) {
+			events <- outcome
+		},
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx, listener) }()
+	stopped := false
+	t.Cleanup(func() {
+		cancel()
+		if stopped {
+			return
+		}
+		select {
+		case err := <-done:
+			stopped = true
+			if err != nil {
+				t.Errorf("TFTP server stopped with error: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("TFTP server did not stop after cancellation")
+		}
+	})
+	client := openTFTPTestClient(t)
+	if _, err := client.WriteTo(encodeRequest(requestRead, "loader", "octet", nil), listener.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	packet, _ := readTFTPTestPacket(t, client)
+	if len(packet) < 4 || binary.BigEndian.Uint16(packet[:2]) != dataOpcode {
+		t.Fatalf("read response = %v, want DATA", packet)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		stopped = true
+		if err != nil {
+			t.Fatalf("TFTP server stopped with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("TFTP server did not stop after cancellation")
+	}
+	select {
+	case outcome := <-events:
+		t.Fatalf("shutdown reported a transfer outcome %q", outcome)
+	default:
+	}
+}

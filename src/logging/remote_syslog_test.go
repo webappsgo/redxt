@@ -58,8 +58,16 @@ func TestRemoteSyslogRFC5424AndSeverity(t *testing.T) {
 
 func TestRemoteSyslogTCPUsesOctetCounting(t *testing.T) {
 	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
+	t.Cleanup(func() {
+		if err := left.Close(); err != nil {
+			t.Errorf("close left pipe: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		if err := right.Close(); err != nil {
+			t.Errorf("close right pipe: %v", err)
+		}
+	})
 	message := "<14>1 test"
 	result := make(chan error, 1)
 	go func() { result <- writeRemoteSyslog(left, "tcp", message) }()
@@ -89,7 +97,11 @@ func TestSyslogSinkDeliversAsynchronouslyAndHonorsDebugSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer collector.Close()
+	t.Cleanup(func() {
+		if err := collector.Close(); err != nil {
+			t.Errorf("close collector: %v", err)
+		}
+	})
 	cfg := config.SyslogLog{
 		Enabled: true, Address: collector.LocalAddr().String(), Transport: "udp",
 		AppName: "redxt", Facility: "user",
@@ -99,7 +111,9 @@ func TestSyslogSinkDeliversAsynchronouslyAndHonorsDebugSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := &Logger{remoteSyslog: sink, debug: true}
-	collector.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if err := collector.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
 	logger.Log(context.TODO(), -4, "debug event")
 	buffer := make([]byte, 4096)
 	if _, _, err := collector.ReadFrom(buffer); err == nil {
@@ -115,7 +129,9 @@ func TestSyslogSinkDeliversAsynchronouslyAndHonorsDebugSwitch(t *testing.T) {
 	if !strings.Contains(string(buffer[:n]), "debug event") {
 		t.Fatalf("collector received %q", buffer[:n])
 	}
-	logger.Close()
+	if err := logger.Close(); err != nil {
+		t.Errorf("close logger: %v", err)
+	}
 }
 
 func TestSyslogQueueDropIsReportedToMetricObserver(t *testing.T) {

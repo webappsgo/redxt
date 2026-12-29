@@ -47,6 +47,28 @@
         </select>
       </label>
     </div>
+    {{if .Data.ProtocolOptions}}
+    <fieldset class="admin-form-section" aria-labelledby="log-protocol-heading">
+      <legend id="log-protocol-heading">{{t "admin_log_settings.protocol_heading"}}</legend>
+      <p class="admin-muted">{{t "admin_log_settings.protocol_help"}}</p>
+      <div class="log-settings-type-grid">
+        {{range .Data.ProtocolOptions}}
+        {{$currentType := .Type}}
+        <fieldset class="log-settings-protocol-stream" aria-labelledby="log-protocol-{{.ServiceID}}-{{.LogID}}">
+          <legend id="log-protocol-{{.ServiceID}}-{{.LogID}}">{{if eq .LogID "queries"}}{{t "admin_log_settings.protocol_queries"}}{{else if eq .LogID "query-errors"}}{{t "admin_log_settings.protocol_query_errors"}}{{else if eq .LogID "xfer-in"}}{{t "admin_log_settings.protocol_xfer_in"}}{{else if eq .LogID "xfer-out"}}{{t "admin_log_settings.protocol_xfer_out"}}{{else if eq .LogID "update"}}{{t "admin_log_settings.protocol_update"}}{{else if eq .LogID "notify"}}{{t "admin_log_settings.protocol_notify"}}{{else if eq .LogID "security"}}{{t "admin_log_settings.protocol_security"}}{{else if eq .LogID "dnssec"}}{{t "admin_log_settings.protocol_dnssec"}}{{else if eq .LogID "resolver"}}{{t "admin_log_settings.protocol_resolver"}}{{else if eq .ServiceID "dhcp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_dhcp_errors"}}{{else}}{{t "admin_log_settings.protocol_dhcp_transactions"}}{{end}}{{else if eq .ServiceID "tftp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_tftp_errors"}}{{else}}{{t "admin_log_settings.protocol_tftp_access"}}{{end}}{{else}}{{.Label}}{{end}}</legend>
+          <label>{{t "admin_log_settings.protocol_file"}}
+            <input name="log.protocol.{{.ServiceID}}.{{.LogID}}.file" value="{{.File}}" maxlength="255" required autocomplete="off" spellcheck="false">
+          </label>
+          <label>{{t "admin_log_settings.protocol_type"}}
+            <select name="log.protocol.{{.ServiceID}}.{{.LogID}}.type">
+              {{range .Types}}<option value="{{.}}" {{if eq $currentType .}}selected{{end}}>{{.}}</option>{{end}}
+            </select>
+          </label>
+        </fieldset>
+        {{end}}
+      </div>
+    </fieldset>
+    {{end}}
     <label>{{t "admin_log_settings.access_custom"}}
       <input name="log.access.custom" value="{{index $access "custom"}}" maxlength="4096" autocomplete="off" spellcheck="false">
       <small class="admin-muted">{{t "admin_log_settings.access_custom_help"}}</small>
@@ -83,7 +105,8 @@
   <form method="post" action="{{$.Base}}/logs/test-format" class="admin-form log-settings-test-form">
     <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
     <input type="hidden" name="kind" value="{{.Kind}}">
-    <strong>{{.Label}}</strong>
+    {{if eq .Kind "protocol"}}<input type="hidden" name="service_id" value="{{.ServiceID}}"><input type="hidden" name="log_id" value="{{.LogID}}">{{end}}
+    <strong>{{if eq .Kind "protocol"}}{{if eq .LogID "queries"}}{{t "admin_log_settings.protocol_queries"}}{{else if eq .LogID "query-errors"}}{{t "admin_log_settings.protocol_query_errors"}}{{else if eq .LogID "xfer-in"}}{{t "admin_log_settings.protocol_xfer_in"}}{{else if eq .LogID "xfer-out"}}{{t "admin_log_settings.protocol_xfer_out"}}{{else if eq .LogID "update"}}{{t "admin_log_settings.protocol_update"}}{{else if eq .LogID "notify"}}{{t "admin_log_settings.protocol_notify"}}{{else if eq .LogID "security"}}{{t "admin_log_settings.protocol_security"}}{{else if eq .LogID "dnssec"}}{{t "admin_log_settings.protocol_dnssec"}}{{else if eq .LogID "resolver"}}{{t "admin_log_settings.protocol_resolver"}}{{else if eq .ServiceID "dhcp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_dhcp_errors"}}{{else}}{{t "admin_log_settings.protocol_dhcp_transactions"}}{{end}}{{else if eq .ServiceID "tftp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_tftp_errors"}}{{else}}{{t "admin_log_settings.protocol_tftp_access"}}{{end}}{{else}}{{.Label}}{{end}}{{else}}{{.Label}}{{end}}</strong>
     <label>{{t "admin_log_settings.test_type"}}<select name="type" required>{{range .Types}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
     {{if eq .Kind "access"}}<label>{{t "admin_log_settings.test_custom"}}<input name="custom" maxlength="4096" autocomplete="off" spellcheck="false"></label>{{end}}
     <button type="submit">{{t "admin_log_settings.render_sample"}}</button>

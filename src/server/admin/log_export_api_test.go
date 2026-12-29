@@ -95,3 +95,20 @@ func TestSessionLogExportStreamsFilteredNDJSON(t *testing.T) {
 		t.Fatalf("exported NDJSON entry = %#v", exported)
 	}
 }
+
+func TestProtocolLogExportResolvesDeclaredDNSStream(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	session := createAdmin(t, svc, setupToken)
+	h.logRoot = t.TempDir()
+	path := filepath.Join(h.logRoot, "dns-queries.log")
+	if err := os.WriteFile(path, []byte(`{"time":"2026-01-02T00:00:00Z","msg":"DNS query completed"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/protocol.dns.queries/export?format=json", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	response := httptest.NewRecorder()
+	h.Web().ServeHTTP(response, req)
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/x-ndjson" || !strings.Contains(response.Body.String(), "DNS query completed") {
+		t.Fatalf("GET protocol log export=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+}

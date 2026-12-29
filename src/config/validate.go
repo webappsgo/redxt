@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -2386,7 +2387,7 @@ func (c *Config) validateLogs(def *Config) {
 		l.Access.Rotate = d.Access.Rotate
 	}
 	l.Access.LogFile.Rotate = l.Access.Rotate
-	l.Access.LogFile.Keep = l.Keep
+	l.Access.Keep = l.Keep
 	l.Server.Rotate, l.Server.Keep = l.Rotate, l.Keep
 	l.Error.Rotate, l.Error.Keep = l.Rotate, l.Keep
 	l.Security.Rotate, l.Security.Keep = l.Rotate, l.Keep
@@ -2407,15 +2408,118 @@ func (c *Config) validateLogs(def *Config) {
 	l.Audit.Group = strings.TrimSpace(l.Audit.Group)
 	c.validateLogFile(&l.Security, d.Security, validSecurityFormats, "log.security")
 	c.validateLogFile(&l.Debug.LogFile, d.Debug.LogFile, validTextFormats, "log.debug")
+	if l.Protocol == nil {
+		l.Protocol = DefaultProtocolLogs()
+	}
+	usedFiles := map[string]string{
+		l.Access.Filename: "log.access", l.Server.Filename: "log.server",
+		l.Error.Filename: "log.error", l.Audit.Filename: "log.audit",
+		l.Security.Filename: "log.security", l.Debug.Filename: "log.debug",
+	}
+	for serviceID, streams := range l.Protocol {
+		defaults, declared := protocolLogDefinitions[serviceID]
+		if !declared {
+			c.warnf("unknown log.protocol service %q", serviceID)
+			delete(l.Protocol, serviceID)
+			continue
+		}
+		for logID := range streams {
+			if _, ok := defaults[logID]; !ok {
+				c.warnf("unknown log.protocol.%s stream %q", serviceID, logID)
+				delete(streams, logID)
+			}
+		}
+	}
+	defaultOwners := make(map[string]string)
+	serviceIDs := make([]string, 0, len(protocolLogDefinitions))
+	for serviceID, defaults := range protocolLogDefinitions {
+		serviceIDs = append(serviceIDs, serviceID)
+		for logID, file := range defaults {
+			defaultOwners[file.Filename] = "log.protocol." + serviceID + "." + logID
+		}
+	}
+	sort.Strings(serviceIDs)
+	for _, serviceID := range serviceIDs {
+		defaults := protocolLogDefinitions[serviceID]
+		streams, ok := l.Protocol[serviceID]
+		if !ok {
+			streams = make(map[string]ProtocolLogFile, len(defaults))
+			l.Protocol[serviceID] = streams
+		}
+		logIDs := make([]string, 0, len(defaults))
+		for logID := range defaults {
+			logIDs = append(logIDs, logID)
+		}
+		sort.Strings(logIDs)
+		for _, logID := range logIDs {
+			defaultFile := defaults[logID]
+			file, exists := streams[logID]
+			if !exists {
+				file = defaultFile
+			}
+			name := "log.protocol." + serviceID + "." + logID
+			file.Format = strings.ToLower(strings.TrimSpace(file.Format))
+			if !validProtocolLogSlug(serviceID) || !validProtocolLogSlug(logID) {
+				c.warnf("invalid protocol log identifier %q", name)
+			}
+			if !validProtocolLogFilename(file.Filename) {
+				c.warnf("invalid %s.file, using %q", name, defaultFile.Filename)
+				file.Filename = defaultFile.Filename
+			}
+			if owner, reserved := defaultOwners[file.Filename]; reserved && owner != name {
+				fallback := uniqueProtocolLogFilename(defaultFile.Filename, serviceID, logID, name, usedFiles, defaultOwners)
+				c.warnf("%s.file is reserved for %s, using %q", name, owner, fallback)
+				file.Filename = fallback
+			} else if previous, duplicate := usedFiles[file.Filename]; duplicate && previous != name {
+				fallback := uniqueProtocolLogFilename(defaultFile.Filename, serviceID, logID, name, usedFiles, defaultOwners)
+				c.warnf("%s.file duplicates %s, using %q", name, previous, fallback)
+				file.Filename = fallback
+			}
+			usedFiles[file.Filename] = name
+			formats := ProtocolLogFormats(serviceID, logID)
+			if !contains(formats, file.Format) {
+				c.warnf("invalid %s.type %q, using %q", name, file.Format, defaultFile.Format)
+				file.Format = defaultFile.Format
+			}
+			file.Rotate, file.Keep = l.Rotate, l.Keep
+			streams[logID] = file
+		}
+	}
 
 	// The audit log must stay machine parseable, so json is the only
 	// accepted format regardless of what the file requests.
 	c.validateLogFile(&l.Audit.LogFile, d.Audit.LogFile, []string{"json"}, "log.audit")
-	if l.Access.LogFile.Custom == "" && l.Access.LogFile.Format == "custom" {
+	if l.Access.Custom == "" && l.Access.Format == "custom" {
 		c.warnf("log.access.type is custom without log.access.custom or log.custom; using apache")
-		l.Access.LogFile.Format = "apache"
+		l.Access.Format = "apache"
 	}
 	c.validateSyslog(&l.Syslog, d.Syslog)
+}
+
+func uniqueProtocolLogFilename(defaultFilename, serviceID, logID, owner string, used, defaults map[string]string) string {
+	if !protocolLogFilenameTaken(defaultFilename, owner, used, defaults) {
+		return defaultFilename
+	}
+	base := "protocol-" + serviceID + "-" + logID
+	for suffix := 1; ; suffix++ {
+		candidate := base + ".log"
+		if suffix > 1 {
+			candidate = fmt.Sprintf("%s-%d.log", base, suffix)
+		}
+		if !protocolLogFilenameTaken(candidate, owner, used, defaults) {
+			return candidate
+		}
+	}
+}
+
+func protocolLogFilenameTaken(filename, owner string, used, defaults map[string]string) bool {
+	if previous, exists := used[filename]; exists && previous != owner {
+		return true
+	}
+	if reserved, exists := defaults[filename]; exists && reserved != owner {
+		return true
+	}
+	return false
 }
 
 func (c *Config) validateSyslog(value *SyslogLog, defaults SyslogLog) {
@@ -2470,6 +2574,16 @@ func validSyslogAddress(address, transport string) bool {
 // ValidateLogSettings validates and normalizes a candidate log settings tree
 // without changing the live configuration.
 func ValidateLogSettings(logs Logs) (Logs, error) {
+	if logs.Protocol != nil {
+		protocol := make(map[string]map[string]ProtocolLogFile, len(logs.Protocol))
+		for serviceID, streams := range logs.Protocol {
+			protocol[serviceID] = make(map[string]ProtocolLogFile, len(streams))
+			for logID, file := range streams {
+				protocol[serviceID][logID] = file
+			}
+		}
+		logs.Protocol = protocol
+	}
 	candidate := &Config{Logs: logs}
 	candidate.validateLogs(DefaultConfig())
 	if len(candidate.warnings) > 0 {

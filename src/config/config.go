@@ -1359,12 +1359,13 @@ type Logs struct {
 	Custom   string    `yaml:"custom"`
 	Syslog   SyslogLog `yaml:"syslog"`
 
-	Access   AccessLog `yaml:"access"`
-	Server   LogFile   `yaml:"server"`
-	Error    LogFile   `yaml:"error"`
-	Audit    AuditLog  `yaml:"audit"`
-	Security LogFile   `yaml:"security"`
-	Debug    DebugLog  `yaml:"debug"`
+	Access   AccessLog                             `yaml:"access"`
+	Server   LogFile                               `yaml:"server"`
+	Error    LogFile                               `yaml:"error"`
+	Audit    AuditLog                              `yaml:"audit"`
+	Security LogFile                               `yaml:"security"`
+	Debug    DebugLog                              `yaml:"debug"`
+	Protocol map[string]map[string]ProtocolLogFile `yaml:"protocol"`
 }
 
 // RemoteMetrics holds operator-configured outbound metrics sinks.
@@ -1421,6 +1422,15 @@ type LogFile struct {
 	// Keep is the retention policy: none, a count, Nd, Nw, Nm, or
 	// forever.
 	Keep string `yaml:"-"`
+}
+
+// ProtocolLogFile contains only the two settings declared for one
+// protocol stream; rotation and retention inherit the shared log policy.
+type ProtocolLogFile struct {
+	Filename string `yaml:"file"`
+	Format   string `yaml:"type"`
+	Rotate   string `yaml:"-"`
+	Keep     string `yaml:"-"`
 }
 
 // SyslogLog holds the configured remote syslog sink.

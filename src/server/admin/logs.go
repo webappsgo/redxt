@@ -57,6 +57,11 @@ func (h *Handler) logTypes() map[string]string {
 	if logs.Debug.Enabled {
 		result["debug"] = logs.Debug.Filename
 	}
+	for serviceID, streams := range logs.Protocol {
+		for logID, logFile := range streams {
+			result["protocol."+serviceID+"."+logID] = logFile.Filename
+		}
+	}
 	return result
 }
 

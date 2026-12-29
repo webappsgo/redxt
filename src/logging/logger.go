@@ -1,5 +1,5 @@
-// Package logging implements redxt's logging subsystem: the six log
-// destinations, their output formats, built-in file rotation and
+// Package logging implements redxt's logging subsystem: the built-in and
+// declared protocol log destinations, their output formats, file rotation and
 // retention, the audit log, and the dependency-free ULID generator the
 // audit entries are keyed by.
 //
@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,9 +69,8 @@ type Options struct {
 	Loki config.RemoteLoki
 	// SensitiveValues are scrubbed from remote log payloads.
 	SensitiveValues []string
-	// Debug forces debug-level logging and disables health-check
-	// suppression, matching the PART 11 rule that no health-check
-	// request is suppressed while debug is enabled.
+	// Debug forces debug-level logging. Successful health checks remain
+	// suppressed from access logs in every mode.
 	Debug bool
 	// Console receives a human-readable mirror of every server
 	// message. It is normally os.Stdout and may be nil, which
@@ -123,8 +123,8 @@ func (d *destination) write(line plainLine) error {
 	return err
 }
 
-// Logger is the process-wide logging facade. It owns the six PART 11
-// destinations and is safe for concurrent use.
+// Logger is the process-wide logging facade. It owns the PART 11 built-in
+// destinations and declared protocol streams.
 type Logger struct {
 	level              slog.Level
 	debug              bool
@@ -145,6 +145,7 @@ type Logger struct {
 	audit    *destination
 	security *destination
 	debugLog *destination
+	protocol map[string]*destination
 
 	remoteSyslog       *syslogSink
 	remoteLoki         *lokiSink
@@ -175,6 +176,7 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 		version:            opts.Version,
 		sensitiveValues:    append([]string(nil), opts.SensitiveValues...),
 		auditEnabled:       cfg.Audit.Enabled,
+		protocol:           make(map[string]*destination),
 	}
 	if opts.Debug {
 		l.level = slog.LevelDebug
@@ -237,6 +239,30 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 	if cfg.Debug.Enabled {
 		if l.debugLog, err = open(cfg.Debug.LogFile, cfg.Compress, logFileMode); err != nil {
 			return fail(err)
+		}
+	}
+	serviceIDs := make([]string, 0, len(cfg.Protocol))
+	for serviceID := range cfg.Protocol {
+		serviceIDs = append(serviceIDs, serviceID)
+	}
+	sort.Strings(serviceIDs)
+	for _, serviceID := range serviceIDs {
+		logIDs := make([]string, 0, len(cfg.Protocol[serviceID]))
+		for logID := range cfg.Protocol[serviceID] {
+			logIDs = append(logIDs, logID)
+		}
+		sort.Strings(logIDs)
+		for _, logID := range logIDs {
+			fileConfig := cfg.Protocol[serviceID][logID]
+			logFile := config.LogFile{
+				Filename: fileConfig.Filename, Format: fileConfig.Format,
+				Rotate: fileConfig.Rotate, Keep: fileConfig.Keep,
+			}
+			file, openErr := open(logFile, cfg.Compress, logFileMode)
+			if openErr != nil {
+				return fail(openErr)
+			}
+			l.protocol[serviceID+"."+logID] = file
 		}
 	}
 	if cfg.Syslog.Enabled {
@@ -370,10 +396,35 @@ func (l *Logger) Access(e Entry) {
 	l.forwardLoki(e.Time, slog.LevelInfo, line)
 }
 
+// Protocol writes one event to a declared non-HTTP service log stream.
+func (l *Logger) Protocol(serviceID, logID string, level slog.Level, message string, attrs ...slog.Attr) {
+	if l == nil {
+		return
+	}
+	destination := l.protocol[serviceID+"."+logID]
+	if destination == nil || destination.file == nil {
+		return
+	}
+	now := time.Now().UTC()
+	var line string
+	if destination.format == FormatJSONName {
+		encoded, err := FormatJSON(now, level, message, attrs)
+		if err != nil {
+			l.reportWriteFailure("protocol."+serviceID+"."+logID, err)
+			return
+		}
+		line = string(encoded)
+	} else {
+		line = FormatText(now, level, message, attrs)
+	}
+	if err := destination.write(newPlainLine(line)); err != nil {
+		l.reportWriteFailure("protocol."+serviceID+"."+logID, err)
+	}
+}
+
 // suppressAccess reports whether an access record is a successful
 // health check that PART 11 keeps out of access.log. A non-2xx health
-// response is never suppressed, and no request at all is suppressed
-// while debug is enabled.
+// response is never suppressed; debug mode does not lift suppression.
 func (l *Logger) suppressAccess(e Entry) bool {
 	if e.Status < 200 || e.Status > 299 {
 		return false
@@ -475,7 +526,7 @@ func (l *Logger) Reopen() error {
 	}
 
 	var errs []error
-	for _, d := range []*destination{l.access, l.server, l.errorLog, l.audit, l.security, l.debugLog} {
+	for _, d := range l.allDestinations() {
 		if d == nil || d.file == nil {
 			continue
 		}
@@ -484,6 +535,19 @@ func (l *Logger) Reopen() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (l *Logger) allDestinations() []*destination {
+	destinations := []*destination{l.access, l.server, l.errorLog, l.audit, l.security, l.debugLog}
+	keys := make([]string, 0, len(l.protocol))
+	for key := range l.protocol {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		destinations = append(destinations, l.protocol[key])
+	}
+	return destinations
 }
 
 // forwardSyslog queues one already formatted event without waiting for I/O.
@@ -563,7 +627,7 @@ func (l *Logger) Close() error {
 	l.closed = true
 
 	var errs []error
-	for _, d := range []*destination{l.access, l.server, l.errorLog, l.audit, l.security, l.debugLog} {
+	for _, d := range l.allDestinations() {
 		if d == nil || d.file == nil {
 			continue
 		}

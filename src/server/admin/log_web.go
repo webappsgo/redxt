@@ -8,18 +8,22 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/logging"
 	"github.com/webappsgo/redxt/src/security"
 )
 
 type logTestRequest struct {
-	Kind   string `json:"kind"`
-	Type   string `json:"type"`
-	Custom string `json:"custom"`
+	Kind      string `json:"kind"`
+	ServiceID string `json:"service_id,omitempty"`
+	LogID     string `json:"log_id,omitempty"`
+	Type      string `json:"type"`
+	Custom    string `json:"custom"`
 }
 
 type logTestResult struct {
@@ -29,18 +33,30 @@ type logTestResult struct {
 }
 
 type logSettingsPageData struct {
-	Log          map[string]any
-	AllowedTypes map[string][]string
-	TestOptions  []logTestOption
-	TestResult   *logTestResult
-	Notice       string
-	Error        string
+	Log             map[string]any
+	AllowedTypes    map[string][]string
+	TestOptions     []logTestOption
+	ProtocolOptions []protocolLogOption
+	TestResult      *logTestResult
+	Notice          string
+	Error           string
 }
 
 type logTestOption struct {
-	Kind  string
-	Label string
-	Types []string
+	Kind      string
+	ServiceID string
+	LogID     string
+	Label     string
+	Types     []string
+}
+
+type protocolLogOption struct {
+	ServiceID string
+	LogID     string
+	Label     string
+	File      string
+	Type      string
+	Types     []string
 }
 
 type fail2banPageData struct {
@@ -71,7 +87,7 @@ func (h *Handler) testLogFormat(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
-	result, err := renderLogSample(body)
+	result, err := renderConfiguredLogSample(body, h.config.Logs)
 	if err != nil {
 		_ = apierror.SendError(w, apierror.Newf(apierror.CodeValidationFailed, "Validation failed: %s", err.Error()))
 		return
@@ -80,11 +96,29 @@ func (h *Handler) testLogFormat(w http.ResponseWriter, r *http.Request) {
 }
 
 func renderLogSample(input logTestRequest) (logTestResult, error) {
+	return renderConfiguredLogSample(input, config.DefaultConfig().Logs)
+}
+
+func renderConfiguredLogSample(input logTestRequest, logs config.Logs) (logTestResult, error) {
 	allowed := map[string][]string{
 		"access": {"apache", "apache_common", "nginx", "json", "custom"},
 		"server": {"text", "json"}, "error": {"text", "json"},
 		"audit": {"json"}, "security": {"fail2ban", "syslog", "cef", "json", "text"},
 		"debug": {"text", "json"},
+	}
+	if input.Kind == "protocol" {
+		if input.ServiceID == "" || input.LogID == "" {
+			return logTestResult{}, errors.New("service_id or log_id")
+		}
+		if _, serviceOK := logs.Protocol[input.ServiceID]; !serviceOK {
+			return logTestResult{}, errors.New("service_id")
+		}
+		if _, streamOK := logs.Protocol[input.ServiceID][input.LogID]; !streamOK {
+			return logTestResult{}, errors.New("log_id")
+		}
+		allowed["protocol"] = config.ProtocolLogFormats(input.ServiceID, input.LogID)
+	} else if input.ServiceID != "" || input.LogID != "" {
+		return logTestResult{}, errors.New("service_id or log_id")
 	}
 	formats, ok := allowed[input.Kind]
 	if !ok || !containsString(formats, input.Type) {
@@ -124,6 +158,22 @@ func renderLogSample(input logTestRequest) (logTestResult, error) {
 			return logTestResult{}, err
 		}
 		line = string(encoded)
+	}
+	if input.Kind == "protocol" {
+		message := "Sample " + input.ServiceID + " " + input.LogID + " event"
+		attrs := []slog.Attr{
+			slog.String("service", input.ServiceID), slog.String("stream", input.LogID),
+			slog.String("peer", "192.0.2.1"),
+		}
+		if input.Type == "json" {
+			encoded, err := logging.FormatJSON(now, slog.LevelInfo, message, attrs)
+			if err != nil {
+				return logTestResult{}, err
+			}
+			line = string(encoded)
+		} else {
+			line = logging.FormatText(now, slog.LevelInfo, message, attrs)
+		}
 	}
 	return logTestResult{Kind: input.Kind, Type: input.Type, Line: line}, nil
 }
@@ -180,6 +230,23 @@ func (h *Handler) saveLogSettingsPage(w http.ResponseWriter, r *http.Request) {
 				}
 				fields[parts[1]] = value
 				logFields[parts[0]] = fields
+			} else if len(parts) == 4 && parts[0] == "protocol" {
+				services, _ := logFields["protocol"].(map[string]any)
+				if services == nil {
+					services = map[string]any{}
+				}
+				streams, _ := services[parts[1]].(map[string]any)
+				if streams == nil {
+					streams = map[string]any{}
+				}
+				fields, _ := streams[parts[2]].(map[string]any)
+				if fields == nil {
+					fields = map[string]any{}
+				}
+				fields[parts[3]] = value
+				streams[parts[2]] = fields
+				services[parts[1]] = streams
+				logFields["protocol"] = services
 			}
 		}
 	}
@@ -220,7 +287,7 @@ func (h *Handler) testLogFormatPage(w http.ResponseWriter, r *http.Request) {
 		h.renderLogSettingsError(w, r, http.StatusBadRequest, "admin_log_settings.form_error")
 		return
 	}
-	result, err := renderLogSample(logTestRequest{Kind: r.Form.Get("kind"), Type: r.Form.Get("type"), Custom: r.Form.Get("custom")})
+	result, err := renderConfiguredLogSample(logTestRequest{Kind: r.Form.Get("kind"), ServiceID: r.Form.Get("service_id"), LogID: r.Form.Get("log_id"), Type: r.Form.Get("type"), Custom: r.Form.Get("custom")}, h.config.Logs)
 	view := h.logSettingsView()
 	data := h.logSettingsPageData(w, r, view)
 	if err != nil {
@@ -243,7 +310,28 @@ func (h *Handler) logSettingsPageData(w http.ResponseWriter, r *http.Request, vi
 	for _, kind := range []string{"access", "server", "error", "audit", "security", "debug"} {
 		options = append(options, logTestOption{Kind: kind, Label: h.translate(w, r, "admin_logs."+kind), Types: view.AllowedTypes[kind]})
 	}
-	return logSettingsPageData{Log: view.Log, AllowedTypes: view.AllowedTypes, TestOptions: options}
+	protocolOptions := make([]protocolLogOption, 0)
+	services := make([]string, 0, len(h.config.Logs.Protocol))
+	for serviceID := range h.config.Logs.Protocol {
+		services = append(services, serviceID)
+	}
+	sort.Strings(services)
+	for _, serviceID := range services {
+		streams := h.config.Logs.Protocol[serviceID]
+		logIDs := make([]string, 0, len(streams))
+		for logID := range streams {
+			logIDs = append(logIDs, logID)
+		}
+		sort.Strings(logIDs)
+		for _, logID := range logIDs {
+			file := streams[logID]
+			label := h.translate(w, r, "admin_log_settings.protocol."+logID)
+			option := protocolLogOption{ServiceID: serviceID, LogID: logID, Label: label, File: file.Filename, Type: file.Format, Types: view.AllowedTypes["protocol."+serviceID+"."+logID]}
+			protocolOptions = append(protocolOptions, option)
+			options = append(options, logTestOption{Kind: "protocol", Label: label, Types: option.Types, ServiceID: serviceID, LogID: logID})
+		}
+	}
+	return logSettingsPageData{Log: view.Log, AllowedTypes: view.AllowedTypes, TestOptions: options, ProtocolOptions: protocolOptions}
 }
 
 func (h *Handler) fail2banPage(w http.ResponseWriter, r *http.Request) {

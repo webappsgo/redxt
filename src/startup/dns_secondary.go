@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ func (s *Server) syncSecondaryZones(ctx context.Context) error {
 	for _, zone := range zones {
 		state, found, stateErr := data.SecondaryZoneTransferState(ctx, zone.ID)
 		if stateErr != nil {
+			s.Log.Protocol("dns", "xfer-in", slog.LevelError, "secondary DNS transfer state unavailable", slog.String("zone", zone.Name))
 			failures = append(failures, "could not read transfer state for "+zone.Name)
 			continue
 		}
@@ -33,11 +35,14 @@ func (s *Server) syncSecondaryZones(ctx context.Context) error {
 			continue
 		}
 		if syncErr := s.syncSecondaryZone(ctx, data, zone, now, found && state.LastSuccessAt != nil); syncErr != nil {
+			s.Log.Protocol("dns", "xfer-in", slog.LevelWarn, "secondary DNS zone transfer failed", slog.String("zone", zone.Name))
 			_ = data.RecordSecondaryZoneTransfer(ctx, zone.ID, now, false, "secondary transfer failed")
 			failures = append(failures, "secondary transfer failed for "+zone.Name)
 			continue
 		}
+		s.Log.Protocol("dns", "xfer-in", slog.LevelInfo, "secondary DNS zone transfer completed", slog.String("zone", zone.Name))
 		if stateErr := data.RecordSecondaryZoneTransfer(ctx, zone.ID, now, true, ""); stateErr != nil {
+			s.Log.Protocol("dns", "xfer-in", slog.LevelError, "secondary DNS transfer state could not be saved", slog.String("zone", zone.Name))
 			failures = append(failures, "could not persist transfer state for "+zone.Name)
 		}
 	}

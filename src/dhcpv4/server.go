@@ -161,6 +161,7 @@ func (s *Server) serve(ctx context.Context, conn net.PacketConn, ready chan<- er
 		select {
 		case queue <- item:
 		default:
+			s.reportError(errors.New("dhcpv4: request queue is full"))
 		}
 	}
 }
@@ -175,9 +176,16 @@ func packetDestinationMetadata(control *ipv4.ControlMessage) (net.IP, int) {
 func (s *Server) handleDatagram(ctx context.Context, conn net.PacketConn, peer net.Addr, wire []byte, destinationIP net.IP, interfaceIndex int) {
 	request, err := ParsePacket(wire)
 	if err != nil || request.Op != BOOTPRequest {
+		s.reportError(errors.New("dhcpv4: malformed or unsupported request"))
 		return
 	}
-	if err := s.processWithMetadata(ctx, conn, peer, request, destinationIP, interfaceIndex); err != nil && s.OnError != nil {
+	if err := s.processWithMetadata(ctx, conn, peer, request, destinationIP, interfaceIndex); err != nil {
+		s.reportError(err)
+	}
+}
+
+func (s *Server) reportError(err error) {
+	if s.OnError != nil {
 		s.errorMu.Lock()
 		s.OnError(err)
 		s.errorMu.Unlock()

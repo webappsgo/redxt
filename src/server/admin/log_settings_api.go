@@ -72,6 +72,21 @@ func (h *Handler) apiLogSettings(w http.ResponseWriter, r *http.Request, operato
 
 func (h *Handler) logSettingsView() logSettingsView {
 	logs := h.config.Logs
+	protocol := make(map[string]any, len(logs.Protocol))
+	allowedTypes := map[string][]string{
+		"access": {"apache", "apache_common", "nginx", "json", "custom"},
+		"server": {"text", "json"}, "error": {"text", "json"},
+		"audit": {"json"}, "security": {"fail2ban", "syslog", "cef", "json", "text"},
+		"debug": {"text", "json"},
+	}
+	for serviceID, streams := range logs.Protocol {
+		service := make(map[string]any, len(streams))
+		for logID, file := range streams {
+			service[logID] = map[string]any{"file": file.Filename, "type": file.Format}
+			allowedTypes["protocol."+serviceID+"."+logID] = config.ProtocolLogFormats(serviceID, logID)
+		}
+		protocol[serviceID] = service
+	}
 	base := filepath.Join(filepath.Dir(h.config.Path()), "ssl")
 	pathName := func(name string) string {
 		if name == "" {
@@ -88,6 +103,7 @@ func (h *Handler) logSettingsView() logSettingsView {
 			"audit":    map[string]any{"type": logs.Audit.Format},
 			"security": map[string]any{"type": logs.Security.Format},
 			"debug":    map[string]any{"type": logs.Debug.Format},
+			"protocol": protocol,
 			"compress": logs.Compress,
 			"syslog": map[string]any{
 				"enabled": logs.Syslog.Enabled, "forward_debug": logs.Syslog.ForwardDebug,
@@ -99,12 +115,7 @@ func (h *Handler) logSettingsView() logSettingsView {
 				"tls_client_key_file":  pathName(logs.Syslog.TLSClientKey),
 			},
 		},
-		AllowedTypes: map[string][]string{
-			"access": {"apache", "apache_common", "nginx", "json", "custom"},
-			"server": {"text", "json"}, "error": {"text", "json"},
-			"audit": {"json"}, "security": {"fail2ban", "syslog", "cef", "json", "text"},
-			"debug": {"text", "json"},
-		},
+		AllowedTypes: allowedTypes,
 	}
 }
 
@@ -118,6 +129,13 @@ func (h *Handler) updateLogSettings(body map[string]json.RawMessage) ([]string, 
 	}
 	old := h.config.Logs
 	candidate := old
+	candidate.Protocol = make(map[string]map[string]config.ProtocolLogFile, len(old.Protocol))
+	for serviceID, streams := range old.Protocol {
+		candidate.Protocol[serviceID] = make(map[string]config.ProtocolLogFile, len(streams))
+		for logID, file := range streams {
+			candidate.Protocol[serviceID][logID] = file
+		}
+	}
 	changed := make([]string, 0, len(changes))
 	allowed := h.logSettingsView().AllowedTypes
 	for key, raw := range changes {
@@ -142,6 +160,12 @@ func (h *Handler) updateLogSettings(body map[string]json.RawMessage) ([]string, 
 		}
 		if key == "syslog" {
 			if err := patchSyslogSettings(&candidate.Syslog, raw, &changed); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if key == "protocol" {
+			if err := patchProtocolLogSettings(&candidate, raw, &changed); err != nil {
 				return nil, err
 			}
 			continue
@@ -203,6 +227,55 @@ func (h *Handler) updateLogSettings(body map[string]json.RawMessage) ([]string, 
 	h.config.Logs = candidate
 	sort.Strings(changed)
 	return uniqueStrings(changed), nil
+}
+
+func patchProtocolLogSettings(candidate *config.Logs, raw json.RawMessage, changed *[]string) error {
+	var services map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &services); err != nil || services == nil {
+		return errors.New("log.protocol")
+	}
+	for serviceID, serviceRaw := range services {
+		streams, exists := candidate.Protocol[serviceID]
+		if !exists {
+			return fmt.Errorf("log.protocol.%s", serviceID)
+		}
+		var updates map[string]json.RawMessage
+		if err := json.Unmarshal(serviceRaw, &updates); err != nil || updates == nil {
+			return fmt.Errorf("log.protocol.%s", serviceID)
+		}
+		for logID, updateRaw := range updates {
+			file, exists := streams[logID]
+			if !exists {
+				return fmt.Errorf("log.protocol.%s.%s", serviceID, logID)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(updateRaw, &fields); err != nil || fields == nil || len(fields) == 0 {
+				return fmt.Errorf("log.protocol.%s.%s", serviceID, logID)
+			}
+			for field, value := range fields {
+				name := "log.protocol." + serviceID + "." + logID + "." + field
+				switch field {
+				case "file":
+					var filename string
+					if json.Unmarshal(value, &filename) != nil || len(filename) > 255 {
+						return errors.New(name)
+					}
+					file.Filename = filename
+				case "type":
+					var format string
+					if json.Unmarshal(value, &format) != nil || !containsString(config.ProtocolLogFormats(serviceID, logID), format) {
+						return errors.New(name)
+					}
+					file.Format = format
+				default:
+					return errors.New(name)
+				}
+				*changed = append(*changed, name)
+			}
+			streams[logID] = file
+		}
+	}
+	return nil
 }
 
 func patchSyslogSettings(target *config.SyslogLog, raw json.RawMessage, changed *[]string) error {

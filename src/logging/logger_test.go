@@ -276,6 +276,20 @@ func TestSlogHandlerRoutesThroughLogger(t *testing.T) {
 	}
 }
 
+func TestProtocolWritesToDeclaredStream(t *testing.T) {
+	logs := testLogs()
+	logs.Protocol = config.DefaultProtocolLogs()
+	logger, dir := newTestLogger(t, logs, Options{})
+	logger.Protocol("dns", "queries", slog.LevelInfo, "DNS query completed", slog.String("qname", "example.test."), slog.String("qtype", "A"))
+	lines := readLog(t, dir, "dns-queries.log")
+	if len(lines) != 1 || !strings.Contains(lines[0], `"msg":"DNS query completed"`) || !strings.Contains(lines[0], `"qname":"example.test."`) {
+		t.Fatalf("DNS protocol log lines = %#v", lines)
+	}
+	if lines := readLog(t, dir, "access.log"); len(lines) != 0 {
+		t.Fatalf("DNS protocol event was written to access.log: %#v", lines)
+	}
+}
+
 func TestAccessJSONAndCustomFormats(t *testing.T) {
 	tests := []struct {
 		name   string

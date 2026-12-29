@@ -66,7 +66,7 @@ func (h *Handler) writeLogExport(w http.ResponseWriter, r *http.Request, actor s
 	if format == "" {
 		format = "text"
 	}
-	if format != "text" && format != "json" && !(format == "cef" && kind == "security" && h.config.Logs.Security.Format == "cef") {
+	if format != "text" && format != "json" && (format != "cef" || kind != "security" || h.config.Logs.Security.Format != "cef") {
 		logExportError(w, "format")
 		return
 	}

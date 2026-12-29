@@ -157,6 +157,7 @@ func (s *Server) serve(ctx context.Context, conn net.PacketConn, ready chan<- er
 		select {
 		case queue <- item:
 		default:
+			s.reportError(errors.New("dhcpv6: request queue is full"))
 		}
 	}
 }
@@ -258,9 +259,16 @@ func packetDestinationMetadata(control *ipv6.ControlMessage) (netip.Addr, int) {
 func (s *Server) handleDatagram(ctx context.Context, conn net.PacketConn, peer net.Addr, wire []byte, destinationIP netip.Addr, interfaceIndex int) {
 	request, err := ParsePacket(wire)
 	if err != nil {
+		s.reportError(errors.New("dhcpv6: malformed request"))
 		return
 	}
-	if err := s.processWithMetadata(ctx, conn, peer, request, destinationIP, interfaceIndex); err != nil && s.OnError != nil {
+	if err := s.processWithMetadata(ctx, conn, peer, request, destinationIP, interfaceIndex); err != nil {
+		s.reportError(err)
+	}
+}
+
+func (s *Server) reportError(err error) {
+	if s.OnError != nil {
 		s.errorMu.Lock()
 		s.OnError(err)
 		s.errorMu.Unlock()

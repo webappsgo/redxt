@@ -273,7 +273,7 @@ func (h *Handler) oidcStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db := h.externalAuthDatabase()
-	if db == nil || externalauth.SaveTransaction(r.Context(), db, "oidc", name, state, nonce, verifier, 5*time.Minute) != nil {
+	if db == nil || (r.Method != http.MethodHead && externalauth.SaveTransaction(r.Context(), db, "oidc", name, state, nonce, verifier, 5*time.Minute) != nil) {
 		h.externalAuthFailure(w, r, "oidc", name, "transaction creation failed")
 		return
 	}

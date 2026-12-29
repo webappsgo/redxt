@@ -100,10 +100,10 @@ only read or update their own preference page.
 The I2P page shows provider state, detected i2pd path or external SAM address,
 the active `.b32.i2p` address, and uptime. Its settings form enables or disables
 the eepsite and accepts an i2pd binary path or external SAM address. The form
-can validate settings without saving them; saving restarts the provider.
-Address regeneration requires the page's explicit
-confirmation because the old destination stops working. The page and its
-forms work without JavaScript. I2P provider status is separate from the
+can validate settings without saving them; saving restarts the provider. The page
+also has a separate restart action, which requires I2P to be enabled. Address
+regeneration requires the page's explicit confirmation because the old
+destination stops working. The page and its forms work without JavaScript. I2P provider status is separate from the
 clearnet listener; an unavailable I2P provider does not stop the server.
 
 Privacy controls are at `/server/{admin_path}/privacy`. They edit the data-sale

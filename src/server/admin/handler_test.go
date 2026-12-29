@@ -1556,6 +1556,16 @@ func TestAdminProfileTokenIssueAndTokenPageDoesNotCreate(t *testing.T) {
 	if len(profileCookie) == 0 {
 		t.Fatal("profile token redirect did not issue its one-time view cookie")
 	}
+	headRequest := httptest.NewRequest(http.MethodHead, issued.Header().Get("Location"), nil)
+	headRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
+	headRequest.AddCookie(profileCookie[0])
+	headResponse := httptest.NewRecorder()
+	if view := h.takeAdminProfileTokenView(headResponse, headRequest, admin.ID); view.token == "" {
+		t.Fatal("HEAD representation lost the pending profile token")
+	}
+	if len(headResponse.Result().Cookies()) != 0 {
+		t.Fatalf("HEAD changed profile-token view cookies: %v", headResponse.Result().Cookies())
+	}
 	viewRequest := httptest.NewRequest(http.MethodGet, issued.Header().Get("Location"), nil)
 	viewRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
 	viewRequest.AddCookie(profileCookie[0])

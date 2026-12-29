@@ -53,25 +53,37 @@ func (h *Handler) takeUserAgentTokenView(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return ""
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     userAgentTokenViewCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   h.tokenViewCookieSecure(r),
-		SameSite: http.SameSiteStrictMode,
-	})
 	tokenID, err := strconv.ParseInt(cookie.Value, 10, 64)
 	if err != nil || tokenID < 1 {
+		if r.Method != http.MethodHead {
+			clearUserAgentTokenViewCookie(w, h.tokenViewCookieSecure(r))
+		}
 		return ""
 	}
 	h.userAgentTokenViewsMu.Lock()
 	defer h.userAgentTokenViewsMu.Unlock()
 	view, ok := h.userAgentTokenViews[tokenID]
 	if !ok || view.userID != userID || !time.Now().Before(view.expiresAt) {
+		if r.Method != http.MethodHead {
+			clearUserAgentTokenViewCookie(w, h.tokenViewCookieSecure(r))
+		}
 		return ""
 	}
-	delete(h.userAgentTokenViews, tokenID)
+	if r.Method != http.MethodHead {
+		clearUserAgentTokenViewCookie(w, h.tokenViewCookieSecure(r))
+		delete(h.userAgentTokenViews, tokenID)
+	}
 	return view.secret
+}
+
+func clearUserAgentTokenViewCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     userAgentTokenViewCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteStrictMode,
+	})
 }

@@ -53,6 +53,31 @@ func (h *Handler) takeAdminRecoveryView(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return nil
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	cookieAdminID, err := strconv.ParseInt(cookie.Value, 10, 64)
+	if err != nil || cookieAdminID != adminID {
+		if r.Method != http.MethodHead {
+			h.clearAdminRecoveryViewCookie(w, r)
+		}
+		return nil
+	}
+	h.recoveryViewsMu.Lock()
+	defer h.recoveryViewsMu.Unlock()
+	view, ok := h.recoveryViews[adminID]
+	if !ok || !time.Now().Before(view.expiresAt) {
+		if r.Method != http.MethodHead {
+			h.clearAdminRecoveryViewCookie(w, r)
+		}
+		return nil
+	}
+	if r.Method != http.MethodHead {
+		h.clearAdminRecoveryViewCookie(w, r)
+		delete(h.recoveryViews, adminID)
+	}
+	return append([]string(nil), view.keys...)
+}
+
+func (h *Handler) clearAdminRecoveryViewCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminRecoveryViewCookie,
 		Value:    "",
@@ -62,19 +87,6 @@ func (h *Handler) takeAdminRecoveryView(w http.ResponseWriter, r *http.Request, 
 		Secure:   h.adminRecoveryCookieSecure(r),
 		SameSite: http.SameSiteStrictMode,
 	})
-	w.Header().Set("Cache-Control", "no-store")
-	cookieAdminID, err := strconv.ParseInt(cookie.Value, 10, 64)
-	if err != nil || cookieAdminID != adminID {
-		return nil
-	}
-	h.recoveryViewsMu.Lock()
-	defer h.recoveryViewsMu.Unlock()
-	view, ok := h.recoveryViews[adminID]
-	if !ok || !time.Now().Before(view.expiresAt) {
-		return nil
-	}
-	delete(h.recoveryViews, adminID)
-	return append([]string(nil), view.keys...)
 }
 
 func (h *Handler) adminRecoveryCookieSecure(r *http.Request) bool {

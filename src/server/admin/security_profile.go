@@ -53,20 +53,32 @@ func (h *Handler) takeAdminProfileTokenView(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return adminProfileTokenView{}
 	}
-	http.SetCookie(w, &http.Cookie{Name: adminProfileTokenViewCookie, Value: "", Path: h.config.AdminBasePath(), MaxAge: -1, HttpOnly: true, Secure: h.adminRecoveryCookieSecure(r), SameSite: http.SameSiteStrictMode})
 	w.Header().Set("Cache-Control", "no-store")
 	cookieAdminID, err := strconv.ParseInt(cookie.Value, 10, 64)
 	if err != nil || cookieAdminID != adminID {
+		if r.Method != http.MethodHead {
+			h.clearAdminProfileTokenViewCookie(w, r)
+		}
 		return adminProfileTokenView{}
 	}
 	h.profileTokenViewsMu.Lock()
 	defer h.profileTokenViewsMu.Unlock()
 	view, ok := h.profileTokenViews[adminID]
 	if !ok || !time.Now().Before(view.expiresAt) {
+		if r.Method != http.MethodHead {
+			h.clearAdminProfileTokenViewCookie(w, r)
+		}
 		return adminProfileTokenView{}
 	}
-	delete(h.profileTokenViews, adminID)
+	if r.Method != http.MethodHead {
+		h.clearAdminProfileTokenViewCookie(w, r)
+		delete(h.profileTokenViews, adminID)
+	}
 	return view
+}
+
+func (h *Handler) clearAdminProfileTokenViewCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: adminProfileTokenViewCookie, Value: "", Path: h.config.AdminBasePath(), MaxAge: -1, HttpOnly: true, Secure: h.adminRecoveryCookieSecure(r), SameSite: http.SameSiteStrictMode})
 }
 
 func (h *Handler) securityPGPProfilePage(w http.ResponseWriter, r *http.Request) {

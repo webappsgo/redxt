@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/security"
@@ -64,6 +65,22 @@ func TestDNSClientCredentialPageDeliversDoHSecretOnce(t *testing.T) {
 	}
 	if delivery == nil || delivery.Path != base || !delivery.HttpOnly || delivery.MaxAge != 60 || delivery.SameSite != http.SameSiteStrictMode {
 		t.Fatalf("delivery cookie = %+v", delivery)
+	}
+	head := httptest.NewRequest(http.MethodHead, base, nil)
+	head.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	head.AddCookie(delivery)
+	headResponse := httptest.NewRecorder()
+	web.ServeHTTP(headResponse, head)
+	if headResponse.Code != http.StatusOK || headResponse.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("HEAD one-time secret = %d headers=%v", headResponse.Code, headResponse.Header())
+	}
+	account, err := svc.store.PrimaryAdmin(context.Background())
+	if err != nil {
+		t.Fatalf("read primary admin: %v", err)
+	}
+	view, found, err := database.ReadDeliveryView(context.Background(), svc.serverDB, security.HashToken(delivery.Value), "admin", account.ID, time.Now().UTC())
+	if err != nil || !found || view.PagePath != base {
+		t.Fatalf("HEAD consumed DNS client delivery view: found=%v path=%q err=%v", found, view.PagePath, err)
 	}
 	show := httptest.NewRequest(http.MethodGet, base, nil)
 	show.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})

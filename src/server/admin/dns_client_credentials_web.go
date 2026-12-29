@@ -35,11 +35,21 @@ func (h *Handler) dnsClientCredentialsPage(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Cache-Control", "no-store")
 	data := dnsClientCredentialsPageData{}
 	if cookie, err := r.Cookie(dnsClientDeliveryCookie); err == nil {
-		view, found, consumeErr := database.ConsumeDeliveryView(r.Context(), h.svc.serverDB, security.HashToken(cookie.Value), "admin", account.ID, time.Now().UTC())
+		idHash := security.HashToken(cookie.Value)
+		var view database.DeliveryView
+		var found bool
+		var consumeErr error
+		if r.Method == http.MethodHead {
+			view, found, consumeErr = database.ReadDeliveryView(r.Context(), h.svc.serverDB, idHash, "admin", account.ID, time.Now().UTC())
+		} else {
+			view, found, consumeErr = database.ConsumeDeliveryView(r.Context(), h.svc.serverDB, idHash, "admin", account.ID, time.Now().UTC())
+		}
 		if consumeErr == nil && found && view.PagePath == h.config.AdminBasePath()+"/dns/client-credentials" {
 			data.Secret, consumeErr = h.svc.DecryptDeliveryValue(view.ValueEncrypted)
 		}
-		clearDNSClientDeliveryCookie(w, r, h.config.AdminBasePath()+"/dns/client-credentials", h.cookieSecure(h.config.Server.Session.Secure, r))
+		if r.Method != http.MethodHead {
+			clearDNSClientDeliveryCookie(w, r, h.config.AdminBasePath()+"/dns/client-credentials", h.cookieSecure(h.config.Server.Session.Secure, r))
+		}
 		if consumeErr != nil {
 			data.Error = h.translate(w, r, "admin_dns_forwarding.client_credentials_save_error")
 		}

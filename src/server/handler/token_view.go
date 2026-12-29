@@ -51,28 +51,40 @@ func (h *Handler) takeTokenView(w http.ResponseWriter, r *http.Request, userID i
 	if err != nil {
 		return ""
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.tokenViewsMu.Lock()
+	defer h.tokenViewsMu.Unlock()
+	tokenID, err := strconv.ParseInt(cookie.Value, 10, 64)
+	if err != nil || tokenID < 1 {
+		if r.Method != http.MethodHead {
+			clearTokenViewCookie(w, h.tokenViewCookieSecure(r))
+		}
+		return ""
+	}
+	view, ok := h.tokenViews[tokenID]
+	if !ok || view.userID != userID || !time.Now().Before(view.expiresAt) {
+		if r.Method != http.MethodHead {
+			clearTokenViewCookie(w, h.tokenViewCookieSecure(r))
+		}
+		return ""
+	}
+	if r.Method != http.MethodHead {
+		clearTokenViewCookie(w, h.tokenViewCookieSecure(r))
+		delete(h.tokenViews, tokenID)
+	}
+	return view.secret
+}
+
+func clearTokenViewCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     tokenViewCookieName,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   h.tokenViewCookieSecure(r),
+		Secure:   secure,
 		SameSite: http.SameSiteStrictMode,
 	})
-	w.Header().Set("Cache-Control", "no-store")
-	tokenID, err := strconv.ParseInt(cookie.Value, 10, 64)
-	if err != nil || tokenID < 1 {
-		return ""
-	}
-	h.tokenViewsMu.Lock()
-	defer h.tokenViewsMu.Unlock()
-	view, ok := h.tokenViews[tokenID]
-	if !ok || view.userID != userID || !time.Now().Before(view.expiresAt) {
-		return ""
-	}
-	delete(h.tokenViews, tokenID)
-	return view.secret
 }
 
 func (h *Handler) tokenViewCookieSecure(r *http.Request) bool {

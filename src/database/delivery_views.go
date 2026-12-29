@@ -39,6 +39,35 @@ func PutDeliveryView(ctx context.Context, db *DB, view DeliveryView) error {
 	return nil
 }
 
+// ReadDeliveryView returns an unexpired disclosure without consuming it.
+func ReadDeliveryView(ctx context.Context, db *DB, idHash, ownerType string, ownerID int64, now time.Time) (DeliveryView, bool, error) {
+	if now.IsZero() || db == nil || !validDeliveryView(DeliveryView{
+		IDHash: idHash, OwnerType: ownerType, OwnerID: ownerID,
+		ValueEncrypted: "v1:x", PagePath: "/", ExpiresAt: now.Add(time.Second),
+	}) {
+		return DeliveryView{}, false, ErrInvalidDeliveryView
+	}
+	var view DeliveryView
+	var expiresAt int64
+	err := QueryRowContext(ctx, db, TimeoutSimple,
+		func(row *sql.Row) error {
+			return row.Scan(&view.ValueEncrypted, &view.PagePath, &expiresAt)
+		},
+		`SELECT value_enc, page_path, expires_at FROM delivery_views WHERE id_hash = ? AND owner_type = ? AND owner_id = ? AND expires_at > ?`,
+		idHash, ownerType, ownerID, now.UTC().Unix())
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeliveryView{}, false, nil
+	}
+	if err != nil {
+		return DeliveryView{}, false, fmt.Errorf("database: read delivery view: %w", err)
+	}
+	view.IDHash = idHash
+	view.OwnerType = ownerType
+	view.OwnerID = ownerID
+	view.ExpiresAt = time.Unix(expiresAt, 0).UTC()
+	return view, true, nil
+}
+
 // ConsumeDeliveryView atomically reads and deletes a disclosure for its owner.
 func ConsumeDeliveryView(ctx context.Context, db *DB, idHash, ownerType string, ownerID int64, now time.Time) (DeliveryView, bool, error) {
 	if now.IsZero() || db == nil || !validDeliveryView(DeliveryView{

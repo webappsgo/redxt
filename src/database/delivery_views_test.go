@@ -21,6 +21,10 @@ func TestDeliveryViewIsOwnerBoundAndConsumedOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutDeliveryView: %v", err)
 	}
+	read, found, err := ReadDeliveryView(ctx, db, idHash, "admin", 7, time.Now())
+	if err != nil || !found || read.ValueEncrypted != "v1:encrypted-value" || read.PagePath != "/server/admin/nodes/add" {
+		t.Fatalf("ReadDeliveryView = %#v, found %v, err %v", read, found, err)
+	}
 
 	if _, found, err := ConsumeDeliveryView(ctx, db, idHash, "admin", 8, time.Now()); err != nil || found {
 		t.Fatalf("wrong owner ConsumeDeliveryView = found %v, err %v", found, err)

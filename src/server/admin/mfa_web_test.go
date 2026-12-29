@@ -128,6 +128,16 @@ func TestAdminRecoveryKeyRotationUsesOneTimePRGView(t *testing.T) {
 	if viewCookie == nil || viewCookie.Value != strconv.FormatInt(account.ID, 10) || strings.Contains(response.Body.String(), viewCookie.Value) {
 		t.Fatalf("recovery view cookie must identify the account without disclosing recovery keys: cookie=%v body=%s", viewCookie, response.Body.String())
 	}
+	headRequest := httptest.NewRequest(http.MethodHead, response.Header().Get("Location"), nil)
+	headRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	headRequest.AddCookie(viewCookie)
+	headResponse := httptest.NewRecorder()
+	if keys := h.takeAdminRecoveryView(headResponse, headRequest, account.ID); len(keys) != security.RecoveryKeyCount {
+		t.Fatalf("HEAD recovery keys = %d, want %d for matching GET metadata", len(keys), security.RecoveryKeyCount)
+	}
+	if len(headResponse.Result().Cookies()) != 0 {
+		t.Fatalf("HEAD changed recovery-view cookies: %v", headResponse.Result().Cookies())
+	}
 
 	pageRequest := httptest.NewRequest(http.MethodGet, response.Header().Get("Location"), nil)
 	pageRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})

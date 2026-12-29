@@ -80,9 +80,10 @@ values.
 
 `/server` permanently redirects to `/server/about`. The server-rendered pages
 are available at `/server/about`, `/server/help`, `/server/help/mcp`,
-`/server/privacy`, `/server/terms`, `/server/dpo`, `/server/preferences`, and
-`/server/preferences/sync`. The Terms page
-uses the built-in United States default unless an operator override is set.
+`/server/privacy`, `/server/terms`, `/server/contact`, `/server/dpo`,
+`/server/preferences`, and `/server/preferences/sync`. The Terms page uses the
+built-in United States default unless an operator override is set. The public
+contact chooser and its typed forms use CSRF-protected `POST /server/contact`.
 The MCP help page shows the
 request-resolved endpoint, aliases, token setup, connection examples, live
 tools, and the configured project guide. The privacy page displays the

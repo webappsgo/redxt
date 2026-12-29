@@ -265,12 +265,13 @@ is limited to 256 KiB. Uploads are stored under `{data_dir}/assets/` and are
 included in backups. The page submits server-rendered forms and works without
 JavaScript. The matching API is documented in [the API reference](api.md).
 
-The Announcements page at `/server/{admin_path}/announcements` edits the
-enabled state and the complete list of warning, info, error, or success
-messages. Each message has an ID, title, body, start and end times, and a
-dismissible setting. Saves validate the complete list and become active through
-configuration hot reload. A visitor's dismissal lasts while that announcement
-keeps the same ID.
+The Announcements page at `/server/{admin_path}/announcements` lets Server
+Admins enable or disable announcements, add messages, edit existing messages,
+and delete messages. Each message has an ID, type (warning, info, error, or
+success), title, message, UTC start and end times in ISO 8601 format, and a
+dismissible setting; the end time must follow the start time. Saves validate
+the complete list and become active through configuration hot reload. A
+visitor's dismissal lasts while that announcement keeps the same ID.
 
 ### Tor hidden-service controls
 

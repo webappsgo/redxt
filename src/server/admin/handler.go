@@ -655,6 +655,8 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/security/auth/saml/{provider}/certificate", h.samlProviderCertificatePage)
 	mux.HandleFunc("GET "+base+"/security/settings", h.securitySettingsPage)
 	mux.HandleFunc("POST "+base+"/security/settings", h.saveSecuritySettingsPage)
+	mux.HandleFunc("GET "+base+"/security/report-settings", h.browserReportSettingsPage)
+	mux.HandleFunc("POST "+base+"/security/report-settings", h.saveBrowserReportSettingsPage)
 	mux.HandleFunc("GET "+base+"/security/keypair/public", h.downloadSecurityPublicKey)
 	mux.HandleFunc("POST "+base+"/security/keypair/generate", h.generateSecurityKeypair)
 	mux.HandleFunc("POST "+base+"/security/keypair/rotate", h.rotateSecurityKeypair)

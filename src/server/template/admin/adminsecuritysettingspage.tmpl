@@ -1,6 +1,6 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "admin_security.settings_title"}}</h1></header>
-<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/settings" aria-current="page">{{t "admin_security.settings_title"}}</a> · <a href="{{.Base}}/security/auth">{{t "admin_security.auth_settings"}}</a> · <a href="{{.Base}}/security/firewall">{{t "admin_firewall.title"}}</a> · <a href="{{.Base}}/security/locked-accounts">{{t "admin_security.locked_accounts"}}</a></nav>
+<nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/settings" aria-current="page">{{t "admin_security.settings_title"}}</a> · <a href="{{.Base}}/security/report-settings">{{t "admin_security.report_settings_title"}}</a> · <a href="{{.Base}}/security/auth">{{t "admin_security.auth_settings"}}</a> · <a href="{{.Base}}/security/firewall">{{t "admin_firewall.title"}}</a> · <a href="{{.Base}}/security/locked-accounts">{{t "admin_security.locked_accounts"}}</a></nav>
 <form method="post" action="{{.Base}}/security/settings" class="admin-form">
 <input type="hidden" name="csrf_token" value="{{.CSRF}}">
 <section class="admin-card"><h2>{{t "admin_security.admin_path"}}</h2>

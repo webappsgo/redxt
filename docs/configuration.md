@@ -284,6 +284,9 @@ acceptance; `web.csp.reports_sample_rate` samples CSP violations. Reports are
 allow-listed and sanitized before logging, and report responses contain no
 request data. `web.headers.server_timing_in_debug_only` defaults to `true`;
 Server-Timing is emitted only in debug mode and can be disabled with `false`.
+Server Admins can change these report and response-header settings on the
+dedicated `/server/{admin_path}/security/report-settings` page or its
+`/api/{api_version}/server/{admin_path}/security/report-settings` API.
 
 `web.headers.honor_dnt` defaults to `false`. When enabled, `DNT: 1` disables
 non-essential cookies and personalization for that request and records the

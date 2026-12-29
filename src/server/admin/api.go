@@ -211,6 +211,7 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 	mux.HandleFunc(base+"/security/locked-accounts", h.apiLockedAccounts)
 	mux.HandleFunc(base+"/security/locked-accounts/{kind}/{id}", h.apiUnlockAccount)
 	mux.HandleFunc(base+"/security/settings", h.apiSecuritySettings)
+	mux.HandleFunc(base+"/security/report-settings", h.apiBrowserReportSettings)
 	mux.HandleFunc(base+"/security/auth", h.apiSecurityAuth)
 	mux.HandleFunc(base+"/security/auth/{kind}/providers", h.apiExternalAuthProviders)
 	mux.HandleFunc("POST "+base+"/security/auth/ldap/providers/{provider}/test", h.apiTestLDAPProvider)

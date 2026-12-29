@@ -134,6 +134,13 @@ coordinated-disclosure notifications. The matching bearer API profile GET
 returns that admin's key; PATCH accepts `pgp_public_key`, validates that it is
 public-key material, and only updates the token owner's own profile.
 
+Browser report intake and response-header controls are managed separately at
+`/server/{admin_path}/security/report-settings`, with a bearer-authenticated
+`GET`/`PATCH` API at
+`/api/{api_version}/server/{admin_path}/security/report-settings`. These
+controls cover per-IP report limits, CSP report sampling, NEL behavior, and
+debug-only Server-Timing.
+
 The coordinated-disclosure keypair is managed at
 `/server/{admin_path}/security/keypair`. Deletion requires the administrator's
 password and typing `DELETE PGP KEY`; it revokes publication and removes both key

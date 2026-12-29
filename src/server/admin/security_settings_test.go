@@ -184,6 +184,9 @@ func TestSecuritySettingsAPIUsesItsOwnWhitelist(t *testing.T) {
 	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"settings"`) || !strings.Contains(read.Body.String(), `"limit"`) || !strings.Contains(read.Body.String(), `"soft_lock_duration": 900`) || !strings.Contains(read.Body.String(), `"strict"`) || !strings.Contains(read.Body.String(), `"auth_failures"`) || !strings.Contains(read.Body.String(), `"file_upload"`) {
 		t.Fatalf("GET security settings = %d, body %s", read.Code, read.Body.String())
 	}
+	if strings.Contains(read.Body.String(), `"rate_limit_per_minute"`) || strings.Contains(read.Body.String(), `"nel_enabled"`) {
+		t.Fatalf("browser report settings leaked into the security settings whitelist: %s", read.Body.String())
+	}
 	updated := request(http.MethodPatch, `{"limit":{"read":{"requests":240,"window":30},"strict":{"requests":15,"window":600},"auth_failures":{"requests":7,"window":1200,"prefix_requests":25,"global_requests":1100},"file_upload":{"requests":12,"window":7200}},"web":{"cors":"","csp":{"enabled":false},"hsts":{"max_age_seconds":3600}},"security":{"account_lockout":{"soft_lock_duration":1200},"ip_block":{"first_duration":7200}}}`)
 	if updated.Code != http.StatusOK || h.config.Server.RateLimit.Read.Requests != 240 || time.Duration(h.config.Server.RateLimit.Read.Window).Seconds() != 30 || h.config.Limit.Strict.Requests != 15 || h.config.Limit.Strict.Window != 600 || h.config.Limit.AuthFailures.Requests != 7 || h.config.Limit.AuthFailures.Window != 1200 || h.config.Limit.AuthFailures.PrefixRequests != 25 || h.config.Limit.AuthFailures.GlobalRequests != 1100 || h.config.Server.RateLimit.Auth.Login.Requests != 7 || h.config.Limit.FileUpload.Requests != 12 || h.config.Limit.FileUpload.Window != 7200 || h.config.Web.HSTS.MaxAge != 3600 || h.config.Web.CSP.Enabled || h.config.Web.CORS != "" || time.Duration(h.config.Server.Security.AccountLockout.SoftLockDuration).Seconds() != 1200 || time.Duration(h.config.Server.Security.IPBlock.FirstDuration).Seconds() != 7200 {
 		t.Fatalf("PATCH security settings = %d, limit=%+v HSTS=%+v body=%s", updated.Code, h.config.Server.RateLimit.Read, h.config.Web.HSTS, updated.Body.String())
@@ -210,6 +213,10 @@ func TestSecuritySettingsAPIUsesItsOwnWhitelist(t *testing.T) {
 	invalidStrict := request(http.MethodPatch, `{"limit":{"strict":{"window":86401}}}`)
 	if invalidStrict.Code != http.StatusUnprocessableEntity || h.config.Limit.Strict.Window != 600 {
 		t.Fatalf("invalid strict window status = %d, window=%d body=%s", invalidStrict.Code, h.config.Limit.Strict.Window, invalidStrict.Body.String())
+	}
+	unsupportedReports := request(http.MethodPatch, `{"web":{"reports":{"rate_limit_per_minute":120}}}`)
+	if unsupportedReports.Code != http.StatusBadRequest {
+		t.Fatalf("browser report settings must remain outside the security settings whitelist: status=%d body=%s", unsupportedReports.Code, unsupportedReports.Body.String())
 	}
 }
 
@@ -293,7 +300,7 @@ func TestSecuritySettingsPagePostsDottedFields(t *testing.T) {
 		"limit.strict.requests": {"12"}, "limit.strict.window": {"600"},
 		"limit.auth_failures.requests": {"7"}, "limit.auth_failures.window": {"1200"}, "limit.auth_failures.prefix_requests": {"22"}, "limit.auth_failures.global_requests": {"900"},
 		"limit.file_upload.requests": {"15"}, "limit.file_upload.window": {"7200"},
-		"web.cors": {h.config.Web.CORS}, "web.csp.enabled": {"false"}, "web.hsts.enabled": {"false"}, "web.hsts.max_age_seconds": {"63072000"},
+	"web.cors": {h.config.Web.CORS}, "web.csp.enabled": {"false"}, "web.hsts.enabled": {"false"}, "web.hsts.max_age_seconds": {"63072000"},
 		"security.account_lockout.soft_lock_attempts": {strconv.Itoa(lock.SoftLockAttempts)}, "security.account_lockout.soft_lock_window": {"900"}, "security.account_lockout.soft_lock_duration": {"900"},
 		"security.account_lockout.hard_lock_attempts": {strconv.Itoa(lock.HardLockAttempts)}, "security.account_lockout.hard_lock_window": {"3600"}, "security.account_lockout.hard_lock_duration": {"3600"},
 		"security.account_lockout.permanent_lock_attempts": {strconv.Itoa(lock.PermanentLockAttempts)}, "security.account_lockout.permanent_lock_window": {"86400"},

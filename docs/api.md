@@ -62,6 +62,15 @@ methods `405`, and exhausted per-IP buckets `429` with `Retry-After`. Every
 response is empty. The sink logs only allow-listed, sanitized fields and does
 not associate reports with authenticated users or write them to the database.
 
+Server Admins manage report collection and response-header behavior at
+`/server/{admin_path}/security/report-settings`. The corresponding
+`GET`/`PATCH` API is
+`/api/{api_version}/server/{admin_path}/security/report-settings`; it reads and
+writes only `web.reports.*`, `web.csp.reports_*`, `web.headers.nel_*`, and
+`web.headers.server_timing_in_debug_only`. PATCH accepts a partial nested
+`web` object, rejects unknown keys with `400`, and returns `422` for invalid
+values.
+
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
 | GET | `/api/{api_version}/cli/binaries/{project_name}-cli-{os}-{arch}[.exe]` | Public by default; Bearer token when `cli.binary_download.require_auth` is true | Download a verified CLI release binary. |

@@ -55,9 +55,9 @@ These tiers are separate from the commit gate.
 The standalone `./tests/database_compatibility.sh` check is also separate from
 `make test`. It starts disposable local SQLite, libSQL, PostgreSQL, MySQL,
 MariaDB, and SQL Server containers and verifies the declared timestamp and
-signed 64-bit epoch mappings. GitHub Actions runs it quarterly without CI
-secrets; run it manually after changing a database driver, schema, or date/time
-mapping.
+signed 64-bit epoch mappings. GitHub Actions, Gitea Actions, and Forgejo Actions
+run it quarterly without CI secrets; run it manually after changing a database
+driver, schema, or date/time mapping.
 
 ## Contributing
 

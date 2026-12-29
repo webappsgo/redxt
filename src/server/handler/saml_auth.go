@@ -9,8 +9,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"strconv"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -153,10 +153,10 @@ func (h *Handler) samlLogoutURL(r *http.Request, source string) (string, string)
 	if nameID == "" || sessionIndex == "" || token == "" {
 		return name, ""
 	}
-	return h.buildSAMLLogoutURL(r, name, source, nameID, sessionIndex)
+	return h.buildSAMLLogoutURL(r, name, source, nameID, sessionIndex, r.Method != http.MethodHead)
 }
 
-func (h *Handler) buildSAMLLogoutURL(r *http.Request, name, source, nameID, sessionIndex string) (string, string) {
+func (h *Handler) buildSAMLLogoutURL(r *http.Request, name, source, nameID, sessionIndex string, persist bool) (string, string) {
 	provider, enabled := h.samlProvider(name)
 	if !enabled || !boolValue(provider["slo_enabled"]) || nameID == "" || sessionIndex == "" {
 		return name, ""
@@ -170,7 +170,8 @@ func (h *Handler) buildSAMLLogoutURL(r *http.Request, name, source, nameID, sess
 		return name, ""
 	}
 	logoutURL, requestID, err := client.LogoutURL(relayState, nameID, sessionIndex)
-	if err != nil || externalauth.SaveTransaction(r.Context(), h.externalAuthDatabase(), "saml_slo", name, relayState, "", requestID, 5*time.Minute) != nil {
+	db := h.externalAuthDatabase()
+	if err != nil || db == nil || (persist && externalauth.SaveTransaction(r.Context(), db, "saml_slo", name, relayState, "", requestID, 5*time.Minute) != nil) {
 		return name, ""
 	}
 	return name, logoutURL
@@ -180,6 +181,10 @@ func (h *Handler) samlLogoutStart(w http.ResponseWriter, r *http.Request) {
 	providerName, logoutURL := h.samlLogoutURL(r, h.oidcSessionSource(r))
 	if providerName == "" || logoutURL == "" {
 		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	if r.Method == http.MethodHead {
+		http.Redirect(w, r, logoutURL, http.StatusFound)
 		return
 	}
 	if token := h.sessionToken(r); token != "" && h.svc != nil {
@@ -309,7 +314,8 @@ func (h *Handler) samlStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirectURL, requestID, err := client.AuthorizationURL(relayState)
-	if err != nil || externalauth.SaveTransaction(r.Context(), h.externalAuthDatabase(), "saml", name, relayState, requestID, requestID, 5*time.Minute) != nil {
+	db := h.externalAuthDatabase()
+	if err != nil || db == nil || (r.Method != http.MethodHead && externalauth.SaveTransaction(r.Context(), db, "saml", name, relayState, requestID, requestID, 5*time.Minute) != nil) {
 		h.externalAuthFailure(w, r, "saml", name, "transaction creation failed")
 		return
 	}
@@ -584,7 +590,7 @@ func (h *Handler) apiSAMLLogout(w http.ResponseWriter, r *http.Request) {
 			_ = apierror.SendErrorCode(w, apierror.CodeUnauthorized)
 			return
 		}
-		_, logoutURL = h.buildSAMLLogoutURL(r, name, source, externalID, sessionIndex)
+		_, logoutURL = h.buildSAMLLogoutURL(r, name, source, externalID, sessionIndex, true)
 		if auth.Kind == middleware.SubjectAdmin {
 			_, _ = h.admin.RevokeIDPSessions(r.Context(), source, sessionIndex, externalID)
 			if h.admin == nil || h.admin.LogoutAdminAPIToken(r.Context(), parts[1]) != nil {

@@ -1,0 +1,22 @@
+name: Database compatibility
+
+on:
+  schedule:
+    - cron: '17 6 1 1,4,7,10 *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-compatibility-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  database-compatibility:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify timestamp mappings with disposable databases
+        run: ./tests/database_compatibility.sh

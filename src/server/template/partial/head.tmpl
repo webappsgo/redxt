@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if gt .MetaRefreshSeconds 0}}<meta http-equiv="refresh" content="{{.MetaRefreshSeconds}}">{{end}}
   <meta name="theme-color" content="#282a36">
   <meta name="application-name" content="{{.AppName}}">
   <meta name="build-stamp" content="{{.BuildStamp}}">

@@ -7,7 +7,7 @@
     <label>{{t "admin_logs.search"}}<input type="search" name="q" value="{{.Data.Search}}"></label>
     <label>{{t "admin_logs.since"}}<input name="since" value="{{.Data.Since}}" placeholder="2026-01-02T03:04:05Z"></label>
     <label>{{t "admin_logs.until"}}<input name="until" value="{{.Data.Until}}" placeholder="2026-01-02T03:04:05Z"></label>
-    <a href="{{.Data.RefreshURL}}">{{t "admin_logs.refresh"}}</a>
+    <a href="{{.Data.RefreshURL}}">{{if .Data.RefreshActive}}{{t "admin_logs.refresh_on"}}{{else}}{{t "admin_logs.refresh"}}{{end}}</a>
     <button type="submit">{{t "admin_logs.filter"}}</button>
   </form>
   <div class="admin-log-lines" role="region" aria-label="{{t "admin_logs.title"}}">{{if .Data.Lines}}<ol>{{range .Data.Lines}}<li><code class="long-string">{{.}}</code></li>{{end}}</ol>{{else}}<p>{{t "admin_logs.empty"}}</p>{{end}}</div>

@@ -39,6 +39,7 @@ type logPageData struct {
 	LimitOptions  []logLimitOption
 	CanClear      bool
 	RefreshURL    string
+	RefreshActive bool
 }
 
 type logLimitOption struct {
@@ -111,7 +112,11 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	if q == "" {
 		q = r.URL.Query().Get("search")
 	}
-	data := logPageData{Type: kind, Search: q, Since: r.URL.Query().Get("since"), Until: r.URL.Query().Get("until"), ExportLimit: 100000, Page: 1, Limit: 100, CanClear: kind != "audit"}
+	data := logPageData{Type: kind, Search: q, Since: r.URL.Query().Get("since"), Until: r.URL.Query().Get("until"), ExportLimit: 100000, Page: 1, Limit: 100, CanClear: kind != "audit", RefreshActive: r.URL.Query().Get("refresh") == "30"}
+	if value := r.URL.Query().Get("refresh"); value != "" && value != "30" {
+		http.Error(w, h.translate(w, r, "admin_logs.filter_error"), http.StatusUnprocessableEntity)
+		return
+	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err := strconv.Atoi(raw)
 		if err != nil || limit < 1 || limit > maxLogExportEntries {
@@ -145,7 +150,7 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	if kind == "security" && h.config.Logs.Security.Format == "cef" {
 		data.ExportFormats = append(data.ExportFormats, "cef")
 	}
-	if requested, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && requested > 0 {
+	if requested, err := strconv.Atoi(r.URL.Query().Get("page")); !data.RefreshActive && err == nil && requested > 0 {
 		data.Page = requested
 	}
 	path, ok := h.logPath(kind)
@@ -195,6 +200,9 @@ func (h *Handler) logsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Lines = data.Lines[start:end]
 	p := h.page(w, r, h.translate(w, r, "admin_logs.title"), data)
+	if data.RefreshActive {
+		p.MetaRefreshSeconds = 30
+	}
 	if err := h.templates.Render(w, http.StatusOK, "adminlogs", p); err != nil {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)
 	}
@@ -214,7 +222,10 @@ func logRefreshURL(base, kind string, data logPageData) string {
 	if data.Limit != 100 {
 		query.Set("limit", strconv.Itoa(data.Limit))
 	}
-	if data.Page > 1 {
+	if !data.RefreshActive {
+		query.Set("refresh", "30")
+	}
+	if data.RefreshActive && data.Page > 1 {
 		query.Set("page", strconv.Itoa(data.Page))
 	}
 	path := base + "/logs/" + url.PathEscape(kind)

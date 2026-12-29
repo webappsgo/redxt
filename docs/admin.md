@@ -200,7 +200,9 @@ viewer and export. The format test renders one sample without writing to a
 log. The Fail2ban page generates filter and jail text for operators to install
 themselves; redxt does not configure Fail2ban or the firewall. Logs can be
 cleared except for Audit, which is append-only and removed only by its rotation
-policy. A Refresh link reloads the current view once and preserves its filters.
+policy. The Logs page has an Auto-refresh link that toggles a 30-second HTML
+meta refresh without JavaScript. It preserves the selected log and filters and
+returns to the newest page when enabled.
 
 The internal metrics endpoints expose Prometheus text, a Grafana dashboard, and
 the outbound Loki delivery status. The Loki status endpoint reports queue depth

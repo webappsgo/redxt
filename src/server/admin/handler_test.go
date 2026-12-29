@@ -727,13 +727,20 @@ func TestAdminLogsViewerAndAuditClearProtection(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Header().Get("Refresh") != "" || !strings.Contains(rec.Body.String(), "immutable audit 0") || strings.Contains(rec.Body.String(), "/logs/audit/clear") {
-		t.Fatalf("audit logs page: status=%d refresh=%q body=%s", rec.Code, rec.Header().Get("Refresh"), rec.Body.String())
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `http-equiv="refresh"`) || !strings.Contains(rec.Body.String(), "immutable audit 0") || strings.Contains(rec.Body.String(), "/logs/audit/clear") {
+		t.Fatalf("audit logs page: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	for _, filter := range []string{"q=immutable", "since=2026-12-01T00%3A00%3A00Z", "until=2026-12-30T00%3A00%3A00Z", "limit=500", "page=2"} {
+	for _, filter := range []string{"q=immutable", "since=2026-12-01T00%3A00%3A00Z", "until=2026-12-30T00%3A00%3A00Z", "limit=500", "refresh=30"} {
 		if !strings.Contains(rec.Body.String(), filter) {
 			t.Fatalf("audit refresh link does not preserve %q: %s", filter, rec.Body.String())
 		}
+	}
+	activeReq := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/audit?q=immutable&since=2026-12-01T00%3A00%3A00Z&until=2026-12-30T00%3A00%3A00Z&limit=500&refresh=30&page=2", nil)
+	activeReq.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	activeRec := httptest.NewRecorder()
+	mux.ServeHTTP(activeRec, activeReq)
+	if activeRec.Code != http.StatusOK || !strings.Contains(activeRec.Body.String(), `<meta http-equiv="refresh" content="30">`) || !strings.Contains(activeRec.Body.String(), `Auto-refresh: ON`) {
+		t.Fatalf("auto-refresh logs page: status=%d body=%s", activeRec.Code, activeRec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/logs/audit/download", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})

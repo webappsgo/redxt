@@ -129,6 +129,7 @@ type Page struct {
 	TwitterCreator      string
 	ExtraMetaTags       []MetaTagView
 	VerificationTags    []MetaTagView
+	MetaRefreshSeconds  int
 	// Language is the document language attribute, an i18n.Supported()
 	// code. Direction() derives dir="ltr"/"rtl" from it.
 	Language string

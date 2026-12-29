@@ -63,9 +63,9 @@ settings, editable SSL/TLS and ACME settings at
 `/server/{admin_path}/network/i2p`, branding and SEO controls at
 `/server/{admin_path}/branding`, announcement banners at
 `/server/{admin_path}/announcements`, Server Admin API token management at
-`/server/{admin_path}/security/tokens`, server information, theme choice, per-admin
-appearance preferences, scheduler controls, log viewer, email delivery
-settings, update controls, and logout. Each administrator also has a personal
+`/server/{admin_path}/security/tokens`, server information, theme choice, and
+per-admin appearance preferences, scheduler controls, TFTP access controls, log
+viewer, email delivery settings, update controls, and logout. Each administrator also has a personal
 notification center at `/server/{admin_path}/{admin_username}/notifications`,
 with server-rendered history, read controls, and clear confirmation. The Pages area at
 `/server/{admin_path}/pages` provides server-rendered editors for About,

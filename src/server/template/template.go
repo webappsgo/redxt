@@ -22,6 +22,7 @@ import (
 	commonformat "github.com/webappsgo/redxt/src/common/format"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/version"
+	"github.com/webappsgo/redxt/src/servertiming"
 )
 
 //go:embed layout/*.tmpl page/*.tmpl partial/*.tmpl partial/public/*.tmpl partial/account/*.tmpl partial/admin/*.tmpl
@@ -204,7 +205,7 @@ type Page struct {
 	ToastPosition        string
 	ToastRuntimeURL      string
 	// AdminSection identifies the current admin navigation item.
-	AdminSection string
+	AdminSection    string
 	AdminBreadcrumb []AdminBreadcrumbItem
 	// AdminName is the current Server Admin username; empty for setup pages.
 	AdminName string
@@ -351,6 +352,7 @@ func (s *Set) Has(name string) bool {
 // fails halfway cannot leave a half-rendered page on the wire with a 200
 // already committed to it.
 func (s *Set) Render(w http.ResponseWriter, status int, name string, data Page) error {
+	started := time.Now()
 	if data.BuildStamp == "" {
 		data.BuildStamp = version.AssetStamp()
 	}
@@ -373,6 +375,7 @@ func (s *Set) Render(w http.ResponseWriter, status int, name string, data Page) 
 	if err := rendered.ExecuteTemplate(buf, "base", data); err != nil {
 		return err
 	}
+	servertiming.AddResponse(w, "render", time.Since(started))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, err = w.Write(buf.bytes)

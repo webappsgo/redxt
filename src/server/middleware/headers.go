@@ -11,6 +11,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/common/tracking"
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/servertiming"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
@@ -295,7 +296,9 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 			}
 
 			if opts.Debug && webHeaders.ServerTimingInDebugOnly {
-				timed := &serverTimingWriter{ResponseWriter: w, started: time.Now()}
+				collector := servertiming.New()
+				timed := &serverTimingWriter{ResponseWriter: w, started: time.Now(), collector: collector}
+				req = req.WithContext(servertiming.WithContext(req.Context(), collector))
 				next.ServeHTTP(timed, req)
 				timed.finish()
 				return
@@ -387,8 +390,13 @@ func ReportURLForName(apiBase, name string) func(*http.Request) string {
 
 type serverTimingWriter struct {
 	http.ResponseWriter
-	started time.Time
-	wrote   bool
+	started   time.Time
+	collector *servertiming.Collector
+	wrote     bool
+}
+
+func (w *serverTimingWriter) AddServerTiming(name string, duration time.Duration) {
+	w.collector.Add(name, duration)
 }
 
 func (w *serverTimingWriter) writeTiming() {
@@ -396,8 +404,7 @@ func (w *serverTimingWriter) writeTiming() {
 		return
 	}
 	w.wrote = true
-	duration := float64(time.Since(w.started).Microseconds()) / 1000
-	w.Header().Set("Server-Timing", "total;dur="+strconv.FormatFloat(duration, 'f', 1, 64))
+	w.Header().Set("Server-Timing", w.collector.Header(time.Since(w.started)))
 }
 
 func (w *serverTimingWriter) WriteHeader(status int) {

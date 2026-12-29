@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/servertiming"
 )
 
 // Query timeout budgets from the PART 10 "Timeout Configuration" table. Every
@@ -54,7 +55,9 @@ func QueryContext(ctx context.Context, db *DB, timeout time.Duration, query stri
 		timeout = TimeoutSimple
 	}
 	ctx, cancel := withTimeout(ctx, timeout)
+	started := time.Now()
 	rows, err := db.QueryContext(ctx, query, args...)
+	servertiming.Add(ctx, "db", time.Since(started))
 	if err != nil {
 		cancel()
 		return nil, func() {}, err
@@ -77,6 +80,8 @@ func QueryRowContext(ctx context.Context, db *DB, timeout time.Duration, scan fu
 	}
 	ctx, cancel := withTimeout(ctx, timeout)
 	defer cancel()
+	started := time.Now()
+	defer func() { servertiming.Add(ctx, "db", time.Since(started)) }()
 	return scan(db.QueryRowContext(ctx, query, args...))
 }
 
@@ -90,6 +95,8 @@ func ExecContext(ctx context.Context, db *DB, timeout time.Duration, query strin
 	}
 	ctx, cancel := withTimeout(ctx, timeout)
 	defer cancel()
+	started := time.Now()
+	defer func() { servertiming.Add(ctx, "db", time.Since(started)) }()
 	return db.ExecContext(ctx, query, args...)
 }
 

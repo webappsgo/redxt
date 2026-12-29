@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/servertiming"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
 
@@ -367,5 +369,25 @@ func TestServerTimingIsDebugOnlyAndConfigurable(t *testing.T) {
 				t.Fatalf("Server-Timing present = %t, want %t", got, test.want)
 			}
 		})
+	}
+}
+
+func TestServerTimingIncludesRequestSubsystems(t *testing.T) {
+	opts := HeadersOptions{Debug: true, CurrentWebHeaders: func() config.WebHeaders {
+		return config.WebHeaders{ServerTimingInDebugOnly: true}
+	}}
+	rec := httptest.NewRecorder()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		servertiming.Add(req.Context(), "db", time.Millisecond)
+		servertiming.AddResponse(w, "render", 2*time.Millisecond)
+		_, _ = w.Write([]byte("ok"))
+	})
+	SecurityHeaders(opts)(handler).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	got := rec.Header().Get("Server-Timing")
+	for _, metric := range []string{"db;dur=1.0", "render;dur=2.0", "total;dur="} {
+		if !strings.Contains(got, metric) {
+			t.Errorf("Server-Timing = %q, missing %q", got, metric)
+		}
 	}
 }

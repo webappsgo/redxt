@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/servertiming"
 )
 
 // TestTimeoutBudgets pins the PART 10 timeout table. These are contract
@@ -340,6 +341,30 @@ func TestQueryContextParameterBinding(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("count = %d, want 1", count)
+	}
+}
+
+func TestQueryHelpersRecordServerTiming(t *testing.T) {
+	db := openTestDB(t)
+	collector := servertiming.New()
+	ctx := servertiming.WithContext(context.Background(), collector)
+	if _, err := ExecContext(ctx, db, TimeoutWrite, `CREATE TABLE timed_items (id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := ExecContext(ctx, db, TimeoutWrite, `INSERT INTO timed_items (id) VALUES (?)`, 1); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	var id int
+	if err := QueryRowContext(ctx, db, TimeoutSimple, func(row *sql.Row) error {
+		return row.Scan(&id)
+	}, `SELECT id FROM timed_items WHERE id = ?`, 1); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if id != 1 {
+		t.Fatalf("id = %d, want 1", id)
+	}
+	if got := collector.Header(time.Second); !strings.Contains(got, "db;dur=") {
+		t.Fatalf("timing header = %q, missing db metric", got)
 	}
 }
 

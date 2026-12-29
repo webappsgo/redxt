@@ -2,12 +2,30 @@ package template
 
 import (
 	htmltemplate "html/template"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSecuritySubpagesUseTheSharedBreadcrumbLandmark(t *testing.T) {
+	for _, name := range []string{
+		"contactchooser", "contactform", "contactreceived", "contactreview",
+		"securitycontact", "securitycontactthanks", "securityreview",
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := fs.ReadFile(templateFiles, "page/"+name+".tmpl")
+			if err != nil {
+				t.Fatalf("read embedded page template: %v", err)
+			}
+			if !strings.Contains(string(body), `<nav class="breadcrumb" aria-label="Breadcrumb">`) {
+				t.Fatal("security subpage breadcrumb must use the shared accessible landmark name")
+			}
+		})
+	}
+}
 
 // pageNames are the documents a handler may ask for by name. The list is
 // asserted rather than derived, so a page deleted or renamed out of the

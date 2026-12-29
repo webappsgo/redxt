@@ -103,6 +103,33 @@ func TestWorkerAndPageCachesUseConfiguredApplicationName(t *testing.T) {
 	}
 }
 
+func TestSharedLayoutPrimitivesMatchFrontendContract(t *testing.T) {
+	h := NewHandler(Options{Config: config.DefaultConfig()}).(*handler)
+	asset := httptest.NewRecorder()
+	h.ServeHTTP(asset, httptest.NewRequest(http.MethodGet, "/static/css/components.css", nil))
+	if asset.Code != http.StatusOK {
+		t.Fatalf("component stylesheet status = %d", asset.Code)
+	}
+
+	css := asset.Body.String()
+	for _, rule := range []string{
+		".container-sm { max-width: var(--container-sm); }",
+		".container-md { max-width: var(--container-md); }",
+		".container-lg { max-width: var(--container-lg); }",
+		".page-header { display: grid; gap: var(--space-2); margin-block: var(--space-6) var(--space-4); }",
+		".page-title { margin: 0; }",
+		".page-lead { margin: 0; max-width: 70ch; color: var(--color-muted); }",
+		".hub-list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }",
+		".hub-link:hover { border-color: var(--color-border-hover); }",
+		".hub-title { font-weight: 600; }",
+		".hub-desc { color: var(--color-muted); }",
+	} {
+		if strings.Count(css, rule) != 1 {
+			t.Errorf("shared layout rule must appear exactly once: %q (count %d)", rule, strings.Count(css, rule))
+		}
+	}
+}
+
 func TestAppScriptImplementsSingleSubmitRecovery(t *testing.T) {
 	h := NewHandler(Options{Config: config.DefaultConfig()})
 	asset := httptest.NewRecorder()

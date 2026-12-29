@@ -80,7 +80,8 @@ values.
 
 `/server` permanently redirects to `/server/about`. The server-rendered pages
 are available at `/server/about`, `/server/help`, `/server/help/mcp`,
-`/server/privacy`, `/server/terms`, and `/server/preferences`. The Terms page
+`/server/privacy`, `/server/terms`, `/server/dpo`, `/server/preferences`, and
+`/server/preferences/sync`. The Terms page
 uses the built-in United States default unless an operator override is set.
 The MCP help page shows the
 request-resolved endpoint, aliases, token setup, connection examples, live

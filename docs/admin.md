@@ -51,6 +51,11 @@ normal admin session.
 
 ## Available pages
 
+Admin pages show a breadcrumb trail built from the current route. It starts
+with a Dashboard link, then the first admin section and the current page. The
+section links to its canonical page when one is registered. A personal admin
+page uses the administrator name as plain text between Dashboard and the page.
+
 The current admin panel provides the dashboard, application name and tagline
 settings, editable SSL/TLS and ACME settings at
 `/server/{admin_path}/ssl`, Tor hidden-service controls at
@@ -188,7 +193,7 @@ viewer and export. The format test renders one sample without writing to a
 log. The Fail2ban page generates filter and jail text for operators to install
 themselves; redxt does not configure Fail2ban or the firewall. Logs can be
 cleared except for Audit, which is append-only and removed only by its rotation
-policy. Auto-refresh reloads the current view every 15 seconds when enabled.
+policy. A Refresh link reloads the current view once and preserves its filters.
 
 The internal metrics endpoints expose Prometheus text, a Grafana dashboard, and
 the outbound Loki delivery status. The Loki status endpoint reports queue depth

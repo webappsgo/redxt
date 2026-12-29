@@ -38,6 +38,9 @@ sampling controls.
 - `GET /server/security` shows the configured reporting channels and disclosure resources.
 - `GET /server/security/policy` publishes the coordinated-disclosure policy.
 - `GET /server/security/thanks` lists researchers whose disclosures were published.
+- `GET /server/dpo` shows the public data-protection contact and privacy page
+  link; when no public address is available, it links to the security contact
+  information.
 - `GET /api/v1/server/security`, `/policy`, and `/thanks` provide JSON mirrors.
 - `GET /.well-known/pgp-key.asc` serves the project public key when a keypair is configured.
 - `GET /.well-known/security.txt` adds the key fingerprint comment and `Encryption` URL while that keypair is active; the key is also published to configured keyservers with durable retry state.

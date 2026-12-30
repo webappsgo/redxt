@@ -1776,6 +1776,7 @@ func TestFooterOverlayAddressesUseSingleLineScrollingClasses(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.config.Server.Tor.Expose = true
 	ts.handler.config.Server.I2P.Enabled = true
+	ts.handler.config.Server.I2P.Expose = true
 	ts.handler.SetOverlayAddresses(func() (string, string) {
 		return "liveexampleonion.onion", "liveexample.b32.i2p"
 	})
@@ -1790,5 +1791,22 @@ func TestFooterOverlayAddressesUseSingleLineScrollingClasses(t *testing.T) {
 		if strings.Contains(page.Body.String(), wrappingClass) {
 			t.Errorf("footer overlay address uses wrapping class %q", wrappingClass)
 		}
+	}
+}
+
+func TestFooterHidesI2PAddressWhenExposureIsDisabled(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.config.Server.I2P.Enabled = true
+	ts.handler.config.Server.I2P.Expose = false
+	ts.handler.SetOverlayAddresses(func() (string, string) {
+		return "", "liveexample.b32.i2p"
+	})
+
+	page := ts.do(t, http.MethodGet, "/server/about", nil)
+	if page.Code != http.StatusOK {
+		t.Fatalf("GET /server/about status = %d, want %d", page.Code, http.StatusOK)
+	}
+	if strings.Contains(page.Body.String(), "liveexample.b32.i2p") || strings.Contains(page.Body.String(), `class="footer-i2p"`) {
+		t.Fatal("footer exposed the I2P address while server.i2p.expose is false")
 	}
 }

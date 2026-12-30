@@ -885,11 +885,11 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 	if h.overlayAddresses != nil {
 		onion, i2p := h.overlayAddresses()
 		p.TorEnabled, p.TorRunning, p.TorExpose = onion != "", onion != "", h.config.Server.Tor.Expose
-		p.I2PEnabled, p.I2PRunning = h.config.Server.I2P.Enabled, i2p != ""
+		p.I2PEnabled, p.I2PRunning, p.I2PExpose = h.config.Server.I2P.Enabled, i2p != "", h.config.Server.I2P.Expose
 		if p.TorExpose {
 			p.OnionAddress = onion
 		}
-		if p.I2PEnabled {
+		if p.I2PEnabled && p.I2PExpose {
 			p.I2PAddress = i2p
 		}
 	}

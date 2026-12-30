@@ -147,23 +147,56 @@ func TestAPIReferenceListsEveryRegisteredOperation(t *testing.T) {
 		t.Fatalf("read API reference %s: %v", docPath, err)
 	}
 	content := string(doc)
+	indexStart := strings.Index(content, "## Complete REST operation index")
+	if indexStart < 0 {
+		t.Fatal("API reference is missing the complete REST operation index")
+	}
+	indexContent := content[indexStart:]
 
 	authNames := map[swagger.Auth]string{
 		swagger.AuthNone:    "Public",
 		swagger.AuthBearer:  "Bearer token",
 		swagger.AuthSession: "Signed-in session",
 	}
-	for _, route := range apiRoutes() {
-		scope := route.op.RequiredTokenScope
+	expectedRows := make(map[string]struct{})
+	registry := swagger.NewRegistry()
+	if err := swagger.RegisterServerOperations(registry, true, true); err != nil {
+		t.Fatalf("register server API operations: %v", err)
+	}
+	if err := RegisterAPIOperations(registry); err != nil {
+		t.Fatalf("register project API operations: %v", err)
+	}
+	for _, operation := range registry.Operations() {
+		if operation.Scope != swagger.ScopeAPI || operation.Internal {
+			continue
+		}
+		scope := operation.RequiredTokenScope
 		if scope == "" {
 			scope = "—"
 		}
-		summary := strings.ReplaceAll(route.op.Summary, "|", "\\|")
+		summary := strings.ReplaceAll(operation.Summary, "|", "\\|")
 		summary = strings.ReplaceAll(summary, "\n", " ")
-		path := "/api/{api_version}" + route.op.Path
-		row := "| `" + route.op.Method + "` | `" + path + "` | " + authNames[route.op.Auth] + " | " + scope + " | " + summary + " |"
-		if !strings.Contains(content, row) {
-			t.Errorf("API reference is missing registered operation %s %s", route.op.Method, route.op.Path)
+		path := operation.FullPath("/api/{api_version}")
+		row := "| `" + operation.Method + "` | `" + path + "` | " + authNames[operation.Auth] + " | " + scope + " | " + summary + " |"
+		expectedRows[row] = struct{}{}
+	}
+	observedRows := make(map[string]struct{})
+	for _, line := range strings.Split(indexContent, "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		if _, ok := expectedRows[line]; !ok {
+			t.Errorf("API reference contains an unregistered operation row %q", line)
+			continue
+		}
+		if _, duplicate := observedRows[line]; duplicate {
+			t.Errorf("API reference duplicates operation row %q", line)
+		}
+		observedRows[line] = struct{}{}
+	}
+	for row := range expectedRows {
+		if _, exists := observedRows[row]; !exists {
+			t.Errorf("API reference is missing registered operation row %q", row)
 		}
 	}
 }

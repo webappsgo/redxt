@@ -104,6 +104,7 @@ type Page struct {
 	TorExpose           bool
 	I2PEnabled          bool
 	I2PRunning          bool
+	I2PExpose           bool
 	// AppName is the configured application name, shown in the header.
 	AppName             string
 	BrandTitle          string

@@ -471,267 +471,394 @@ failures return a sanitized server error.
 
 ## Complete REST operation index
 
-The following index lists the shared REST operation registry used by request
-dispatch, OpenAPI, and GraphQL. Paths are canonical and include the
-configured API version prefix. Direct aliases and non-REST protocol routes are
-documented in their sections above.
+The following index lists every non-internal versioned API operation in the
+feature-enabled shared registry used by request dispatch, OpenAPI, and
+GraphQL. Paths are canonical and include the configured API version prefix.
+Direct aliases and non-REST protocol routes are documented in their sections
+above.
 
 | Method | Canonical path | Authentication | Required token scope | Operation |
 |---|---|---|---|---|
-| `GET` | `/api/{api_version}/data/{dataset}/search` | Public | — | Search a published dataset |
-| `GET` | `/api/{api_version}/data/{dataset}/{key}` | Public | — | Read a published dataset entry |
-| `POST` | `/api/{api_version}/ddns/update` | Bearer token | — | Update a dynamic DNS host |
-| `GET` | `/api/{api_version}/server/auth/check` | Bearer token | — | Check bearer token |
-| `GET` | `/api/{api_version}/server/help/mcp` | Public | — | MCP connection help |
-| `GET` | `/api/{api_version}/server/about` | Public | — | Read public About content |
-| `GET` | `/api/{api_version}/server/help` | Public | — | Read public Help content |
-| `GET` | `/api/{api_version}/server/terms` | Public | — | Read public Terms of Service |
-| `GET` | `/api/{api_version}/server/privacy` | Public | — | Read public privacy settings |
-| `GET` | `/api/{api_version}/server/dpo` | Public | — | Read public DPO contact |
-| `GET` | `/api/{api_version}/server/security` | Public | — | Read public security reporting details |
-| `GET` | `/api/{api_version}/server/security/policy` | Public | — | Read disclosure policy |
-| `GET` | `/api/{api_version}/server/security/thanks` | Public | — | Read security acknowledgments |
-| `GET` | `/api/{api_version}/server/security/report-received` | Public | — | Read security report receipt |
-| `GET` | `/api/{api_version}/server/contact/received` | Public | — | Read contact form receipt |
-| `GET` | `/api/{api_version}/server/preferences/sync` | Public | — | Export guest preferences |
-| `GET` | `/api/{api_version}/server/preferences` | Public | — | Read guest preferences |
-| `GET` | `/api/{api_version}/server/preferences/sync/import` | Public | — | Import guest preferences |
-| `POST` | `/api/{api_version}/server/preferences` | Public | — | Save guest preferences |
-| `GET` | `/api/{api_version}/server/auth/oidc/{provider}` | Public | — | Begin native OIDC login |
-| `POST` | `/api/{api_version}/server/auth/oidc/{provider}/callback` | Public | — | Exchange native OIDC login |
-| `GET` | `/api/{api_version}/server/auth/saml` | Public | — | List enabled SAML providers |
-| `GET` | `/api/{api_version}/server/auth/ldap` | Public | — | List enabled LDAP providers |
-| `POST` | `/api/{api_version}/server/auth/ldap/{provider}` | Public | — | Sign in with LDAP |
-| `POST` | `/api/{api_version}/server/auth/ldap/{provider}/exchange` | Public | — | Exchange LDAP onboarding |
-| `GET` | `/api/{api_version}/server/auth/saml/{provider}` | Public | — | Begin native SAML login |
-| `GET` | `/api/{api_version}/server/auth/saml/{provider}/metadata` | Public | — | Read SAML SP metadata |
-| `POST` | `/api/{api_version}/server/auth/saml/{provider}/exchange` | Public | — | Exchange native SAML login |
-| `POST` | `/api/{api_version}/server/auth/saml/{provider}/slo` | Bearer token | — | Sign out of SAML |
-| `GET` | `/api/{api_version}/server/auth/activate/{token}` | Public | — | Validate account activation |
-| `POST` | `/api/{api_version}/server/auth/activate/{token}` | Public | — | Complete account activation |
-| `GET` | `/api/{api_version}/server/auth/register` | Public | — | Read registration form descriptor |
-| `GET` | `/api/{api_version}/server/auth/invite/user/{code}` | Public | — | Read invitation registration form descriptor |
-| `POST` | `/api/{api_version}/server/auth/register` | Public | — | Register an account |
-| `POST` | `/api/{api_version}/server/auth/invite/user/{code}` | Public | — | Register from an invitation link |
-| `GET` | `/api/{api_version}/server/auth/login` | Public | — | Read sign-in form descriptor |
-| `POST` | `/api/{api_version}/server/auth/login` | Public | — | Sign in |
-| `POST` | `/api/{api_version}/server/auth/2fa` | Public | — | Answer a second-factor challenge |
-| `POST` | `/api/{api_version}/server/auth/passkey/challenge` | Public | — | Start passkey sign-in verification |
-| `POST` | `/api/{api_version}/server/auth/passkey/verify` | Public | — | Complete sign-in with a passkey |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/agents/{agent_id}` | Bearer token | — | Remove a managed agent |
+| `POST` | `/api/{api_version}/server/{admin_path}/agents/heartbeat` | Bearer token | agent | Report managed agent liveness |
+| `GET` | `/api/{api_version}/server/{admin_path}/agents` | Bearer token | — | List managed agents |
+| `GET` | `/api/{api_version}/server/{admin_path}/agents/{agent_id}/metrics` | Bearer token | — | Read managed agent metrics |
+| `GET` | `/api/{api_version}/server/{admin_path}/agents/policy` | Bearer token | agent | Poll managed agent instructions |
+| `GET` | `/api/{api_version}/server/{admin_path}/agents/{agent_id}` | Bearer token | — | Read a managed agent |
+| `POST` | `/api/{api_version}/server/{admin_path}/agents/register` | Bearer token | agent | Register a managed agent |
+| `POST` | `/api/{api_version}/server/{admin_path}/agents/report` | Bearer token | agent | Submit managed agent metrics |
+| `POST` | `/api/{api_version}/server/{admin_path}/agents/signing-key/revoke` | Bearer token | — | Revoke an old agent signing key |
+| `POST` | `/api/{api_version}/server/{admin_path}/agents/signing-key/rotate` | Bearer token | — | Rotate the server agent signing key |
+| `POST` | `/api/{api_version}/server/{admin_path}/agents` | Bearer token | — | Create an agent credential |
+| `POST` | `/api/{api_version}/server/{admin_path}/agents/{agent_id}/token` | Bearer token | — | Rotate an agent credential |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/agents/{agent_id}` | Bearer token | — | Update a managed agent |
+| `GET` | `/api/{api_version}/server/{admin_path}/announcements` | Bearer token | — | Read public announcements |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/announcements` | Bearer token | global | Replace public announcements |
+| `POST` | `/api/{api_version}/server/{admin_path}/backup` | Bearer token | global | Create a backup archive |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/backup/{id}` | Bearer token | global | Delete a backup archive |
+| `GET` | `/api/{api_version}/server/{admin_path}/backup/{id}/download` | Bearer token | — | Download a backup archive |
+| `GET` | `/api/{api_version}/server/{admin_path}/backup` | Bearer token | — | List backup archives |
+| `GET` | `/api/{api_version}/server/{admin_path}/backup/{id}` | Bearer token | — | Read backup archive details |
+| `POST` | `/api/{api_version}/server/{admin_path}/backup/restore` | Bearer token | global | Restore a backup archive |
+| `GET` | `/api/{api_version}/server/{admin_path}/backup/settings` | Bearer token | — | Read backup settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/backup/settings` | Bearer token | global | Update backup settings |
+| `POST` | `/api/{api_version}/server/{admin_path}/backup/test` | Bearer token | global | Verify backup archives |
+| `GET` | `/api/{api_version}/server/{admin_path}/network/blocklists/check/{ip}` | Bearer token | — | Check an IP against server blocklists |
+| `GET` | `/api/{api_version}/server/{admin_path}/network/blocklists` | Bearer token | — | List server blocklist sources |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/network/blocklists` | Bearer token | global | Update server blocklist settings |
+| `POST` | `/api/{api_version}/server/{admin_path}/network/blocklists/sources` | Bearer token | global | Add a blocklist source |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` | Bearer token | global | Remove a blocklist source |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` | Bearer token | global | Update a blocklist source |
+| `GET` | `/api/{api_version}/server/{admin_path}/network/blocklists/stats` | Bearer token | — | Read server blocklist statistics |
+| `POST` | `/api/{api_version}/server/{admin_path}/network/blocklists/update` | Bearer token | global | Update enabled blocklist sources |
+| `POST` | `/api/{api_version}/server/{admin_path}/network/blocklists/update/{id}` | Bearer token | global | Update one blocklist source |
+| `GET` | `/api/{api_version}/server/{admin_path}/boot-assets/{asset_id}/content` | Bearer token | global | Download a published PXE asset for cluster replication |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/boot-assets/{asset_id}` | Bearer token | global | Revoke a PXE boot asset |
+| `POST` | `/api/{api_version}/server/{admin_path}/boot-assets/import` | Bearer token | global | Import a PXE boot asset |
+| `GET` | `/api/{api_version}/server/{admin_path}/boot-assets` | Bearer token | global | List PXE boot assets |
+| `GET` | `/api/{api_version}/server/{admin_path}/boot-assets/{asset_id}` | Bearer token | global | Read PXE boot asset metadata |
+| `POST` | `/api/{api_version}/server/{admin_path}/boot-assets` | Bearer token | global | Upload a PXE boot asset |
+| `GET` | `/api/{api_version}/server/{admin_path}/branding` | Bearer token | — | Read server branding settings |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/dns/client-credentials/{credential_id}` | Bearer token | global | Revoke DNS client credentials |
+| `GET` | `/api/{api_version}/server/{admin_path}/dns/client-credentials` | Bearer token | global | List DNS client credential metadata |
+| `POST` | `/api/{api_version}/server/{admin_path}/dns/client-credentials` | Bearer token | global | Create DNS client credentials |
+| `POST` | `/api/{api_version}/server/{admin_path}/dns/client-credentials/{credential_id}/rotate` | Bearer token | global | Rotate DNS client DoH secret |
+| `GET` | `/api/{api_version}/server/{admin_path}/dns/client-groups` | Bearer token | global | List DNS client-group forwarding overrides |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/dns/client-groups` | Bearer token | global | Replace DNS client-group forwarding overrides |
+| `GET` | `/api/{api_version}/server/{admin_path}/dns/conditional-forwards` | Bearer token | global | List conditional DNS forwarding rules |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/dns/conditional-forwards` | Bearer token | global | Replace conditional DNS forwarding rules |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/domains/{domain}` | Bearer token | global | Force-delete a custom domain |
+| `GET` | `/api/{api_version}/server/{admin_path}/domains/{domain}` | Bearer token | global | Read a custom domain |
+| `GET` | `/api/{api_version}/server/{admin_path}/domains` | Bearer token | global | List custom domains |
+| `POST` | `/api/{api_version}/server/{admin_path}/domains/{domain}/ssl/renew` | Bearer token | global | Force SSL renewal |
+| `POST` | `/api/{api_version}/server/{admin_path}/domains/{domain}/suspend` | Bearer token | global | Suspend a custom domain |
+| `POST` | `/api/{api_version}/server/{admin_path}/domains/{domain}/unsuspend` | Bearer token | global | Unsuspend a custom domain |
+| `GET` | `/api/{api_version}/server/{admin_path}/network/i2p` | Bearer token | — | Read I2P provider settings and status |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/network/i2p` | Bearer token | global | Update I2P provider settings |
+| `POST` | `/api/{api_version}/server/{admin_path}/network/i2p/regenerate` | Bearer token | global | Regenerate the I2P destination |
+| `POST` | `/api/{api_version}/server/{admin_path}/network/i2p/restart` | Bearer token | global | Restart the I2P provider |
+| `POST` | `/api/{api_version}/server/{admin_path}/network/i2p/validate` | Bearer token | — | Validate I2P settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/network/geoip` | Bearer token | — | Read server GeoIP settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/network/geoip` | Bearer token | global | Update server GeoIP policy |
+| `POST` | `/api/{api_version}/server/{admin_path}/network/geoip/update` | Bearer token | global | Refresh GeoIP databases |
+| `GET` | `/api/{api_version}/server/{admin_path}/nodes` | Bearer token | global | List cluster nodes |
+| `GET` | `/api/{api_version}/server/{admin_path}/nodes/{node}` | Bearer token | global | Read cluster node details |
+| `GET` | `/api/{api_version}/server/{admin_path}/nodes/settings` | Bearer token | global | Get this node's identity settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/nodes/settings` | Bearer token | global | Update this node's identity settings |
+| `POST` | `/api/{api_version}/server/{admin_path}/nodes/tokens` | Bearer token | — | Create cluster join token |
+| `GET` | `/api/{api_version}/server/{admin_path}/pages/about` | Bearer token | — | Read About page content |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/pages/about` | Bearer token | global | Update About page content |
+| `GET` | `/api/{api_version}/server/{admin_path}/pages/contact` | Bearer token | — | Read contact form settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/pages/contact` | Bearer token | global | Update contact form settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/pages/help` | Bearer token | — | Read project MCP help content |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/pages/help` | Bearer token | global | Update project MCP help content |
+| `GET` | `/api/{api_version}/server/{admin_path}/pages` | Bearer token | — | Read public page settings |
+| `POST` | `/api/{api_version}/server/{admin_path}/pages/{page}/preview` | Bearer token | global | Preview public page content |
+| `GET` | `/api/{api_version}/server/{admin_path}/pages/privacy` | Bearer token | — | Read Privacy page content |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/pages/privacy` | Bearer token | global | Update Privacy page content |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/pages/{page}` | Bearer token | global | Reset a public page to its default |
+| `GET` | `/api/{api_version}/server/{admin_path}/pages/terms` | Bearer token | — | Read Terms page content |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/pages/terms` | Bearer token | global | Update Terms page content |
+| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | Bearer token | — | Read admin MFA status |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/register` | Bearer token | — | Complete admin passkey enrollment |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{passkey_id}` | Bearer token | — | Rename an admin passkey |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{passkey_id}` | Bearer token | — | Revoke an admin passkey |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/setup` | Bearer token | — | Start admin passkey enrollment |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | Bearer token | — | Acknowledge admin recovery keys |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` | Bearer token | — | Disable admin TOTP |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | Bearer token | — | Regenerate admin recovery keys |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | Bearer token | — | Start admin TOTP enrollment |
+| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | Bearer token | — | Verify admin TOTP enrollment |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | Bearer token | — | Check an IP against the allowlist |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/allowlist` | Bearer token | global | Add an IP address or CIDR to the allowlist |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | Bearer token | global | Remove an allowlist entry |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/allowlist` | Bearer token | — | List allowlisted IP addresses and CIDRs |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/auth/ldap/providers/{provider}/test` | Bearer token | global | Test an LDAP provider |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` | Bearer token | global | Unblock multiple IP addresses or CIDRs |
+| `POST` | `/api/{api_version}/server/{admin_path}/security/blocked-ips` | Bearer token | global | Block an IP address or CIDR |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Bearer token | global | Unblock an IP address or CIDR |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/export` | Bearer token | — | Export blocked IP records |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/blocked-ips` | Bearer token | — | List blocked IP addresses |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/expired` | Bearer token | global | Purge expired IP blocks |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Bearer token | — | Read a blocked IP address or CIDR |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Bearer token | global | Extend or make a block permanent |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/locked-accounts` | Bearer token | — | List locked accounts |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}` | Bearer token | global | Unlock an account |
+| `DELETE` | `/api/{api_version}/server/{admin_path}/security/policy` | Bearer token | global | Reset disclosure policy |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/policy` | Bearer token | — | Read disclosure policy |
+| `PUT` | `/api/{api_version}/server/{admin_path}/security/policy` | Bearer token | global | Replace disclosure policy |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/report-settings` | Bearer token | — | Read browser report settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/security/report-settings` | Bearer token | global | Update browser report settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/security/settings` | Bearer token | — | Read server security settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/security/settings` | Bearer token | global | Update server security settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/tftp/access` | Bearer token | global | Read TFTP access policy |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/tftp/access` | Bearer token | global | Update TFTP access policy |
+| `POST` | `/api/{api_version}/server/{admin_path}/updates/apply` | Bearer token | global | Apply a server update |
+| `POST` | `/api/{api_version}/server/{admin_path}/updates/check` | Bearer token | global | Check for server updates |
+| `GET` | `/api/{api_version}/server/{admin_path}/updates` | Bearer token | — | Read server update settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/updates` | Bearer token | global | Update server update settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/url/settings` | Bearer token | — | Read URL detection settings |
+| `POST` | `/api/{api_version}/server/{admin_path}/users` | Bearer token | — | Create user account |
+| `GET` | `/api/{api_version}/server/{admin_path}/users` | Bearer token | global | List regular users |
 | `POST` | `/api/{api_version}/server/auth/passkey/primary/challenge` | Public | — | Start primary Server Admin passkey sign-in |
 | `POST` | `/api/{api_version}/server/auth/passkey/primary/verify` | Public | — | Complete primary Server Admin passkey sign-in |
-| `POST` | `/api/{api_version}/server/auth/recovery/use` | Public | — | Complete sign-in with a recovery key |
-| `POST` | `/api/{api_version}/server/auth/logout` | Signed-in session | — | Sign out |
-| `POST` | `/api/{api_version}/server/auth/password/change-required` | Bearer token | — | Complete a required password change |
-| `GET` | `/api/{api_version}/server/auth/password/forgot` | Public | — | Read password-reset request form descriptor |
-| `POST` | `/api/{api_version}/server/auth/password/forgot` | Public | — | Request a password reset |
-| `GET` | `/api/{api_version}/server/auth/password/reset` | Public | — | Read password-reset form descriptor |
-| `POST` | `/api/{api_version}/server/auth/password/reset` | Public | — | Reset a password |
-| `GET` | `/api/{api_version}/server/auth/verify/{code}` | Public | — | Read email verification form descriptor |
-| `POST` | `/api/{api_version}/server/auth/verify` | Public | — | Verify an email address |
-| `GET` | `/api/{api_version}/users` | Bearer token | — | Read the signed-in account |
-| `GET` | `/api/{api_version}/users/avatar` | Bearer token | — | Read current avatar settings |
-| `POST` | `/api/{api_version}/users/avatar` | Bearer token | — | Upload current avatar |
-| `PATCH` | `/api/{api_version}/users/avatar` | Bearer token | — | Select current avatar source |
-| `DELETE` | `/api/{api_version}/users/avatar` | Bearer token | — | Reset current avatar to Gravatar |
-| `PATCH` | `/api/{api_version}/users` | Bearer token | — | Update the signed-in account |
-| `GET` | `/api/{api_version}/users/settings` | Bearer token | — | Read preferences |
-| `PATCH` | `/api/{api_version}/users/settings` | Bearer token | — | Write preferences |
-| `GET` | `/api/{api_version}/users/security` | Bearer token | — | Summarize authentication state |
-| `POST` | `/api/{api_version}/users/security/password` | Signed-in session | — | Change the password |
-| `POST` | `/api/{api_version}/users/security/email` | Signed-in session | — | Start email verification |
-| `POST` | `/api/{api_version}/users/security/2fa/start` | Signed-in session | — | Begin second-factor enrollment |
-| `POST` | `/api/{api_version}/users/security/2fa/verify` | Signed-in session | — | Confirm second-factor enrollment |
-| `POST` | `/api/{api_version}/users/security/recovery-keys/ack` | Signed-in session | — | Acknowledge saved recovery keys |
-| `POST` | `/api/{api_version}/users/security/2fa/disable` | Signed-in session | — | Remove the second factor |
-| `POST` | `/api/{api_version}/users/security/recovery/regenerate` | Signed-in session | — | Regenerate recovery keys |
-| `GET` | `/api/{api_version}/users/security/passkeys` | Signed-in session | — | List active passkeys |
-| `POST` | `/api/{api_version}/users/security/passkeys/registration/start` | Signed-in session | — | Start passkey registration |
-| `POST` | `/api/{api_version}/users/security/passkeys/registration/complete` | Signed-in session | — | Complete passkey registration |
-| `DELETE` | `/api/{api_version}/users/security/passkeys/{passkey_id}` | Signed-in session | — | Revoke a passkey |
-| `POST` | `/api/{api_version}/users/reauthenticate/passkey/challenge` | Bearer token | — | Start reauthentication with a passkey |
-| `POST` | `/api/{api_version}/users/reauthenticate` | Bearer token | — | Verify account identity |
-| `GET` | `/api/{api_version}/users/consents` | Bearer token | — | Read account consent history |
-| `PATCH` | `/api/{api_version}/users/consents` | Bearer token | — | Append account consent choices |
-| `POST` | `/api/{api_version}/users/consents/import` | Bearer token | — | Import current browser consent choices |
-| `POST` | `/api/{api_version}/users/data/export` | Bearer token | — | Request a personal data export |
-| `GET` | `/api/{api_version}/users/data/export/{export_id}` | Bearer token | — | Download a ready personal data export |
-| `GET` | `/api/{api_version}/users/data/requests/{request_id}` | Bearer token | — | Read personal data-request status |
-| `POST` | `/api/{api_version}/users/data/delete` | Bearer token | — | Request account deletion |
-| `POST` | `/api/{api_version}/users/data/delete/{request_id}/cancel` | Bearer token | — | Cancel queued account deletion |
-| `GET` | `/api/{api_version}/users/security/sessions` | Bearer token | — | List sessions |
-| `DELETE` | `/api/{api_version}/users/security/sessions/{session_id}` | Bearer token | — | End a session |
-| `GET` | `/api/{api_version}/users/notifications` | Bearer token | — | List notifications |
-| `GET` | `/api/{api_version}/users/notifications/preferences` | Bearer token | — | Read notification preferences |
-| `PATCH` | `/api/{api_version}/users/notifications/preferences` | Bearer token | — | Update notification preferences |
-| `POST` | `/api/{api_version}/users/notifications/{notification_id}/read` | Bearer token | — | Mark notification read |
-| `POST` | `/api/{api_version}/users/notifications/read-all` | Bearer token | — | Mark all notifications read |
-| `DELETE` | `/api/{api_version}/users/notifications` | Bearer token | — | Clear notifications |
-| `GET` | `/api/{api_version}/users/notifications/ws` | Bearer token | — | Open notification channel |
-| `GET` | `/api/{api_version}/users/tokens` | Bearer token | — | List API tokens |
-| `GET` | `/api/{api_version}/server/preferences/tokens` | Bearer token | — | List API tokens in Preferences |
-| `POST` | `/api/{api_version}/users/tokens` | Signed-in session | — | Issue an API token |
-| `GET` | `/api/{api_version}/users/tokens/{token_id}` | Bearer token | — | Read an API token record |
-| `DELETE` | `/api/{api_version}/users/tokens/{token_id}` | Signed-in session | — | Revoke an API token |
-| `POST` | `/api/{api_version}/users/tokens/{token_id}/rotate` | Signed-in session | — | Rotate an API token |
-| `POST` | `/api/{api_version}/users/invites/{code}` | Signed-in session | — | Accept an invitation |
-| `GET` | `/api/{api_version}/users/{username}` | Public | — | Read a public profile |
-| `GET` | `/api/{api_version}/orgs` | Bearer token | — | List organizations |
-| `POST` | `/api/{api_version}/orgs` | Signed-in session | — | Create an organization |
-| `GET` | `/api/{api_version}/orgs/{slug}/avatar` | Public | — | Read visible organization avatar settings |
-| `POST` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Upload organization avatar |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Select organization avatar source |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Reset organization avatar to Gravatar |
-| `GET` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Read an organization |
-| `PATCH` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Update an organization profile |
-| `DELETE` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Delete an organization |
-| `GET` | `/api/{api_version}/orgs/{slug}/settings` | Bearer token | — | Read organization settings |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/settings` | Bearer token | — | Write organization settings |
-| `POST` | `/api/{api_version}/orgs/{slug}/transfer` | Bearer token | — | Transfer ownership |
-| `GET` | `/api/{api_version}/orgs/{slug}/members` | Bearer token | — | List members |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/members/{member_id}` | Bearer token | — | Change a member's role |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/members/{member_id}` | Bearer token | — | Remove a member |
-| `GET` | `/api/{api_version}/orgs/{slug}/invites` | Bearer token | — | List invitations |
-| `POST` | `/api/{api_version}/orgs/{slug}/invites` | Bearer token | — | Issue an invitation |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/invites/{invite_id}` | Bearer token | — | Revoke an invitation |
+| `GET` | `/api/{api_version}/server/cluster/identity` | Bearer token | — | Get automated cluster identity |
+| `GET` | `/api/{api_version}/data/{dataset}/{key}` | Public | — | Read a published dataset entry |
+| `GET` | `/api/{api_version}/data/{dataset}/search` | Public | — | Search a published dataset |
+| `POST` | `/api/{api_version}/ddns/update` | Bearer token | — | Update a dynamic DNS host |
+| `GET` | `/api/{api_version}/orgs/{slug}/agents/agent/binaries/{filename}` | Bearer token | agent | Download a verified organization agent binary |
+| `POST` | `/api/{api_version}/orgs/{slug}/agents` | Bearer token | — | Enroll organization agent |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Bearer token | — | Revoke organization agent |
+| `POST` | `/api/{api_version}/orgs/{slug}/agents/heartbeat` | Bearer token | — | Report organization agent liveness |
+| `GET` | `/api/{api_version}/orgs/{slug}/agents` | Bearer token | — | List organization agents |
+| `GET` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}/metrics` | Bearer token | — | Read organization agent metrics |
+| `GET` | `/api/{api_version}/orgs/{slug}/agents/policy` | Bearer token | — | Poll organization agent instructions |
+| `GET` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Bearer token | — | Read organization agent |
+| `POST` | `/api/{api_version}/orgs/{slug}/agents/register` | Bearer token | — | Register organization agent |
+| `POST` | `/api/{api_version}/orgs/{slug}/agents/report` | Bearer token | — | Submit organization agent metrics |
+| `POST` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}/token` | Bearer token | — | Rotate organization agent credential |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Bearer token | — | Update organization agent assignments |
+| `GET` | `/api/{api_version}/orgs/{slug}/analytics` | Bearer token | — | Read organization DNS analytics |
 | `GET` | `/api/{api_version}/orgs/{slug}/audit` | Bearer token | — | Read the audit log |
-| `GET` | `/api/{api_version}/orgs/{slug}/tokens` | Bearer token | — | List organization tokens |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | Bearer token | — | Revoke an organization token |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones` | Bearer token | — | List organization zones |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones` | Bearer token | — | Create a DNS zone |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Bearer token | — | Read a DNS zone |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history` | Bearer token | — | List zone history |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}` | Bearer token | — | Read zone version |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` | Bearer token | — | Restore zone version |
+| `GET` | `/api/{api_version}/orgs/{slug}/avatar` | Public | — | Read visible organization avatar settings |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Reset organization avatar to Gravatar |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Select organization avatar source |
+| `POST` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Upload organization avatar |
+| `POST` | `/api/{api_version}/orgs/{slug}/blocklists` | Bearer token | — | Subscribe to organization blocklist |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Bearer token | — | Unsubscribe from organization blocklist |
+| `GET` | `/api/{api_version}/orgs/{slug}/blocklists` | Bearer token | — | List organization blocklists |
+| `GET` | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Bearer token | — | Read organization blocklist |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Bearer token | — | Update organization blocklist |
+| `POST` | `/api/{api_version}/orgs/{slug}/boot-profiles` | Bearer token | — | Create organization boot profile |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Bearer token | — | Delete organization boot profile |
+| `GET` | `/api/{api_version}/orgs/{slug}/boot-profiles` | Bearer token | — | List organization boot profiles |
+| `GET` | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Bearer token | — | Read organization boot profile |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Bearer token | — | Update organization boot profile |
+| `POST` | `/api/{api_version}/orgs` | Signed-in session | — | Create an organization |
+| `POST` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records` | Bearer token | — | Create dataset entry |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records/{record_id}` | Bearer token | — | Delete dataset entry |
+| `GET` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records` | Bearer token | — | List dataset entries |
+| `GET` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records/{record_id}` | Bearer token | — | Read dataset entry |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records/{record_id}` | Bearer token | — | Update dataset entry |
+| `POST` | `/api/{api_version}/orgs/{slug}/data-zones` | Bearer token | — | Publish organization dataset |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Bearer token | — | Unpublish organization dataset |
+| `GET` | `/api/{api_version}/orgs/{slug}/data-zones` | Bearer token | — | List organization datasets |
+| `GET` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Bearer token | — | Read organization dataset |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Bearer token | — | Update organization dataset |
 | `POST` | `/api/{api_version}/orgs/{slug}/ddns/hosts` | Bearer token | — | Create a dynamic DNS host |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Bearer token | — | Delete a dynamic DNS host |
 | `GET` | `/api/{api_version}/orgs/{slug}/ddns/hosts` | Bearer token | — | List dynamic DNS hosts |
 | `GET` | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Bearer token | — | Read a dynamic DNS host |
 | `PATCH` | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Bearer token | — | Update dynamic DNS host settings |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/ddns/hosts/{host_id}` | Bearer token | — | Delete a dynamic DNS host |
-| `GET` | `/api/{api_version}/orgs/{slug}/keys/tsig` | Bearer token | — | List TSIG key metadata |
-| `POST` | `/api/{api_version}/orgs/{slug}/keys/tsig` | Bearer token | — | Create a TSIG key |
-| `GET` | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Bearer token | — | Read TSIG key metadata |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Bearer token | — | Update TSIG key |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Bearer token | — | Revoke TSIG key |
-| `GET` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | Bearer token | — | List GSS-TSIG identity metadata |
-| `POST` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | Bearer token | — | Create a GSS-TSIG identity |
-| `GET` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Bearer token | — | Read GSS-TSIG identity metadata |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Bearer token | — | Update GSS-TSIG identity |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Bearer token | — | Revoke GSS-TSIG identity |
-| `GET` | `/api/{api_version}/orgs/{slug}/keys/sig0` | Bearer token | — | List SIG(0) identities |
-| `POST` | `/api/{api_version}/orgs/{slug}/keys/sig0` | Bearer token | — | Register SIG(0) identity |
-| `GET` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Read SIG(0) identity |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Update SIG(0) identity |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Revoke SIG(0) identity |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec` | Bearer token | — | Read zone DNSSEC status |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys` | Bearer token | — | List public DNSSEC keys |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys` | Bearer token | — | Generate a DNSSEC key |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys/{key_id}/rotate` | Bearer token | — | Start DNSSEC key rotation |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/rollovers` | Bearer token | — | Schedule a DNSSEC key rollover |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers` | Bearer token | — | Read zone transfer status |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers/notify` | Bearer token | — | Notify zone secondaries |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/query-log` | Bearer token | — | Read zone query summaries |
-| `GET` | `/api/{api_version}/orgs/{slug}/analytics` | Bearer token | — | Read organization DNS analytics |
-| `GET` | `/api/{api_version}/orgs/{slug}/security/sessions` | Bearer token | — | List organization sessions |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | Bearer token | — | End an organization session |
-| `GET` | `/api/{api_version}/orgs/{slug}/zone-templates` | Bearer token | — | List zone templates |
-| `POST` | `/api/{api_version}/orgs/{slug}/zone-templates` | Bearer token | — | Create zone template |
-| `GET` | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Bearer token | — | Read zone template |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Bearer token | — | Update zone template |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Bearer token | — | Delete zone template |
-| `GET` | `/api/{api_version}/orgs/{slug}/git-sync` | Bearer token | — | Read organization Git sync state |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/git-sync` | Bearer token | — | Configure organization Git sync |
-| `POST` | `/api/{api_version}/orgs/{slug}/git-sync/push` | Bearer token | — | Push organization zones to Git |
-| `GET` | `/api/{api_version}/orgs/{slug}/agents` | Bearer token | — | List organization agents |
-| `POST` | `/api/{api_version}/orgs/{slug}/agents` | Bearer token | — | Enroll organization agent |
-| `POST` | `/api/{api_version}/orgs/{slug}/agents/register` | Bearer token | — | Register organization agent |
-| `POST` | `/api/{api_version}/orgs/{slug}/agents/heartbeat` | Bearer token | — | Report organization agent liveness |
-| `POST` | `/api/{api_version}/orgs/{slug}/agents/report` | Bearer token | — | Submit organization agent metrics |
-| `GET` | `/api/{api_version}/orgs/{slug}/agents/policy` | Bearer token | — | Poll organization agent instructions |
-| `GET` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Bearer token | — | Read organization agent |
-| `GET` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}/metrics` | Bearer token | — | Read organization agent metrics |
-| `POST` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}/token` | Bearer token | — | Rotate organization agent credential |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Bearer token | — | Update organization agent assignments |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/agents/{agent_id}` | Bearer token | — | Revoke organization agent |
-| `GET` | `/api/{api_version}/orgs/{slug}/policies` | Bearer token | — | List organization DNS policies |
-| `POST` | `/api/{api_version}/orgs/{slug}/policies` | Bearer token | — | Create organization DNS policy |
-| `GET` | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Bearer token | — | Read organization DNS policy |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Bearer token | — | Update organization DNS policy |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Bearer token | — | Delete organization DNS policy |
-| `GET` | `/api/{api_version}/orgs/{slug}/boot-profiles` | Bearer token | — | List organization boot profiles |
-| `POST` | `/api/{api_version}/orgs/{slug}/boot-profiles` | Bearer token | — | Create organization boot profile |
-| `GET` | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Bearer token | — | Read organization boot profile |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Bearer token | — | Update organization boot profile |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/boot-profiles/{profile_id}` | Bearer token | — | Delete organization boot profile |
-| `GET` | `/api/{api_version}/orgs/{slug}/dhcp/scopes` | Bearer token | — | List organization DHCP scopes |
-| `POST` | `/api/{api_version}/orgs/{slug}/dhcp/scopes` | Bearer token | — | Create an organization DHCP scope |
-| `GET` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Bearer token | — | Read an organization DHCP scope |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Bearer token | — | Update an organization DHCP scope |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Bearer token | — | Delete an organization DHCP scope |
-| `GET` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Bearer token | — | List DHCP reservations |
-| `POST` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Bearer token | — | Create a DHCP reservation |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Bearer token | — | Update a DHCP reservation |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Bearer token | — | Delete a DHCP reservation |
+| `DELETE` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Delete an organization |
 | `GET` | `/api/{api_version}/orgs/{slug}/dhcp/leases` | Bearer token | — | List organization DHCP leases |
 | `POST` | `/api/{api_version}/orgs/{slug}/dhcp/leases/{lease_id}/release` | Bearer token | — | Release an organization DHCP lease |
-| `GET` | `/api/{api_version}/orgs/{slug}/blocklists` | Bearer token | — | List organization blocklists |
-| `POST` | `/api/{api_version}/orgs/{slug}/blocklists` | Bearer token | — | Subscribe to organization blocklist |
-| `GET` | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Bearer token | — | Read organization blocklist |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Bearer token | — | Update organization blocklist |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/blocklists/{list_id}` | Bearer token | — | Unsubscribe from organization blocklist |
-| `GET` | `/api/{api_version}/orgs/{slug}/data-zones` | Bearer token | — | List organization datasets |
-| `POST` | `/api/{api_version}/orgs/{slug}/data-zones` | Bearer token | — | Publish organization dataset |
-| `GET` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Bearer token | — | Read organization dataset |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Bearer token | — | Update organization dataset |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}` | Bearer token | — | Unpublish organization dataset |
-| `GET` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records` | Bearer token | — | List dataset entries |
-| `POST` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records` | Bearer token | — | Create dataset entry |
-| `GET` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records/{record_id}` | Bearer token | — | Read dataset entry |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records/{record_id}` | Bearer token | — | Update dataset entry |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/data-zones/{dataset_id}/records/{record_id}` | Bearer token | — | Delete dataset entry |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/export` | Bearer token | — | Export a DNS zone |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/import` | Bearer token | — | Import a BIND zone |
-| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/preview` | Bearer token | — | Preview BIND migration |
-| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/axfr-preview` | Bearer token | — | Preview a live BIND zone transfer |
-| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/live-preview` | Bearer token | — | Preview a live BIND migration |
-| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/apply` | Bearer token | — | Apply a live BIND migration |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Bearer token | — | Update zone settings |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Bearer token | — | Delete a DNS zone |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/verification` | Bearer token | — | Verify DNS zone ownership |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records` | Bearer token | — | List zone records |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records` | Bearer token | — | Create a zone record |
-| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Bearer token | — | Read a zone record |
-| `PATCH` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Bearer token | — | Update a zone record |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Bearer token | — | Delete a zone record |
-| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/grants` | Bearer token | — | Grant a member access to one zone |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/grants/{member_id}` | Bearer token | — | Withdraw a member's zone access |
+| `POST` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Bearer token | — | Create a DHCP reservation |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Bearer token | — | Delete a DHCP reservation |
+| `GET` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations` | Bearer token | — | List DHCP reservations |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}/reservations/{reservation_id}` | Bearer token | — | Update a DHCP reservation |
+| `POST` | `/api/{api_version}/orgs/{slug}/dhcp/scopes` | Bearer token | — | Create an organization DHCP scope |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Bearer token | — | Delete an organization DHCP scope |
+| `GET` | `/api/{api_version}/orgs/{slug}/dhcp/scopes` | Bearer token | — | List organization DHCP scopes |
+| `GET` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Bearer token | — | Read an organization DHCP scope |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/dhcp/scopes/{scope_id}` | Bearer token | — | Update an organization DHCP scope |
 | `GET` | `/api/{api_version}/orgs/{slug}/domains` | Bearer token | — | List custom domains |
 | `POST` | `/api/{api_version}/orgs/{slug}/domains` | Bearer token | — | Claim a custom domain |
-| `GET` | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Bearer token | — | Read a custom domain |
 | `GET` | `/api/{api_version}/orgs/{slug}/domains/{domain}/dns` | Bearer token | — | Read DNS instructions |
+| `GET` | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Bearer token | — | Read a custom domain |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Bearer token | — | Release a custom domain |
 | `GET` | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | Bearer token | — | Read SSL status |
 | `POST` | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl` | Bearer token | — | Configure custom-domain SSL |
 | `POST` | `/api/{api_version}/orgs/{slug}/domains/{domain}/ssl/renew` | Bearer token | — | Renew custom-domain SSL |
 | `PATCH` | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Bearer token | — | Change what a domain fronts |
-| `DELETE` | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Bearer token | — | Release a custom domain |
 | `POST` | `/api/{api_version}/orgs/{slug}/domains/{domain}/verify` | Bearer token | — | Prove ownership of a domain |
+| `POST` | `/api/{api_version}/orgs/{slug}/git-sync/push` | Bearer token | — | Push organization zones to Git |
+| `GET` | `/api/{api_version}/orgs/{slug}/git-sync` | Bearer token | — | Read organization Git sync state |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/git-sync` | Bearer token | — | Configure organization Git sync |
+| `POST` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | Bearer token | — | Create a GSS-TSIG identity |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Bearer token | — | Revoke GSS-TSIG identity |
+| `GET` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig` | Bearer token | — | List GSS-TSIG identity metadata |
+| `GET` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Bearer token | — | Read GSS-TSIG identity metadata |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/keys/gss-tsig/{identity_id}` | Bearer token | — | Update GSS-TSIG identity |
+| `GET` | `/api/{api_version}/orgs/{slug}/invites` | Bearer token | — | List invitations |
+| `POST` | `/api/{api_version}/orgs/{slug}/invites` | Bearer token | — | Issue an invitation |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/invites/{invite_id}` | Bearer token | — | Revoke an invitation |
+| `GET` | `/api/{api_version}/orgs` | Bearer token | — | List organizations |
+| `GET` | `/api/{api_version}/orgs/{slug}/members` | Bearer token | — | List members |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/members/{member_id}` | Bearer token | — | Remove a member |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/members/{member_id}` | Bearer token | — | Change a member's role |
+| `POST` | `/api/{api_version}/orgs/{slug}/policies` | Bearer token | — | Create organization DNS policy |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Bearer token | — | Delete organization DNS policy |
+| `GET` | `/api/{api_version}/orgs/{slug}/policies` | Bearer token | — | List organization DNS policies |
+| `GET` | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Bearer token | — | Read organization DNS policy |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/policies/{policy_id}` | Bearer token | — | Update organization DNS policy |
+| `GET` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Read an organization |
+| `GET` | `/api/{api_version}/orgs/{slug}/security/sessions` | Bearer token | — | List organization sessions |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/security/sessions/{session_id}` | Bearer token | — | End an organization session |
+| `GET` | `/api/{api_version}/orgs/{slug}/settings` | Bearer token | — | Read organization settings |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/settings` | Bearer token | — | Write organization settings |
+| `POST` | `/api/{api_version}/orgs/{slug}/keys/sig0` | Bearer token | — | Register SIG(0) identity |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Revoke SIG(0) identity |
+| `GET` | `/api/{api_version}/orgs/{slug}/keys/sig0` | Bearer token | — | List SIG(0) identities |
+| `GET` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Read SIG(0) identity |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Update SIG(0) identity |
+| `GET` | `/api/{api_version}/orgs/{slug}/tokens` | Bearer token | — | List organization tokens |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | Bearer token | — | Revoke an organization token |
+| `POST` | `/api/{api_version}/orgs/{slug}/transfer` | Bearer token | — | Transfer ownership |
+| `POST` | `/api/{api_version}/orgs/{slug}/keys/tsig` | Bearer token | — | Create a TSIG key |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Bearer token | — | Revoke TSIG key |
+| `GET` | `/api/{api_version}/orgs/{slug}/keys/tsig` | Bearer token | — | List TSIG key metadata |
+| `GET` | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Bearer token | — | Read TSIG key metadata |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Bearer token | — | Update TSIG key |
+| `PATCH` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Update an organization profile |
+| `POST` | `/api/{api_version}/orgs/{slug}/zone-templates` | Bearer token | — | Create zone template |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Bearer token | — | Delete zone template |
+| `GET` | `/api/{api_version}/orgs/{slug}/zone-templates` | Bearer token | — | List zone templates |
+| `GET` | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Bearer token | — | Read zone template |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/zone-templates/{template_id}` | Bearer token | — | Update zone template |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones` | Bearer token | — | Create a DNS zone |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Bearer token | — | Delete a DNS zone |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys` | Bearer token | — | Generate a DNSSEC key |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys` | Bearer token | — | List public DNSSEC keys |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/keys/{key_id}/rotate` | Bearer token | — | Start DNSSEC key rotation |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec` | Bearer token | — | Read zone DNSSEC status |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec/rollovers` | Bearer token | — | Schedule a DNSSEC key rollover |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/export` | Bearer token | — | Export a DNS zone |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/grants` | Bearer token | — | Grant a member access to one zone |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history` | Bearer token | — | List zone history |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}` | Bearer token | — | Read zone version |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/history/{version_id}/restore` | Bearer token | — | Restore zone version |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/import` | Bearer token | — | Import a BIND zone |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones` | Bearer token | — | List organization zones |
+| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/apply` | Bearer token | — | Apply a live BIND migration |
+| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/axfr-preview` | Bearer token | — | Preview a live BIND zone transfer |
+| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/live-preview` | Bearer token | — | Preview a live BIND migration |
+| `POST` | `/api/{api_version}/orgs/{slug}/zone-migrations/preview` | Bearer token | — | Preview BIND migration |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/query-log` | Bearer token | — | Read zone query summaries |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Bearer token | — | Read a DNS zone |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records` | Bearer token | — | Create a zone record |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Bearer token | — | Delete a zone record |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records` | Bearer token | — | List zone records |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Bearer token | — | Read a zone record |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/records/{record_id}` | Bearer token | — | Update a zone record |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/grants/{member_id}` | Bearer token | — | Withdraw a member's zone access |
+| `GET` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers` | Bearer token | — | Read zone transfer status |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/transfers/notify` | Bearer token | — | Notify zone secondaries |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Bearer token | — | Update zone settings |
+| `POST` | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/verification` | Bearer token | — | Verify DNS zone ownership |
+| `GET` | `/api/{api_version}/server/about` | Public | — | Read public About content |
+| `GET` | `/api/{api_version}/agent/binaries/{filename}` | Bearer token | — | Download a verified agent binary |
+| `GET` | `/api/{api_version}/server/auth/check` | Bearer token | — | Check bearer token |
+| `POST` | `/api/{api_version}/server/auth/ldap/{provider}/exchange` | Public | — | Exchange LDAP onboarding |
+| `POST` | `/api/{api_version}/server/auth/ldap/{provider}` | Public | — | Sign in with LDAP |
+| `GET` | `/api/{api_version}/server/auth/ldap` | Public | — | List enabled LDAP providers |
+| `POST` | `/api/{api_version}/server/auth/oidc/{provider}/callback` | Public | — | Exchange native OIDC login |
+| `GET` | `/api/{api_version}/server/auth/oidc/{provider}` | Public | — | Begin native OIDC login |
+| `POST` | `/api/{api_version}/server/auth/saml/{provider}/slo` | Bearer token | — | Sign out of SAML |
+| `GET` | `/api/{api_version}/server/auth/saml/{provider}/metadata` | Public | — | Read SAML SP metadata |
+| `POST` | `/api/{api_version}/server/auth/saml/{provider}/exchange` | Public | — | Exchange native SAML login |
+| `GET` | `/api/{api_version}/server/auth/saml/{provider}` | Public | — | Begin native SAML login |
+| `GET` | `/api/{api_version}/server/auth/saml` | Public | — | List enabled SAML providers |
+| `GET` | `/api/{api_version}/cli/binaries/{filename}` | Public | — | Download a verified CLI binary |
+| `GET` | `/api/{api_version}/server/contact/received` | Public | — | Read contact form receipt |
+| `GET` | `/api/{api_version}/server/dpo` | Public | — | Read public DPO contact |
+| `GET` | `/api/{api_version}/server/healthz` | Public | — | Health check |
+| `GET` | `/api/{api_version}/server/help` | Public | — | Read public Help content |
+| `GET` | `/api/{api_version}/server/help/mcp` | Public | — | MCP connection help |
+| `GET` | `/api/{api_version}/server/preferences` | Public | — | Read guest preferences |
+| `GET` | `/api/{api_version}/server/preferences/sync` | Public | — | Export guest preferences |
+| `GET` | `/api/{api_version}/server/preferences/sync/import` | Public | — | Import guest preferences |
+| `GET` | `/api/{api_version}/server/preferences/tokens` | Bearer token | — | List API tokens in Preferences |
+| `POST` | `/api/{api_version}/server/preferences` | Public | — | Save guest preferences |
+| `GET` | `/api/{api_version}/server/privacy` | Public | — | Read public privacy settings |
+| `GET` | `/api/{api_version}/server/security` | Public | — | Read public security reporting details |
+| `GET` | `/api/{api_version}/server/security/policy` | Public | — | Read disclosure policy |
+| `GET` | `/api/{api_version}/server/security/report-received` | Public | — | Read security report receipt |
+| `GET` | `/api/{api_version}/server/security/thanks` | Public | — | Read security acknowledgments |
+| `GET` | `/api/{api_version}/server/terms` | Public | — | Read public Terms of Service |
+| `POST` | `/api/{api_version}/server/auth/activate/{token}` | Public | — | Complete account activation |
+| `GET` | `/api/{api_version}/server/auth/activate/{token}` | Public | — | Validate account activation |
+| `GET` | `/api/{api_version}/users/agents/agent/binaries/{filename}` | Bearer token | — | Download a verified user agent binary |
+| `POST` | `/api/{api_version}/users/agents` | Bearer token | — | Enroll a personal agent |
+| `DELETE` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Revoke personal agent |
+| `POST` | `/api/{api_version}/users/agents/heartbeat` | Bearer token | — | Report personal agent liveness |
+| `GET` | `/api/{api_version}/users/agents` | Bearer token | — | List personal agents |
+| `GET` | `/api/{api_version}/users/agents/{agent_id}/metrics` | Bearer token | — | Read personal agent metrics |
+| `GET` | `/api/{api_version}/users/agents/policy` | Bearer token | — | Poll personal agent instructions |
+| `GET` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Read personal agent |
+| `POST` | `/api/{api_version}/users/agents/register` | Bearer token | — | Register personal agent |
+| `POST` | `/api/{api_version}/users/agents/report` | Bearer token | — | Submit personal agent metrics |
+| `POST` | `/api/{api_version}/users/agents/{agent_id}/token` | Bearer token | — | Rotate personal agent credential |
+| `PATCH` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Update personal agent assignments |
+| `GET` | `/api/{api_version}/users/avatar` | Bearer token | — | Read current avatar settings |
+| `DELETE` | `/api/{api_version}/users/avatar` | Bearer token | — | Reset current avatar to Gravatar |
+| `PATCH` | `/api/{api_version}/users/avatar` | Bearer token | — | Select current avatar source |
+| `POST` | `/api/{api_version}/users/avatar` | Bearer token | — | Upload current avatar |
+| `POST` | `/api/{api_version}/users/consents/import` | Bearer token | — | Import current browser consent choices |
+| `GET` | `/api/{api_version}/users/consents` | Bearer token | — | Read account consent history |
+| `PATCH` | `/api/{api_version}/users/consents` | Bearer token | — | Append account consent choices |
+| `POST` | `/api/{api_version}/users/data/delete/{request_id}/cancel` | Bearer token | — | Cancel queued account deletion |
+| `POST` | `/api/{api_version}/users/data/delete` | Bearer token | — | Request account deletion |
+| `GET` | `/api/{api_version}/users/data/export/{export_id}` | Bearer token | — | Download a ready personal data export |
+| `POST` | `/api/{api_version}/users/data/export` | Bearer token | — | Request a personal data export |
+| `GET` | `/api/{api_version}/users/data/requests/{request_id}` | Bearer token | — | Read personal data-request status |
 | `GET` | `/api/{api_version}/users/domains` | Bearer token | — | List custom domains |
 | `POST` | `/api/{api_version}/users/domains` | Bearer token | — | Claim a custom domain |
+| `GET` | `/api/{api_version}/users/domains/{domain}/dns` | Bearer token | — | Read DNS instructions |
 | `GET` | `/api/{api_version}/users/domains/{domain}` | Bearer token | — | Read a custom domain |
 | `DELETE` | `/api/{api_version}/users/domains/{domain}` | Bearer token | — | Release a custom domain |
-| `GET` | `/api/{api_version}/users/domains/{domain}/dns` | Bearer token | — | Read DNS instructions |
 | `GET` | `/api/{api_version}/users/domains/{domain}/ssl` | Bearer token | — | Read SSL status |
 | `POST` | `/api/{api_version}/users/domains/{domain}/ssl` | Bearer token | — | Configure custom-domain SSL |
 | `POST` | `/api/{api_version}/users/domains/{domain}/ssl/renew` | Bearer token | — | Renew custom-domain SSL |
 | `POST` | `/api/{api_version}/users/domains/{domain}/verify` | Bearer token | — | Verify a custom domain |
-| `GET` | `/api/{api_version}/users/agents` | Bearer token | — | List personal agents |
-| `POST` | `/api/{api_version}/users/agents` | Bearer token | — | Enroll a personal agent |
-| `POST` | `/api/{api_version}/users/agents/register` | Bearer token | — | Register personal agent |
-| `POST` | `/api/{api_version}/users/agents/heartbeat` | Bearer token | — | Report personal agent liveness |
-| `POST` | `/api/{api_version}/users/agents/report` | Bearer token | — | Submit personal agent metrics |
-| `GET` | `/api/{api_version}/users/agents/policy` | Bearer token | — | Poll personal agent instructions |
-| `GET` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Read personal agent |
-| `GET` | `/api/{api_version}/users/agents/{agent_id}/metrics` | Bearer token | — | Read personal agent metrics |
-| `POST` | `/api/{api_version}/users/agents/{agent_id}/token` | Bearer token | — | Rotate personal agent credential |
-| `PATCH` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Update personal agent assignments |
-| `DELETE` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Revoke personal agent |
+| `POST` | `/api/{api_version}/users/security/email` | Signed-in session | — | Start email verification |
+| `POST` | `/api/{api_version}/server/auth/verify` | Public | — | Verify an email address |
+| `GET` | `/api/{api_version}/server/auth/verify/{code}` | Public | — | Read email verification form descriptor |
+| `POST` | `/api/{api_version}/users/invites/{code}` | Signed-in session | — | Accept an invitation |
+| `POST` | `/api/{api_version}/server/auth/login` | Public | — | Sign in |
+| `GET` | `/api/{api_version}/server/auth/login` | Public | — | Read sign-in form descriptor |
+| `POST` | `/api/{api_version}/server/auth/recovery/use` | Public | — | Complete sign-in with a recovery key |
+| `POST` | `/api/{api_version}/server/auth/logout` | Signed-in session | — | Sign out |
+| `GET` | `/api/{api_version}/users` | Bearer token | — | Read the signed-in account |
+| `GET` | `/api/{api_version}/users/notifications` | Bearer token | — | List notifications |
+| `DELETE` | `/api/{api_version}/users/notifications` | Bearer token | — | Clear notifications |
+| `GET` | `/api/{api_version}/users/notifications/preferences` | Bearer token | — | Read notification preferences |
+| `PATCH` | `/api/{api_version}/users/notifications/preferences` | Bearer token | — | Update notification preferences |
+| `POST` | `/api/{api_version}/users/notifications/{notification_id}/read` | Bearer token | — | Mark notification read |
+| `POST` | `/api/{api_version}/users/notifications/read-all` | Bearer token | — | Mark all notifications read |
+| `POST` | `/api/{api_version}/server/auth/passkey/challenge` | Public | — | Start passkey sign-in verification |
+| `POST` | `/api/{api_version}/server/auth/passkey/verify` | Public | — | Complete sign-in with a passkey |
+| `GET` | `/api/{api_version}/users/security/passkeys` | Signed-in session | — | List active passkeys |
+| `DELETE` | `/api/{api_version}/users/security/passkeys/{passkey_id}` | Signed-in session | — | Revoke a passkey |
+| `POST` | `/api/{api_version}/users/security/passkeys/registration/complete` | Signed-in session | — | Complete passkey registration |
+| `POST` | `/api/{api_version}/users/security/passkeys/registration/start` | Signed-in session | — | Start passkey registration |
+| `POST` | `/api/{api_version}/users/security/password` | Signed-in session | — | Change the password |
+| `POST` | `/api/{api_version}/server/auth/password/change-required` | Bearer token | — | Complete a required password change |
+| `POST` | `/api/{api_version}/server/auth/password/forgot` | Public | — | Request a password reset |
+| `GET` | `/api/{api_version}/server/auth/password/forgot` | Public | — | Read password-reset request form descriptor |
+| `POST` | `/api/{api_version}/server/auth/password/reset` | Public | — | Reset a password |
+| `GET` | `/api/{api_version}/server/auth/password/reset` | Public | — | Read password-reset form descriptor |
+| `GET` | `/api/{api_version}/users/settings` | Bearer token | — | Read preferences |
+| `PATCH` | `/api/{api_version}/users/settings` | Bearer token | — | Write preferences |
+| `GET` | `/api/{api_version}/users/{username}` | Public | — | Read a public profile |
+| `PATCH` | `/api/{api_version}/users` | Bearer token | — | Update the signed-in account |
+| `POST` | `/api/{api_version}/users/reauthenticate` | Bearer token | — | Verify account identity |
+| `POST` | `/api/{api_version}/users/reauthenticate/passkey/challenge` | Bearer token | — | Start reauthentication with a passkey |
+| `POST` | `/api/{api_version}/users/security/recovery/regenerate` | Signed-in session | — | Regenerate recovery keys |
+| `POST` | `/api/{api_version}/server/auth/register` | Public | — | Register an account |
+| `GET` | `/api/{api_version}/server/auth/register` | Public | — | Read registration form descriptor |
+| `POST` | `/api/{api_version}/server/auth/invite/user/{code}` | Public | — | Register from an invitation link |
+| `GET` | `/api/{api_version}/server/auth/invite/user/{code}` | Public | — | Read invitation registration form descriptor |
+| `GET` | `/api/{api_version}/users/security` | Bearer token | — | Summarize authentication state |
+| `GET` | `/api/{api_version}/users/security/sessions` | Bearer token | — | List sessions |
+| `DELETE` | `/api/{api_version}/users/security/sessions/{session_id}` | Bearer token | — | End a session |
+| `GET` | `/api/{api_version}/users/tokens` | Bearer token | — | List API tokens |
+| `GET` | `/api/{api_version}/users/tokens/{token_id}` | Bearer token | — | Read an API token record |
+| `POST` | `/api/{api_version}/users/tokens` | Signed-in session | — | Issue an API token |
+| `DELETE` | `/api/{api_version}/users/tokens/{token_id}` | Signed-in session | — | Revoke an API token |
+| `POST` | `/api/{api_version}/users/tokens/{token_id}/rotate` | Signed-in session | — | Rotate an API token |
+| `POST` | `/api/{api_version}/users/security/recovery-keys/ack` | Signed-in session | — | Acknowledge saved recovery keys |
+| `POST` | `/api/{api_version}/server/auth/2fa` | Public | — | Answer a second-factor challenge |
+| `POST` | `/api/{api_version}/users/security/2fa/verify` | Signed-in session | — | Confirm second-factor enrollment |
+| `POST` | `/api/{api_version}/users/security/2fa/disable` | Signed-in session | — | Remove the second factor |
+| `POST` | `/api/{api_version}/users/security/2fa/start` | Signed-in session | — | Begin second-factor enrollment |

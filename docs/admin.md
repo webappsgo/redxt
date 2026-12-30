@@ -80,6 +80,100 @@ The Bearer API provides
 page GET/PATCH operations, reset, and sanitizer preview; CAPTCHA secrets are
 omitted from every response. See [the API reference](api.md) for methods and
 access scopes.
+### Route directory
+
+All entries are `GET` routes. HTML pages require a Server Admin session, except the first-run Setup Wizard, which uses its one-time setup token. Download routes return attachments. Rows for optional features appear only when those features are enabled. Route placeholders expand according to the owning feature contract.
+
+| Route | Page or download |
+|---|---|
+| `/server/{admin_path}` | Dashboard |
+| `/server/{admin_path}/setup` | Setup Wizard |
+| `/server/{admin_path}/settings` | Server Settings |
+| `/server/{admin_path}/branding` | Branding |
+| `/server/{admin_path}/billing` | Billing |
+| `/server/{admin_path}/network` | Network |
+| `/server/{admin_path}/privacy` | Privacy |
+| `/server/{admin_path}/security` | Security |
+| `/server/{admin_path}/security/settings` | Security Settings |
+| `/server/{admin_path}/users` | Users |
+| `/server/{admin_path}/ssl` | SSL/TLS |
+| `/server/{admin_path}/url` | URL Detection |
+| `/server/{admin_path}/scheduler` | Scheduler |
+| `/server/{admin_path}/email` | Email |
+| `/server/{admin_path}/logs` | Logs |
+| `/server/{admin_path}/database` | Database |
+| `/server/{admin_path}/security/auth` | Authentication |
+| `/server/{admin_path}/security/tokens` | API Tokens |
+| `/server/{admin_path}/security/ratelimit` | Rate Limiting |
+| `/server/{admin_path}/security/firewall` | Firewall |
+| `/server/{admin_path}/security/allowlist` | Allowlist |
+| `/server/{admin_path}/network/tor` | Tor |
+| `/server/{admin_path}/network/i2p` | I2P |
+| `/server/{admin_path}/network/geoip` | GeoIP |
+| `/server/{admin_path}/network/blocklists` | Blocklists |
+| `/server/{admin_path}/moderation/users` | Users |
+| `/server/{admin_path}/moderation/orgs` | Organizations |
+| `/server/{admin_path}/moderation/orgs/{slug}` | Organization Detail |
+| `/server/{admin_path}/moderation/orgs/new` | New Organization |
+| `/server/{admin_path}/moderation/orgs/invites` | Creation Codes |
+| `/server/{admin_path}/users/invites` | Invites |
+| `/server/{admin_path}/backup` | Backup |
+| `/server/{admin_path}/maintenance` | Maintenance |
+| `/server/{admin_path}/updates` | Updates |
+| `/server/{admin_path}/info` | Server Info |
+| `/server/{admin_path}/metrics` | Metrics |
+| `/server/{admin_path}/nodes` | Nodes |
+| `/server/{admin_path}/nodes/add` | Add Node |
+| `/server/{admin_path}/pages` | Content Pages Index |
+| `/server/{admin_path}/pages/{page}` | Content Pages |
+| `/server/{admin_path}/security/reports` | Security Reports |
+| `/server/{admin_path}/security/encryption` | Encryption Key |
+| `/server/{admin_path}/security/keypair` | Security Keypair |
+| `/server/{admin_path}/security/thanks` | Acknowledgments |
+| `/server/{admin_path}/security/policy` | Disclosure Policy |
+| `/server/{admin_path}/security/blocked-ips` | Blocked IPs |
+| `/server/{admin_path}/security/locked-accounts` | Locked Accounts |
+| `/server/{admin_path}/logs/audit` | Audit Log |
+| `/server/{admin_path}/compliance` | Compliance |
+| `/server/{admin_path}/tracking` | Tracking |
+| `/server/{admin_path}/web` | Web Settings |
+| `/server/{admin_path}/announcements` | Announcements |
+| `/server/{admin_path}/footer` | Footer |
+| `/server/{admin_path}/notifications` | Notifications |
+| `/server/{admin_path}/admins` | Administrators |
+| `/server/{admin_path}/security/auth/{kind}` | Identity Providers |
+| `/server/{admin_path}/nodes/settings` | Node Settings |
+| `/server/{admin_path}/nodes/remove` | Leave Cluster |
+| `/server/{admin_path}/{admin_username}/profile` | Admin Profile |
+| `/server/{admin_path}/{admin_username}/preferences` | Admin Preferences |
+| `/server/{admin_path}/{admin_username}/notifications` | Admin Notifications |
+| `/server/{admin_path}/agents` | Agents |
+| `/server/{admin_path}/logs/settings` | Log Settings |
+| `/server/{admin_path}/logs/security/fail2ban` | Fail2ban Rules |
+| `/server/{admin_path}/logs/{type}` | Log View |
+| `/server/{admin_path}/security/reports/{tracking_id}` | Report Detail |
+| `/server/{admin_path}/{admin_username}/profile/security` | Admin Profile Security |
+| `/server/{admin_path}/nodes/{node}` | Node Detail |
+| `/server/{admin_path}/security/auth/{kind}/new` | New Provider |
+| `/server/{admin_path}/security/auth/{kind}/{provider}` | Edit Provider |
+| `/server/{admin_path}/security/blocked-ips/{ip}` | Block Details |
+| `/server/{admin_path}/compliance/breaches` | Breaches |
+| `/server/{admin_path}/compliance/breaches/{breach_id}` | Breach Detail |
+| `/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | Breach Investigation |
+| `/server/{admin_path}/email/templates` | Email Templates |
+| `/server/{admin_path}/email/templates/{name}` | Edit Email Template |
+| `/server/{admin_path}/{admin_username}/profile/security/totp/setup` | TOTP Setup |
+| `/server/{admin_path}/{admin_username}/profile/security/passkey/setup` | Passkey Setup |
+| `/server/{admin_path}/moderation/users/{id}` | User Detail |
+| `/server/{admin_path}/users/roles` | Roles |
+| `/server/{admin_path}/users/roles/{id}` | Edit Role |
+| `/server/{admin_path}/logs/{type}/download` | Log File (download) |
+| `/server/{admin_path}/logs/{type}/export` | Log Export (download) |
+| `/server/{admin_path}/logs/security/fail2ban/download` | Fail2ban File (download) |
+| `/server/{admin_path}/security/blocked-ips/export` | Blocked IPs Export (download) |
+| `/server/{admin_path}/compliance/breaches/{breach_id}/report` | Authority Report (download) |
+| `/server/{admin_path}/compliance/report/{report_id}` | Compliance Report (download) |
+
 The IP blocks page at `/server/{admin_path}/security/blocked-ips` links to
 per-address or CIDR details at
 `/server/{admin_path}/security/blocked-ips/{ip}`, where an administrator can

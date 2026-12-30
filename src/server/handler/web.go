@@ -790,12 +790,7 @@ func (h *Handler) requestLanguage(w http.ResponseWriter, r *http.Request) string
 	}
 	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang"))); q != "" {
 		if !i18n.IsSupported(q) {
-			parts := strings.Split(q, "-")
-			if len(parts) > 1 && i18n.IsSupported(parts[0]) {
-				q = parts[0]
-			} else {
-				return i18n.LangFromRequestCookie(r, cfg.Server.I18n.CookieName)
-			}
+			return i18n.DefaultLanguage
 		}
 		if h.config.Server.Privacy.Cookies.PreferencesEnabled && readPrivacyConsent(r).Preferences {
 			http.SetCookie(w, &http.Cookie{Name: cfg.Server.I18n.CookieName, Value: q, Path: "/", MaxAge: int(cfg.Server.I18n.CookieMaxAge.Duration().Seconds()), Secure: h.requestHTTPS(r), SameSite: http.SameSiteLaxMode})

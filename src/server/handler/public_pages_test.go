@@ -895,6 +895,27 @@ func TestPreferencesCookieHeadingUsesRequestLanguage(t *testing.T) {
 	}
 }
 
+func TestUnsupportedRegionalQueryLanguageFallsBackToEnglishWithoutCookie(t *testing.T) {
+	ts := newTestServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/server/preferences?lang=es-MX", nil)
+	request.Header.Set("Accept-Language", "de")
+	request.AddCookie(&http.Cookie{Name: ts.handler.config.Server.I18n.CookieName, Value: "fr"})
+	response := httptest.NewRecorder()
+	ts.handler.Web().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET preferences with unsupported explicit language status = %d", response.Code)
+	}
+	body := response.Body.String()
+	if !strings.Contains(body, `<html lang="en"`) || !strings.Contains(body, "Appearance") {
+		t.Fatal("unsupported explicit language did not resolve to English")
+	}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == ts.handler.config.Server.I18n.CookieName {
+			t.Fatalf("unsupported explicit language wrote a language cookie: %+v", cookie)
+		}
+	}
+}
+
 func TestPrivacyPageUsesRequestLanguageForBuiltInCopy(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.config.Server.Privacy.Data.Sold = true

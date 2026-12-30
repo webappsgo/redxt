@@ -76,6 +76,31 @@ func TestAutoDetectDisplayMode(t *testing.T) {
 	}
 }
 
+func TestDetectDisplayEnvRecognizesMoshEnvironment(t *testing.T) {
+	tests := []struct {
+		name string
+		vars map[string]string
+		want bool
+	}{
+		{name: "mosh marker", vars: map[string]string{"MOSH": "1"}, want: true},
+		{name: "mosh IP", vars: map[string]string{"MOSH_IP": "192.0.2.1"}, want: true},
+		{name: "mosh key", vars: map[string]string{"MOSH_KEY": "key"}, want: true},
+		{name: "mosh terminal", vars: map[string]string{"TERM": "xterm-mosh"}, want: true},
+		{name: "ordinary terminal", vars: map[string]string{"TERM": "xterm-256color"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, name := range []string{"MOSH", "MOSH_IP", "MOSH_KEY", "TERM"} {
+				t.Setenv(name, tt.vars[name])
+			}
+			if got := DetectDisplayEnv().IsMosh; got != tt.want {
+				t.Errorf("DetectDisplayEnv().IsMosh = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCanUseANSI(t *testing.T) {
 	tests := []struct {
 		name    string

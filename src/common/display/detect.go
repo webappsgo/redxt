@@ -72,7 +72,8 @@ func DetectDisplayEnv() DisplayEnv {
 	env.IsSSH = os.Getenv("SSH_CLIENT") != "" ||
 		os.Getenv("SSH_TTY") != "" ||
 		os.Getenv("SSH_CONNECTION") != ""
-	env.IsMosh = os.Getenv("MOSH_CONNECTION") != "" || strings.Contains(env.TerminalType, "mosh")
+	env.IsMosh = os.Getenv("MOSH") != "" || os.Getenv("MOSH_IP") != "" ||
+		os.Getenv("MOSH_KEY") != "" || strings.Contains(env.TerminalType, "mosh")
 	env.IsScreen = os.Getenv("STY") != "" ||
 		os.Getenv("TMUX") != "" ||
 		strings.HasPrefix(env.TerminalType, "screen") ||

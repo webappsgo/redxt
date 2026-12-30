@@ -57,6 +57,18 @@ func TestSAMLLogoutStartHEADDoesNotEndSessionOrCreateTransaction(t *testing.T) {
 	if _, _, err := ts.svc.ResolveSession(context.Background(), login.SessionToken); err != nil {
 		t.Fatalf("HEAD ended the SAML session: %v", err)
 	}
+
+	getRequest := httptest.NewRequest(http.MethodGet, "https://example.test/server/auth/saml/corp/slo", nil)
+	getRequest.AddCookie(&http.Cookie{Name: ts.handler.SessionCookieName(), Value: login.SessionToken})
+	get := httptest.NewRecorder()
+	ts.handler.samlLogoutStart(get, getRequest)
+	if get.Code != http.StatusFound || get.Header().Get("Location") == "" {
+		t.Fatalf("SAML logout GET = %d location=%q", get.Code, get.Header().Get("Location"))
+	}
+	assertSAMLSLOTransactionCount(t, ts, 1)
+	if _, _, err := ts.svc.ResolveSession(context.Background(), login.SessionToken); err == nil {
+		t.Fatal("GET did not end the SAML session")
+	}
 }
 
 func configureSAMLHeadProvider(t *testing.T, ts *testServer, sloEnabled bool) {
@@ -107,5 +119,16 @@ func assertSAMLTransactionCount(t *testing.T, ts *testServer, want int) {
 	}
 	if count != want {
 		t.Fatalf("SAML transaction count = %d, want %d", count, want)
+	}
+}
+
+func assertSAMLSLOTransactionCount(t *testing.T, ts *testServer, want int) {
+	t.Helper()
+	var count int
+	if err := ts.serverDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM external_auth_transactions WHERE kind = 'saml_slo' AND provider = 'corp'`).Scan(&count); err != nil {
+		t.Fatalf("count SAML SLO transactions: %v", err)
+	}
+	if count != want {
+		t.Fatalf("SAML SLO transaction count = %d, want %d", count, want)
 	}
 }

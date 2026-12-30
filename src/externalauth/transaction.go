@@ -24,7 +24,7 @@ type Transaction struct {
 
 // SaveTransaction stores only a digest of the browser state token.
 func SaveTransaction(ctx context.Context, db *database.DB, kind, provider, state, nonce, verifier string, lifetime time.Duration) error {
-	if db == nil || kind == "" || provider == "" || state == "" || nonce == "" || verifier == "" || lifetime <= 0 {
+	if db == nil || kind == "" || provider == "" || state == "" || (nonce == "" && kind != "saml_slo") || verifier == "" || lifetime <= 0 {
 		return errors.New("external auth: invalid transaction")
 	}
 	now := time.Now().UTC()

@@ -24,6 +24,24 @@ func openTransactionTestDB(t *testing.T) *database.DB {
 	return db
 }
 
+func TestSAMLLogoutTransactionDoesNotRequireOIDCNonce(t *testing.T) {
+	ctx := context.Background()
+	db := openTransactionTestDB(t)
+	if err := SaveTransaction(ctx, db, "saml_slo", "example", "relay-state", "", "request-id", 5*time.Minute); err != nil {
+		t.Fatalf("save SAML logout transaction: %v", err)
+	}
+	transaction, err := ConsumeTransaction(ctx, db, "saml_slo", "example", "relay-state")
+	if err != nil {
+		t.Fatalf("consume SAML logout transaction: %v", err)
+	}
+	if transaction.Nonce != "" || transaction.CodeVerifier != "request-id" {
+		t.Fatalf("SAML logout transaction = %#v", transaction)
+	}
+	if err := SaveTransaction(ctx, db, "oidc", "example", "state-without-nonce", "", "verifier", 5*time.Minute); err == nil {
+		t.Fatal("OIDC transaction without nonce was accepted")
+	}
+}
+
 func TestAPILoginTransactionPollCompletionAndReplay(t *testing.T) {
 	ctx := context.Background()
 	db := openTransactionTestDB(t)

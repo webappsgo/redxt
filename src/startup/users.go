@@ -402,10 +402,6 @@ func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityRepo
 	if err != nil {
 		return "", false, false, err
 	}
-	adminBodyEncrypted, err := cipher.EncryptString(report.Body)
-	if err != nil {
-		return "", false, false, err
-	}
 	creditPref := report.CreditPreference
 	if creditPref == "anonymous" {
 		creditPref = "anon"
@@ -431,60 +427,9 @@ func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityRepo
 		Body:     "A security report was received. Review Security -> Reports in the admin panel or export it with redxt --maintenance security export " + report.TrackingID + " --output FILE.",
 		Severity: webhookSeverity, Tracking: report.TrackingID, Timestamp: time.Now().UTC(),
 	}) == nil && s.hasWebhookForRole("security")
-	type adminSecurityRecipient struct{ Email, PublicKey string }
-	adminRecipients := make([]adminSecurityRecipient, 0)
-	recipientsLoaded := s.UsersDB != nil
-	if s.UsersDB != nil {
-		rows, cancel, queryErr := database.QueryContext(ctx, s.UsersDB, database.TimeoutSimple, `SELECT email, pgp_public_key FROM admins WHERE disabled = 0 ORDER BY id`)
-		if queryErr != nil {
-			recipientsLoaded = false
-		} else {
-			for rows.Next() {
-				var recipient adminSecurityRecipient
-				if err := rows.Scan(&recipient.Email, &recipient.PublicKey); err != nil {
-					recipientsLoaded = false
-					break
-				}
-				recipient.Email = strings.TrimSpace(recipient.Email)
-				recipient.PublicKey = strings.TrimSpace(recipient.PublicKey)
-				if recipient.Email != "" {
-					adminRecipients = append(adminRecipients, recipient)
-				}
-			}
-			if rows.Err() != nil {
-				recipientsLoaded = false
-			}
-			if closeErr := rows.Close(); closeErr != nil {
-				recipientsLoaded = false
-			}
-			cancel()
-		}
-		if !recipientsLoaded {
-			adminRecipients = nil
-			s.Log.Security("security.report_notification_recipient_lookup_failed", slog.String("tracking_id", report.TrackingID))
-		}
-	}
-	if recipientsLoaded && len(adminRecipients) == 0 && strings.TrimSpace(report.SecurityRecipient) != "" {
-		adminRecipients = append(adminRecipients, adminSecurityRecipient{Email: strings.TrimSpace(report.SecurityRecipient)})
-	}
-	hasPersonalKey := false
-	for _, recipient := range adminRecipients {
-		if recipient.PublicKey == "" {
-			continue
-		}
-		hasPersonalKey = true
-		if encrypted, encryptErr := security.EncryptPGP(recipient.PublicKey, report.Body); encryptErr == nil {
-			if err := s.sendContactMail(ctx, recipient.Email, "Security report received", encrypted, ""); err == nil {
-				notified = true
-			}
-		}
-	}
-	if !hasPersonalKey {
-		adminNotice := "AES-256-GCM encrypted report body (server.security.encryption_key):\n" + adminBodyEncrypted + "\n\nNo administrator personal OpenPGP key is configured; this notice uses the encrypted fallback."
-		for _, recipient := range adminRecipients {
-			if err := s.sendContactMail(ctx, recipient.Email, "Security report received", adminNotice, ""); err == nil {
-				notified = true
-			}
+	if notice, ok := securityReportNotificationFor(report, bodyEnc, bodyAlgorithm, s.Config.Server.Contact.Admin.Email); ok {
+		if err := s.sendContactMail(ctx, notice.Recipient, notice.Subject, notice.Body, ""); err == nil {
+			notified = true
 		}
 	}
 	var researcher struct {
@@ -515,6 +460,34 @@ func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityRepo
 		}
 	}
 	return report.TrackingID, notified, ackSent, nil
+}
+
+type securityReportNotification struct {
+	Recipient string
+	Subject   string
+	Body      string
+}
+
+func securityReportNotificationFor(report handler.SecurityReportInput, encryptedBody, algorithm, adminRecipient string) (securityReportNotification, bool) {
+	securityRecipient := strings.TrimSpace(report.SecurityRecipient)
+	if securityRecipient != "" {
+		body := securityReportEncryptedMessage(encryptedBody, algorithm)
+		return securityReportNotification{Recipient: securityRecipient, Subject: "Security report received", Body: body}, true
+	}
+
+	adminRecipient = strings.TrimSpace(adminRecipient)
+	if adminRecipient == "" {
+		return securityReportNotification{}, false
+	}
+	body := "A security report was received.\nSeverity: " + report.Severity + "\nComponent: " + report.Component + "\nTracking ID: " + report.TrackingID + "\nReview Security -> Reports in the admin panel or export it with redxt --maintenance security export " + report.TrackingID + " --output FILE."
+	return securityReportNotification{Recipient: adminRecipient, Subject: "Security report received", Body: body}, true
+}
+
+func securityReportEncryptedMessage(encryptedBody, algorithm string) string {
+	if algorithm == "pgp" {
+		return encryptedBody
+	}
+	return "AES-256-GCM encrypted report body (server.security.encryption_key):\n" + encryptedBody + "\n\nNo project OpenPGP key is configured; this message uses the encrypted fallback."
 }
 
 func (s *Server) contactDeliver(ctx context.Context, kind, recipient, subject, body, replyTo string) error {

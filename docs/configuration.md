@@ -1,28 +1,109 @@
 # Configuration
 
-## Config File
+## Files
 
 redxt reads `server.yml` (never `.yaml` — a legacy `server.yaml` is
 auto-migrated on startup). Default locations:
 
-| Environment | Path |
-|---|---|
-| Linux (privileged) | `/etc/webappsgo/redxt/server.yml` |
-| Linux (user) | `~/.config/webappsgo/redxt/server.yml` |
-| Docker | `/config/redxt/server.yml` |
+| Environment | Config directory | Main file |
+|---|---|---|
+| Linux (privileged) | `/etc/webappsgo/redxt/` | `/etc/webappsgo/redxt/server.yml` |
+| Linux (user) | `~/.config/webappsgo/redxt/` | `~/.config/webappsgo/redxt/server.yml` |
+| macOS (privileged) | `/Library/Application Support/webappsgo/redxt/` | `server.yml` in that directory |
+| macOS (user) | `~/Library/Application Support/webappsgo/redxt/` | `server.yml` in that directory |
+| FreeBSD, OpenBSD, NetBSD (privileged) | `/usr/local/etc/webappsgo/redxt/` | `server.yml` in that directory |
+| BSD (user) | `~/.config/webappsgo/redxt/` | `~/.config/webappsgo/redxt/server.yml` |
+| Windows (Administrator) | `%ProgramData%\webappsgo\redxt\` | `server.yml` in that directory |
+| Windows (user) | `%AppData%\webappsgo\redxt\` | `server.yml` in that directory |
+| Docker | `/config/redxt/` | `/config/redxt/server.yml` |
+
+The first run creates `server.yml`. Optional `server.d/*.yml` and
+`server.d/*.yaml` drop-ins are loaded in byte-wise filename order; hidden
+files, backups, other extensions, and subdirectories are ignored. A cluster
+may also generate `server.d/cluster.yml`. `secrets.yml` is the single
+credentials file. `server.yml` is secured to mode `0600` before it is read.
 
 Comments in `server.yml` always go above the setting they document,
 never inline.
 
-`server.yml` is a private file and is secured to mode `0600` before it is
-read. Config saves use a temporary file in the same directory, sync the
-file, atomically replace `server.yml`, and sync the directory where the
-operating system supports directory syncing.
+## Precedence
 
-Settings resolve in priority order: CLI flag > environment variable >
-`secrets.yml` > `server.d/cluster.yml` in Cluster Mode > other `server.d/`
-drop-ins in byte-wise filename order > `server.yml` > built-in default. Maps
-merge by key; a later scalar or list replaces the earlier value.
+Settings resolve from lowest to highest: built-in defaults, `server.yml`,
+`server.d/` drop-ins in byte-wise filename order, generated
+`server.d/cluster.yml` in Cluster Mode, `secrets.yml`, every-start environment
+variables, then command-line flags. Maps merge by key; a later scalar or list
+replaces the earlier value. The cluster file is applied after every ordinary
+drop-in regardless of its filename.
+
+For example, `server.mode` defaults to `production`; `server.yml` can set it
+to `development`, and `MODE=debug` overrides that file value for the current
+run. `--mode` has the highest priority and overrides both.
+
+## Missing, empty and invalid values
+
+A missing key or explicit `null` does not override a lower layer. Empty values
+also fall through unless that key's definition assigns a meaning to empty.
+For example, empty `web.cors` disables CORS, an empty `web.security.keyservers`
+list publishes nowhere, and empty `db.url` selects the local SQLite default.
+The complete key reference below lists the keys and meanings where empty is a
+real setting; read those rows before replacing an empty value with a fallback.
+
+An invalid type, out-of-range value, duplicate key, or unknown key is ignored
+individually with a warning naming its file, line, and key. Valid neighboring
+settings remain active. A malformed configuration file is skipped (the
+last-good copy remains active during a live reload); invalid settings do not
+stop startup.
+
+The following keys define an explicit meaning for an empty value, so empty
+overrides a lower layer instead of falling through:
+
+| Key | Meaning when empty |
+|---|---|
+| `server.port` | Selects a free port on first run and keeps the selected port |
+| `server.public_origin` | Uses the first `DOMAIN` host |
+| `server.baseurl` | Serves from the root path |
+| `server.token` | Generates the operator token on first run |
+| `db.driver` | Keeps the SQLite default |
+| `db.url` | Uses SQLite at `{db_dir}/server.db` |
+| `db.port` | Uses the selected driver's default port |
+| `db.sslmode` | Uses TLS only when the connection string requests it |
+| `log.level` | Follows the selected run mode |
+| `log.custom`, `log.access.custom` | Falls through between the two custom format keys; with both empty, uses Apache format and warns once |
+| `log.audit.compress` | Follows `log.compress` |
+| `log.syslog.address` | Disables syslog forwarding |
+| `log.audit.group` | Gives no extra system group access |
+| `metrics.loki.url` | Disables Loki forwarding |
+| `ssl.key` | Reads the key from the `ssl.cert` file |
+| `ssl.letsencrypt.email` | Uses `contact.admin.email` |
+| `web.cors` | Sends no CORS headers |
+| `web.security.policy` | Uses the built-in safe-harbor text |
+| `web.ui.accent` | Uses the built-in accent color |
+| `security.encryption_key` | Generates the key on first run |
+| `security.encryption_key_rotated_at` | Means no rotation has occurred yet |
+| `security.blocklists.reject_message` | Uses the translated forbidden message |
+| `user.preferences.use_tor_network` | Inherits `tor.use_network` |
+| `notify.email.smtp_host` | Enables local SMTP autodetection |
+| `notify.email.from_name` | Uses the application title |
+| `notify.email.from_email` | Uses `no-reply@{fqdn}` |
+| `contact.admin.email` | Has the same effect as unset |
+| `contact.general.email` | Publishes no general contact address |
+| `update.cli_min_version`, `update.agent_min_version` | Enforces no minimum version |
+| `tor.contact_email` | Publishes no Tor contact address |
+| `tor.binary`, `i2p.binary` | Detects the executable automatically |
+| `branding.content.{name}.body` | Adds no custom content entry |
+
+## Where changes are saved
+
+The admin panel, CLI, setup flow, and API write a setting to the file that
+currently supplies its effective value. If no file supplies it, the setting
+is written to `server.yml`. Credentials are written to `secrets.yml`; a
+credential found elsewhere is migrated there. In Cluster Mode, shared
+settings are written to the database and synchronized through
+`server.d/cluster.yml`. Writes preserve other keys and comments and replace
+the source file atomically. Values supplied by an every-start environment
+variable or command-line flag are read-only until that override is removed.
+If the supplying file is read-only, the change is refused rather than written
+to another file.
 
 ## DNS migration network access
 
@@ -50,7 +131,9 @@ encryption key is available and decrypted only in memory. DNS provider
 construction is checked at startup and before certificate requests when
 DNS-01 is selected, and issuance uses the configured lego provider. The admin
 panel can edit provider settings without returning credential values.
-Issuance status tracking and key-rotation support remain in progress.
+The DNS-01 credential status records the last successful issuance time and is
+cleared when the provider or any credential changes. Credentials are
+re-encrypted during server encryption-key rotation.
 
 The saved backup encryption password is also wrapped as `enc:v1:` with
 AES-256-GCM under `server.security.encryption_key` before it is written to
@@ -410,106 +493,122 @@ also bounded by `max_expiry`.
 
 ## Environment Variables
 
-Init-only variables apply only on first run and are then persisted into
-`server.yml`:
+Environment variables have closed, documented lists. There is no generic
+`REDXT_*` configuration override. Variables that locate files, bind listeners,
+select the run mode, name the host, or control terminal output are read on
+every start and are never saved. Other configuration variables seed the
+configuration on first run only; later changes have no effect. `CLUSTER_API_KEY`
+and `CLUSTER_API_SERVER` are read on every start only until a node joins a
+cluster. `${NAME}` references inside configured values are resolved whenever
+configuration is loaded.
 
-`CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`, `BACKUP_DIR`,
-`PORT`, `LISTEN`, `APPLICATION_NAME`, `APPLICATION_TAGLINE`, `DATABASE_URL`,
-`DATABASE_DRIVER`, `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`,
-`DB_PASSWORD`, `CACHE_URL`, `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`,
-`CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD`
+### Every-start variables
 
-Database and cache connection variables seed `server.yml` on first run only.
-`DATABASE_URL` takes precedence over the separate `DB_*` variables;
-`CACHE_URL` takes precedence over the separate `CACHE_*` variables. When a
-URL and separate variables are both set, one warning names the ignored
-variables without printing their values. Database passwords and credentialed
-URLs are saved to `secrets.yml`. `DB_TYPE` takes precedence over the deprecated
-`DATABASE_DRIVER` alias. A `DB_HOST` file URL or absolute path selects SQLite;
-a network host or Unix socket requires `DB_TYPE`.
+| Variable | Effect |
+|---|---|
+| `CONFIG_DIR` | Configuration directory; takes precedence over `server.yml`'s informational `config.dir` |
+| `DATA_DIR` | Data directory; overrides `data.dir` |
+| `LOG_DIR` | Log directory; overrides `log.dir` |
+| `DATABASE_DIR` | SQLite database directory; has no configuration key |
+| `BACKUP_DIR` | Backup directory; overrides `backup.dir` |
+| `CACHE_DIR` | Cache directory; overrides `cache.dir` |
+| `PORT` | Listener port, unless `--port` is supplied |
+| `LISTEN` | Listener address, unless `--address` is supplied |
+| `DOMAIN` | Comma-separated hostname list; the first valid entry is primary |
+| `HOSTNAME` | OS hostname fallback for URL resolution; never set by the operator for this app |
+| `MODE` | `production` (default), `development`, or explicit `debug` mode |
+| `DEBUG` | Per-run debug opt-in; `--debug` takes precedence |
+| `PID_FILE` | PID file path; `--pid` takes precedence |
+| `TZ` | Process timezone used for server time formatting |
+| `NO_COLOR` | Disables ANSI color output when non-empty |
+| `TERM` | Terminal type; `dumb` disables color and emoji output |
+| `REDXT_OUTPUT_COLOR` | Server, CLI, and agent terminal color preference |
+| `REDXT_OUTPUT_EMOJI` | Server, CLI, and agent terminal emoji preference |
+| `DNS_PORT` | DNS UDP/TCP listener port |
+| `DOT_PORT` | DNS-over-TLS listener port |
+| `DOQ_PORT` | DNS-over-QUIC listener port |
+| `TFTP_PORT` | TFTP listener port |
+| `DHCPV4_PORT` | DHCPv4 listener port |
+| `DHCPV6_PORT` | DHCPv6 listener port |
 
-SQLite, libSQL, and PostgreSQL connections are supported. PostgreSQL uses one
-configured database for both logical stores while preserving separate server
-and user table sets. MySQL/MariaDB, SQL Server, and MongoDB settings are
-recognized for first-run configuration, but their drivers are not available in
-the current build; startup reports that the selected driver is unavailable.
+The precedence for `PORT` is `--port`, `PORT`, `server.port`, then the
+context default. For `LISTEN` it is `--address`, `LISTEN`, `server.address`,
+then `[::]`. Directory flags take precedence over their environment variable,
+then the matching config key and platform default. `CONFIG_DIR` locates the
+configuration itself and is never stored. `DATABASE_DIR` has no key and is
+reported separately by configuration inspection. `PID_FILE` and `DEBUG` are
+operational values with no config key and are not listed by configuration
+inspection. Raw-protocol port variables override the matching listener port
+for that process and are never persisted.
 
-`DATABASE_URL` also accepts PostgreSQL libpq key-value strings and SQL Server
-ADO.NET connection strings. Their fields seed the same in-memory driver
-settings, but the original string is retained. A native `password` value is
-stored with the connection string in `secrets.yml`; configuration output masks
-that value. Other key-value formats, including `jdbc:` URLs, are rejected and
-never select SQLite as a fallback.
-
-For SQLite, a configured absolute path or `file:` URL selects the
-`server.db` file directly. The separate `users.db` file is opened beside it.
-Invalid SQLite URLs fail startup database initialization instead of silently
-using the default database path.
+### First-run variables
 
 | Variable | First-run setting |
 |---|---|
-| `DATABASE_URL` | Full database connection string; driver inferred from its scheme |
-| `DB_TYPE` | Database driver (`sqlite`, `libsql`, `postgres`, `mysql`, `mssql`, or `mongodb`) |
-| `DB_HOST` | Database host, Unix socket, or SQLite file path |
-| `DB_PORT` | Database port; driver default when unset |
-| `DB_NAME` | Database name |
-| `DB_USER` | Database username |
-| `DB_PASSWORD` | Database password, stored in `secrets.yml` |
+| `APPLICATION_NAME` | `branding.title` |
+| `APPLICATION_TAGLINE` | `branding.tagline` |
+| `DATABASE_URL` | Database connection string; credentials go to `secrets.yml` |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset; credentials go to `secrets.yml` |
 | `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE` |
-| `CACHE_URL` | Full cache connection string; type inferred from its scheme |
-| `CACHE_TYPE` | `valkey` or `redis` (case-insensitive) |
-| `CACHE_HOST` | Cache host or Unix socket URL |
-| `CACHE_PORT` | Cache port; `6379` when unset |
-| `CACHE_DB` | Numeric cache database index; `0` when unset |
-| `CACHE_USER` | Cache ACL username |
-| `CACHE_PASSWORD` | Cache password, stored in `secrets.yml` |
+| `CACHE_URL` | Cache connection string; credentials go to `secrets.yml` |
+| `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; credentials go to `secrets.yml` |
+| `I2P_ENABLED` | Seeds `i2p.enabled` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | Seed the corresponding outgoing mail settings; the password goes to `secrets.yml` |
 
-Two further path variables are read on every start and override the
-resolved path directly rather than being persisted:
+`DATABASE_URL` takes precedence over separate `DB_*` values, and `CACHE_URL`
+takes precedence over separate `CACHE_*` values. Conflicts produce one warning
+without printing values. `DB_TYPE` takes precedence over the deprecated
+`DATABASE_DRIVER` alias. The original connection string is retained; supported
+forms and driver availability are described in the database reference below.
+First-run variables are ignored after seeding, so update settings in the files
+or admin panel.
+
+The database defaults to SQLite at `{db_dir}/server.db`; its `users.db` file
+is stored beside it. Database connections accept a full URL or separate
+`DB_*` fields. Supported URL forms are SQLite file paths and `file:` URLs,
+`libsql://` and `https://` for libSQL, `postgres://` and `postgresql://` for
+PostgreSQL, `mysql://` and `mariadb://` for MySQL/MariaDB, and `sqlserver://`
+and `mssql://` for SQL Server. PostgreSQL libpq key-value strings and SQL
+Server ADO.NET connection strings are also accepted. MongoDB uses its
+project-specific `mongodb:` settings, not `db.url`.
+
+The cache defaults to in-memory storage. When configured with a URL, it
+accepts `valkey://`, `valkeys://`, `redis://`, and `rediss://`; a Unix socket
+uses `unix://`. Credential-bearing URLs and passwords are stored in
+`secrets.yml` and shown redacted. A database URL that cannot be parsed or
+connected does not silently fall back to another database: startup enters
+maintenance mode with the database connection reason.
+
+### Conditional cluster-join variables
 
 | Variable | Effect |
 |---|---|
-| `CACHE_DIR` | Overrides the resolved cache directory |
-| `PID_FILE` | Overrides the resolved PID file path |
+| `CLUSTER_API_KEY` | Automation-only global join key; not recommended |
+| `CLUSTER_API_SERVER` | Primary base URL for an automated join |
 
-Runtime variables are applied on every start and are never written back
-to `server.yml`:
+These are read on every start until a joining node successfully joins. They
+are then ignored. The primary node does not use `CLUSTER_API_SERVER`.
 
-| Variable | Effect |
+### Command-scoped variables
+
+| Variable | Read by |
 |---|---|
-| `DNS_PORT` | DNS UDP/TCP listener port; overrides `dns.port` at runtime |
-| `DOT_PORT` | DNS-over-TLS listener port; overrides `dns.dot.port` at runtime |
-| `DOQ_PORT` | DNS-over-QUIC listener port; overrides `dns.doq.port` at runtime |
-| `HOSTNAME` | Fallback hostname used by URL variable resolution when the OS hostname is unavailable |
-
-SMTP delivery can be configured entirely from the environment, which
-overrides `server.notifications.email.smtp.*` in `server.yml`:
-
-| Variable | Effect |
-|---|---|
-| `SMTP_HOST` | SMTP server hostname |
-| `SMTP_PORT` | SMTP server port; a non-numeric value is ignored with a warning |
-| `SMTP_USERNAME` | SMTP authentication username |
-| `SMTP_PASSWORD` | SMTP authentication password; redacted in all logs and in debug mode |
-| `SMTP_TLS` | Enable TLS; a non-boolean value is ignored with a warning |
-| `SMTP_FROM_NAME` | Display name on outgoing mail |
-| `SMTP_FROM_EMAIL` | Envelope and header From address |
-| `I2P_ENABLED` | Overrides `server.i2p.enabled` on every start |
+| `REDXT_BACKUP_PASSWORD` | `--maintenance restore` and `--maintenance backup test` |
+| `REDXT_BACKUP_PASSWORD_NEW` | `--maintenance restore` |
+| `REDXT_UPDATE_ATTEMPT` | Internal self-updater candidate process only; not an operator setting |
 
 The built-in DNS listener uses UDP and TCP on port 53 by default. It follows
 `server.listen` unless `dns.address` names a dedicated interface. Set
 `dns.enabled: false` to disable it or `dns.port` to override the standard
-port. `DNS_PORT` overrides `dns.port` at runtime and is never persisted.
+port. The listener port is configured with `dns.port`.
 The current listeners serve verified primary and secondary zones. DNS-over-
 TLS uses the shared certificate manager on port 853 by default when a usable
 certificate is configured. Set `dns.dot.address` to bind it to a dedicated
-interface, or leave it empty to inherit the DNS listener address. `DOT_PORT`
-overrides `dns.dot.port` at runtime and is never persisted. DNS-over-QUIC
+interface, or leave it empty to inherit the DNS listener address. DNS-over-QUIC
 uses the shared certificate manager and a dedicated QUIC listener on port 853
 by default when a usable certificate is configured. Set `dns.doq.address` to
 bind it to a dedicated interface, or leave it empty to inherit the DNS
-listener address. `DOQ_PORT` overrides `dns.doq.port` at runtime and is never
-persisted. DNS-over-HTTPS is available at `/dns-query` on the HTTPS listener
+listener address. DNS-over-HTTPS is available at `/dns-query` on the HTTPS listener
 (GET and POST using
 `application/dns-message`); requests must arrive over TLS or through a trusted
 proxy that reports HTTPS. DNSCrypt is not available yet.
@@ -529,13 +628,6 @@ persists the SAM destination under `{data_dir}/i2p/site/` and keeps the active
 address in runtime state. `server.i2p.expose` defaults false; set it to true
 to publish the active `.b32.i2p` address through `/api/autodiscover`.
 
-Mode and debug behavior:
-
-| Variable | Effect |
-|---|---|
-| `MODE` | `production` (default), `development`, or `debug` |
-| `DEBUG` | Enables `/debug/*`, pprof, expvar — independent of `MODE` |
-
 `--mode` and `--debug` CLI flags take precedence over their environment
 variable equivalents. Debug mode never bypasses authentication, and
 credentials (keys, tokens, passwords, secrets) are redacted in every
@@ -543,6 +635,33 @@ mode, including debug.
 
 On first run, redxt selects a random port in the 64000-64999 range if
 none is configured, and persists the chosen port to `server.yml`.
+
+## Cluster Mode
+
+In Cluster Mode, the remote database is the source of truth for shared
+settings. Each node writes those values to its generated
+`server.d/cluster.yml`; the file is refreshed after changes, at startup, and
+every five minutes. `server.yml` and hand-written drop-ins remain node-local.
+A local value for a shared key is shadowed by the generated cluster value.
+Resetting a shared key writes its default to the database; the shared row is
+not deleted. If the database is unavailable, the node uses its last generated
+cluster file in read-only mode.
+
+Secrets are synchronized separately through encrypted cluster storage. The
+database and cache connection credentials stay local to each node; the
+encryption key is provisioned through the cluster join and key-rotation
+flows.
+
+## Upgrading
+
+When only the legacy `yaml.d/` directory exists, a writable configuration
+directory renames it to `server.d/` without changing its contents. If both
+directories exist, `server.d/` is used and `yaml.d/` is ignored with a
+warning. A read-only configuration directory keeps and reads `yaml.d/` as the
+drop-in directory. Legacy configuration keys are renamed in place in the
+file where they were found. Before a writable file is changed, the server
+keeps a byte-for-byte `.bak` copy beside it; backup files are not loaded as
+configuration.
 
 ## Regular User Names
 
@@ -603,7 +722,7 @@ Tracking is omitted for Tor and I2P requests, and the endpoint returns 404 for
 overlay requests. The Simple Analytics no-script pixel is subject to the same
 consent and overlay rules.
 
-## Complete key reference
+## Reference: complete key reference
 
 This reference covers every key listed in AI.md PART 5. Types follow the
 documented default and value contract. A restart is required only for keys

@@ -36,6 +36,9 @@ func TestComponentGalleryRequiresOperatorBearerAndRendersSharedPatterns(t *testi
 		t.Fatalf("gallery headers = %v", response.Header())
 	}
 	body := response.Body.String()
+	if strings.Contains(body, `action="/server/announcements/dismiss"`) || !strings.Contains(body, `class="site-banner-close" aria-hidden="true">×</span>`) {
+		t.Fatal("gallery banner close example must be visual only")
+	}
 	for _, variant := range []string{`data-theme="dark" dir="ltr"`, `data-theme="dark" dir="rtl"`, `data-theme="light" dir="ltr"`, `data-theme="light" dir="rtl"`} {
 		if !strings.Contains(body, variant) {
 			t.Errorf("gallery is missing theme/direction variant %s", variant)

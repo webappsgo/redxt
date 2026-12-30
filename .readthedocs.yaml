@@ -1,13 +1,13 @@
 # ReadTheDocs configuration
 # https://docs.readthedocs.io/en/stable/config-file/v2.html
-# NOTE: Update os/python to latest LTS versions periodically
+# Read the Docs currently supports ubuntu-lts-latest and Python 3.14.
 
 version: 2
 
 build:
-  os: ubuntu-24.04
+  os: ubuntu-lts-latest
   tools:
-    python: "3.12"
+    python: "3.14"
 
 mkdocs:
   configuration: mkdocs.yml

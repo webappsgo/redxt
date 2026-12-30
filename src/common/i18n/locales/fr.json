@@ -2752,6 +2752,10 @@
   "admin.allowlist.not_found": "Entrée introuvable.",
   "admin.allowlist.load_error": "Impossible de charger les entrées.",
   "admin.allowlist.save_error": "Impossible d’enregistrer les entrées.",
+  "security.report_mail.subject": "Rapport de sécurité reçu",
+  "security.report_mail.acknowledgment": "Nous avons reçu votre rapport de sécurité.\nIdentifiant de suivi : {tracking_id}\nÉtat : {status_url}",
+  "security.report_mail.aes_fallback": "Corps du rapport chiffré avec AES-256-GCM (server.security.encryption_key) :\n{encrypted_body}\n\nAucune clé OpenPGP du projet n’est configurée ; ce message utilise le chiffrement de secours.",
+  "security.report_mail.admin_summary": "Un rapport de sécurité a été reçu.\nGravité : {severity}\nComposant : {component}\nIdentifiant de suivi : {tracking_id}\nConsultez Sécurité -> Rapports dans le panneau d’administration ou exportez-le avec redxt --maintenance security export {tracking_id} --output FILE.",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

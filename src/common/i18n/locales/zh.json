@@ -2738,6 +2738,10 @@
   "admin.allowlist.not_found": "未找到允许列表条目。",
   "admin.allowlist.load_error": "无法加载允许列表条目。",
   "admin.allowlist.save_error": "无法保存允许列表条目。",
+  "security.report_mail.subject": "已收到安全报告",
+  "security.report_mail.acknowledgment": "我们已收到您的安全报告。\n跟踪 ID：{tracking_id}\n状态：{status_url}",
+  "security.report_mail.aes_fallback": "使用 AES-256-GCM 加密的报告正文（server.security.encryption_key）：\n{encrypted_body}\n\n未配置项目 OpenPGP 密钥；此消息使用加密备用方案。",
+  "security.report_mail.admin_summary": "已收到安全报告。\n严重程度：{severity}\n组件：{component}\n跟踪 ID：{tracking_id}\n请在管理面板的“安全 -> 报告”中查看，或使用 redxt --maintenance security export {tracking_id} --output FILE 导出。",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

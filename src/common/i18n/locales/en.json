@@ -2752,6 +2752,10 @@
   "admin.allowlist.not_found": "Allowlist entry not found.",
   "admin.allowlist.load_error": "Could not load allowlist entries.",
   "admin.allowlist.save_error": "Could not save allowlist entries.",
+  "security.report_mail.subject": "Security report received",
+  "security.report_mail.acknowledgment": "We received your security report.\nTracking ID: {tracking_id}\nStatus: {status_url}",
+  "security.report_mail.aes_fallback": "AES-256-GCM encrypted report body (server.security.encryption_key):\n{encrypted_body}\n\nNo project OpenPGP key is configured; this message uses the encrypted fallback.",
+  "security.report_mail.admin_summary": "A security report was received.\nSeverity: {severity}\nComponent: {component}\nTracking ID: {tracking_id}\nReview Security -> Reports in the admin panel or export it with redxt --maintenance security export {tracking_id} --output FILE.",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

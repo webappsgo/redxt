@@ -2752,6 +2752,10 @@
   "admin.allowlist.not_found": "No se encontró la entrada.",
   "admin.allowlist.load_error": "No se pudieron cargar las entradas.",
   "admin.allowlist.save_error": "No se pudieron guardar las entradas.",
+  "security.report_mail.subject": "Informe de seguridad recibido",
+  "security.report_mail.acknowledgment": "Hemos recibido su informe de seguridad.\nID de seguimiento: {tracking_id}\nEstado: {status_url}",
+  "security.report_mail.aes_fallback": "Cuerpo del informe cifrado con AES-256-GCM (server.security.encryption_key):\n{encrypted_body}\n\nNo hay una clave OpenPGP del proyecto configurada; este mensaje usa el cifrado de respaldo.",
+  "security.report_mail.admin_summary": "Se recibió un informe de seguridad.\nGravedad: {severity}\nComponente: {component}\nID de seguimiento: {tracking_id}\nRevíselo en Seguridad -> Informes del panel de administración o expórtelo con redxt --maintenance security export {tracking_id} --output FILE.",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

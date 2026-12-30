@@ -2808,6 +2808,10 @@
   "admin.allowlist.not_found": "لم يتم العثور على الإدخال.",
   "admin.allowlist.load_error": "تعذر تحميل إدخالات قائمة السماح.",
   "admin.allowlist.save_error": "تعذر حفظ إدخالات قائمة السماح.",
+  "security.report_mail.subject": "تم استلام بلاغ أمني",
+  "security.report_mail.acknowledgment": "لقد استلمنا بلاغك الأمني.\nمعرّف التتبّع: {tracking_id}\nالحالة: {status_url}",
+  "security.report_mail.aes_fallback": "نص البلاغ مشفر باستخدام AES-256-GCM (server.security.encryption_key):\n{encrypted_body}\n\nلم يتم إعداد مفتاح OpenPGP للمشروع؛ تستخدم هذه الرسالة التشفير الاحتياطي.",
+  "security.report_mail.admin_summary": "تم استلام بلاغ أمني.\nالخطورة: {severity}\nالمكوّن: {component}\nمعرّف التتبّع: {tracking_id}\nراجع الأمان -> البلاغات في لوحة الإدارة أو صدّر البلاغ باستخدام redxt --maintenance security export {tracking_id} --output FILE.",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

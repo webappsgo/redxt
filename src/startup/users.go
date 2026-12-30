@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/notify"
 	"github.com/webappsgo/redxt/src/security"
@@ -72,7 +73,7 @@ func (s *Server) openUsers(adminSvc *admin.Service) (*handler.Handler, error) {
 			}
 			return s.queueWebhookEvent(ctx, notify.WebhookEvent{
 				Role: "admin", Event: event, Subject: subject,
-				Body: "A DNS zone or record configuration changed. Review the audit log in the administration panel.",
+				Body:     "A DNS zone or record configuration changed. Review the audit log in the administration panel.",
 				Severity: "info", Timestamp: time.Now().UTC(),
 			})
 		},
@@ -382,6 +383,9 @@ func securityStatusProvider(db *database.DB) func(context.Context, string, strin
 func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityReportInput) (string, bool, bool, error) {
 	s.securityMu.Lock()
 	defer s.securityMu.Unlock()
+	if !i18n.IsSupported(report.Language) {
+		report.Language = i18n.DefaultLanguage
+	}
 	cipher, err := security.NewCipher(s.Config.Server.Security.EncryptionKey, s.Config.Server.Security.EncryptionKeyVersion)
 	if err != nil {
 		return "", false, false, err
@@ -422,12 +426,17 @@ func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityRepo
 	case "medium":
 		webhookSeverity = "warning"
 	}
+	adminLanguage := s.Config.Server.I18n.DefaultLanguage
+	if !i18n.IsSupported(adminLanguage) {
+		adminLanguage = i18n.DefaultLanguage
+	}
+	mailArgs := map[string]string{"severity": report.Severity, "component": report.Component, "tracking_id": report.TrackingID}
 	notified := s.queueWebhookEvent(ctx, notify.WebhookEvent{
-		Role: "security", Event: "security.report_received", Subject: "Security report received",
-		Body:     "A security report was received. Review Security -> Reports in the admin panel or export it with redxt --maintenance security export " + report.TrackingID + " --output FILE.",
+		Role: "security", Event: "security.report_received", Subject: i18n.Translate(adminLanguage, "security.report_mail.subject"),
+		Body:     i18n.TranslateFormat(adminLanguage, "security.report_mail.admin_summary", mailArgs),
 		Severity: webhookSeverity, Tracking: report.TrackingID, Timestamp: time.Now().UTC(),
 	}) == nil && s.hasWebhookForRole("security")
-	if notice, ok := securityReportNotificationFor(report, bodyEnc, bodyAlgorithm, s.Config.Server.Contact.Admin.Email); ok {
+	if notice, ok := securityReportNotificationFor(report, bodyEnc, bodyAlgorithm, s.Config.Server.Contact.Admin.Email, adminLanguage); ok {
 		if err := s.sendContactMail(ctx, notice.Recipient, notice.Subject, notice.Body, ""); err == nil {
 			notified = true
 		}
@@ -437,7 +446,7 @@ func (s *Server) securitySubmit(ctx context.Context, report handler.SecurityRepo
 	}
 	ackSent := false
 	if json.Unmarshal([]byte(report.Contact), &researcher) == nil && researcher.Email != "" && report.StatusURL != "" {
-		body := "We received your security report. Tracking ID: " + report.TrackingID + "\nStatus: " + report.StatusURL
+		body := securityReportAcknowledgment(report.TrackingID, report.StatusURL, report.Language)
 		var contactDetails struct {
 			Email string `json:"email"`
 			GPG   string `json:"researcher_gpg"`
@@ -468,26 +477,34 @@ type securityReportNotification struct {
 	Body      string
 }
 
-func securityReportNotificationFor(report handler.SecurityReportInput, encryptedBody, algorithm, adminRecipient string) (securityReportNotification, bool) {
+func securityReportNotificationFor(report handler.SecurityReportInput, encryptedBody, algorithm, adminRecipient, language string) (securityReportNotification, bool) {
 	securityRecipient := strings.TrimSpace(report.SecurityRecipient)
 	if securityRecipient != "" {
-		body := securityReportEncryptedMessage(encryptedBody, algorithm)
-		return securityReportNotification{Recipient: securityRecipient, Subject: "Security report received", Body: body}, true
+		body := securityReportEncryptedMessage(encryptedBody, algorithm, language)
+		return securityReportNotification{Recipient: securityRecipient, Subject: i18n.Translate(language, "security.report_mail.subject"), Body: body}, true
 	}
 
 	adminRecipient = strings.TrimSpace(adminRecipient)
 	if adminRecipient == "" {
 		return securityReportNotification{}, false
 	}
-	body := "A security report was received.\nSeverity: " + report.Severity + "\nComponent: " + report.Component + "\nTracking ID: " + report.TrackingID + "\nReview Security -> Reports in the admin panel or export it with redxt --maintenance security export " + report.TrackingID + " --output FILE."
-	return securityReportNotification{Recipient: adminRecipient, Subject: "Security report received", Body: body}, true
+	body := i18n.TranslateFormat(language, "security.report_mail.admin_summary", map[string]string{
+		"severity": report.Severity, "component": report.Component, "tracking_id": report.TrackingID,
+	})
+	return securityReportNotification{Recipient: adminRecipient, Subject: i18n.Translate(language, "security.report_mail.subject"), Body: body}, true
 }
 
-func securityReportEncryptedMessage(encryptedBody, algorithm string) string {
+func securityReportEncryptedMessage(encryptedBody, algorithm, language string) string {
 	if algorithm == "pgp" {
 		return encryptedBody
 	}
-	return "AES-256-GCM encrypted report body (server.security.encryption_key):\n" + encryptedBody + "\n\nNo project OpenPGP key is configured; this message uses the encrypted fallback."
+	return i18n.TranslateFormat(language, "security.report_mail.aes_fallback", map[string]string{"encrypted_body": encryptedBody})
+}
+
+func securityReportAcknowledgment(trackingID, statusURL, language string) string {
+	return i18n.TranslateFormat(language, "security.report_mail.acknowledgment", map[string]string{
+		"tracking_id": trackingID, "status_url": statusURL,
+	})
 }
 
 func (s *Server) contactDeliver(ctx context.Context, kind, recipient, subject, body, replyTo string) error {

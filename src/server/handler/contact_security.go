@@ -570,6 +570,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 			CreditName: securityCreditName(input), CVERequested: input.CVERequested,
 			SecurityRecipient: h.securityRecipient(r),
 			StatusURL:         h.absoluteURL(r, "/server/security/report/sec_"+trackingHex+"?token="+url.QueryEscape(statusToken)),
+			Language:          i18n.LangFromRequest(r),
 		})
 		if submitErr != nil {
 			contactFail(w, api, apierror.CodeServerError, http.StatusInternalServerError)

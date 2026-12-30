@@ -52,6 +52,7 @@ type SecurityReportInput struct {
 	TokenHash         string
 	SecurityRecipient string
 	StatusURL         string
+	Language          string
 }
 
 // SecurityStatus holds the only report fields the researcher may see.

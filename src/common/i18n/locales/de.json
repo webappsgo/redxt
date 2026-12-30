@@ -2752,6 +2752,10 @@
   "admin.allowlist.not_found": "Eintrag nicht gefunden.",
   "admin.allowlist.load_error": "Einträge konnten nicht geladen werden.",
   "admin.allowlist.save_error": "Einträge konnten nicht gespeichert werden.",
+  "security.report_mail.subject": "Sicherheitsbericht eingegangen",
+  "security.report_mail.acknowledgment": "Wir haben Ihren Sicherheitsbericht erhalten.\nTracking-ID: {tracking_id}\nStatus: {status_url}",
+  "security.report_mail.aes_fallback": "Mit AES-256-GCM verschlüsselter Berichtstext (server.security.encryption_key):\n{encrypted_body}\n\nEs ist kein OpenPGP-Projektschlüssel eingerichtet; diese Nachricht verwendet die verschlüsselte Ersatzlösung.",
+  "security.report_mail.admin_summary": "Ein Sicherheitsbericht ist eingegangen.\nSchweregrad: {severity}\nKomponente: {component}\nTracking-ID: {tracking_id}\nÖffnen Sie Sicherheit -> Berichte im Administrationsbereich oder exportieren Sie den Bericht mit redxt --maintenance security export {tracking_id} --output FILE.",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

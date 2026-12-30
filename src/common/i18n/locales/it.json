@@ -2767,6 +2767,10 @@
   "admin.allowlist.not_found": "Voce non trovata.",
   "admin.allowlist.load_error": "Impossibile caricare le voci.",
   "admin.allowlist.save_error": "Impossibile salvare le voci.",
+  "security.report_mail.subject": "Segnalazione di sicurezza ricevuta",
+  "security.report_mail.acknowledgment": "Abbiamo ricevuto la tua segnalazione di sicurezza.\nID di tracciamento: {tracking_id}\nStato: {status_url}",
+  "security.report_mail.aes_fallback": "Corpo della segnalazione cifrato con AES-256-GCM (server.security.encryption_key):\n{encrypted_body}\n\nNon è configurata una chiave OpenPGP del progetto; questo messaggio usa la cifratura di fallback.",
+  "security.report_mail.admin_summary": "È stata ricevuta una segnalazione di sicurezza.\nGravità: {severity}\nComponente: {component}\nID di tracciamento: {tracking_id}\nConsulta Sicurezza -> Segnalazioni nel pannello di amministrazione oppure esporta con redxt --maintenance security export {tracking_id} --output FILE.",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

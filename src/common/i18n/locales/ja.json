@@ -2738,6 +2738,10 @@
   "admin.allowlist.not_found": "許可リストのエントリが見つかりません。",
   "admin.allowlist.load_error": "許可リストのエントリを読み込めませんでした。",
   "admin.allowlist.save_error": "許可リストのエントリを保存できませんでした。",
+  "security.report_mail.subject": "セキュリティ報告を受信しました",
+  "security.report_mail.acknowledgment": "セキュリティ報告を受け付けました。\n追跡 ID：{tracking_id}\n状態：{status_url}",
+  "security.report_mail.aes_fallback": "AES-256-GCM で暗号化された報告本文（server.security.encryption_key）：\n{encrypted_body}\n\nプロジェクトの OpenPGP 鍵が設定されていないため、このメッセージは代替暗号化を使用しています。",
+  "security.report_mail.admin_summary": "セキュリティ報告を受信しました。\n重大度：{severity}\n対象：{component}\n追跡 ID：{tracking_id}\n管理パネルの「セキュリティ -> 報告」を確認するか、redxt --maintenance security export {tracking_id} --output FILE でエクスポートしてください。",
   "admin_boot_assets": {
     "nav": "Boot assets",
     "title": "PXE boot assets",

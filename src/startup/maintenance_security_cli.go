@@ -216,7 +216,7 @@ func maintenanceSecurity(ctx context.Context, opts *cli.Options, resolved paths.
 		streams.diagnostic("security export: unsupported encrypted report format")
 		return ExitFailure
 	}
-	body = securityReportEncryptedMessage(body, algorithm)
+	body = securityReportEncryptedMessage(body, algorithm, cfg.Server.I18n.DefaultLanguage)
 	logger, err := logging.New(cfg.Logs, resolved.Logs, logging.Options{Version: "maintenance", Mode: cfg.Server.Mode, ConfigDir: filepath.Dir(resolved.ConfigFile), Loki: cfg.Metrics.Loki, SensitiveValues: cfg.RedactionValues()})
 	if err != nil {
 		streams.diagnostic("security export: open audit log: %v", err)

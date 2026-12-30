@@ -117,6 +117,17 @@ The page's form and `PATCH /api/{api_version}/server/{admin_path}/url/settings`
 apply changes without a restart. See [the configuration reference](configuration.md#url-detection)
 for defaults and validation.
 
+Network policy pages include GeoIP at `/server/{admin_path}/network/geoip` and
+blocklist management at `/server/{admin_path}/network/blocklists`. GeoIP
+controls country allow and deny lists, behavior for unknown locations and Tor
+requests, and operator-defined content restrictions. Its page shows database
+status and the scheduled update; administrators can also request an immediate
+database refresh. The blocklist page manages the built-in read-only source and
+operator-added HTTPS sources, shows rule and update status, and supports manual
+updates and an IP check. Settings control enforcement, automatic updates,
+reject-or-drop behavior, and blocked-request logging. The [API reference](api.md)
+lists the source-management and update routes.
+
 Privacy controls are at `/server/{admin_path}/privacy`. They edit the data-sale
 flag, sharing conditions, consent notice and choices, cookie descriptions,
 retention, and third-party disclosures. `stored_on_server` is displayed as a

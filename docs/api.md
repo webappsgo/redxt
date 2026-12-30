@@ -168,6 +168,18 @@ password or contact an administrator for a permanent lock.
 | POST | `/api/{api_version}/server/{admin_path}/network/i2p/validate` | Bearer operator or Server Admin token | Validate submitted I2P settings without saving; returns `valid` and field errors. |
 | POST | `/api/{api_version}/server/{admin_path}/network/i2p/restart` | Global-scope Bearer operator or Server Admin token | Restart the enabled I2P provider; returns conflict when I2P is disabled. |
 | POST | `/api/{api_version}/server/{admin_path}/network/i2p/regenerate` | Global-scope Bearer operator or Server Admin token | Replace the persisted destination and restart the eepsite; the previous `.b32.i2p` address stops working. |
+| GET | `/api/{api_version}/server/{admin_path}/network/geoip` | Bearer operator or Server Admin token | Read country rules, unknown-location and Tor behavior, content restrictions, presets, and database status. |
+| PATCH | `/api/{api_version}/server/{admin_path}/network/geoip` | Global-scope Bearer operator or Server Admin token | Partially update the GeoIP policy; country lists use uppercase ISO 3166-1 alpha-2 codes and behavior values are `allow` or `block`. |
+| POST | `/api/{api_version}/server/{admin_path}/network/geoip/update` | Global-scope Bearer operator or Server Admin token | Schedule an immediate GeoIP database refresh; returns `202`. |
+| GET | `/api/{api_version}/server/{admin_path}/network/blocklists` | Bearer operator or Server Admin token | Read blocklist settings, aggregate counts, and source status. |
+| PATCH | `/api/{api_version}/server/{admin_path}/network/blocklists` | Global-scope Bearer operator or Server Admin token | Partially update enforcement, action (`reject` or `drop`), automatic refresh, rejection message, and blocked-request logging. |
+| GET | `/api/{api_version}/server/{admin_path}/network/blocklists/stats` | Bearer operator or Server Admin token | Read aggregate blocklist statistics. |
+| GET | `/api/{api_version}/server/{admin_path}/network/blocklists/check/{ip}` | Bearer operator or Server Admin token | Check whether an IP address matches an active blocklist. |
+| POST | `/api/{api_version}/server/{admin_path}/network/blocklists/sources` | Global-scope Bearer operator or Server Admin token | Add a source with a unique lowercase ID, type (`ip` or `domain`), and HTTPS URL; format defaults to `auto` and enabled defaults to true. |
+| PATCH | `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` | Global-scope Bearer operator or Server Admin token | Update source URL, type, format, or enabled state. |
+| DELETE | `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` | Global-scope Bearer operator or Server Admin token | Remove an operator-added source. |
+| POST | `/api/{api_version}/server/{admin_path}/network/blocklists/update` | Global-scope Bearer operator or Server Admin token | Refresh all enabled sources and return per-source results; optional `force` bypasses only the freshness interval. |
+| POST | `/api/{api_version}/server/{admin_path}/network/blocklists/update/{id}` | Global-scope Bearer operator or Server Admin token | Refresh one source and return its result; optional `force` bypasses only the freshness interval. |
 | GET | `/api/{api_version}/server/{admin_path}/network/tor` | Bearer operator or Server Admin token | Read Tor status, settings, and the onion address. |
 | PATCH | `/api/{api_version}/server/{admin_path}/network/tor` | Bearer operator or Server Admin token | Validate and save Tor settings. |
 | POST | `/api/{api_version}/server/{admin_path}/network/tor/validate` | Bearer operator or Server Admin token | Validate submitted settings without saving. |
@@ -204,6 +216,15 @@ password or contact an administrator for a permanent lock.
 | POST | `/api/{api_version}/server/{admin_path}/backup/restore` | Global-scope Bearer operator or Server Admin token | Restore a named archive after verification; accepts `backup_file` and, when encrypted, `password`, then gracefully exits for service-manager restart. |
 | GET, DELETE | `/api/{api_version}/server/{admin_path}/backup/{id}` | Bearer Server Admin token for GET; global-scope token for DELETE | Read archive metadata or delete an archive; deletion of a retained incremental base returns a conflict. |
 | GET | `/api/{api_version}/server/{admin_path}/backup/{id}/download` | Bearer Server Admin token | Download the archive with private no-store caching. |
+
+Blocklist source URLs must use HTTPS and cannot resolve to private, loopback,
+link-local, or other prohibited destinations; redirects to those destinations
+are rejected. Source formats are `auto`, `plain`, `cidr`, and `hosts`, with
+`cidr` and `hosts` limited to IP sources. The built-in `firehol_level1` source
+is read-only. Adding or editing a source does not fetch it; the update routes
+fetch explicitly, and a fetch or parse failure appears as a sanitized per-source
+result. Deleting an operator-added source stops future scheduled fetches but
+keeps its last parsed data until replacement or cache expiry.
 
 The operator token can call SSL routes but is not tied to a personal admin
 account, so it cannot read or regenerate a profile token. Regeneration makes

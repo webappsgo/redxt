@@ -112,6 +112,43 @@ overlay hosts. An IP literal is accepted only when it is loopback, private, or
 assigned to one of the server's own interfaces. Invalid file values are treated
 as unset with a warning.
 
+## GeoIP and blocklists
+
+GeoIP rules are applied from `geoip.*`. The admin page is
+`/server/{admin_path}/network/geoip`; country codes use uppercase ISO 3166-1
+alpha-2 values. An empty allow list allows all countries, while a non-empty
+allow list takes precedence over the deny list. Requests with unknown locations
+and Tor requests are separately allowed or blocked. The server fails open when
+the GeoIP database is unavailable, while reporting database state in health.
+
+| Setting | Default | Purpose |
+|---|---:|---|
+| `geoip.deny_countries` | `[]` | Countries to block |
+| `geoip.allow_countries` | `[]` | Countries to allow; a non-empty list overrides the deny list |
+| `geoip.unknown_behavior` | `allow` | Behavior for a successful lookup with no country result |
+| `geoip.tor_behavior` | `allow` | Behavior for requests identified as Tor |
+| `geoip.content_restrictions` | `{}` | Operator-defined country-to-content-ID restrictions |
+| `geoip.presets` | `{}` | Named country lists for reuse in the page |
+
+`security.blocklists` controls external IP and domain lists at
+`/server/{admin_path}/network/blocklists`. The built-in `firehol_level1` IP
+source is always present and cannot be removed or disabled individually. An
+operator can add HTTPS sources in `extra_sources`; `type` is `ip` or `domain`,
+`format` is `auto`, `plain`, `cidr`, or `hosts` (the last two require IP
+sources), and `enabled` defaults to `true`. Source IDs are unique lowercase
+identifiers of up to 64 characters and cannot be `firehol_level1`. Source URLs
+cannot contain credentials or fragments and cannot resolve or redirect to
+private, loopback, link-local, or otherwise prohibited destinations.
+
+| Setting | Default | Purpose |
+|---|---:|---|
+| `security.blocklists.enabled` | `true` | Enable or disable enforcement for every source |
+| `security.blocklists.auto_update` | `true` | Enable recurring scheduled refreshes; manual refresh remains available when disabled |
+| `security.blocklists.extra_sources` | `[]` | Operator-added source entries |
+| `security.blocklists.action` | `reject` | Reject blocked requests with 403 or silently drop them |
+| `security.blocklists.reject_message` | (unset) | Optional replacement for the translated forbidden response |
+| `security.blocklists.log_blocked` | `true` | Log blocked requests |
+
 `server.auth.partial_session_ttl` controls how long a password-verified login
 may wait for its second-factor challenge. It defaults to `5m`; a non-positive
 value is reset to that default with a configuration warning. The token is

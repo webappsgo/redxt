@@ -87,6 +87,31 @@ help page. Server Admins can edit it in Pages → Help; saving writes the key to
 the file that currently supplies it, or to `server.yml` when no file overrides
 the built-in default.
 
+## URL detection
+
+`server.url_detection` controls learning from trusted-proxy requests. The
+settings can be changed on the Server Admin page at
+`/server/{admin_path}/url`; changes refresh the resolver without a restart.
+
+| Setting | Default | Purpose |
+|---|---:|---|
+| `server.url_detection.learning` | `true` | Learn host patterns from trusted-proxy requests |
+| `server.url_detection.min_samples` | `3` | Samples required before a learned host contributes to the inferred wildcard; valid range 1–1000 |
+| `server.url_detection.sample_window` | `5m` | Sample window; valid range 1 minute–24 hours |
+| `server.url_detection.log_changes` | `true` | Log detected-domain changes |
+| `server.url_detection.live_reload` | `true` | Apply learned-domain changes live |
+| `server.public_origin` | empty | Fixed origin for links built without a request, such as account activation links |
+
+`server.public_origin` is shared across cluster nodes and has no environment
+variable. When empty, links use the first valid `DOMAIN` host and the scheme
+resolved from the server's configured listeners or trusted-proxy observations.
+An explicit value must be an absolute origin with a scheme and host, may include
+a port, and cannot include a path, query, fragment, or user information. HTTPS
+is required for clearnet hosts; HTTP is accepted for loopback, private, or
+overlay hosts. An IP literal is accepted only when it is loopback, private, or
+assigned to one of the server's own interfaces. Invalid file values are treated
+as unset with a warning.
+
 `server.auth.partial_session_ttl` controls how long a password-verified login
 may wait for its second-factor challenge. It defaults to `5m`; a non-positive
 value is reset to that default with a configuration warning. The token is

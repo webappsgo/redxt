@@ -108,6 +108,15 @@ regeneration requires the page's explicit confirmation because the old
 destination stops working. The page and its forms work without JavaScript. I2P provider status is separate from the
 clearnet listener; an unavailable I2P provider does not stop the server.
 
+The URL Detection page at `/server/{admin_path}/url` edits the domain-learning
+toggles, minimum sample count, and sample window. It also shows detected domains
+and the inferred wildcard as read-only values. The `server.public_origin` field
+sets a fixed origin for links built outside a request, such as account
+activation links; when empty, the first valid `DOMAIN` host supplies the host.
+The page's form and `PATCH /api/{api_version}/server/{admin_path}/url/settings`
+apply changes without a restart. See [the configuration reference](configuration.md#url-detection)
+for defaults and validation.
+
 Privacy controls are at `/server/{admin_path}/privacy`. They edit the data-sale
 flag, sharing conditions, consent notice and choices, cookie descriptions,
 retention, and third-party disclosures. `stored_on_server` is displayed as a

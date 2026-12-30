@@ -128,6 +128,17 @@ updates and an IP check. Settings control enforcement, automatic updates,
 reject-or-drop behavior, and blocked-request logging. The [API reference](api.md)
 lists the source-management and update routes.
 
+Security controls are split across the Security Settings page at
+`/server/{admin_path}/security/settings` and Rate Limiting at
+`/server/{admin_path}/security/ratelimit`. The first edits the configured
+security policy, account lockout, IP-blocking, CORS, CSP, and HSTS settings; the
+second edits request budgets by class. The Firewall page at
+`/server/{admin_path}/security/firewall` is a read-only overview that links to
+Blocked IPs, Allowlist, and Locked Accounts. Allowlist at
+`/server/{admin_path}/security/allowlist` manages trusted IPs and CIDRs, which
+bypass blocklist, rate-limit, and GeoIP checks. The API reference lists the
+matching settings and list-management routes.
+
 Privacy controls are at `/server/{admin_path}/privacy`. They edit the data-sale
 flag, sharing conditions, consent notice and choices, cookie descriptions,
 retention, and third-party disclosures. `stored_on_server` is displayed as a

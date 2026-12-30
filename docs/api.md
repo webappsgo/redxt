@@ -180,6 +180,17 @@ password or contact an administrator for a permanent lock.
 | DELETE | `/api/{api_version}/server/{admin_path}/network/blocklists/sources/{id}` | Global-scope Bearer operator or Server Admin token | Remove an operator-added source. |
 | POST | `/api/{api_version}/server/{admin_path}/network/blocklists/update` | Global-scope Bearer operator or Server Admin token | Refresh all enabled sources and return per-source results; optional `force` bypasses only the freshness interval. |
 | POST | `/api/{api_version}/server/{admin_path}/network/blocklists/update/{id}` | Global-scope Bearer operator or Server Admin token | Refresh one source and return its result; optional `force` bypasses only the freshness interval. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/security/settings` | Bearer operator or Server Admin token; PATCH requires global scope | Read or partially update security, lockout, IP-blocking, CORS, CSP, and HSTS settings. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/security/ratelimit` | Bearer operator or Server Admin token; PATCH requires global scope | Read or update the six request-class budgets and their windows. |
+| GET | `/api/{api_version}/server/{admin_path}/security/allowlist` | Bearer operator or Server Admin token | List trusted addresses and CIDRs. |
+| POST | `/api/{api_version}/server/{admin_path}/security/allowlist` | Global-scope Bearer operator or Server Admin token | Add an address or CIDR with an optional description; normalized duplicates return `409`. |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | Global-scope Bearer operator or Server Admin token | Remove an allowlist entry by its base64url-encoded normalized CIDR ID. |
+| GET | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | Bearer operator or Server Admin token | Check whether an IP is allowlisted. |
+| GET, POST | `/api/{api_version}/server/{admin_path}/security/blocked-ips` | Bearer operator or Server Admin token; POST requires global scope | List runtime blocks or manually block an address/CIDR with an optional reason and duration. |
+| GET, PATCH, DELETE | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Bearer operator or Server Admin token; PATCH and DELETE require global scope | Read details, extend or make a block permanent, or unblock it. A CIDR path uses `_` instead of `/`. |
+| POST | `/api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` | Global-scope Bearer operator or Server Admin token | Unblock up to 500 addresses or CIDRs. |
+| GET | `/api/{api_version}/server/{admin_path}/security/blocked-ips/export` | Bearer operator or Server Admin token | Download current blocks as CSV or JSON. |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/blocked-ips/expired` | Global-scope Bearer operator or Server Admin token | Purge expired temporary blocks without deleting active, permanent, or manually released history. |
 | GET | `/api/{api_version}/server/{admin_path}/network/tor` | Bearer operator or Server Admin token | Read Tor status, settings, and the onion address. |
 | PATCH | `/api/{api_version}/server/{admin_path}/network/tor` | Bearer operator or Server Admin token | Validate and save Tor settings. |
 | POST | `/api/{api_version}/server/{admin_path}/network/tor/validate` | Bearer operator or Server Admin token | Validate submitted settings without saving. |

@@ -360,6 +360,40 @@ empty by default, which selects the built-in policy. The admin page and its
 GET/PUT/DELETE API edit or reset it; both public and admin API responses return
 the Markdown source with `{app_name}` and `{fqdn}` substituted.
 
+## Request limits and account protection
+
+The Rate Limiting page at `/server/{admin_path}/security/ratelimit` edits the
+`limit.*` request budgets. Each class window is an integer number of seconds
+from 1 to 86,400. The global burst is an additional ceiling across endpoint
+classes. `max_active_requests` may be set from 1 to 65,536; when omitted, its
+value is `max(32, min(4096, logical CPUs × 64))`.
+
+| Setting | Default | Purpose |
+|---|---:|---|
+| `limit.read.requests` / `limit.read.window` | `120` / `60` | GET and HEAD requests per IP or authenticated token |
+| `limit.write.requests` / `limit.write.window` | `10` / `60` | POST, PUT, PATCH, and DELETE requests per IP or token |
+| `limit.health.requests` / `limit.health.window` | `120` / `60` | Health and status requests per IP or token |
+| `limit.strict.requests` / `limit.strict.window` | `10` / `900` | Token issue, reveal, rotate, and revoke requests |
+| `limit.auth_failures.requests` / `limit.auth_failures.window` | `5` / `900` | Failed authentications per IP |
+| `limit.auth_failures.prefix_requests` | `20` | Failed comparisons against one token prefix across all IPs |
+| `limit.auth_failures.global_requests` | `1000` | Failed attempts server-wide |
+| `limit.file_upload.requests` / `limit.file_upload.window` | `10` / `3600` | Uploads per hour per authenticated principal and client IP |
+| `limit.global_burst` | `240` | Maximum requests per minute across endpoint classes |
+| `limit.max_body_size` | `10MB` | Largest accepted request body |
+| `limit.max_active_requests` | CPU-scaled | Optional active-request cap override |
+| `limit.read_timeout` / `limit.write_timeout` / `limit.idle_timeout` | `30s` / `30s` / `120s` | HTTP read, write, and keep-alive idle timeouts |
+
+`security.account_lockout` sets the rolling failure windows and lock lengths.
+Defaults are 5 failures in 15 minutes for a 15-minute soft lock, 10 in one
+hour for a one-hour hard lock, and 15 in 24 hours for a permanent lock.
+`security.ip_block` controls automatic IP blocks: enabled and escalation both
+default to `true`, the first block is `1h`, and the maximum is `7d`.
+`security.ip_block.history_retention_days` defaults to `90` and accepts 1–3650;
+the daily cleanup removes only released or expired history beyond that age.
+`security.allowlist` defaults to `[]` and accepts addresses or CIDRs with an
+optional description. Allowlisted clients bypass blocklist, rate-limit, and
+GeoIP checks.
+
 ## API Token Lifetimes
 
 `server.security.tokens` sets the default finite lifetime, maximum finite

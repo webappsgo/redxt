@@ -190,6 +190,13 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 		})
 	}
 	mux.HandleFunc(base+"/pages/{page}/preview", h.apiPagePreview)
+	mux.HandleFunc(base+"/web", h.apiWebSettings)
+	mux.HandleFunc(base+"/web/robots", h.apiWebRobots)
+	mux.HandleFunc(base+"/web/robots/preview", h.apiWebRobotsPreview)
+	mux.HandleFunc(base+"/web/security", h.apiWebSecurity)
+	mux.HandleFunc(base+"/web/security/preview", h.apiWebSecurityPreview)
+	mux.HandleFunc(base+"/web/well-known", h.apiWebWellKnown)
+	mux.HandleFunc(base+"/web/well-known/preview/{name}", h.apiWebWellKnownPreview)
 	mux.HandleFunc(base+"/agents", h.apiAgents)
 	mux.HandleFunc(base+"/agents/signing-key/rotate", func(w http.ResponseWriter, r *http.Request) {
 		h.apiRotateAgentSigningKey(w, r, operatorTokenHash)

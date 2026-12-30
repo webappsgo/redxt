@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -147,6 +148,9 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	}
 	publicSecurity.SetPGPProvider(securityPGPProvider(s.Paths.Config, s.ServerDB))
 	publicSecurity.SetOverlayAddresses(s.overlayAddresses)
+	if users == nil {
+		publicSecurity.SetWellKnownDataDir(s.Paths.Data)
+	}
 	adminHandler, err := s.openAdminHandler(adminSvc, users)
 	if err != nil {
 		return err
@@ -223,6 +227,33 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	}
 	if err := s.addAPIDocumentation(&routes, users); err != nil {
 		return err
+	}
+	if adminHandler != nil {
+		securityWeb := publicSecurity.SecurityWeb()
+		adminHandler.SetWellKnownPreview(func(req *http.Request, name string) (string, string, string, string, error) {
+			if name == "llms.txt" {
+				return server.PreviewLLMS(s.Config, s.URLVars, routes.APIRegistry, s.Paths.Data, req)
+			}
+			if name != "security.txt" && name != "pgp-key.asc" {
+				return "", "", "", "", http.ErrNotSupported
+			}
+			previewRequest := req.Clone(req.Context())
+			previewRequest.URL = new(url.URL)
+			*previewRequest.URL = *req.URL
+			previewRequest.URL.Path = "/.well-known/" + name
+			response := httptest.NewRecorder()
+			securityWeb.ServeHTTP(response, previewRequest)
+			result := response.Result()
+			defer result.Body.Close()
+			body, err := io.ReadAll(result.Body)
+			if err != nil {
+				return "", "", "", "", err
+			}
+			if result.StatusCode != http.StatusOK {
+				return result.Header.Get("Content-Type"), string(body), "generated", http.StatusText(result.StatusCode), fmt.Errorf("startup: %s preview returned %d", name, result.StatusCode)
+			}
+			return result.Header.Get("Content-Type"), string(body), publicSecurity.WellKnownSource(req, name), "available", nil
+		})
 	}
 
 	s.prepareRateLimitCounters()

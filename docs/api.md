@@ -216,6 +216,13 @@ password or contact an administrator for a permanent lock.
 | POST | `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | Global-scope Bearer operator or Server Admin token | Replace the token secret and return it once; its scope and expiry are preserved. |
 | GET | `/api/{api_version}/server/{admin_path}/security/locked-accounts` | Bearer operator or Server Admin token | List accounts with an active temporary or permanent lock, including account kind, numeric ID, expiry, and permanent-lock state. |
 | DELETE | `/api/{api_version}/server/{admin_path}/security/locked-accounts/{kind}/{id}` | Global-scope Bearer operator or Server Admin token | Clear a user's or admin's lockout state and failure history; `kind` is `user` or `admin`. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/web` | Bearer operator or Server Admin token; PATCH requires global scope | Read or partially update `web.cors`, the four `web.headers.clear_site_data_*` booleans, and `healthz.root.enabled`; the response includes read-only well-known status. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/web/robots` | Bearer operator or Server Admin token; PATCH requires global scope | Read or partially update `allow` and `deny` path arrays. Empty arrays clear a list; each path must start with `/` and omit query strings and fragments. |
+| GET | `/api/{api_version}/server/{admin_path}/web/robots/preview` | Bearer operator or Server Admin token | Preview the generated `robots.txt` body. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/web/security` | Bearer operator or Server Admin token; PATCH requires global scope | Read or partially update `contact`, RFC 3339 `expires`, and bare-host `keyservers`. Omitted fields remain unchanged. Contact accepts one HTTPS report URL, the current generated report-form URL (read-only if supplied), and an optional `mailto:`; an empty `mailto:` clears the email. Invalid values return `422`. |
+| GET | `/api/{api_version}/server/{admin_path}/web/security/preview` | Bearer operator or Server Admin token | Preview the rendered `security.txt` document. |
+| GET | `/api/{api_version}/server/{admin_path}/web/well-known` | Bearer operator or Server Admin token | Read supported well-known entry paths and their source and status. |
+| GET | `/api/{api_version}/server/{admin_path}/web/well-known/preview/{name}` | Bearer operator or Server Admin token | Preview one supported well-known document (`security.txt`, `llms.txt`, or `pgp-key.asc`). |
 | GET | `/api/{api_version}/server/{admin_path}/pages` | Bearer operator or Server Admin token | Read configured page content, contact-form controls, and the configured MCP help section. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/pages/{page}` | Bearer operator or Server Admin token; PATCH requires global scope | Read or update About, Privacy, Terms, Contact, or Help settings. About, Privacy, and Terms accept `{ "format": "md|html|txt", "body": "..." }` or a locale-to-body object. Contact PATCH accepts enabled/captcha/site-key/secret/success-message fields; secret values are never returned. Help edits the MCP project guide. |
 | DELETE | `/api/{api_version}/server/{admin_path}/pages/{page}` | Global-scope Bearer operator or Server Admin token | Remove an About, Privacy, or Terms override, or reset Help to its default project guide. |
@@ -508,6 +515,16 @@ above.
 | `GET` | `/api/{api_version}/server/{admin_path}/backup/settings` | Bearer token | — | Read backup settings |
 | `PATCH` | `/api/{api_version}/server/{admin_path}/backup/settings` | Bearer token | global | Update backup settings |
 | `POST` | `/api/{api_version}/server/{admin_path}/backup/test` | Bearer token | global | Verify backup archives |
+| `GET` | `/api/{api_version}/server/{admin_path}/web` | Bearer token | — | Read web settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/web` | Bearer token | global | Update web settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/web/robots` | Bearer token | — | Read robots.txt settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/web/robots` | Bearer token | global | Update robots.txt settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/web/robots/preview` | Bearer token | — | Preview robots.txt |
+| `GET` | `/api/{api_version}/server/{admin_path}/web/security` | Bearer token | — | Read security.txt settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/web/security` | Bearer token | global | Update security.txt settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/web/security/preview` | Bearer token | — | Preview security.txt |
+| `GET` | `/api/{api_version}/server/{admin_path}/web/well-known` | Bearer token | — | Read well-known status |
+| `GET` | `/api/{api_version}/server/{admin_path}/web/well-known/preview/{name}` | Bearer token | — | Preview a well-known document |
 | `GET` | `/api/{api_version}/server/{admin_path}/network/blocklists/check/{ip}` | Bearer token | — | Check an IP against server blocklists |
 | `GET` | `/api/{api_version}/server/{admin_path}/network/blocklists` | Bearer token | — | List server blocklist sources |
 | `PATCH` | `/api/{api_version}/server/{admin_path}/network/blocklists` | Bearer token | global | Update server blocklist settings |

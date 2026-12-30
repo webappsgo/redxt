@@ -244,6 +244,7 @@ type Handler struct {
 	securityEvent                     func(string, map[string]any)
 	securityPGPMetadata               func(context.Context) (string, time.Time, time.Time, bool, error)
 	securityPGPPublic                 func(context.Context) (string, error)
+	wellKnownPreview                  func(*http.Request, string) (contentType, body, source, status string, err error)
 	generateSecurityPGP               func(context.Context, string) error
 	rotateSecurityPGP                 func(context.Context, string) error
 	rotateInstallationSecret          func(context.Context, string, string, string) error
@@ -417,6 +418,12 @@ func (h *Handler) Web() http.Handler {
 	})
 }
 
+// SetWellKnownPreview installs the public-file renderer used by the read-only
+// well-known administration page and its JSON preview endpoints.
+func (h *Handler) SetWellKnownPreview(fn func(*http.Request, string) (contentType, body, source, status string, err error)) {
+	h.wellKnownPreview = fn
+}
+
 type adminPageRoute struct {
 	method  string
 	path    string
@@ -503,6 +510,13 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/branding", h.saveBrandingPage)
 	mux.HandleFunc("GET "+base+"/announcements", h.announcementsPage)
 	mux.HandleFunc("POST "+base+"/announcements", h.saveAnnouncementsPage)
+	mux.HandleFunc("GET "+base+"/web", h.webAdminIndexPage)
+	mux.HandleFunc("POST "+base+"/web", h.saveWebAdminSettingsPage)
+	mux.HandleFunc("GET "+base+"/web/robots", h.webAdminRobotsPage)
+	mux.HandleFunc("POST "+base+"/web/robots", h.saveWebAdminRobotsPage)
+	mux.HandleFunc("GET "+base+"/web/security", h.webAdminSecurityPage)
+	mux.HandleFunc("POST "+base+"/web/security", h.saveWebAdminSecurityPage)
+	mux.HandleFunc("GET "+base+"/web/well-known", h.webAdminWellKnownPage)
 	if h.regularUsers != nil {
 		mux.HandleFunc("GET "+base+"/users", h.regularUsersPage)
 		mux.HandleFunc("POST "+base+"/users", h.createRegularUserPage)

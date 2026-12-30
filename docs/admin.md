@@ -80,6 +80,15 @@ The Bearer API provides
 page GET/PATCH operations, reset, and sanitizer preview; CAPTCHA secrets are
 omitted from every response. See [the API reference](api.md) for methods and
 access scopes.
+
+The Web settings page at `/server/{admin_path}/web` controls CORS, the
+Clear-Site-Data response switches, and the optional `/healthz` alias. Its
+Robots and Security pages edit `robots.txt` and `security.txt`; the Security
+expiry uses a date picker, with a blank value keeping the rolling one-year
+default. The Well-Known page lists required and optional public files, their
+generated, config-backed, or data-directory source, availability, and exact
+rendered previews. Unknown well-known paths return `404` without a directory
+listing.
 ### Route directory
 
 All entries are `GET` routes. HTML pages require a Server Admin session, except the first-run Setup Wizard, which uses its one-time setup token. Download routes return attachments. Rows for optional features appear only when those features are enabled. Route placeholders expand according to the owning feature contract.
@@ -98,6 +107,10 @@ All entries are `GET` routes. HTML pages require a Server Admin session, except 
 | `/server/{admin_path}/users` | Users |
 | `/server/{admin_path}/ssl` | SSL/TLS |
 | `/server/{admin_path}/url` | URL Detection |
+| `/server/{admin_path}/web` | Web settings index |
+| `/server/{admin_path}/web/robots` | Robots policy |
+| `/server/{admin_path}/web/security` | Security.txt settings |
+| `/server/{admin_path}/web/well-known` | Well-known public files |
 | `/server/{admin_path}/scheduler` | Scheduler |
 | `/server/{admin_path}/email` | Email |
 | `/server/{admin_path}/logs` | Logs |
@@ -136,7 +149,6 @@ All entries are `GET` routes. HTML pages require a Server Admin session, except 
 | `/server/{admin_path}/logs/audit` | Audit Log |
 | `/server/{admin_path}/compliance` | Compliance |
 | `/server/{admin_path}/tracking` | Tracking |
-| `/server/{admin_path}/web` | Web Settings |
 | `/server/{admin_path}/announcements` | Announcements |
 | `/server/{admin_path}/footer` | Footer |
 | `/server/{admin_path}/notifications` | Notifications |

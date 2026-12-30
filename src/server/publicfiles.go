@@ -6,7 +6,9 @@ import (
 	"encoding/xml"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -60,6 +62,37 @@ func newPublicFiles(cfg *config.Config, urls *urlvars.Resolver, pages []string, 
 		includeSwagger: swagger, includeGraphQL: graphQL,
 		registry: registry, dataPath: dataPath,
 	}
+}
+
+// PreviewLLMS renders the same public document used by the well-known route.
+func PreviewLLMS(cfg *config.Config, urls *urlvars.Resolver, registry *swagger.Registry, dataPath string, r *http.Request) (contentType, body, source, status string, err error) {
+	if r == nil {
+		return "", "", "", "", fmt.Errorf("server: llms preview requires a request")
+	}
+	request := r.Clone(r.Context())
+	requestURL := *r.URL
+	request.URL = &requestURL
+	request.URL.Path = "/.well-known/llms.txt"
+	preview := newPublicFiles(cfg, urls, nil, false, false, registry, dataPath)
+	recorder := httptest.NewRecorder()
+	preview.llms(recorder, request)
+	response := recorder.Result()
+	defer response.Body.Close()
+	data, readErr := io.ReadAll(response.Body)
+	if readErr != nil {
+		return "", "", "", "", readErr
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", "", "", "", fmt.Errorf("server: llms preview returned %d", response.StatusCode)
+	}
+	source = "generated"
+	torRequest, i2pRequest := preview.overlayRequest(request)
+	if dataPath != "" && !torRequest && !i2pRequest {
+		if _, statErr := os.Stat(filepath.Join(dataPath, "web", ".well-known", "llms.txt")); statErr == nil {
+			source = "data-dir override"
+		}
+	}
+	return response.Header.Get("Content-Type"), string(data), source, "available", nil
 }
 
 var markdownLink = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)

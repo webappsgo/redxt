@@ -1054,14 +1054,18 @@ type WebUI struct {
 	Accent string `yaml:"accent"`
 }
 
-// WebHeaders controls opt-in handling of legacy browser privacy signals.
+// WebHeaders controls browser reporting and response-header behavior.
 type WebHeaders struct {
-	HonorDNT                bool    `yaml:"honor_dnt"`
-	ServerTimingInDebugOnly bool    `yaml:"server_timing_in_debug_only"`
-	NELEnabled              bool    `yaml:"nel_enabled"`
-	NELMaxAgeSeconds        int     `yaml:"nel_max_age_seconds"`
-	NELIncludeSubdomains    bool    `yaml:"nel_include_subdomains"`
-	NELSampleRate           float64 `yaml:"nel_sample_rate"`
+	ClearSiteDataOnLogout            bool    `yaml:"clear_site_data_on_logout"`
+	ClearSiteDataOnAccountDelete     bool    `yaml:"clear_site_data_on_account_delete"`
+	ClearSiteDataOnConsentWithdrawal bool    `yaml:"clear_site_data_on_consent_withdrawal"`
+	ClearSiteDataExecutionContexts   bool    `yaml:"clear_site_data_execution_contexts"`
+	HonorDNT                         bool    `yaml:"honor_dnt"`
+	ServerTimingInDebugOnly          bool    `yaml:"server_timing_in_debug_only"`
+	NELEnabled                       bool    `yaml:"nel_enabled"`
+	NELMaxAgeSeconds                 int     `yaml:"nel_max_age_seconds"`
+	NELIncludeSubdomains             bool    `yaml:"nel_include_subdomains"`
+	NELSampleRate                    float64 `yaml:"nel_sample_rate"`
 }
 
 // WebReports controls the shared anonymous browser-report rate limit.

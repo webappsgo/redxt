@@ -1,0 +1,24 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_web.security_title"}}</h1></header>
+<p>{{t "admin_web.description"}}</p>
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
+<form method="post" action="{{.Base}}/web/security" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+<label for="security-report-url">{{t "admin_web.report_url"}}</label>
+<input id="security-report-url" name="report_url" type="url" value="{{.Data.ReportURL}}" autocomplete="url" required>
+<label for="security-email">{{t "admin_web.security_email"}}</label>
+<input id="security-email" name="security_email" type="email" value="{{.Data.Email}}" autocomplete="email">
+<label for="security-keyservers">{{t "admin_web.keyservers"}}</label>
+<textarea id="security-keyservers" name="keyservers" rows="5" spellcheck="false">{{range $index, $host := .Data.Keyservers}}{{if $index}}
+{{end}}{{$host}}{{end}}</textarea>
+<label for="security-expires">{{t "admin_web.expires"}}</label>
+<input id="security-expires" name="expires" type="date" value="{{.Data.Expires}}">
+<p>{{t "admin_web.expires_help"}}</p>
+<button type="submit">{{t "admin_web.save_settings"}}</button>
+</form>
+<section aria-labelledby="security-preview-heading"><h2 id="security-preview-heading">{{t "admin_web.security_preview"}}</h2>
+<p>{{t "admin_web.security_preview_notice"}} <a href="{{if .Data.WellKnown}}{{(index .Data.WellKnown 0).URL}}{{else}}/.well-known/security.txt{{end}}">{{t "admin_web.open_security_txt"}}</a></p>
+{{if .Data.SecurityPreview}}<textarea class="long-string" rows="12" readonly>{{.Data.SecurityPreview}}</textarea>{{end}}
+<p>{{t "admin_web.security_contact_readonly"}}</p>
+</section>
+{{end}}

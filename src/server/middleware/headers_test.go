@@ -210,6 +210,9 @@ func TestSecurityHeadersHSTS(t *testing.T) {
 }
 
 func TestSecurityHeadersClearSiteData(t *testing.T) {
+	defaultOptions := HeadersOptions{CurrentWebHeaders: func() config.WebHeaders {
+		return config.DefaultConfig().Web.Headers
+	}}
 	cases := []struct {
 		name   string
 		path   string
@@ -218,7 +221,7 @@ func TestSecurityHeadersClearSiteData(t *testing.T) {
 	}{
 		{"logout", "/server/auth/logout", ValueClearSiteData, "logging out must drop the browser's local state"},
 		{"signout", "/signout", ValueClearSiteData, "the signout spelling revokes just as much as logout"},
-		{"revoke", "/api/v1/tokens/revoke", ValueClearSiteData, "revoking a token invalidates the caller's cached state"},
+		{"API revoke", "/api/v1/tokens/revoke", "", "bearer API revocation is not a browser response"},
 		{"account delete", "/account/delete", ValueClearSiteData, "a deleted account must leave nothing behind locally"},
 		{"ordinary path", "/records", "", "a normal response must not wipe the browser's storage"},
 	}
@@ -226,13 +229,34 @@ func TestSecurityHeadersClearSiteData(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			SecurityHeaders(HeadersOptions{})(okHandler).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			SecurityHeaders(defaultOptions)(okHandler).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
 
 			if got := rec.Header().Get(HeaderClearSiteData); got != tc.want {
 				t.Errorf("%s = %q, want %q: %s", HeaderClearSiteData, got, tc.want, tc.reason)
 			}
 		})
 	}
+
+	t.Run("logout toggle", func(t *testing.T) {
+		options := HeadersOptions{CurrentWebHeaders: func() config.WebHeaders {
+			return config.WebHeaders{ClearSiteDataOnLogout: false}
+		}}
+		response := httptest.NewRecorder()
+		SecurityHeaders(options)(okHandler).ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/server/auth/logout", nil))
+		if got := response.Header().Get(HeaderClearSiteData); got != "" {
+			t.Fatalf("logout Clear-Site-Data = %q, want omitted", got)
+		}
+	})
+	t.Run("execution contexts only on token revoke", func(t *testing.T) {
+		options := HeadersOptions{CurrentWebHeaders: func() config.WebHeaders {
+			return config.WebHeaders{ClearSiteDataOnLogout: true, ClearSiteDataExecutionContexts: true}
+		}}
+		response := httptest.NewRecorder()
+		SecurityHeaders(options)(okHandler).ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/server/administration/security/tokens/4/revoke", nil))
+		if got := response.Header().Get(HeaderClearSiteData); got != ValueClearSiteDataExecutionContexts {
+			t.Fatalf("token revoke Clear-Site-Data = %q, want %q", got, ValueClearSiteDataExecutionContexts)
+		}
+	})
 }
 
 func TestDefaultCSPIncludesLearnedOrigins(t *testing.T) {

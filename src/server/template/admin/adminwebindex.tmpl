@@ -1,0 +1,24 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_web.title"}}</h1></header>
+<p>{{t "admin_web.description"}}</p>
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
+<form method="post" action="{{.Base}}/web" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+<label for="web-cors">{{t "admin_web.cors_origins"}}</label>
+<input id="web-cors" name="cors" type="text" value="{{.Data.CORS}}" autocomplete="off" aria-describedby="web-cors-help">
+<small id="web-cors-help">{{t "admin_web.cors_help"}}</small>
+<fieldset><legend>{{t "admin_web.clear_site_data"}}</legend>
+<label><input type="checkbox" name="clear_site_data_on_logout" value="true" {{if .Data.ClearSiteDataLogout}}checked{{end}}> {{t "admin_web.clear_site_data_logout"}}</label>
+<label><input type="checkbox" name="clear_site_data_on_account_delete" value="true" {{if .Data.ClearSiteDataDelete}}checked{{end}}> {{t "admin_web.clear_site_data_account_delete"}}</label>
+<label><input type="checkbox" name="clear_site_data_on_consent_withdrawal" value="true" {{if .Data.ClearSiteDataConsent}}checked{{end}}> {{t "admin_web.clear_site_data_consent_withdrawal"}}</label>
+<label><input type="checkbox" name="clear_site_data_execution_contexts" value="true" {{if .Data.ClearSiteDataContexts}}checked{{end}}> {{t "admin_web.clear_site_data_execution_contexts"}}</label>
+</fieldset>
+<label><input type="checkbox" name="healthz_root_enabled" value="true" {{if .Data.RootHealthEnabled}}checked{{end}}> {{t "admin_web.root_health_enabled"}}</label>
+<button type="submit">{{t "admin_web.save_settings"}}</button>
+</form>
+<nav aria-label="{{t "admin_web.navigation"}}"><ul>
+<li><a href="{{.Base}}/web/robots">{{t "admin_web.robots_title"}}</a> — {{t "admin_web.robots_summary"}}</li>
+<li><a href="{{.Base}}/web/security">{{t "admin_web.security_title"}}</a> — {{t "admin_web.security_summary"}}</li>
+<li><a href="{{.Base}}/web/well-known">{{t "admin_web.well_known_title"}}</a> — {{t "admin_web.well_known_summary"}}</li>
+</ul></nav>
+{{end}}

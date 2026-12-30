@@ -1,0 +1,23 @@
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t "admin_web.robots_title"}}</h1></header>
+<p>{{t "admin_web.robots_description"}}</p>
+{{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
+<form method="post" action="{{.Base}}/web/robots" class="admin-form">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+<label for="robots-allow">{{t "admin_web.allow_paths"}}</label>
+<textarea id="robots-allow" name="allow" rows="8" spellcheck="false">{{range $index, $path := .Data.RobotsAllow}}{{if $index}}
+{{end}}{{$path}}{{end}}</textarea>
+<small id="robots-path-help">{{t "admin_web.robot_path_help"}}</small>
+<label for="robots-deny">{{t "admin_web.deny_paths"}}</label>
+<textarea id="robots-deny" name="deny" rows="8" spellcheck="false" aria-describedby="robots-path-help">{{range $index, $path := .Data.RobotsDeny}}{{if $index}}
+{{end}}{{$path}}{{end}}</textarea>
+<button type="submit">{{t "admin_web.save_settings"}}</button>
+</form>
+<section aria-labelledby="robots-preview-heading"><h2 id="robots-preview-heading">{{t "admin_web.robots_preview"}}</h2>
+<textarea class="long-string" rows="12" readonly aria-labelledby="robots-preview-heading">User-agent: *
+{{range .Data.RobotsAllow}}Allow: {{.}}
+{{end}}{{range .Data.RobotsDeny}}Disallow: {{.}}
+{{end}}Disallow: {{.Base}}
+Sitemap: {{.Data.SitemapURL}}</textarea>
+<p>{{t "admin_web.preview_generated"}}</p></section>
+{{end}}

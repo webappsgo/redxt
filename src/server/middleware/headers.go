@@ -71,10 +71,11 @@ const (
 	ValueCrossDomainNone = "none"
 	// ValueOriginAgentCluster opts the origin into agent clustering.
 	ValueOriginAgentCluster = "?1"
-	// ValueClearSiteData is the PART 11 Clear-Site-Data set. It omits
-	// "executionContexts" on purpose: that directive breaks back
-	// navigation, and operators who want hard isolation opt in.
-	ValueClearSiteData = `"cache", "cookies", "storage"`
+	// ValueClearSiteData is the baseline browser cleanup set. Cookies are
+	// always expired explicitly so consent and session state remain correct.
+	ValueClearSiteData = `"cache", "storage"`
+	// ValueClearSiteDataExecutionContexts reloads open application contexts.
+	ValueClearSiteDataExecutionContexts = `"cache", "storage", "executionContexts"`
 )
 
 // Cross-origin isolation defaults from the PART 11 "Security Header
@@ -109,7 +110,7 @@ const (
 // defaultRevokePaths lists the path suffixes whose responses revoke a
 // session and therefore carry Clear-Site-Data. Handlers that revoke
 // state on some other route call ClearSiteData directly.
-var defaultRevokePaths = []string{"/logout", "/signout", "/revoke", "/account/delete"}
+var defaultRevokePaths = []string{"/logout", "/signout", "/revoke", "/account/delete", "/server/consent"}
 
 // HeadersOptions configures the PART 11 security header stage.
 type HeadersOptions struct {
@@ -292,7 +293,7 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 				h.Set(HeaderHSTS, value)
 			}
 			if revokes(req) {
-				ClearSiteData(w)
+				clearSiteDataForRequest(w, req, webHeaders)
 			}
 
 			if opts.Debug && webHeaders.ServerTimingInDebugOnly {
@@ -327,6 +328,27 @@ func withoutCSPReporting(policy string) string {
 // any other endpoint that invalidates the caller's local state.
 func ClearSiteData(w http.ResponseWriter) {
 	w.Header().Set(HeaderClearSiteData, ValueClearSiteData)
+}
+
+func clearSiteDataForRequest(w http.ResponseWriter, r *http.Request, headers config.WebHeaders) {
+	if r == nil || r.URL == nil || strings.HasPrefix(r.URL.Path, "/api/") {
+		return
+	}
+	path := strings.ToLower(r.URL.Path)
+	enabled := headers.ClearSiteDataOnLogout
+	if strings.HasSuffix(path, "/account/delete") {
+		enabled = headers.ClearSiteDataOnAccountDelete
+	} else if strings.HasSuffix(path, "/server/consent") {
+		enabled = headers.ClearSiteDataOnConsentWithdrawal
+	}
+	if !enabled {
+		return
+	}
+	value := ValueClearSiteData
+	if strings.HasSuffix(path, "/revoke") && headers.ClearSiteDataExecutionContexts {
+		value = ValueClearSiteDataExecutionContexts
+	}
+	w.Header().Set(HeaderClearSiteData, value)
 }
 
 // defaultRevokes reports whether the request targets one of the

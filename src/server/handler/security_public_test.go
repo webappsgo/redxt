@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ func TestSecurityTextAndJSONUseSameContacts(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Contact.Security.Email = "security@example.test"
 	cfg.Server.Pages.Contact.Enabled = true
+	cfg.Web.Security.Expires = "2030-01-01T00:00:00Z"
 	pages, err := template.New()
 	if err != nil {
 		t.Fatalf("template.New: %v", err)
@@ -41,7 +45,7 @@ func TestSecurityTextAndJSONUseSameContacts(t *testing.T) {
 		"Contact: https://example.test/server/contact?security_id=0123456789abcdef",
 		"Contact: mailto:security@example.test",
 		"Policy: https://example.test/server/security/policy",
-		"Expires: ",
+		"Expires: 2030-01-01T00:00:00Z",
 	} {
 		if !strings.Contains(text.Body.String(), want) {
 			t.Errorf("security.txt missing %q: %s", want, text.Body.String())
@@ -91,6 +95,41 @@ func TestSecurityTextAndJSONUseSameContacts(t *testing.T) {
 		if pageJSON.Code != apiJSON.Code || pageJSON.Body.String() != apiJSON.Body.String() {
 			t.Errorf("JSON page %s = %d %q, paired API = %d %q", path, pageJSON.Code, pageJSON.Body.String(), apiJSON.Code, apiJSON.Body.String())
 		}
+	}
+}
+
+func TestSecurityTextOperatorOverrideAndHead(t *testing.T) {
+	cfg := config.DefaultConfig()
+	pages, err := template.New()
+	if err != nil {
+		t.Fatalf("template.New: %v", err)
+	}
+	h := NewPublicSecurityHandler(cfg, pages, func(context.Context, string, time.Time) (string, int64, bool, error) {
+		return "0123456789abcdef", 8, true, nil
+	}, func(context.Context) ([]SecurityThanksEntry, error) { return nil, nil }, func(*http.Request) (string, string) {
+		return "https", "https://example.test"
+	})
+	dataDir := projectScopedTempDir(t)
+	if err := os.MkdirAll(filepath.Join(dataDir, "web", ".well-known"), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	const override = "Contact: https://reports.example.test/custom\nExpires: 2030-01-01T00:00:00Z\n"
+	if err := os.WriteFile(filepath.Join(dataDir, "web", ".well-known", "security.txt"), []byte(override), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	h.SetWellKnownDataDir(dataDir)
+	get := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(get, httptest.NewRequest(http.MethodGet, "https://example.test/.well-known/security.txt", nil))
+	if get.Code != http.StatusOK || get.Body.String() != override || h.WellKnownSource(httptest.NewRequest(http.MethodGet, "https://example.test/.well-known/security.txt", nil), "security.txt") != "data-dir override" {
+		t.Fatalf("GET override = %d %q", get.Code, get.Body.String())
+	}
+	if source := h.WellKnownSource(httptest.NewRequest(http.MethodGet, "https://example.test/.well-known/pgp-key.asc", nil), "pgp-key.asc"); source != "config-backed" {
+		t.Fatalf("PGP source = %q", source)
+	}
+	head := httptest.NewRecorder()
+	h.SecurityWeb().ServeHTTP(head, httptest.NewRequest(http.MethodHead, "https://example.test/.well-known/security.txt", nil))
+	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != strconv.Itoa(len(override)) {
+		t.Fatalf("HEAD override = %d length=%q body=%q", head.Code, head.Header().Get("Content-Length"), head.Body.String())
 	}
 }
 

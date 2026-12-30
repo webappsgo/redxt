@@ -9,7 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +74,24 @@ func NewPublicSecurityHandler(cfg *config.Config, pages *template.Set, securityI
 	return &Handler{config: cfg, templates: pages, publicURLs: publicURLs, securityID: securityID, securityThanks: thanks, resolveOrigin: origin, contactNonces: make(map[string]time.Time), contactRates: make(map[string][]time.Time), contactStrikes: make(map[string][]time.Time), contactBans: make(map[string]time.Time), contactDuplicates: make(map[string]time.Time)}
 }
 
+// SetWellKnownDataDir sets the storage root for approved file-backed public documents.
+func (h *Handler) SetWellKnownDataDir(dataDir string) {
+	h.dataDir = dataDir
+}
+
+// WellKnownSource reports whether a public document is generated, config-backed, or overridden in the data directory.
+func (h *Handler) WellKnownSource(r *http.Request, name string) string {
+	switch name {
+	case "security.txt":
+		if _, ok, _ := h.securityTextOverride(r); ok {
+			return "data-dir override"
+		}
+	case "pgp-key.asc":
+		return "config-backed"
+	}
+	return "generated"
+}
+
 // SetContactProviders installs the storage and signing operations needed by
 // the public contact and vulnerability-report flow.
 func (h *Handler) SetContactProviders(submit func(context.Context, SecurityReportInput) (string, bool, bool, error), status func(context.Context, string, string, bool) (SecurityStatus, error), mac func(context.Context, string, string) (string, bool, error), issue func(context.Context) (string, string, error), verify func(context.Context, string, string) (bool, error), deliver func(context.Context, string, string, string, string, string) error, invalid func(context.Context, string, string, string) error, event func(context.Context, string, map[string]any) error, clientIP func(*http.Request) string) {
@@ -126,7 +147,9 @@ type publicPGP struct {
 func (h *Handler) SecurityWeb() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/security.txt", h.wellKnownSecurity)
+	mux.HandleFunc("HEAD /.well-known/security.txt", h.wellKnownSecurity)
 	mux.HandleFunc("GET /.well-known/pgp-key.asc", h.wellKnownPGP)
+	mux.HandleFunc("HEAD /.well-known/pgp-key.asc", h.wellKnownPGP)
 	mux.HandleFunc("GET /server/security", h.webSecurityOverview)
 	mux.HandleFunc("GET /server/security/policy", h.webSecurityPolicy)
 	mux.HandleFunc("GET /server/security/thanks", h.webSecurityThanks)
@@ -190,7 +213,12 @@ func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error
 	if email != "" {
 		contacts = append(contacts, securityContact{Type: "email", Value: "mailto:" + email})
 	}
-	expires := time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
+	expires := time.Now().UTC().AddDate(1, 0, 0)
+	if configured := strings.TrimSpace(h.config.Web.Security.Expires); configured != "" && configured != "{1year}" {
+		if parsed, parseErr := time.Parse(time.RFC3339, configured); parseErr == nil && parsed.After(time.Now().UTC()) {
+			expires = parsed
+		}
+	}
 	policy := strings.TrimSpace(h.config.Web.Security.Policy)
 	if policy == "" {
 		policy = securitypolicy.Default(h.config.Server.ApplicationName, requestHost(origin))
@@ -215,7 +243,7 @@ func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error
 		}
 	}
 	return publicSecurityPage{
-		Contacts: contacts, Expires: expires, PGPURL: origin + base + "/.well-known/pgp-key.asc", PGPAvailable: publicKey != "", Fingerprint: fingerprint,
+		Contacts: contacts, Expires: expires.UTC().Format(time.RFC3339), PGPURL: origin + base + "/.well-known/pgp-key.asc", PGPAvailable: publicKey != "", Fingerprint: fingerprint,
 		ContactEnabled: h.config.Server.Pages.Contact.Enabled,
 		Policy:         policy, PolicyHTML: policyHTML,
 		ReportURL: origin + base + "/server/contact",
@@ -248,6 +276,18 @@ func isI2POrigin(origin string) bool {
 }
 
 func (h *Handler) wellKnownSecurity(w http.ResponseWriter, r *http.Request) {
+	if body, ok, err := h.securityTextOverride(r); err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	} else if ok {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(body)
+		}
+		return
+	}
 	data, err := h.publicSecurityData(r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
@@ -255,14 +295,19 @@ func (h *Handler) wellKnownSecurity(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
+	body := strings.Builder{}
 	for _, contact := range data.Contacts {
-		_, _ = fmt.Fprintf(w, "Contact: %s\n", contact.Value)
+		fmt.Fprintf(&body, "Contact: %s\n", contact.Value)
 	}
 	if data.PGPAvailable {
-		_, _ = fmt.Fprintf(w, "# PGP fingerprint: %s\n", data.Fingerprint)
-		_, _ = fmt.Fprintf(w, "Encryption: %s\n", h.absoluteURL(r, "/.well-known/pgp-key.asc"))
+		fmt.Fprintf(&body, "# PGP fingerprint: %s\n", data.Fingerprint)
+		fmt.Fprintf(&body, "Encryption: %s\n", h.absoluteURL(r, "/.well-known/pgp-key.asc"))
 	}
-	_, _ = fmt.Fprintf(w, "Policy: %s\nExpires: %s\n", h.absoluteURL(r, "/server/security/policy"), data.Expires)
+	fmt.Fprintf(&body, "Policy: %s\nExpires: %s\n", h.absoluteURL(r, "/server/security/policy"), data.Expires)
+	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, body.String())
+	}
 }
 
 func (h *Handler) wellKnownPGP(w http.ResponseWriter, r *http.Request) {
@@ -277,7 +322,35 @@ func (h *Handler) wellKnownPGP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/pgp-keys")
 	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("Content-Length", strconv.Itoa(len(public)))
+	if r.Method == http.MethodHead {
+		return
+	}
 	_, _ = io.WriteString(w, public)
+}
+
+func (h *Handler) securityTextOverride(r *http.Request) ([]byte, bool, error) {
+	if h.dataDir == "" || r == nil {
+		return nil, false, nil
+	}
+	proto, hostname, _ := h.publicURLs.URLVars(r)
+	_ = proto
+	hostname = strings.ToLower(strings.TrimSuffix(hostname, "."))
+	if strings.HasSuffix(hostname, ".onion") || strings.HasSuffix(hostname, ".b32.i2p") {
+		return nil, false, nil
+	}
+	filename := filepath.Join(h.dataDir, "web", ".well-known", "security.txt")
+	body, err := os.ReadFile(filename)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if len(body) > 64<<10 {
+		return nil, false, fmt.Errorf("security.txt operator file exceeds 64 KiB")
+	}
+	return body, true, nil
 }
 
 func (h *Handler) webSecurityOverview(w http.ResponseWriter, r *http.Request) {

@@ -81,7 +81,6 @@ func TestSecurityTextAndJSONUseSameContacts(t *testing.T) {
 		"/server/security/policy",
 		"/server/security/thanks",
 		"/server/security/report-received?tracking_id=sec_0123456789abcdef&ack_sent=1",
-		"/server/contact/received",
 	} {
 		pageJSON := httptest.NewRecorder()
 		pageRequest := httptest.NewRequest(http.MethodGet, path, nil)

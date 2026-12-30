@@ -84,9 +84,9 @@ values.
 `/server` permanently redirects to `/server/about`. The server-rendered pages
 are available at `/server/about`, `/server/help`, `/server/help/mcp`,
 `/server/privacy`, `/server/terms`, `/server/contact`, `/server/dpo`,
-`/server/contact/received`, `/server/preferences`, and
-`/server/preferences/sync`. The contact receipt page shows the configured
-success message when the contact page is enabled. The Terms page uses the
+`/server/preferences`, and `/server/preferences/sync`. A successful contact
+submission renders the configured success message in the final POST response.
+The Terms page uses the
 built-in United States default unless an operator override is set. The public
 contact chooser and its typed forms use CSRF-protected `POST /server/contact`.
 The MCP help page shows the
@@ -782,7 +782,6 @@ above.
 | `GET` | `/api/{api_version}/server/auth/saml/{provider}` | Public | — | Begin native SAML login |
 | `GET` | `/api/{api_version}/server/auth/saml` | Public | — | List enabled SAML providers |
 | `GET` | `/api/{api_version}/cli/binaries/{filename}` | Public | — | Download a verified CLI binary |
-| `GET` | `/api/{api_version}/server/contact/received` | Public | — | Read contact form receipt |
 | `GET` | `/api/{api_version}/server/dpo` | Public | — | Read public DPO contact |
 | `GET` | `/api/{api_version}/server/healthz` | Public | — | Health check |
 | `GET` | `/api/{api_version}/server/help` | Public | — | Read public Help content |

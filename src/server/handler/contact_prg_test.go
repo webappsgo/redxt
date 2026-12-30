@@ -14,11 +14,13 @@ import (
 	"github.com/webappsgo/redxt/src/server/middleware"
 )
 
-func TestContactCompletionUsesPostRedirectGet(t *testing.T) {
+func TestContactCompletionRendersConfiguredSuccessMessage(t *testing.T) {
 	ts := newTestServer(t)
 	h := ts.handler
 	cfg := h.config
 	cfg.Server.Pages.Contact.Enabled = true
+	cfg.Server.Pages.Contact.SuccessMessage = "Configured contact receipt."
+	cfg.Server.Contact.General.Email = "general@example.test"
 	cfg.Server.Pages.Contact.Antispam.MinFillSeconds = 0
 	cfg.Server.Pages.Contact.Antispam.ReviewMinSeconds = 0
 	h.securityID = func(context.Context, string, time.Time) (string, int64, bool, error) {
@@ -26,6 +28,8 @@ func TestContactCompletionUsesPostRedirectGet(t *testing.T) {
 	}
 	macCalls := 0
 	captchaCalls := 0
+	deliveries := 0
+	var deliveredType, deliveredTo, deliveredSubject, deliveredBody, deliveredReplyTo string
 	h.SetContactProviders(nil, nil, func(context.Context, string, string) (string, bool, error) {
 		macCalls++
 		return "signature", true, nil
@@ -33,7 +37,12 @@ func TestContactCompletionUsesPostRedirectGet(t *testing.T) {
 		captchaCalls++
 		return "captcha-id", "question", nil
 	},
-		func(context.Context, string, string) (bool, error) { return true, nil }, nil, nil, nil, nil)
+		func(context.Context, string, string) (bool, error) { return true, nil },
+		func(_ context.Context, kind, to, subject, body, replyTo string) error {
+			deliveries++
+			deliveredType, deliveredTo, deliveredSubject, deliveredBody, deliveredReplyTo = kind, to, subject, body, replyTo
+			return nil
+		}, nil, nil, nil)
 	jsonRequest := httptest.NewRequest(http.MethodGet, "/server/contact?type=privacy", nil)
 	jsonRequest.Header.Set("Accept", "application/json")
 	jsonResponse := httptest.NewRecorder()
@@ -115,13 +124,47 @@ func TestContactCompletionUsesPostRedirectGet(t *testing.T) {
 	values.Set("csrf_token", field("csrf_token"))
 	values.Set("confirmed", "on")
 	completed := post(values)
-	if completed.Code != http.StatusSeeOther || completed.Header().Get("Location") != "/server/contact/received" {
-		t.Fatalf("completion response = %d, location %q; want 303 to received page", completed.Code, completed.Header().Get("Location"))
+	if completed.Code != http.StatusOK || completed.Header().Get("Location") != "" || !strings.Contains(completed.Body.String(), "Configured contact receipt.") {
+		t.Fatalf("honeypot completion response = %d, location %q: %s", completed.Code, completed.Header().Get("Location"), completed.Body.String())
 	}
-	get := httptest.NewRecorder()
-	h.SecurityWeb().ServeHTTP(get, httptest.NewRequest(http.MethodGet, completed.Header().Get("Location"), nil))
-	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), "Message received") {
-		t.Fatalf("received page response = %d: %s", get.Code, get.Body.String())
+	if deliveries != 0 {
+		t.Fatalf("honeypot completion delivered %d messages, want none", deliveries)
+	}
+
+	values.Set("step", "submit")
+	values.Set("form_token", strconv.FormatInt(time.Now().UTC().Unix(), 10)+".fedcba9876543210fedcba9876543210.signature")
+	values.Set("website", "")
+	values.Del("review_token")
+	values.Del("confirmed")
+	review = post(values)
+	if review.Code != http.StatusOK {
+		t.Fatalf("accepted contact review status = %d: %s", review.Code, review.Body.String())
+	}
+	values.Set("step", "confirm")
+	values.Set("form_token", field("form_token"))
+	values.Set("review_token", field("review_token"))
+	values.Set("csrf_token", field("csrf_token"))
+	values.Set("confirmed", "on")
+	completed = post(values)
+	if completed.Code != http.StatusOK || completed.Header().Get("Location") != "" || !strings.Contains(completed.Body.String(), "Configured contact receipt.") {
+		t.Fatalf("accepted completion response = %d, location %q: %s", completed.Code, completed.Header().Get("Location"), completed.Body.String())
+	}
+	if deliveries != 1 || deliveredType != "privacy" || deliveredTo == "" || deliveredSubject != "Privacy request" || !strings.Contains(deliveredBody, "Please review my request.") || deliveredReplyTo != "person@example.test" {
+		t.Fatalf("contact delivery count=%d type=%q to=%q subject=%q body=%q reply-to=%q", deliveries, deliveredType, deliveredTo, deliveredSubject, deliveredBody, deliveredReplyTo)
+	}
+	for name, route := range map[string]http.Handler{
+		"HTML contact receipt": h.SecurityWeb(),
+		"API contact receipt":  h.API(),
+	} {
+		path := "/server/contact/received"
+		if name == "API contact receipt" {
+			path = cfg.APIBasePath() + path
+		}
+		response := httptest.NewRecorder()
+		route.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Errorf("%s route status = %d, want 404", name, response.Code)
+		}
 	}
 	reportURL := "/server/security/report-received?tracking_id=sec_0123456789abcdef&ack_sent=1"
 	report := httptest.NewRecorder()

@@ -122,7 +122,6 @@ func (h *Handler) APIPrefixes() []string {
 		base + "/server/security",
 		base + "/server/security/report-received",
 		base + "/server/security/",
-		base + "/server/contact/received",
 		base + "/server/preferences",
 		base + "/server/preferences/",
 		base + "/server/auth/",
@@ -191,7 +190,7 @@ func (h *Handler) IsPublicPath(path string) bool {
 		if strings.HasPrefix(clean, base+"/data/") {
 			return true
 		}
-		if clean == base+"/server/about" || clean == base+"/server/help" || clean == base+"/server/help/mcp" || clean == base+"/server/privacy" || clean == base+"/server/terms" || clean == base+"/server/dpo" || clean == base+"/server/security" || clean == base+"/server/security/policy" || clean == base+"/server/security/thanks" || clean == base+"/server/security/report-received" || clean == base+"/server/contact/received" || clean == base+"/server/preferences" || clean == base+"/server/preferences/sync" || strings.HasPrefix(clean, base+"/server/preferences/sync/") {
+		if clean == base+"/server/about" || clean == base+"/server/help" || clean == base+"/server/help/mcp" || clean == base+"/server/privacy" || clean == base+"/server/terms" || clean == base+"/server/dpo" || clean == base+"/server/security" || clean == base+"/server/security/policy" || clean == base+"/server/security/thanks" || clean == base+"/server/security/report-received" || clean == base+"/server/preferences" || clean == base+"/server/preferences/sync" || strings.HasPrefix(clean, base+"/server/preferences/sync/") {
 			return true
 		}
 		if strings.HasPrefix(clean, base+"/server/auth/") {

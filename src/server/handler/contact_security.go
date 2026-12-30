@@ -131,11 +131,7 @@ func (h *Handler) webContact(w http.ResponseWriter, r *http.Request) {
 	h.renderContact(w, r, securityFormPage{Mode: "form", Form: form, CaptchaID: captchaID, CaptchaQuestion: question, AbuseEmail: h.publicAbuseEmailForRequest(r)})
 }
 
-func (h *Handler) webContactReceived(w http.ResponseWriter, r *http.Request) {
-	if wantsFrontendJSON(r) {
-		h.apiContactReceived(w, r)
-		return
-	}
+func (h *Handler) renderContactSuccess(w http.ResponseWriter, r *http.Request) {
 	if !h.config.Server.Pages.Contact.Enabled {
 		http.NotFound(w, r)
 		return
@@ -145,14 +141,6 @@ func (h *Handler) webContactReceived(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, http.StatusOK, "contactreceived", i18n.Translate(lang, "public.security.message_received"), map[string]string{
 		"Message": h.config.Server.Pages.Contact.SuccessMessage,
 	})
-}
-
-func (h *Handler) apiContactReceived(w http.ResponseWriter, r *http.Request) {
-	if !h.config.Server.Pages.Contact.Enabled {
-		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
-		return
-	}
-	_ = apierror.SendOK(w, map[string]string{"message": h.config.Server.Pages.Contact.SuccessMessage})
 }
 
 func (h *Handler) webSecurityReportReceived(w http.ResponseWriter, r *http.Request) {
@@ -509,7 +497,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 			_ = apierror.SendOK(w, map[string]string{"tracking_id": trackingID})
 			return
 		}
-		redirect(w, r, "/server/contact/received")
+		h.renderContactSuccess(w, r)
 		return
 	}
 	if input.Website != "" {
@@ -524,7 +512,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 				_ = apierror.SendOK(w, map[string]string{"message": h.config.Server.Pages.Contact.SuccessMessage})
 				return
 			}
-			redirect(w, r, "/server/contact/received")
+			h.renderContactSuccess(w, r)
 			return
 		}
 	} else {
@@ -542,7 +530,7 @@ func (h *Handler) processSecurityContact(w http.ResponseWriter, r *http.Request,
 				_ = apierror.SendOK(w, map[string]string{"message": h.config.Server.Pages.Contact.SuccessMessage})
 				return
 			}
-			redirect(w, r, "/server/contact/received")
+			h.renderContactSuccess(w, r)
 			return
 		}
 		if h.securitySubmit == nil {

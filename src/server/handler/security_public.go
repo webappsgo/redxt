@@ -157,7 +157,6 @@ func (h *Handler) SecurityWeb() http.Handler {
 	mux.HandleFunc("GET /server/security/report-received", h.webSecurityReportReceived)
 	mux.HandleFunc("GET /server/security/report/{tracking_id}", h.webSecurityReportStatus)
 	mux.HandleFunc("GET /server/contact", h.webContact)
-	mux.HandleFunc("GET /server/contact/received", h.webContactReceived)
 	mux.HandleFunc("POST /server/contact", h.webContactPost)
 	return mux
 }
@@ -171,7 +170,6 @@ func (h *Handler) SecurityAPI() http.Handler {
 	mux.HandleFunc("GET "+base+"/server/security/thanks", h.apiSecurityThanks)
 	mux.HandleFunc("GET "+base+"/server/security/report-received", h.apiSecurityReportReceived)
 	mux.HandleFunc("GET "+base+"/server/contact", h.apiContact)
-	mux.HandleFunc("GET "+base+"/server/contact/received", h.apiContactReceived)
 	mux.HandleFunc("POST "+base+"/server/contact", h.apiContactPost)
 	return h.negotiateAPI(mux)
 }

@@ -2379,11 +2379,6 @@ var apiTypes = []swagger.ObjectType{
 		},
 	},
 	{
-		Name:        "ContactReceived",
-		Description: "The configured public contact form success message.",
-		Fields:      []swagger.Field{{Name: "message", Kind: swagger.KindString, Required: true}},
-	},
-	{
 		Name:        "SecurityThanksEntry",
 		Description: "A public researcher acknowledgment.",
 		Fields: []swagger.Field{
@@ -2543,10 +2538,6 @@ func apiRoutes() []apiRoute {
 		{
 			op:      swagger.Operation{ID: "server.security.report.received", Method: "GET", Scope: swagger.ScopeAPI, Path: "/server/security/report-received", Tag: "server", Auth: swagger.AuthNone, Summary: "Read security report receipt", Description: "Returns the tracking identifier and acknowledgment status for a submitted security report.", ResponseKind: swagger.KindObject, ResponseType: "SecurityReportReceived"},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiSecurityReportReceived },
-		},
-		{
-			op:      swagger.Operation{ID: "server.contact.received", Method: "GET", Scope: swagger.ScopeAPI, Path: "/server/contact/received", Tag: "server", Auth: swagger.AuthNone, Summary: "Read contact form receipt", Description: "Returns the configured success message shown after a contact form submission.", ResponseKind: swagger.KindObject, ResponseType: "ContactReceived"},
-			handler: func(h *Handler) http.HandlerFunc { return h.apiContactReceived },
 		},
 		{
 			op:      swagger.Operation{ID: "server.preferences.sync.export", Method: "GET", Scope: swagger.ScopeAPI, Path: "/server/preferences/sync", Tag: "server", Auth: swagger.AuthNone, Summary: "Export guest preferences", Description: "Returns stateless guest preference values and their shareable URL and code.", ResponseKind: swagger.KindObject, ResponseType: "GuestPreferenceSync", Personalized: true},

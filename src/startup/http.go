@@ -244,9 +244,12 @@ func (s *Server) startHTTP(ctx context.Context) error {
 			response := httptest.NewRecorder()
 			securityWeb.ServeHTTP(response, previewRequest)
 			result := response.Result()
-			defer result.Body.Close()
 			body, err := io.ReadAll(result.Body)
 			if err != nil {
+				_ = result.Body.Close()
+				return "", "", "", "", err
+			}
+			if err := result.Body.Close(); err != nil {
 				return "", "", "", "", err
 			}
 			if result.StatusCode != http.StatusOK {

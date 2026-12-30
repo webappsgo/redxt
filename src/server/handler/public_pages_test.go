@@ -858,7 +858,7 @@ func TestServerRootRedirectsToAbout(t *testing.T) {
 func TestConsentBannerHonorsGlobalPrivacyControl(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.config.Server.Privacy.Consent.ShowUntilAcknowledged = true
-	req := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	req := httptest.NewRequest(http.MethodGet, "/server/about?lang=de", nil)
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("Sec-GPC", "1")
 	rec := httptest.NewRecorder()
@@ -867,7 +867,7 @@ func TestConsentBannerHonorsGlobalPrivacyControl(t *testing.T) {
 		t.Fatalf("GET /server/about with GPC status = %d, want %d", rec.Code, http.StatusOK)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "Global Privacy Control was detected") || strings.Contains(body, `value="accept"`) {
+	if !strings.Contains(body, "Global Privacy Control wurde erkannt.") || strings.Contains(body, "Global Privacy Control was detected") || strings.Contains(body, `value="accept"`) {
 		t.Fatalf("GPC banner does not preserve opt-out: %s", body)
 	}
 }
@@ -1582,12 +1582,12 @@ func TestGlobalPrivacyControlBlocksPreferenceCookies(t *testing.T) {
 		}
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	req = httptest.NewRequest(http.MethodGet, "/server/preferences?lang=de", nil)
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("Sec-GPC", "1")
 	rec = httptest.NewRecorder()
 	ts.mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Global Privacy Control was detected") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Global Privacy Control wurde erkannt.") || strings.Contains(rec.Body.String(), "Global Privacy Control was detected") {
 		t.Fatalf("preferences page did not show the GPC notice: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
@@ -1655,13 +1655,27 @@ func TestDNTIsOptInPrivacySignalWithoutCCPAOptOut(t *testing.T) {
 	if len(audit) == 0 || audit[0].Event != "compliance.gpc_honored" || audit[0].Details["signal"] != "dnt" {
 		t.Fatalf("DNT audit records=%+v, want a dnt signal record", audit)
 	}
-	request = httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	request = httptest.NewRequest(http.MethodGet, "/server/preferences?lang=de", nil)
 	request.Header.Set("Accept", "text/html")
 	request.Header.Set("DNT", "1")
 	response = httptest.NewRecorder()
 	ts.mux.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Do Not Track was detected") {
-		t.Fatalf("preferences page did not show the DNT notice: status=%d body=%s", response.Code, response.Body.String())
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Do Not Track wurde erkannt.") || strings.Contains(response.Body.String(), "Do Not Track was detected") {
+		t.Fatalf("preferences page did not show the translated DNT notice: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestConsentBannerLocalizesDNTNotice(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.config.Web.Headers.HonorDNT = true
+	ts.handler.config.Server.Privacy.Consent.ShowUntilAcknowledged = true
+	request := httptest.NewRequest(http.MethodGet, "/server/about?lang=de", nil)
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("DNT", "1")
+	response := httptest.NewRecorder()
+	ts.mux.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Do Not Track wurde erkannt.") || strings.Contains(response.Body.String(), "Do Not Track was detected") {
+		t.Fatalf("consent banner did not show the translated DNT notice: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 

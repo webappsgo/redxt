@@ -60,14 +60,18 @@ func safeError(item engine, err error) string {
 	return message
 }
 
-func run(item engine) error {
+func run(item engine) (returnErr error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	db, err := open(item)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil && returnErr == nil {
+			returnErr = err
+		}
+	}()
 	for {
 		if err := db.PingContext(ctx); err == nil {
 			break
@@ -82,7 +86,11 @@ func run(item engine) error {
 	if _, err := db.ExecContext(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
 		return err
 	}
-	defer db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+table)
+	defer func() {
+		if _, err := db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+table); err != nil && returnErr == nil {
+			returnErr = err
+		}
+	}()
 	create := "CREATE TABLE " + table + " (epoch " + item.integerType + " NOT NULL, happened_at " + item.timestampType + " NOT NULL, text_at " + textType(item.name) + " NOT NULL)"
 	if _, err := db.ExecContext(ctx, create); err != nil {
 		return err
@@ -122,7 +130,11 @@ func run(item engine) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		if err := rows.Close(); err != nil && returnErr == nil {
+			returnErr = err
+		}
+	}()
 	index := 0
 	for rows.Next() {
 		if index >= len(values) {
@@ -190,7 +202,7 @@ func normalizedType(item engine) string {
 	}
 }
 
-func assertColumnType(ctx context.Context, db *sql.DB, item engine, column, want string) error {
+func assertColumnType(ctx context.Context, db *sql.DB, item engine, column, want string) (returnErr error) {
 	var query string
 	switch item.name {
 	case "sqlite", "libsql":
@@ -199,7 +211,11 @@ func assertColumnType(ctx context.Context, db *sql.DB, item engine, column, want
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() {
+			if err := rows.Close(); err != nil && returnErr == nil {
+				returnErr = err
+			}
+		}()
 		for rows.Next() {
 			var ordinal, notNull, primaryKey int
 			var name, kind string

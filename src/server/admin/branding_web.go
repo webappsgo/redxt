@@ -34,7 +34,7 @@ func (h *Handler) brandingPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := h.adminBrandingData()
-	page := h.page(w, r, "Branding and SEO", data)
+	page := h.page(w, r, h.translate(w, r, "admin_branding.page_title"), data)
 	if r.URL.Query().Get("saved") == "1" {
 		page.Notice = h.translate(w, r, "admin_panel.settings_saved")
 	}
@@ -405,7 +405,7 @@ func (h *Handler) renderBrandingError(w http.ResponseWriter, r *http.Request, st
 		http.Error(w, message, status)
 		return
 	}
-	page := h.page(w, r, "Branding and SEO", data)
+	page := h.page(w, r, h.translate(w, r, "admin_branding.page_title"), data)
 	page.Error = message
 	if err := h.templates.Render(w, status, "adminbranding", page); err != nil {
 		http.Error(w, h.translate(w, r, "admin_panel.server_error"), http.StatusInternalServerError)

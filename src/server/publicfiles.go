@@ -77,10 +77,13 @@ func PreviewLLMS(cfg *config.Config, urls *urlvars.Resolver, registry *swagger.R
 	recorder := httptest.NewRecorder()
 	preview.llms(recorder, request)
 	response := recorder.Result()
-	defer response.Body.Close()
 	data, readErr := io.ReadAll(response.Body)
 	if readErr != nil {
+		_ = response.Body.Close()
 		return "", "", "", "", readErr
+	}
+	if err := response.Body.Close(); err != nil {
+		return "", "", "", "", err
 	}
 	if response.StatusCode != http.StatusOK {
 		return "", "", "", "", fmt.Errorf("server: llms preview returned %d", response.StatusCode)

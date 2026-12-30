@@ -112,6 +112,42 @@ func TestAdminBrandingAPIRejectsUnknownInvalidAndOversizedImageValues(t *testing
 	}
 }
 
+func TestAdminBrandingFormLocalizesBrandingFields(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	session := createAdmin(t, svc, setupToken)
+	h.config.Server.I18n.Enabled = true
+	request := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/branding", nil)
+	request.Header.Set("Accept-Language", "de")
+	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	response := httptest.NewRecorder()
+	h.Web().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET admin branding status=%d body=%s", response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	for _, want := range []string{
+		"Markenauftritt und SEO", "Öffentliche Identität, Suchmetadaten und Standarddesign verwalten.", "Markenauftritt", "Titel",
+		"Slogan (Standardsprache)", "Beschreibungsübersetzungen (JSON-Objekt nach Sprache)",
+		"Logo-URL, Data-URI oder Asset-Name", "Logo hochladen", "Standarddesign", "Dunkel", "Hell", "Automatisch",
+		"Suchmetadaten", "Schlüsselwörter (durch Kommas getrennt)", "OpenGraph-Bild hochladen",
+		"Alle Seiten für Suchmaschinen sperren", "OpenGraph-Tags aktivieren", "Zusammenfassung mit großem Bild",
+		"Website-Verifizierung", "Benutzerdefinierte Verifizierungs-Tags (JSON-Array)", "Markenauftritt speichern",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("German admin branding page omits %q", want)
+		}
+	}
+	for _, untranslated := range []string{
+		"Branding and SEO", "Manage the public identity", "Logo URL, data URI, or asset name",
+		"Default theme", "Search metadata", "Keywords (comma separated)", "Save branding",
+		"Tagline (default language)", "Description translations (JSON object by language)",
+	} {
+		if strings.Contains(body, untranslated) {
+			t.Errorf("German admin branding page contains untranslated label %q", untranslated)
+		}
+	}
+}
+
 func TestAdminBrandingFormStoresPrivateImageUpload(t *testing.T) {
 	h, svc, setupToken := newTestHandler(t, nil)
 	session := createAdmin(t, svc, setupToken)

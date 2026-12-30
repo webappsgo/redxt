@@ -1,7 +1,7 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "nav.settings"}}</h1></header>
 <p>{{t "admin_panel.settings_lead"}}</p>
-<p><a href="{{.Base}}/branding">Branding and SEO</a></p>
+<p><a href="{{.Base}}/branding">{{t "admin_branding.page_title"}}</a></p>
 <p><a href="{{.Base}}/url">{{t "admin_url.title"}}</a></p>
 <form method="post" action="{{.Base}}/settings" class="admin-form">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">

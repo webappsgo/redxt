@@ -1,6 +1,6 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "public.pages.preferences"}}</h1></header>
-{{if eq .Data.PrivacySignal "sec_gpc"}}<p class="notice" role="status">Global Privacy Control was detected. Optional cookies and personalized preferences remain disabled for this request.</p>{{else if eq .Data.PrivacySignal "dnt"}}<p class="notice" role="status">Do Not Track was detected. Optional cookies and personalized preferences remain disabled for this request.</p>{{end}}
+{{if eq .Data.PrivacySignal "sec_gpc"}}<p class="notice" role="status">{{t "public.privacy.gpc_notice"}}</p>{{else if eq .Data.PrivacySignal "dnt"}}<p class="notice" role="status">{{t "public.privacy.dnt_notice"}}</p>{{end}}
 <form class="section-card" method="post" action="{{.Base}}/server/preferences">
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
   <input type="hidden" name="consent_form" value="1">

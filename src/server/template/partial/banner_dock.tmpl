@@ -2,11 +2,11 @@
 {{if and .ConsentBanner (not .IsPreferencesPage)}}<section class="cookie-banner consent-banner" id="cookie-consent" aria-labelledby="consent-banner-title">
   <h2 id="consent-banner-title">{{t "public.pages.privacy"}}</h2>
   <div class="cookie-banner-content">
-    <span class="cookie-message">{{if eq .PrivacySignal "sec_gpc"}}Global Privacy Control was detected. Optional cookies remain disabled for this request.{{else if eq .PrivacySignal "dnt"}}Do Not Track was detected. Optional cookies and personalized preferences remain disabled for this request.{{else}}{{.ConsentMessage}}{{end}}{{if .ConsentPolicyURL}} <a class="policy-link" href="{{.ConsentPolicyURL}}">{{if .ConsentPolicyText}}{{.ConsentPolicyText}}{{else}}Privacy and cookie details{{end}}</a>{{end}}{{if .ShowConsentPreferences}} · <a class="policy-link" href="{{.Base}}/server/privacy#cookie-preferences" data-js-cookie-preferences>{{if .ConsentPreferencesText}}{{.ConsentPreferencesText}}{{else}}{{t "public.pages.preferences"}}{{end}}</a>{{end}}</span>
+    <span class="cookie-message">{{if eq .PrivacySignal "sec_gpc"}}{{t "public.privacy.gpc_notice"}}{{else if eq .PrivacySignal "dnt"}}{{t "public.privacy.dnt_notice"}}{{else}}{{.ConsentMessage}}{{end}}{{if .ConsentPolicyURL}} <a class="policy-link" href="{{.ConsentPolicyURL}}">{{if .ConsentPolicyText}}{{.ConsentPolicyText}}{{else}}{{t "public.pages.privacy"}}{{end}}</a>{{end}}{{if .ShowConsentPreferences}} · <a class="policy-link" href="{{.Base}}/server/privacy#cookie-preferences" data-js-cookie-preferences>{{if .ConsentPreferencesText}}{{.ConsentPreferencesText}}{{else}}{{t "public.pages.preferences"}}{{end}}</a>{{end}}</span>
     <div class="cookie-buttons"><form method="post" action="{{.Base}}/server/consent" data-consent-enhance>
       {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
-      <button class="btn btn-secondary btn-sm" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="decline"{{end}}>{{if .ConsentDeclineText}}{{.ConsentDeclineText}}{{else}}Decline optional cookies{{end}}</button>
-      {{if not .GlobalPrivacyControl}}<button class="btn btn-primary btn-sm" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="accept"{{end}}>{{if .ConsentAcceptText}}{{.ConsentAcceptText}}{{else}}Accept optional cookies{{end}}</button>{{end}}
+      <button class="btn btn-secondary btn-sm" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="decline"{{end}}>{{if .ConsentDeclineText}}{{.ConsentDeclineText}}{{else}}{{t "public.privacy.decline_optional"}}{{end}}</button>
+      {{if not .GlobalPrivacyControl}}<button class="btn btn-primary btn-sm" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="accept"{{end}}>{{if .ConsentAcceptText}}{{.ConsentAcceptText}}{{else}}{{t "public.privacy.accept_optional"}}{{end}}</button>{{end}}
     </form></div>
   </div>
 </section>{{end}}

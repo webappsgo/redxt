@@ -738,6 +738,11 @@ func (h *Handler) finishExternalUserLogin(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	name := r.PathValue("provider")
 	provider, enabled := h.oidcProvider(name)
 	if !enabled {

@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/webappsgo/redxt/src/externalauth"
 	"github.com/webappsgo/redxt/src/mode"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
@@ -37,6 +39,27 @@ func TestOIDCStartHEADDoesNotCreateExternalAuthTransaction(t *testing.T) {
 	ts.handler.oidcStart(get, getRequest)
 	if get.Code != http.StatusFound || get.Header().Get("Location") == "" {
 		t.Fatalf("OIDC start GET = %d location=%q", get.Code, get.Header().Get("Location"))
+	}
+	assertOIDCTransactionCount(t, ts, 1)
+}
+
+func TestOIDCCallbackHEADDoesNotConsumeExternalAuthTransaction(t *testing.T) {
+	ts, _, _ := newTestServerWithAdmin(t)
+	provider := newOIDCLogoutProvider(t)
+	defer provider.Close()
+	configureOIDCLogout(t, ts, provider.URL)
+
+	const state = "head-callback-state"
+	if err := externalauth.SaveTransaction(context.Background(), ts.serverDB, "oidc", "corp", state, "nonce", "verifier", 5*time.Minute); err != nil {
+		t.Fatalf("save OIDC transaction: %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodHead, "https://example.test/server/auth/oidc/corp/callback?state="+state+"&code=authorization-code", nil)
+	request.SetPathValue("provider", "corp")
+	response := httptest.NewRecorder()
+	ts.handler.oidcCallback(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("OIDC callback HEAD = %d, Allow=%q; want 405 and Allow: GET", response.Code, response.Header().Get("Allow"))
 	}
 	assertOIDCTransactionCount(t, ts, 1)
 }

@@ -18,7 +18,7 @@
 </form>
 <section aria-labelledby="security-preview-heading"><h2 id="security-preview-heading">{{t "admin_web.security_preview"}}</h2>
 <p>{{t "admin_web.security_preview_notice"}} <a href="{{if .Data.WellKnown}}{{(index .Data.WellKnown 0).URL}}{{else}}/.well-known/security.txt{{end}}">{{t "admin_web.open_security_txt"}}</a></p>
-{{if .Data.SecurityPreview}}<textarea class="long-string" rows="12" readonly>{{.Data.SecurityPreview}}</textarea>{{end}}
+{{if .Data.SecurityPreview}}<textarea class="long-string" rows="12" readonly aria-labelledby="security-preview-heading">{{.Data.SecurityPreview}}</textarea>{{end}}
 <p>{{t "admin_web.security_contact_readonly"}}</p>
 </section>
 {{end}}

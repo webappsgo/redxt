@@ -23,7 +23,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
 	"github.com/webappsgo/redxt/src/cli"
+	"github.com/webappsgo/redxt/src/security"
+	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/startup"
 )
 
@@ -39,6 +44,11 @@ func testServerWithDebug(t *testing.T) (string, string) {
 }
 
 func startTestServer(t *testing.T, debug bool) (string, string) {
+	server := startTestServerInstance(t, debug)
+	return "http://127.0.0.1:" + strconv.Itoa(server.Config.Server.Port), server.Config.Server.Token
+}
+
+func startTestServerInstance(t *testing.T, debug bool) *startup.Server {
 	t.Helper()
 	t.Setenv("DOMAIN", "redxt.example.com")
 
@@ -78,7 +88,7 @@ func startTestServer(t *testing.T, debug bool) (string, string) {
 		}
 	})
 
-	return "http://127.0.0.1:" + strconv.Itoa(server.Config.Server.Port), server.Config.Server.Token
+	return server
 }
 
 // get performs a bounded GET so a hung server fails the test instead
@@ -205,6 +215,114 @@ func TestAdminLoginPageRenders(t *testing.T) {
 	html := body(t, resp)
 	if !strings.Contains(html, "<form") {
 		t.Errorf("login page has no <form> — PART 16 requires the login flow to work without JavaScript")
+	}
+}
+
+func TestAuthenticatedWebAdminPagesRender(t *testing.T) {
+	server := startTestServerInstance(t, false)
+	service := admin.NewService(server.UsersDB, server.ServerDB)
+	setupToken, err := security.GenerateSetupToken()
+	if err != nil {
+		t.Fatalf("generate setup token: %v", err)
+	}
+	setupTokenPath := filepath.Join(server.Paths.Config, security.SetupTokenFilename)
+	if err := security.WriteSetupTokenHash(setupTokenPath, security.HashToken(setupToken)); err != nil {
+		t.Fatalf("write setup token hash: %v", err)
+	}
+	service.SetSetupTokenPath(setupTokenPath)
+	if _, err := service.CompleteSetup(context.Background(), setupToken, "layout-admin", "layout@example.test", "StrongPass!12345"); err != nil {
+		t.Fatalf("complete first-run setup: %v", err)
+	}
+	session, _, err := service.Login(context.Background(), "layout-admin", "StrongPass!12345", "127.0.0.1", "redxt-e2e")
+	if err != nil {
+		t.Fatalf("create admin session: %v", err)
+	}
+	base := "http://127.0.0.1:" + strconv.Itoa(server.Config.Server.Port)
+	pages := []string{
+		"/server/administration/web",
+		"/server/administration/web/robots",
+		"/server/administration/web/security",
+		"/server/administration/web/well-known",
+	}
+	ctx := newBrowserCtxWithTimeout(t, 10*time.Minute)
+	if err := chromedp.Run(ctx, network.SetCookie(admin.SessionCookieName(server.Config), session).WithURL(base).WithPath("/").WithHTTPOnly(true)); err != nil {
+		t.Fatalf("set authenticated admin session cookie: %v", err)
+	}
+	viewports := []struct{ width, height int64 }{
+		{320, 640}, {375, 812}, {390, 844}, {639, 800}, {640, 800},
+		{767, 900}, {768, 1024}, {820, 1180}, {1023, 768}, {1024, 768},
+		{1279, 800}, {1280, 800}, {1440, 900}, {1920, 1080},
+	}
+	for _, page := range pages {
+		for _, viewport := range viewports {
+			configurations := []struct{ theme, direction string }{{"dark", "ltr"}}
+			if viewport.width == 320 || viewport.width == 1280 {
+				configurations = []struct{ theme, direction string }{
+					{"dark", "ltr"}, {"dark", "rtl"}, {"light", "ltr"}, {"light", "rtl"},
+				}
+			}
+			for _, configuration := range configurations {
+				if err := chromedp.Run(ctx,
+					chromedp.EmulateViewport(viewport.width, viewport.height),
+					chromedp.Navigate(base+page),
+					chromedp.WaitReady("body"),
+					chromedp.Evaluate(`(() => {
+						document.documentElement.dataset.theme = "`+configuration.theme+`";
+						document.documentElement.dir = "`+configuration.direction+`";
+						document.documentElement.lang = "`+map[string]string{"ltr": "en", "rtl": "ar"}[configuration.direction]+`";
+					})()`, nil),
+				); err != nil {
+					t.Fatalf("render %s at %dx%d (%s/%s): %v", page, viewport.width, viewport.height, configuration.theme, configuration.direction, err)
+				}
+				if err := chromedp.Run(ctx, chromedp.Evaluate(axeSource, nil)); err != nil {
+					t.Fatalf("load accessibility checker for %s: %v", page, err)
+				}
+				var violations []struct {
+					ID      string `json:"id"`
+					Impact  string `json:"impact"`
+					Help    string `json:"help"`
+					Targets []struct {
+						Target []string `json:"target"`
+					} `json:"nodes"`
+				}
+				awaitPromise := func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+					return params.WithAwaitPromise(true)
+				}
+				if err := chromedp.Run(ctx, chromedp.Evaluate(`(async () => {
+					const result = await axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}});
+					return result.violations.map(item => ({
+						id: item.id, impact: item.impact, help: item.help,
+						nodes: item.nodes.map(node => ({target: node.target}))
+					}));
+				})()`, &violations, awaitPromise)); err != nil {
+					t.Fatalf("scan %s accessibility: %v", page, err)
+				}
+				for _, violation := range violations {
+					for _, node := range violation.Targets {
+						t.Errorf("%s at %dx%d (%s/%s): axe %s impact=%s %s (%s)", page, viewport.width, viewport.height, configuration.theme, configuration.direction, violation.ID, violation.Impact, violation.Help, strings.Join(node.Target, " "))
+					}
+				}
+				var result struct {
+					ScrollWidth int  `json:"scrollWidth"`
+					Width       int  `json:"width"`
+					Headings    int  `json:"headings"`
+					Main        int  `json:"main"`
+					Unnamed     bool `json:"unnamed"`
+				}
+				if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => ({
+					scrollWidth: document.documentElement.scrollWidth,
+					width: window.innerWidth,
+					headings: document.querySelectorAll('h1').length,
+					main: document.querySelectorAll('main').length,
+					unnamed: [...document.querySelectorAll('input:not([type=hidden]), textarea, select, button')].some(el => !el.labels?.length && !el.getAttribute('aria-label') && !el.getAttribute('title') && !el.textContent.trim())
+				}))()`, &result)); err != nil {
+					t.Fatalf("inspect %s at %dx%d: %v", page, viewport.width, viewport.height, err)
+				}
+				if result.ScrollWidth > result.Width || result.Headings != 1 || result.Main != 1 || result.Unnamed {
+					t.Errorf("%s at %dx%d (%s/%s): width=%d/%d h1=%d main=%d unnamed=%t", page, viewport.width, viewport.height, configuration.theme, configuration.direction, result.ScrollWidth, result.Width, result.Headings, result.Main, result.Unnamed)
+				}
+			}
+		}
 	}
 }
 

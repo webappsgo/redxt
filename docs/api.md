@@ -471,8 +471,8 @@ failures return a sanitized server error.
 
 ## Complete REST operation index
 
-The following index is generated from the shared REST operation registry used
-by request dispatch, OpenAPI, and GraphQL. Paths are canonical and include the
+The following index lists the shared REST operation registry used by request
+dispatch, OpenAPI, and GraphQL. Paths are canonical and include the
 configured API version prefix. Direct aliases and non-REST protocol routes are
 documented in their sections above.
 
@@ -530,6 +530,10 @@ documented in their sections above.
 | `GET` | `/api/{api_version}/server/auth/verify/{code}` | Public | — | Read email verification form descriptor |
 | `POST` | `/api/{api_version}/server/auth/verify` | Public | — | Verify an email address |
 | `GET` | `/api/{api_version}/users` | Bearer token | — | Read the signed-in account |
+| `GET` | `/api/{api_version}/users/avatar` | Bearer token | — | Read current avatar settings |
+| `POST` | `/api/{api_version}/users/avatar` | Bearer token | — | Upload current avatar |
+| `PATCH` | `/api/{api_version}/users/avatar` | Bearer token | — | Select current avatar source |
+| `DELETE` | `/api/{api_version}/users/avatar` | Bearer token | — | Reset current avatar to Gravatar |
 | `PATCH` | `/api/{api_version}/users` | Bearer token | — | Update the signed-in account |
 | `GET` | `/api/{api_version}/users/settings` | Bearer token | — | Read preferences |
 | `PATCH` | `/api/{api_version}/users/settings` | Bearer token | — | Write preferences |
@@ -574,6 +578,10 @@ documented in their sections above.
 | `GET` | `/api/{api_version}/users/{username}` | Public | — | Read a public profile |
 | `GET` | `/api/{api_version}/orgs` | Bearer token | — | List organizations |
 | `POST` | `/api/{api_version}/orgs` | Signed-in session | — | Create an organization |
+| `GET` | `/api/{api_version}/orgs/{slug}/avatar` | Public | — | Read visible organization avatar settings |
+| `POST` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Upload organization avatar |
+| `PATCH` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Select organization avatar source |
+| `DELETE` | `/api/{api_version}/orgs/{slug}/avatar` | Bearer token | — | Reset organization avatar to Gravatar |
 | `GET` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Read an organization |
 | `PATCH` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Update an organization profile |
 | `DELETE` | `/api/{api_version}/orgs/{slug}` | Bearer token | — | Delete an organization |
@@ -707,3 +715,23 @@ documented in their sections above.
 | `PATCH` | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Bearer token | — | Change what a domain fronts |
 | `DELETE` | `/api/{api_version}/orgs/{slug}/domains/{domain}` | Bearer token | — | Release a custom domain |
 | `POST` | `/api/{api_version}/orgs/{slug}/domains/{domain}/verify` | Bearer token | — | Prove ownership of a domain |
+| `GET` | `/api/{api_version}/users/domains` | Bearer token | — | List custom domains |
+| `POST` | `/api/{api_version}/users/domains` | Bearer token | — | Claim a custom domain |
+| `GET` | `/api/{api_version}/users/domains/{domain}` | Bearer token | — | Read a custom domain |
+| `DELETE` | `/api/{api_version}/users/domains/{domain}` | Bearer token | — | Release a custom domain |
+| `GET` | `/api/{api_version}/users/domains/{domain}/dns` | Bearer token | — | Read DNS instructions |
+| `GET` | `/api/{api_version}/users/domains/{domain}/ssl` | Bearer token | — | Read SSL status |
+| `POST` | `/api/{api_version}/users/domains/{domain}/ssl` | Bearer token | — | Configure custom-domain SSL |
+| `POST` | `/api/{api_version}/users/domains/{domain}/ssl/renew` | Bearer token | — | Renew custom-domain SSL |
+| `POST` | `/api/{api_version}/users/domains/{domain}/verify` | Bearer token | — | Verify a custom domain |
+| `GET` | `/api/{api_version}/users/agents` | Bearer token | — | List personal agents |
+| `POST` | `/api/{api_version}/users/agents` | Bearer token | — | Enroll a personal agent |
+| `POST` | `/api/{api_version}/users/agents/register` | Bearer token | — | Register personal agent |
+| `POST` | `/api/{api_version}/users/agents/heartbeat` | Bearer token | — | Report personal agent liveness |
+| `POST` | `/api/{api_version}/users/agents/report` | Bearer token | — | Submit personal agent metrics |
+| `GET` | `/api/{api_version}/users/agents/policy` | Bearer token | — | Poll personal agent instructions |
+| `GET` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Read personal agent |
+| `GET` | `/api/{api_version}/users/agents/{agent_id}/metrics` | Bearer token | — | Read personal agent metrics |
+| `POST` | `/api/{api_version}/users/agents/{agent_id}/token` | Bearer token | — | Rotate personal agent credential |
+| `PATCH` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Update personal agent assignments |
+| `DELETE` | `/api/{api_version}/users/agents/{agent_id}` | Bearer token | — | Revoke personal agent |

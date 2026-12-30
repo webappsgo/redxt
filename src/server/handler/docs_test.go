@@ -2,6 +2,9 @@ package handler
 
 import (
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -129,6 +132,38 @@ func TestEveryDocumentedRouteIsServed(t *testing.T) {
 
 		if _, pattern := mux.Handler(req); pattern == "/" {
 			t.Errorf("documented route %s %s falls through to the catch-all", rt.op.Method, rt.op.Path)
+		}
+	}
+}
+
+func TestAPIReferenceListsEveryRegisteredOperation(t *testing.T) {
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("locate test source file")
+	}
+	docPath := filepath.Join(filepath.Dir(source), "..", "..", "..", "docs", "api.md")
+	doc, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatalf("read API reference %s: %v", docPath, err)
+	}
+	content := string(doc)
+
+	authNames := map[swagger.Auth]string{
+		swagger.AuthNone:    "Public",
+		swagger.AuthBearer:  "Bearer token",
+		swagger.AuthSession: "Signed-in session",
+	}
+	for _, route := range apiRoutes() {
+		scope := route.op.RequiredTokenScope
+		if scope == "" {
+			scope = "—"
+		}
+		summary := strings.ReplaceAll(route.op.Summary, "|", "\\|")
+		summary = strings.ReplaceAll(summary, "\n", " ")
+		path := "/api/{api_version}" + route.op.Path
+		row := "| `" + route.op.Method + "` | `" + path + "` | " + authNames[route.op.Auth] + " | " + scope + " | " + summary + " |"
+		if !strings.Contains(content, row) {
+			t.Errorf("API reference is missing registered operation %s %s", route.op.Method, route.op.Path)
 		}
 	}
 }

@@ -28,6 +28,9 @@ The shared health document reports `features.tor` and `features.i2p` with
 `enabled`, `running`, `state`, `status`, and `hostname` fields; I2P also
 reports its provider. `status` is always `disabled`, `starting`, `healthy`,
 or `unavailable`, while `state` carries the operator lifecycle value.
+The hostname is empty unless the matching `server.tor.expose` or
+`server.i2p.expose` setting is enabled; disabling exposure does not change
+the overlay health status.
 `checks.dns_listener` reports whether the configured Do53 service is bound.
 Unavailable overlays degrade health without taking down the clearnet server.
 The browser health page always includes a manual `Refresh` link and a

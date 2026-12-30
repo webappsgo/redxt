@@ -606,6 +606,26 @@ func TestOverlayHealthMapping(t *testing.T) {
 	}
 }
 
+func TestPublicOverlayHostname(t *testing.T) {
+	tests := []struct {
+		name    string
+		expose  bool
+		address string
+		want    string
+	}{
+		{name: "hidden while exposure is disabled", expose: false, address: "hidden.example.onion"},
+		{name: "published while exposure is enabled", expose: true, address: "public.example.onion", want: "public.example.onion"},
+		{name: "empty address stays empty", expose: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := publicOverlayHostname(tt.expose, tt.address); got != tt.want {
+				t.Errorf("publicOverlayHostname(%t, %q) = %q, want %q", tt.expose, tt.address, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestListenURLsFallsBackToTheConfiguration covers the case where the
 // banner is drawn without a bound listener, which happens only if step
 // 18 was skipped: the configured address is still reported rather than

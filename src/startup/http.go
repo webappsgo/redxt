@@ -1070,7 +1070,7 @@ func (s *Server) refreshHealthSnapshotState(ctx context.Context, inMaintenance b
 		if service := tor.Service(); service != nil && torState == "running" {
 			if address := service.OnionAddress(); address != "" {
 				snapshot.Features.Tor.Running = true
-				snapshot.Features.Tor.Hostname = address
+				snapshot.Features.Tor.Hostname = publicOverlayHostname(s.Config.Server.Tor.Expose, address)
 			}
 		} else if torState == "running" {
 			snapshot.Features.Tor.State = "error"
@@ -1087,7 +1087,7 @@ func (s *Server) refreshHealthSnapshotState(ctx context.Context, inMaintenance b
 		if service := i2p.Service(); service != nil && i2pState == "running" {
 			if address := service.EepsiteAddress(); address != "" {
 				snapshot.Features.I2P.Running = true
-				snapshot.Features.I2P.Hostname = address
+				snapshot.Features.I2P.Hostname = publicOverlayHostname(s.Config.Server.I2P.Expose, address)
 			}
 		} else if i2pState == "running" {
 			snapshot.Features.I2P.State = "error"
@@ -1099,6 +1099,13 @@ func (s *Server) refreshHealthSnapshotState(ctx context.Context, inMaintenance b
 	s.healthSnapshotMu.Lock()
 	s.healthSnapshot = snapshot
 	s.healthSnapshotMu.Unlock()
+}
+
+func publicOverlayHostname(expose bool, address string) string {
+	if !expose {
+		return ""
+	}
+	return address
 }
 
 func (s *Server) refreshDNSHealth(ctx context.Context, snapshot *server.HealthSnapshot) {

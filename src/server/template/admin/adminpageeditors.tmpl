@@ -5,7 +5,7 @@
   <h2 id="page-editor-{{.Name}}">{{if eq .Name "about"}}{{t "admin_pages.about"}}{{else if eq .Name "privacy"}}{{t "admin_pages.privacy"}}{{else if eq .Name "terms"}}{{t "admin_pages.terms"}}{{else}}{{t "admin_pages.footer"}}{{end}}</h2>
   <form method="post" action="{{$.Base}}/pages/{{.Name}}" class="admin-form">
     <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-    {{if eq .Name "privacy"}}<fieldset><legend>Privacy preview scenario</legend><label><input type="radio" name="sold_preview" value="not_sold" checked> Data not sold</label><label><input type="radio" name="sold_preview" value="sold"> Data sold</label></fieldset>{{end}}
+    {{if eq .Name "privacy"}}<fieldset><legend>{{t "admin_privacy.preview_scenario"}}</legend><label><input type="radio" name="sold_preview" value="not_sold" checked> {{t "admin_privacy.data_not_sold"}}</label><label><input type="radio" name="sold_preview" value="sold"> {{t "admin_privacy.data_sold_preview"}}</label></fieldset>{{end}}
     {{if ne .Name "footer"}}<label for="page-format-{{.Name}}">{{t "admin_pages.format"}}
       <select id="page-format-{{.Name}}" name="format">
         <option value="md" {{if eq .Format "md"}}selected{{end}}>Markdown</option>

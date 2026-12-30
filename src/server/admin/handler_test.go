@@ -1795,16 +1795,27 @@ func TestAdminCanEditMCPHelpProjectContent(t *testing.T) {
 
 func TestAdminPageEditorsSavePreviewAndReset(t *testing.T) {
 	h, svc, setupToken := newTestHandler(t, nil)
+	h.config.Server.I18n.Enabled = true
 	sessionToken := createAdmin(t, svc, setupToken)
 	web := h.Web()
 	session := &http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken}
 	editorsPath := h.config.AdminBasePath() + "/pages"
-	get := httptest.NewRequest(http.MethodGet, editorsPath, nil)
+	get := httptest.NewRequest(http.MethodGet, editorsPath+"?lang=de", nil)
 	get.AddCookie(session)
 	getRec := httptest.NewRecorder()
 	web.ServeHTTP(getRec, get)
 	if getRec.Code != http.StatusOK || !strings.Contains(getRec.Body.String(), "page-body-about") || !strings.Contains(getRec.Body.String(), "page-body-footer") {
 		t.Fatalf("GET page editors: status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	for _, label := range []string{"Vorschau des Datenszenarios mit Verkauf", "Daten werden nicht verkauft", "Daten werden verkauft"} {
+		if !strings.Contains(getRec.Body.String(), label) {
+			t.Errorf("German page editor is missing %q", label)
+		}
+	}
+	for _, label := range []string{"Privacy preview scenario", "Data not sold", "Data sold"} {
+		if strings.Contains(getRec.Body.String(), label) {
+			t.Errorf("German page editor still contains English label %q", label)
+		}
 	}
 	post := func(path, values string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(values))

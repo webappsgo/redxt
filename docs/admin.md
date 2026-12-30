@@ -57,7 +57,8 @@ section links to its canonical page when one is registered. A personal admin
 page uses the administrator name as plain text between Dashboard and the page.
 
 The current admin panel provides the dashboard, server settings at
-`/server/{admin_path}/settings`, application name and tagline settings, and
+`/server/{admin_path}/settings`, URL detection settings at
+`/server/{admin_path}/url`, application name and tagline settings, and
 editable SSL/TLS and ACME settings at
 `/server/{admin_path}/ssl`, Tor hidden-service controls at
 `/server/{admin_path}/network/tor`, I2P eepsite status and settings at

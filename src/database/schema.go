@@ -27,8 +27,8 @@ var (
 	schemaMySQLIndex               = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b`)
 	schemaMSSQLTable               = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)`)
 	schemaMSSQLIndex               = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)`)
-	schemaMSSQLKeyDef              = regexp.MustCompile(`(?im)(^|[,(])([ \t]*)key([ \t]+)`)
-	schemaMSSQLKeyRef              = regexp.MustCompile(`(?i)([,(][ \t]*)key([ \t]*)([,)]|$)`)
+	schemaMSSQLKeyDef              = regexp.MustCompile(`(?im)(^|[,(])([ \t]*)(key|groups)([ \t]+)`)
+	schemaMSSQLKeyRef              = regexp.MustCompile(`(?i)([,(][ \t]*)(key|groups)([ \t]*)([,)]|$)`)
 	schemaMySQLTextDefault         = regexp.MustCompile(`(?i)\bDEFAULT\s+('(?:[^']|'')*')`)
 )
 
@@ -304,8 +304,8 @@ func schemaStatementForDriver(driver, statement string, indexed map[string]map[s
 			return parts[1] + " LONGTEXT"
 		})
 		statement = schemaMySQLTextDefault.ReplaceAllString(statement, "DEFAULT ($1)")
-		statement = schemaMSSQLKeyDef.ReplaceAllString(statement, "${1}${2}\x60key\x60${3}")
-		statement = schemaMSSQLKeyRef.ReplaceAllString(statement, "${1}\x60key\x60${2}${3}")
+		statement = schemaMSSQLKeyDef.ReplaceAllString(statement, "${1}${2}\x60${3}\x60${4}")
+		statement = schemaMSSQLKeyRef.ReplaceAllString(statement, "${1}\x60${2}\x60${3}${4}")
 		statement = schemaMySQLIndex.ReplaceAllString(statement, "CREATE ${1}INDEX")
 		return statement
 	}
@@ -317,8 +317,8 @@ func schemaStatementForDriver(driver, statement string, indexed map[string]map[s
 		}
 		return parts[1] + " NVARCHAR(MAX)"
 	})
-	statement = schemaMSSQLKeyDef.ReplaceAllString(statement, "${1}${2}[key]${3}")
-	statement = schemaMSSQLKeyRef.ReplaceAllString(statement, "${1}[key]${2}${3}")
+	statement = schemaMSSQLKeyDef.ReplaceAllString(statement, "${1}${2}[${3}]${4}")
+	statement = schemaMSSQLKeyRef.ReplaceAllString(statement, "${1}[${2}]${3}${4}")
 	if match := schemaMSSQLTable.FindStringSubmatch(statement); len(match) == 2 {
 		physical := match[1]
 		statement = schemaMSSQLTable.ReplaceAllString(statement, "CREATE TABLE dbo.${1}")

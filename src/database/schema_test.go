@@ -414,6 +414,7 @@ func TestSchemaStatementForDriver(t *testing.T) {
 	table := `CREATE TABLE IF NOT EXISTS items (
 		id INTEGER PRIMARY KEY,
 		key TEXT NOT NULL,
+		groups TEXT NOT NULL DEFAULT '[]',
 		label TEXT NOT NULL,
 		payload BLOB NOT NULL,
 		created_at TIMESTAMP NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -429,9 +430,9 @@ func TestSchemaStatementForDriver(t *testing.T) {
 		avoid     []string
 	}{
 		{name: "sqlite unchanged", driver: DriverSQLite, statement: table, want: []string{"id INTEGER PRIMARY KEY", "payload BLOB", "strftime('%s', 'now')"}},
-		{name: "mysql table", driver: DriverMySQL, statement: table, want: []string{"id BIGINT AUTO_INCREMENT PRIMARY KEY", "`key` VARCHAR(255)", "label VARCHAR(255)", "payload LONGBLOB", "DATETIME(6)", "UNIX_TIMESTAMP()"}, avoid: []string{"strftime"}},
+		{name: "mysql table", driver: DriverMySQL, statement: table, want: []string{"id BIGINT AUTO_INCREMENT PRIMARY KEY", "`key` VARCHAR(255)", "`groups` LONGTEXT", "label VARCHAR(255)", "payload LONGBLOB", "DATETIME(6)", "UNIX_TIMESTAMP()"}, avoid: []string{"strftime"}},
 		{name: "mysql index", driver: DriverMySQL, statement: index, want: []string{"CREATE INDEX idx_items_label ON items(label)"}, avoid: []string{"IF NOT EXISTS"}},
-		{name: "mssql table", driver: DriverMSSQL, statement: table, want: []string{"IF OBJECT_ID(N'dbo.items', N'U') IS NULL", "CREATE TABLE dbo.items", "id BIGINT IDENTITY(1,1) PRIMARY KEY", "[key] NVARCHAR(255)", "label NVARCHAR(255)", "VARBINARY(MAX)", "DATETIME2(6)", "DATEDIFF_BIG(SECOND"}, avoid: []string{"strftime", "CREATE TABLE IF NOT EXISTS"}},
+		{name: "mssql table", driver: DriverMSSQL, statement: table, want: []string{"IF OBJECT_ID(N'dbo.items', N'U') IS NULL", "CREATE TABLE dbo.items", "id BIGINT IDENTITY(1,1) PRIMARY KEY", "[key] NVARCHAR(255)", "[groups] NVARCHAR(MAX)", "label NVARCHAR(255)", "VARBINARY(MAX)", "DATETIME2(6)", "DATEDIFF_BIG(SECOND"}, avoid: []string{"strftime", "CREATE TABLE IF NOT EXISTS"}},
 		{name: "mssql index", driver: DriverMSSQL, statement: index, want: []string{"IF NOT EXISTS (SELECT 1 FROM sys.indexes", "OBJECT_ID(N'dbo.items')", "CREATE INDEX idx_items_label ON dbo.items(label)"}, avoid: []string{"CREATE INDEX IF NOT EXISTS"}},
 	}
 	for _, tt := range tests {

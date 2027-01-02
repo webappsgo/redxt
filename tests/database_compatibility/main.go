@@ -5,15 +5,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
 	"github.com/tursodatabase/libsql-client-go/libsql"
+	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
 	_ "modernc.org/sqlite"
 )
@@ -44,6 +46,143 @@ func main() {
 			fail("%s compatibility check failed: %s", item.name, safeError(item, err))
 		}
 		fmt.Printf("PASS %s timestamp and epoch compatibility\n", item.name)
+		if item.name != "sqlite" {
+			if err := runApplicationSchema(item); err != nil {
+				fail("%s application schema and reset check failed: %s", item.name, safeError(item, err))
+			}
+			fmt.Printf("PASS %s application schema and reset compatibility\n", item.name)
+		}
+	}
+}
+
+func runApplicationSchema(item engine) (returnErr error) {
+	settings, err := applicationDatabaseSettings(item)
+	if err != nil {
+		return err
+	}
+	serverDB, err := database.Open(settings, "", database.ServerDBFile, "server")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := serverDB.Close(); err != nil && returnErr == nil {
+			returnErr = err
+		}
+	}()
+	usersDB, err := database.Open(settings, "", database.UsersDBFile, "users")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := usersDB.Close(); err != nil && returnErr == nil {
+			returnErr = err
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	for _, schema := range []struct {
+		db     *database.DB
+		ensure func(context.Context, *database.DB) error
+	}{
+		{db: serverDB, ensure: database.EnsureServerSchema},
+		{db: usersDB, ensure: database.EnsureUsersSchema},
+	} {
+		if err := schema.ensure(ctx, schema.db); err != nil {
+			return err
+		}
+		if err := schema.ensure(ctx, schema.db); err != nil {
+			return fmt.Errorf("repeat schema initialization: %w", err)
+		}
+	}
+
+	const externalTable = "redxt_compat_operator_owned"
+	if _, err := serverDB.ExecContext(ctx, "DROP TABLE IF EXISTS "+externalTable); err != nil {
+		return err
+	}
+	if _, err := serverDB.ExecContext(ctx, "CREATE TABLE "+externalTable+" (id BIGINT NOT NULL PRIMARY KEY)"); err != nil {
+		return err
+	}
+	if _, err := serverDB.ExecContext(ctx, "INSERT INTO "+externalTable+" (id) VALUES (?)", int64(17)); err != nil {
+		return err
+	}
+
+	if err := database.ResetApplicationSchema(ctx, serverDB); err != nil {
+		return fmt.Errorf("reset server schema: %w", err)
+	}
+	if err := database.ResetApplicationSchema(ctx, usersDB); err != nil {
+		return fmt.Errorf("reset users schema: %w", err)
+	}
+	if err := database.ResetApplicationSchema(ctx, serverDB); err != nil {
+		return fmt.Errorf("repeat server reset: %w", err)
+	}
+	if err := database.EnsureServerSchema(ctx, serverDB); err != nil {
+		return fmt.Errorf("recreate server schema: %w", err)
+	}
+	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
+		return fmt.Errorf("recreate users schema: %w", err)
+	}
+
+	for _, check := range []struct {
+		db    *database.DB
+		table string
+	}{
+		{db: serverDB, table: "server_state"},
+		{db: usersDB, table: "admins"},
+	} {
+		query := "SELECT COUNT(*) FROM " + database.ResetTableName(check.db, check.table)
+		var count int64
+		if err := check.db.QueryRowContext(ctx, query).Scan(&count); err != nil {
+			return fmt.Errorf("read recreated %s table: %w", check.table, err)
+		}
+		if count != 0 {
+			return fmt.Errorf("recreated %s table contains %d rows", check.table, count)
+		}
+	}
+	var retained int64
+	if err := serverDB.QueryRowContext(ctx, "SELECT id FROM "+externalTable+" WHERE id = ?", int64(17)).Scan(&retained); err != nil {
+		return fmt.Errorf("read operator-owned table after reset: %w", err)
+	}
+	if retained != 17 {
+		return fmt.Errorf("operator-owned row = %d, want 17", retained)
+	}
+	if _, err := serverDB.ExecContext(ctx, "DROP TABLE "+externalTable); err != nil {
+		return err
+	}
+	return nil
+}
+
+func applicationDatabaseSettings(item engine) (config.Database, error) {
+	switch item.name {
+	case "libsql":
+		return config.Database{Type: database.DriverLibSQL, URL: item.dsn}, nil
+	case "postgres":
+		return config.Database{Type: database.DriverPostgres, URL: item.dsn}, nil
+	case "mysql", "mariadb":
+		settings, err := mysqlDriver.ParseDSN(item.dsn)
+		if err != nil {
+			return config.Database{}, errors.New("invalid MySQL compatibility connection settings")
+		}
+		host, port, err := net.SplitHostPort(settings.Addr)
+		if err != nil {
+			return config.Database{}, errors.New("invalid MySQL compatibility server address")
+		}
+		connection := &url.URL{
+			Scheme: "mysql",
+			Host:   net.JoinHostPort(host, port),
+			Path:   "/" + settings.DBName,
+		}
+		if settings.User != "" {
+			connection.User = url.UserPassword(settings.User, settings.Passwd)
+		}
+		query := connection.Query()
+		query.Set("tls", "false")
+		connection.RawQuery = query.Encode()
+		return config.Database{Type: database.DriverMySQL, URL: connection.String(), SSLMode: "disable"}, nil
+	case "mssql":
+		return config.Database{Type: database.DriverMSSQL, URL: item.dsn}, nil
+	default:
+		return config.Database{}, fmt.Errorf("application schema is unsupported for %s", item.name)
 	}
 }
 

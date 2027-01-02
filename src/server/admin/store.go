@@ -92,7 +92,7 @@ func isUniqueViolation(err error) bool {
 // adminColumns is the column list every admin read shares.
 const adminColumns = `id, username, email, email_verified, notification_email, notification_email_verified, password_hash, must_change_pw,
 	disabled, failed_logins, locked_until, permanent_locked,
-	last_login_at, created_at, updated_at, pgp_public_key, source, external_id, groups, last_sync, password_changed_at`
+	last_login_at, created_at, updated_at, pgp_public_key, source, COALESCE(external_id, ''), groups, last_sync, password_changed_at`
 
 // scanAdmin reads one row in adminColumns order. The timestamp columns
 // are scanned into any because the supported drivers disagree on
@@ -155,7 +155,7 @@ func (s *Store) CreateAdmin(ctx context.Context, a Admin) (Admin, error) {
 	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
 		`INSERT INTO admins (username, email, password_hash, must_change_pw,
 			disabled, created_at, updated_at, source, external_id, groups, last_sync, password_changed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?)`,
 		a.Username, a.Email, a.PasswordHash, boolInt(a.MustChangePassword),
 		boolInt(a.Disabled), database.FormatTime(ts), database.FormatTime(ts), adminExternalSource(a.Source), a.ExternalID, adminExternalGroups(a.Groups), adminNullableTime(a.LastSyncAt), adminPasswordChangedTime(a.PasswordChangedAt, ts))
 	if err != nil {

@@ -12,7 +12,7 @@ The product plan in IDEA.md explicitly selects these optional capabilities; impl
 
 app_reset: true
 set_by: specification
-reset_cutoff: 202701011437
+reset_cutoff: 202701020839
 
 ## Zone history contract
 

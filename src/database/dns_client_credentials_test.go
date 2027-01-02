@@ -43,6 +43,33 @@ func TestDNSClientCredentialLookupAndRevocation(t *testing.T) {
 	}
 }
 
+func TestDNSClientCredentialAbsentTransportUsesNull(t *testing.T) {
+	db := openTestDB(t)
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if err := EnsureServerSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureServerSchema: %v", err)
+	}
+	item := DNSClientCredential{ID: "dns_client_doh", Name: "DoH only", DoHTokenSHA256: strings.Repeat("a", 64), Enabled: true}
+	if err := SaveDNSClientCredential(ctx, db, item); err != nil {
+		t.Fatalf("SaveDNSClientCredential: %v", err)
+	}
+	var isNull bool
+	if err := db.QueryRowContext(ctx, `SELECT dot_certificate_sha256 IS NULL FROM dns_client_credentials WHERE id = ?`, item.ID).Scan(&isNull); err != nil {
+		t.Fatalf("read absent DoT identity: %v", err)
+	}
+	if !isNull {
+		t.Fatal("absent DoT identity was not stored as NULL")
+	}
+	items, err := ListDNSClientCredentials(ctx, db)
+	if err != nil {
+		t.Fatalf("ListDNSClientCredentials: %v", err)
+	}
+	if len(items) != 1 || items[0].DoTCertificateSHA256 != "" {
+		t.Fatalf("listed absent DoT identity = %#v, want an empty string", items)
+	}
+}
+
 func TestDNSClientGroupRequiresEnabledCredential(t *testing.T) {
 	db := openTestDB(t)
 	defer func() { _ = db.Close() }()

@@ -413,7 +413,7 @@ func (s *Service) CompleteSetupWizard(ctx context.Context, setupToken string) (A
 			FROM admins WHERE id = ?`, adminID).Scan(&admin.ID, &admin.Username, &admin.Email, &admin.PasswordHash, &admin.Disabled); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE admins SET disabled = 0, source = 'local', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, adminID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE admins SET disabled = 0, source = 'local', external_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, adminID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO tokens

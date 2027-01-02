@@ -160,14 +160,15 @@ func TestWriteResetSpecVersionReplacesInterruptedMarker(t *testing.T) {
 	}
 	cfg := DefaultConfig()
 	cfg.path = path
-	if err := cfg.WriteResetSpecVersion("0.0.202701011437"); err != nil {
+	version := InstallSpecVersion()
+	if err := cfg.WriteResetSpecVersion(version); err != nil {
 		t.Fatalf("WriteResetSpecVersion: %v", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "spec_version: \"0.0.202701011437\"") || !strings.Contains(string(data), "driver: postgres") {
+	if !strings.Contains(string(data), "spec_version: \""+version+"\"") || !strings.Contains(string(data), "driver: postgres") {
 		t.Fatalf("final reset marker lost required settings:\n%s", data)
 	}
 }

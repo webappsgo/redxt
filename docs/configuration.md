@@ -686,7 +686,7 @@ flows.
 Configuration and database formats do not migrate between specification
 versions. This project enables the application reset. When a server starts
 with a recorded `server.spec_version` below the reset cutoff
-(`202701011437`), it drops all application tables on the primary database
+(`202701020839`), it drops all application tables on the primary database
 and every cluster member. SQLite files inside the application-owned database
 directory are deleted after their tables are dropped; SQLite files in a
 configured external directory remain in place with the application tables

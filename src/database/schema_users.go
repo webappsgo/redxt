@@ -28,7 +28,7 @@ var usersCoreTables = []string{
 		locked_until   TIMESTAMP,
 		permanent_locked INTEGER NOT NULL DEFAULT 0,
 		source         TEXT NOT NULL DEFAULT 'local',
-		external_id    TEXT NOT NULL DEFAULT '',
+		external_id    TEXT,
 		groups         TEXT NOT NULL DEFAULT '[]',
 		last_sync      TIMESTAMP,
 		last_login_at  TIMESTAMP,
@@ -181,7 +181,7 @@ var usersCoreTables = []string{
 		password_changed_at TIMESTAMP,
 		must_change_pw     INTEGER NOT NULL DEFAULT 0,
 		source             TEXT NOT NULL DEFAULT 'local',
-		external_id        TEXT NOT NULL DEFAULT '',
+		external_id        TEXT,
 		groups             TEXT NOT NULL DEFAULT '[]',
 		last_sync          TIMESTAMP,
 		last_login_at      TIMESTAMP,
@@ -624,9 +624,9 @@ var usersCoreTables = []string{
 	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status, run_after)`,
 	// AI.md PART 34 — stable external identities must not depend on a mutable
-	// username or email address. Empty external_id preserves local accounts.
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_external_identity ON admins(source, external_id) WHERE source <> 'local' AND external_id <> ''`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_identity ON users(source, external_id) WHERE source <> 'local' AND external_id <> ''`,
+	// username or email address. NULL external_id preserves local accounts.
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_external_identity ON admins(source, external_id) WHERE external_id IS NOT NULL`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_identity ON users(source, external_id) WHERE external_id IS NOT NULL`,
 	// AI.md PART 11 — account lockout state introduced 2026-11-27.
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_passkeys_public_id ON admin_passkeys(public_id)`,
 }

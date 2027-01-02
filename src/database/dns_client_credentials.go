@@ -26,7 +26,7 @@ func ListDNSClientCredentials(ctx context.Context, db *DB) ([]DNSClientCredentia
 		return nil, errors.New("database: DNS client credentials require an open server database")
 	}
 	rows, cancel, err := QueryContext(ctx, db, TimeoutComplex, `
-		SELECT id, name, doh_token_sha256, dot_certificate_sha256, enabled, created_at
+		SELECT id, name, COALESCE(doh_token_sha256, ''), COALESCE(dot_certificate_sha256, ''), enabled, created_at
 		FROM dns_client_credentials ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("database: list DNS client credentials: %w", err)
@@ -129,7 +129,7 @@ func SaveDNSClientCredential(ctx context.Context, db *DB, item DNSClientCredenti
 	}
 	_, err := ExecContext(ctx, db, TimeoutWrite, `
 		INSERT INTO dns_client_credentials (id, name, doh_token_sha256, dot_certificate_sha256, enabled)
-		VALUES (?, ?, ?, ?, ?)
+		VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, doh_token_sha256=excluded.doh_token_sha256,
 			dot_certificate_sha256=excluded.dot_certificate_sha256, enabled=excluded.enabled`,
 		item.ID, item.Name, item.DoHTokenSHA256, item.DoTCertificateSHA256, boolInt(item.Enabled))
@@ -149,7 +149,7 @@ func SaveDNSClientCredentialWithDelivery(ctx context.Context, db *DB, item DNSCl
 	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO dns_client_credentials (id, name, doh_token_sha256, dot_certificate_sha256, enabled)
-			VALUES (?, ?, ?, ?, ?)
+			VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?)
 			ON CONFLICT(id) DO UPDATE SET name=excluded.name, doh_token_sha256=excluded.doh_token_sha256,
 				dot_certificate_sha256=excluded.dot_certificate_sha256, enabled=excluded.enabled`,
 			item.ID, item.Name, item.DoHTokenSHA256, item.DoTCertificateSHA256, boolInt(item.Enabled)); err != nil {

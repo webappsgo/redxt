@@ -16,7 +16,7 @@ const userColumns = `id, username, email, email_verified, notification_email,
 	password_hash, password_changed_at, must_change_pw, display_name, bio, location, website, avatar_url,
 	avatar_type, timezone, role, visibility, org_visibility, status,
 	account_status, failed_logins, locked_until, permanent_locked, last_login_at, created_at, updated_at,
-	source, external_id, groups, last_sync`
+	source, COALESCE(external_id, ''), groups, last_sync`
 
 func externalSource(value string) string {
 	if value == "" {
@@ -91,7 +91,7 @@ func (s *Store) CreateUser(ctx context.Context, u model.User) (model.User, error
 			password_hash, display_name, bio, location, website, avatar_url,
 			timezone, role, visibility, org_visibility, status, account_status,
 			password_changed_at, must_change_pw, created_at, updated_at, source, external_id, groups, last_sync)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
 		u.Username, u.Email, boolInt(u.EmailVerified), u.NotificationEmail,
 		u.PasswordHash, u.DisplayName, u.Bio, u.Location, u.Website,
 		u.AvatarURL, u.Timezone, u.Role, u.Visibility,

@@ -17,13 +17,13 @@ var serverDNSTables = []string{
 	`CREATE TABLE IF NOT EXISTS dns_client_credentials (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL UNIQUE,
-		doh_token_sha256 TEXT NOT NULL DEFAULT '',
-		dot_certificate_sha256 TEXT NOT NULL DEFAULT '',
+		doh_token_sha256 TEXT,
+		dot_certificate_sha256 TEXT,
 		enabled INTEGER NOT NULL DEFAULT 1,
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_client_credentials_doh_hash ON dns_client_credentials(doh_token_sha256) WHERE doh_token_sha256 <> ''`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_client_credentials_dot_fingerprint ON dns_client_credentials(dot_certificate_sha256) WHERE dot_certificate_sha256 <> ''`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_client_credentials_doh_hash ON dns_client_credentials(doh_token_sha256) WHERE doh_token_sha256 IS NOT NULL`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_client_credentials_dot_fingerprint ON dns_client_credentials(dot_certificate_sha256) WHERE dot_certificate_sha256 IS NOT NULL`,
 	// Agent credentials live in users.db, so token_id is a logical reference
 	// enforced by the service layer across the two database files.
 	`CREATE TABLE IF NOT EXISTS agents (

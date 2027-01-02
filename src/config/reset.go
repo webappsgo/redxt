@@ -14,7 +14,7 @@ import (
 const AppReset = true
 
 // AppResetCutoff is the latest AI.md reset cutoff embedded in this build.
-const AppResetCutoff = "202701011437"
+const AppResetCutoff = "202701020839"
 
 // AppSpecVersion is the AI.md version recorded for a new installation.
 const AppSpecVersion = "0.0.202701010244"

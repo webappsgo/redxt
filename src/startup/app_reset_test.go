@@ -96,7 +96,7 @@ func TestResetConfiguredDatabasesResetsStaleLaterConnectedStore(t *testing.T) {
 		t.Fatalf("close stale database: %v", err)
 	}
 
-	linkedFiles, reset, err := resetConfiguredDatabases(ctx, []config.Database{cfg}, dir, true, "202701011437")
+	linkedFiles, reset, err := resetConfiguredDatabases(ctx, []config.Database{cfg}, dir, true, config.AppResetCutoff)
 	if err != nil {
 		t.Fatalf("reset newly connected stale database: %v", err)
 	}

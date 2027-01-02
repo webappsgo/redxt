@@ -350,8 +350,9 @@ func TestEnsureUsersSchemaAddsExternalIdentityFields(t *testing.T) {
 		{table: "users", id: 702},
 	} {
 		var source, externalID, groups string
+		var externalIDIsNull bool
 		var lastSync any
-		query := "SELECT source, external_id, groups, last_sync FROM " + account.table + " WHERE id = ?"
+		query := "SELECT source, COALESCE(external_id, ''), external_id IS NULL, groups, last_sync FROM " + account.table + " WHERE id = ?"
 		if account.table == "admins" {
 			if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash) VALUES (?, ?, ?)`, account.id, "admin-identity", "hash"); err != nil {
 				t.Fatalf("insert admin: %v", err)
@@ -359,11 +360,18 @@ func TestEnsureUsersSchemaAddsExternalIdentityFields(t *testing.T) {
 		} else if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, ?)`, account.id, "user-identity", "identity@example.test", "hash"); err != nil {
 			t.Fatalf("insert user: %v", err)
 		}
-		if err := db.QueryRow(query, account.id).Scan(&source, &externalID, &groups, &lastSync); err != nil {
+		if err := db.QueryRow(query, account.id).Scan(&source, &externalID, &externalIDIsNull, &groups, &lastSync); err != nil {
 			t.Fatalf("read %s identity defaults: %v", account.table, err)
 		}
-		if source != "local" || externalID != "" || groups != "[]" || lastSync != nil {
-			t.Errorf("%s identity defaults = (%q, %q, %q, %v)", account.table, source, externalID, groups, lastSync)
+		if source != "local" || externalID != "" || !externalIDIsNull || groups != "[]" || lastSync != nil {
+			t.Errorf("%s identity defaults = (%q, %q, null=%t, %q, %v)", account.table, source, externalID, externalIDIsNull, groups, lastSync)
+		}
+		if account.table == "admins" {
+			if _, err := db.Exec(`INSERT INTO admins (id, username, password_hash) VALUES (707, 'admin-identity-local-2', 'hash')`); err != nil {
+				t.Errorf("insert second local admin: %v", err)
+			}
+		} else if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (708, 'user-identity-local-2', 'identity-local-2@example.test', 'hash')`); err != nil {
+			t.Errorf("insert second local user: %v", err)
 		}
 	}
 	for _, insert := range []string{
@@ -470,6 +478,35 @@ func TestMySQLTimestampDefaultsMatchColumnPrecision(t *testing.T) {
 	got := schemaStatementForDriver(DriverMySQL, table, schemaIndexedColumns([]string{table}))
 	if !strings.Contains(got, "created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)") {
 		t.Fatalf("converted timestamp default does not match column precision: %s", got)
+	}
+}
+
+func TestMySQLNullableUniqueIndexesUseNullSemantics(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		statement string
+		want      string
+	}{
+		{
+			name:      "DNS client identity",
+			statement: `CREATE UNIQUE INDEX IF NOT EXISTS idx_dns_client_credentials_doh_hash ON dns_client_credentials(doh_token_sha256) WHERE doh_token_sha256 IS NOT NULL`,
+			want:      "ON srv_dns_client_credentials (doh_token_sha256)",
+		},
+		{
+			name:      "external identity pair",
+			statement: `CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_external_identity ON admins(source, external_id) WHERE external_id IS NOT NULL`,
+			want:      "ON usr_admins (source, external_id)",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := schemaStatementForDriver(DriverMySQL, tt.statement, schemaIndexedColumns([]string{tt.statement}))
+			if strings.Contains(strings.ToUpper(got), " WHERE ") {
+				t.Fatalf("converted MySQL unique index retained an unsupported filter: %s", got)
+			}
+			if !strings.Contains(got, tt.want) {
+				t.Fatalf("converted MySQL unique index lost its nullable columns: %s", got)
+			}
+		})
 	}
 }
 

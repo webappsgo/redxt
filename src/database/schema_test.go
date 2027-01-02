@@ -465,6 +465,14 @@ func TestMySQLSharedServerStateKeyUsesIndexableType(t *testing.T) {
 	}
 }
 
+func TestMySQLTimestampDefaultsMatchColumnPrecision(t *testing.T) {
+	table := `CREATE TABLE IF NOT EXISTS app_secrets (created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`
+	got := schemaStatementForDriver(DriverMySQL, table, schemaIndexedColumns([]string{table}))
+	if !strings.Contains(got, "created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)") {
+		t.Fatalf("converted timestamp default does not match column precision: %s", got)
+	}
+}
+
 // TestForeignKeysEnforced confirms the foreign_keys pragma is live against the
 // real schema: an organization_members row for a user that does not exist must
 // be rejected, not silently stored.

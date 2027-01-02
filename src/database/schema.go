@@ -12,22 +12,23 @@ import (
 )
 
 var (
-	schemaTableDDLName     = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`)
-	schemaIndexDDL         = regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)\s*\(([^)]*)\)`)
-	schemaUniqueDDL        = regexp.MustCompile(`(?i)\b(?:UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)`)
-	schemaTextColumn       = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\b`)
-	schemaTextColumnKey    = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\b[^,)]*\b(?:PRIMARY\s+KEY|UNIQUE)\b`)
-	schemaGeneratedID      = regexp.MustCompile(`(?im)^([ \t]*id[ \t]+)INTEGER[ \t]+PRIMARY[ \t]+KEY(?:[ \t]+AUTOINCREMENT)?([ \t]*(?:,|$))`)
-	schemaIntegerType      = regexp.MustCompile(`(?i)\bINTEGER\b`)
-	schemaBlobType         = regexp.MustCompile(`(?i)\bBLOB\b`)
-	schemaTimestamp        = regexp.MustCompile(`(?i)\bTIMESTAMP\b`)
-	schemaEpochDefault     = regexp.MustCompile(`(?i)strftime\(\s*'%s'\s*,\s*'now'\s*\)`)
-	schemaMySQLIndex       = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b`)
-	schemaMSSQLTable       = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)`)
-	schemaMSSQLIndex       = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)`)
-	schemaMSSQLKeyDef      = regexp.MustCompile(`(?im)(^|[,(])([ \t]*)key([ \t]+)`)
-	schemaMSSQLKeyRef      = regexp.MustCompile(`(?i)([,(][ \t]*)key([ \t]*)([,)]|$)`)
-	schemaMySQLTextDefault = regexp.MustCompile(`(?i)\bDEFAULT\s+('(?:[^']|'')*')`)
+	schemaTableDDLName          = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`)
+	schemaIndexDDL              = regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)\s*\(([^)]*)\)`)
+	schemaUniqueDDL             = regexp.MustCompile(`(?i)\b(?:UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)`)
+	schemaTextColumn            = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\b`)
+	schemaTextColumnKey         = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\b[^,)]*\b(?:PRIMARY\s+KEY|UNIQUE)\b`)
+	schemaGeneratedID           = regexp.MustCompile(`(?im)^([ \t]*id[ \t]+)INTEGER[ \t]+PRIMARY[ \t]+KEY(?:[ \t]+AUTOINCREMENT)?([ \t]*(?:,|$))`)
+	schemaIntegerType           = regexp.MustCompile(`(?i)\bINTEGER\b`)
+	schemaBlobType              = regexp.MustCompile(`(?i)\bBLOB\b`)
+	schemaTimestamp             = regexp.MustCompile(`(?i)\bTIMESTAMP\b`)
+	schemaMySQLTimestampDefault = regexp.MustCompile(`(?i)\bDEFAULT\s+CURRENT_TIMESTAMP(?:\(\s*\d*\s*\))?`)
+	schemaEpochDefault          = regexp.MustCompile(`(?i)strftime\(\s*'%s'\s*,\s*'now'\s*\)`)
+	schemaMySQLIndex            = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b`)
+	schemaMSSQLTable            = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)`)
+	schemaMSSQLIndex            = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)`)
+	schemaMSSQLKeyDef           = regexp.MustCompile(`(?im)(^|[,(])([ \t]*)key([ \t]+)`)
+	schemaMSSQLKeyRef           = regexp.MustCompile(`(?i)([,(][ \t]*)key([ \t]*)([,)]|$)`)
+	schemaMySQLTextDefault      = regexp.MustCompile(`(?i)\bDEFAULT\s+('(?:[^']|'')*')`)
 )
 
 // EnsureServerSchema creates every current server.db table and index.
@@ -273,6 +274,12 @@ func schemaStatementForDriver(driver, statement string, indexed map[string]map[s
 	statement = schemaBlobType.ReplaceAllString(statement, map[bool]string{true: "LONGBLOB", false: "VARBINARY(MAX)"}[driver == DriverMySQL])
 	statement = schemaTimestamp.ReplaceAllString(statement, map[bool]string{true: "DATETIME(6)", false: "DATETIME2(6)"}[driver == DriverMySQL])
 	if driver == DriverMySQL {
+		statement = schemaMySQLTimestampDefault.ReplaceAllStringFunc(statement, func(defaultValue string) string {
+			if strings.Contains(defaultValue, "(") {
+				return defaultValue
+			}
+			return defaultValue + "(6)"
+		})
 		statement = schemaEpochDefault.ReplaceAllString(statement, "UNIX_TIMESTAMP()")
 		statement = schemaTextColumn.ReplaceAllStringFunc(statement, func(column string) string {
 			parts := schemaTextColumn.FindStringSubmatch(column)

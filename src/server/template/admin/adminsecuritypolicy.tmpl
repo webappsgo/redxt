@@ -2,6 +2,6 @@
 <header class="page-header"><h1 class="page-title">{{t "admin_security.disclosure_policy_title"}}</h1></header>
 <nav aria-label="{{t "admin_security.navigation"}}"><a href="{{.Base}}/security/reports">{{t "admin_security.reports"}}</a> · <a href="{{.Base}}/security/policy">{{t "admin_security.policy"}}</a> · <a href="{{.Base}}/security/thanks">{{t "admin_security.acknowledgments"}}</a> · <a href="{{.Base}}/security/keypair">{{t "admin_security.keypair"}}</a></nav>
 <p>{{t "admin_security.policy_help"}}</p>
-<form method="post" action="{{.Base}}/security/policy" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label>{{t "admin_security.policy_markdown"}} <textarea name="policy" rows="24" maxlength="65536">{{.Data.Policy}}</textarea></label><button type="submit">{{t "admin_security.save_policy"}}</button></form>
-<form method="post" action="{{.Base}}/security/policy/reset" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_security.reset_policy"}}</button></form>
+<form method="post" action="{{.Base}}/security/policy" class="admin-form">{{csrfField .CSRF}}<label>{{t "admin_security.policy_markdown"}} <textarea name="policy" rows="24" maxlength="65536">{{.Data.Policy}}</textarea></label><button type="submit">{{t "admin_security.save_policy"}}</button></form>
+<form method="post" action="{{.Base}}/security/policy/reset" class="admin-form">{{csrfField .CSRF}}<button type="submit">{{t "admin_security.reset_policy"}}</button></form>
 {{end}}

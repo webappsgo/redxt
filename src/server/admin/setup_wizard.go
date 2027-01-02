@@ -9,9 +9,7 @@ import (
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
-	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/security"
-	"github.com/webappsgo/redxt/src/urlvars"
 	"github.com/webappsgo/redxt/src/user"
 )
 
@@ -196,18 +194,18 @@ func (s *Service) AcknowledgeSetupAPIToken(ctx context.Context, setupToken strin
 	return nil
 }
 
-func (s *Service) SaveSetupConfig(ctx context.Context, setupToken string, cfg *config.Config, appName, fqdn, mode string,
+func (s *Service) SaveSetupConfig(ctx context.Context, setupToken string, cfg *config.Config, appName, publicOrigin, mode string,
 	forwarders config.DNSForwarderPair) error {
 	if !s.validSetupToken(ctx, setupToken) {
 		return ErrInvalidSetupToken
 	}
 	appName = strings.TrimSpace(appName)
-	fqdn = strings.TrimSpace(fqdn)
+	publicOrigin = strings.TrimSpace(publicOrigin)
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	if appName == "" || len(appName) > 120 || (mode != "production" && mode != "development") {
+	if appName == "" || len(appName) > 120 || !containsString(config.ValidModes, mode) {
 		return ErrSetupConfigInvalid
 	}
-	if fqdn != "" && !urlvars.IsValidHost(fqdn, mode == "development", paths.ProjectName()) {
+	if publicOrigin != "" && !config.ValidPublicOrigin(publicOrigin) {
 		return ErrSetupConfigInvalid
 	}
 	forwarders, err := config.ValidateDNSForwarderPair(forwarders, cfg.DNS.Forwarders)
@@ -224,12 +222,12 @@ func (s *Service) SaveSetupConfig(ctx context.Context, setupToken string, cfg *c
 	if completed != 0 || accountDone == 0 || tokenAcknowledged == 0 {
 		return ErrSetupStepOrder
 	}
-	oldName, oldFQDN, oldMode, oldTitle := cfg.Server.ApplicationName, cfg.Server.FQDN, cfg.Server.Mode, cfg.Server.Branding.Title
+	oldTitle, oldPublicOrigin, oldMode := cfg.Branding.Title, cfg.Server.PublicOrigin, cfg.Server.Mode
 	oldForwarders := cfg.DNS.Forwarders
-	cfg.Server.ApplicationName, cfg.Server.FQDN, cfg.Server.Mode, cfg.Server.Branding.Title = appName, fqdn, mode, appName
+	cfg.Branding.Title, cfg.Server.PublicOrigin, cfg.Server.Mode = appName, publicOrigin, mode
 	cfg.DNS.Forwarders = forwarders
 	if err := cfg.Save(); err != nil {
-		cfg.Server.ApplicationName, cfg.Server.FQDN, cfg.Server.Mode, cfg.Server.Branding.Title = oldName, oldFQDN, oldMode, oldTitle
+		cfg.Branding.Title, cfg.Server.PublicOrigin, cfg.Server.Mode = oldTitle, oldPublicOrigin, oldMode
 		cfg.DNS.Forwarders = oldForwarders
 		return err
 	}

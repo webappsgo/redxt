@@ -157,14 +157,14 @@ key handling, and public status page.
 
 - Tor hidden-service support activates when Tor is detected. Address
   publication is controlled by the Tor exposure setting.
-- I2P hosts one server-side eepsite when `server.i2p.enabled` is true. The
+- I2P hosts one server-side eepsite when `i2p.enabled` is true. The
   default is off on bare metal and in VMs and on in an application container.
   An available i2pd binary is preferred and is run as a dedicated app-managed
-  process; otherwise, a configured `server.i2p.sam_address` selects an
+  process; otherwise, a configured `i2p.sam_address` selects an
   external SAM bridge. The app owns the destination key and forwards streams
   to a separate loopback HTTP listener. It does not run an I2P relay, exit,
   SOCKS proxy, or HTTP proxy. Address publication is separately opt-in through
-  `server.i2p.expose`.
+  `i2p.publish_address`.
 - Webhook notification channels can be configured with the notification
   system. Outbound webhook payloads contain summaries and use a stable UUIDv7
   `X-Webhook-ID` across delivery attempts so receivers can deduplicate them.

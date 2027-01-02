@@ -29,10 +29,10 @@ Available at every command level, both as `--flag value` and
 | `REDXT_AGENT_TOKEN` | Enrollment token supplied by the agent installer; the agent clears it after reading |
 | `NO_COLOR` | Any non-empty value disables ANSI colors and emojis for the server, CLI, and agent; no setting overrides it |
 | `TERM=dumb` | Disables configured ANSI colors and all emojis; `redxt-cli --color=on` can enable ANSI colors on a TTY |
-| `REDXT_OUTPUT_COLOR` | Sets `output.color` for the server, CLI, and agent (`auto` or a boolean value) |
-| `REDXT_OUTPUT_EMOJI` | Sets `output.emoji` for the server, CLI, and agent (boolean value) |
+| `REDXT_OUTPUT_COLOR` | Sets `terminal.color` for the server, CLI, and agent (`auto` or a boolean value) |
+| `REDXT_OUTPUT_EMOJI` | Sets `terminal.emoji` for the server, CLI, and agent (boolean value) |
 
-The CLI also reads `output.color` and `output.emoji` from `cli.yml`; the
+The CLI also reads `terminal.color` and `terminal.emoji` from `cli.yml`; the
 server reads them from `server.yml`, and the agent from `agent.yml`. Color
 and emoji output require stdout to be a TTY. `--color=off` always disables
 ANSI colors. `--color=on` never enables emojis.

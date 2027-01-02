@@ -250,6 +250,19 @@ func (s *Store) UpdateAdminPassword(ctx context.Context, adminID int64, hash str
 	return s.DeleteAdminSessions(ctx, adminID)
 }
 
+// RehashAdminPassword upgrades a verified password without changing its age,
+// recording it as history, or revoking the session being created.
+func (s *Store) RehashAdminPassword(ctx context.Context, adminID int64, previousHash, hash string) error {
+	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE admins SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?`,
+		hash, database.FormatTime(now()), adminID, previousHash)
+	if err != nil {
+		return err
+	}
+	_, err = result.RowsAffected()
+	return err
+}
+
 // RequirePasswordChange marks the account itself so every credential for
 // this administrator observes the same forced-change restriction.
 func (s *Store) RequirePasswordChange(ctx context.Context, adminID int64) error {

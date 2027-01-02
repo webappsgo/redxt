@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/common/markdown"
@@ -49,14 +50,14 @@ func (h *Handler) apiPages(w http.ResponseWriter, r *http.Request) {
 	}
 	content := make(map[string]pageAPIContent, 3)
 	for _, name := range []string{"about", "privacy", "terms"} {
-		if entry, exists := h.config.Server.Branding.Content[name]; exists {
+		if entry, exists := h.config.Branding.Content[name]; exists {
 			content[name] = pageContent(entry)
 		}
 	}
 	_ = apierror.SendOK(w, map[string]any{
 		"content": content,
 		"contact": h.contactPageAPIView(),
-		"help":    map[string]any{"mcp": h.config.Server.Pages.Help.MCP},
+		"help":    map[string]any{"content": h.config.Server.Pages.Help.Content, "mcp": h.config.Server.Pages.Help.MCP},
 	})
 }
 
@@ -68,7 +69,7 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("page")
 	switch name {
 	case "about", "privacy", "terms":
-		entry, exists := h.config.Server.Branding.Content[name]
+		entry, exists := h.config.Branding.Content[name]
 		if r.Method == http.MethodDelete {
 			if !h.requireGlobalAdminAPI(w, auth) {
 				return
@@ -77,16 +78,16 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 				_ = apierror.SendOK(w, map[string]bool{"reset": true})
 				return
 			}
-			before := h.config.Server.Branding.Content
+			before := h.config.Branding.Content
 			next := make(map[string]config.BrandingContent, len(before)-1)
 			for key, value := range before {
 				if key != name {
 					next[key] = value
 				}
 			}
-			h.config.Server.Branding.Content = next
+			h.config.Branding.Content = next
 			if err := h.config.Save(); err != nil {
-				h.config.Server.Branding.Content = before
+				h.config.Branding.Content = before
 				_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 				return
 			}
@@ -131,24 +132,24 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 			}
 			candidate.Body = config.LocalizedBody{Translations: translations, IsMap: true, Present: true}
 		}
-		before := h.config.Server.Branding.Content
+		before := h.config.Branding.Content
 		next := make(map[string]config.BrandingContent, len(before)+1)
 		for key, value := range before {
 			next[key] = value
 		}
 		next[name] = candidate
-		h.config.Server.Branding.Content = next
+		h.config.Branding.Content = next
 		if !validPageContent(name, candidate) {
-			h.config.Server.Branding.Content = before
+			h.config.Branding.Content = before
 			_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 			return
 		}
 		if err := h.config.Save(); err != nil {
-			h.config.Server.Branding.Content = before
+			h.config.Branding.Content = before
 			_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 			return
 		}
-		_ = apierror.SendOK(w, pageContent(h.config.Server.Branding.Content[name]))
+		_ = apierror.SendOK(w, pageContent(h.config.Branding.Content[name]))
 	case "contact":
 		if r.Method == http.MethodPatch {
 			if !h.requireGlobalAdminAPI(w, auth) {
@@ -214,9 +215,12 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 			if !h.requireGlobalAdminAPI(w, auth) {
 				return
 			}
+			previousContent := h.config.Server.Pages.Help.Content
 			previous := h.config.Server.Pages.Help.MCP
+			h.config.Server.Pages.Help.Content = ""
 			h.config.Server.Pages.Help.MCP = config.DefaultMCPHelp
 			if err := h.config.Save(); err != nil {
+				h.config.Server.Pages.Help.Content = previousContent
 				h.config.Server.Pages.Help.MCP = previous
 				_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 				return
@@ -225,7 +229,7 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodGet {
-			_ = apierror.SendOK(w, map[string]string{"mcp": h.config.Server.Pages.Help.MCP})
+			_ = apierror.SendOK(w, map[string]string{"content": h.config.Server.Pages.Help.Content, "mcp": h.config.Server.Pages.Help.MCP})
 			return
 		}
 		if r.Method != http.MethodPatch {
@@ -237,20 +241,28 @@ func (h *Handler) apiPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var input struct {
-			MCP string `json:"mcp"`
+			Content *string `json:"content"`
+			MCP     *string `json:"mcp"`
 		}
-		if !decodePageJSON(w, r, &input) || len(input.MCP) == 0 || len(input.MCP) > maxHelpMarkdownBytes {
+		if !decodePageJSON(w, r, &input) || input.Content == nil && input.MCP == nil || input.Content != nil && (len(*input.Content) > maxHelpMarkdownBytes || !utf8.ValidString(*input.Content)) || input.MCP != nil && (len(*input.MCP) == 0 || len(*input.MCP) > maxHelpMarkdownBytes || !utf8.ValidString(*input.MCP)) {
 			_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
 			return
 		}
+		previousContent := h.config.Server.Pages.Help.Content
 		previous := h.config.Server.Pages.Help.MCP
-		h.config.Server.Pages.Help.MCP = input.MCP
+		if input.Content != nil {
+			h.config.Server.Pages.Help.Content = *input.Content
+		}
+		if input.MCP != nil {
+			h.config.Server.Pages.Help.MCP = *input.MCP
+		}
 		if err := h.config.Save(); err != nil {
+			h.config.Server.Pages.Help.Content = previousContent
 			h.config.Server.Pages.Help.MCP = previous
 			_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 			return
 		}
-		_ = apierror.SendOK(w, map[string]string{"mcp": input.MCP})
+		_ = apierror.SendOK(w, map[string]string{"content": h.config.Server.Pages.Help.Content, "mcp": h.config.Server.Pages.Help.MCP})
 	default:
 		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
 	}

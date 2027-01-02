@@ -92,6 +92,7 @@ type OperationObject struct {
 	Responses   map[string]APIResult  `json:"responses"`
 	Security    []map[string][]string `json:"security,omitempty"`
 	MountedWhen string                `json:"x-mounted-when,omitempty"`
+	Listed      *bool                 `json:"x-listed,omitempty"`
 }
 
 // Parameter is one OpenAPI parameter object.
@@ -181,6 +182,10 @@ type Options struct {
 	URLPath func(*http.Request, string) string
 	// IsMounted evaluates a route's runtime condition for the served document.
 	IsMounted func(string) bool
+	// IsListed reads route visibility from the authoritative route inventory.
+	IsListed func(string) bool
+	// FilterUnlisted removes operator-only operations from the served document.
+	FilterUnlisted bool
 	// Theme is ThemeAuto, ThemeDark, or ThemeLight. An empty value
 	// means ThemeAuto.
 	Theme string
@@ -233,13 +238,26 @@ func BuildDocument(o Options) (*Document, error) {
 
 	tags := make(map[string]bool)
 	for _, op := range o.Registry.Operations() {
+		if op.Internal {
+			continue
+		}
 		if op.MountedWhen != "" && o.IsMounted != nil && !o.IsMounted(op.MountedWhen) {
+			continue
+		}
+		listed := true
+		if o.IsListed != nil {
+			listed = o.IsListed(op.ID)
+		}
+		if o.FilterUnlisted && !listed {
 			continue
 		}
 		tags[op.TagOrDefault()] = true
 		path := operationPath(o, op)
 		item := doc.Paths[path]
 		obj := operationObject(op)
+		if o.IsListed != nil {
+			obj.Listed = &listed
+		}
 		switch op.Method {
 		case "GET":
 			item.Get = obj
@@ -540,6 +558,7 @@ func NewSpecHandler(o Options) (http.Handler, error) {
 		responseBody := body
 		if o.ServerURL != nil {
 			requestOptions := o
+			requestOptions.FilterUnlisted = true
 			if serverURL := o.ServerURL(r); serverURL != "" {
 				requestOptions.Servers = []DocumentServer{{URL: serverURL}}
 			}
@@ -663,7 +682,7 @@ func renderUI(o Options, req *http.Request) string {
 	}
 	b.WriteString(`    <p class="intro">This explorer is rendered on the server. It needs no JavaScript and loads no external asset.</p>` + "\n")
 
-	for _, tag := range groupedOperations(o.Registry) {
+	for _, tag := range groupedVisibleOperations(o) {
 		b.WriteString(`    <section class="tag">` + "\n")
 		b.WriteString(`      <h2 class="tag-name">` + html.EscapeString(tag.name) + "</h2>\n")
 		for _, op := range tag.ops {
@@ -691,11 +710,26 @@ type tagGroup struct {
 	ops  []Operation
 }
 
-// groupedOperations groups operations by tag, with every level sorted
-// so the rendered page is identical on every run.
-func groupedOperations(r *Registry) []tagGroup {
+func groupedVisibleOperations(o Options) []tagGroup {
+	if o.Registry == nil {
+		return nil
+	}
+	operations := make([]Operation, 0, o.Registry.Len())
+	for _, op := range o.Registry.Operations() {
+		if op.Internal || op.MountedWhen != "" && o.IsMounted != nil && !o.IsMounted(op.MountedWhen) {
+			continue
+		}
+		if o.IsListed != nil && !o.IsListed(op.ID) {
+			continue
+		}
+		operations = append(operations, op)
+	}
+	return groupedOperationList(operations)
+}
+
+func groupedOperationList(operations []Operation) []tagGroup {
 	byTag := make(map[string][]Operation)
-	for _, op := range r.Operations() {
+	for _, op := range operations {
 		tag := op.TagOrDefault()
 		byTag[tag] = append(byTag[tag], op)
 	}

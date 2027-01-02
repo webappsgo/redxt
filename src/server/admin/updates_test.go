@@ -52,6 +52,13 @@ func TestUpdatesPageRequiresAdminAndRendersSettings(t *testing.T) {
 		t.Fatalf("anonymous updates page response = %d, location %q", response.Code, response.Header().Get("Location"))
 	}
 	session := createAdmin(t, svc, setupToken)
+	legacyReq := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/update", nil)
+	legacyReq.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
+	legacy := httptest.NewRecorder()
+	web.ServeHTTP(legacy, legacyReq)
+	if legacy.Code != http.StatusNotFound {
+		t.Fatalf("singular update route status = %d, want %d", legacy.Code, http.StatusNotFound)
+	}
 	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/updates", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	response = httptest.NewRecorder()

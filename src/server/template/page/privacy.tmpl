@@ -46,13 +46,13 @@
   <ul><li>{{t "public.privacy.access_correct"}}</li>{{if .Data.Privacy.Retention.ExportAvailable}}<li>{{t "public.privacy.portable_export"}}</li>{{end}}{{if .Data.Privacy.Retention.DeletionAvailable}}<li>{{t "public.privacy.request_deletion"}}</li>{{end}}<li><a href="{{.Base}}/server/preferences">{{t "public.privacy.manage_cookie_preferences"}}</a></li></ul>
 </section>
 {{if .Data.Privacy.Data.Sold}}<form class="section-card" id="ccpa-opt-out" method="post" action="{{.Base}}/server/ccpa">
-  {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}<h2>{{t "public.privacy.ccpa_title"}}</h2>
+  {{if not .Admin}}{{csrfField .CSRF}}{{end}}<h2>{{t "public.privacy.ccpa_title"}}</h2>
   <p>{{t "public.privacy.ccpa_intro"}}</p><h3>{{t "public.privacy.ccpa_optout"}}</h3>
   <p>{{if .Data.CCPAOptedOut}}{{t "public.privacy.ccpa_active"}}{{else}}{{t "public.privacy.ccpa_available"}}{{end}}</p>
   {{if .Data.CCPAOptedOut}}<button {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="opt-in"{{end}}>{{t "public.privacy.opt_in"}}</button>{{else}}<button {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="opt-out"{{end}}>{{t "public.privacy.opt_out"}}</button>{{end}}
 </form>{{end}}
 <form class="section-card" id="cookie-preferences" method="post" action="{{.Base}}/server/consent" aria-labelledby="consent-title" data-consent-enhance>
-  {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}<h2 id="consent-title">{{t "public.privacy.manage_preferences"}}</h2>
+  {{if not .Admin}}{{csrfField .CSRF}}{{end}}<h2 id="consent-title">{{t "public.privacy.manage_preferences"}}</h2>
   <p>{{t "public.privacy.optional_cookie_intro"}}</p>
   <label class="check"><input type="checkbox" disabled checked> {{t "public.privacy.essential_always_active"}}</label>
   {{if .Data.Privacy.Cookies.PreferencesEnabled}}<label class="check"><input type="checkbox" {{if not .Admin}}name="consent_preferences"{{end}} {{if .Data.ConsentPreferences}}checked{{end}} {{if .Admin}}disabled{{end}}> {{t "public.privacy.preference_cookies"}}</label>{{end}}

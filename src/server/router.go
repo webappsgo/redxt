@@ -10,6 +10,8 @@ import (
 	"github.com/webappsgo/redxt/src/common/httputil"
 	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/common/offline"
+	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/ssl"
 	"github.com/webappsgo/redxt/src/swagger"
 )
@@ -19,6 +21,8 @@ import (
 // does not mount its paths; the routes that PART 14 itself owns (the
 // index, health, and autodiscover) fall back to handlers built here.
 type Routes struct {
+	// RouteRegistry is the process-wide inventory shared by every HTTP surface.
+	RouteRegistry *RouteRegistry
 	// APIRegistry is the validated route contract shared by discovery documents.
 	APIRegistry *swagger.Registry
 	// Index answers GET / with the web interface.
@@ -73,8 +77,6 @@ type Routes struct {
 	// UsersPrefixes are the patterns Users is mounted on. The handler
 	// routes the full path itself, so nothing is stripped here.
 	UsersPrefixes []string
-	// SitemapPages lists anonymous HTML pages that the Users handler mounts.
-	SitemapPages []string
 	// UsersAPI serves the versioned REST surface for the same PARTs.
 	UsersAPI http.Handler
 	// UsersAPIPrefixes are the patterns UsersAPI is mounted on.
@@ -98,6 +100,58 @@ type Routes struct {
 // its versioned path, never as a redirect, exactly as PART 14 requires.
 func NewRouter(o Options) *http.ServeMux {
 	mux := http.NewServeMux()
+	mounted := func(condition string) bool {
+		switch condition {
+		case "healthz.root_alias":
+			return o.Config != nil && o.Config.Server.Healthz.Root.Enabled
+		case "metrics.enabled":
+			return o.Config != nil && o.Config.Metrics.Enabled
+		case "metrics.root_alias":
+			return o.Config != nil && o.Config.Metrics.Enabled && o.Config.Metrics.Root.Enabled
+		default:
+			return false
+		}
+	}
+	registry := o.Routes.RouteRegistry
+	if registry == nil {
+		registry = NewRouteRegistry(mux, mounted)
+	} else {
+		registry = registry.Fork(mux, mounted, "")
+	}
+	registry.SetOperationLookup(func(routePath string) []swagger.Operation {
+		if o.Routes.APIRegistry == nil {
+			return nil
+		}
+		adminSegment := strings.TrimPrefix(o.Config.AdminBasePath(), "/server/")
+		matched := make([]swagger.Operation, 0, 1)
+		for _, operation := range o.Routes.APIRegistry.Operations() {
+			path := strings.ReplaceAll(operation.FullPath(o.Config.APIBasePath()), "{admin_path}", adminSegment)
+			if routePathPatternMatches(routePath, path) {
+				operation.Scope = swagger.ScopeRoot
+				operation.Path = path
+				matched = append(matched, operation)
+			}
+		}
+		return matched
+	})
+	transferLimiter := o.TransferLimiter
+	if transferLimiter == nil {
+		transferLimiter = middleware.NewTransferLimiter()
+	}
+	transferHandler := func(class string, next http.Handler) http.Handler {
+		clientIP := func(r *http.Request) string {
+			if o.URLVars == nil {
+				return ""
+			}
+			return o.URLVars.ClientIP(r)
+		}
+		limited := transferLimiter.Wrap(class, func() int { return config.DefaultTransfersPerClient }, clientIP, next)
+		return middleware.RequestTimeout(class, func() middleware.RequestTimeoutPolicy {
+			return middleware.RequestTimeoutPolicy{
+				Read: o.Config.Limit.Timeout.Read.Duration(), Write: o.Config.Limit.Timeout.Write.Duration(), Stall: config.DefaultTransferStallTimeout, MaxBodySize: int64(o.Config.Limit.MaxBodySize),
+			}
+		}, limited)
+	}
 
 	routes := o.Routes
 	if routes.Health == nil {
@@ -131,53 +185,53 @@ func NewRouter(o Options) *http.ServeMux {
 		routes.Index = newIndexHandler(o)
 	}
 	if routes.PWA != nil {
-		mux.Handle("GET /manifest.json", routes.PWA)
-		mux.Handle("GET /sw.js", routes.PWA)
-		mux.Handle("GET /static/", routes.PWA)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/manifest.json", Handler: routes.PWA})
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/sw.js", Handler: routes.PWA})
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/static/", Handler: routes.PWA})
 	}
-	mux.Handle("GET /branding-assets/{name}", brandingAssetHandler(o.Paths.Data))
-	mux.Handle("GET /branding-cache/{name}", brandingCacheHandler(o.Paths.Cache))
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/branding-assets/{name}", Handler: brandingAssetHandler(o.Paths.Data)})
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/branding-cache/{name}", Handler: brandingCacheHandler(o.Paths.Cache)})
 	if routes.ACME == nil && o.TLS != nil {
 		routes.ACME = o.TLS.HTTP01Handler()
 	}
 
 	api := o.Config.APIBasePath()
 	if routes.Reports != nil {
-		mux.Handle(api+"/server/reports/{name}", routes.Reports)
+		mustAddRoute(registry, Route{Method: http.MethodPost, Kind: "api", Path: api + "/server/reports/{name}", Handler: routes.Reports})
 	}
-	publicFiles := newPublicFiles(o.Config, o.URLVars, routes.SitemapPages, routes.SwaggerUI != nil, routes.GraphQLUI != nil, routes.APIRegistry, o.Paths.Data)
-	mux.Handle("/robots.txt", http.HandlerFunc(publicFiles.robots))
-	mux.Handle("/.well-known/llms.txt", http.HandlerFunc(publicFiles.llms))
-	mux.Handle("/llms.txt", http.HandlerFunc(publicFiles.llms))
-	mux.Handle("/sitemap.xml", http.HandlerFunc(publicFiles.sitemap))
-	mux.Handle("/feed.xml", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, true) }))
-	mux.Handle("/rss.xml", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, false) }))
+	pageInventory := o.Routes.RouteRegistry
+	if pageInventory == nil {
+		pageInventory = registry
+	}
+	publicFiles := newPublicFiles(o.Config, o.URLVars, routes.APIRegistry, pageInventory, o.Paths.Data)
+	mustAddRoute(registry, Route{Kind: "page", Path: "/robots.txt", Handler: http.HandlerFunc(publicFiles.robots)})
+	mustAddRoute(registry, Route{Kind: "page", Path: "/.well-known/llms.txt", Handler: http.HandlerFunc(publicFiles.llms)})
+	mustAddRoute(registry, Route{Kind: "page", Path: "/llms.txt", Handler: http.HandlerFunc(publicFiles.llms)})
+	mustAddRoute(registry, Route{Kind: "page", Path: "/sitemap.xml", Handler: http.HandlerFunc(publicFiles.sitemap)})
+	mustAddRoute(registry, Route{Kind: "page", Path: "/feed.xml", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, true) })})
+	mustAddRoute(registry, Route{Kind: "page", Path: "/rss.xml", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { publicFiles.feed(w, r, false) })})
 
 	// The frontend surface.
-	mux.Handle("GET /{$}", routes.Index)
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/{$}", Handler: routes.Index})
 	if o.Debug && routes.DebugComponents != nil {
-		mux.Handle("GET /debug/components", routes.DebugComponents)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "internal", Internal: true, Path: "/debug/components", Handler: routes.DebugComponents})
 	}
 	if routes.DNSQuery != nil {
-		mount(mux, "GET", routes.DNSQuery, "/dns-query")
-		mount(mux, "POST", routes.DNSQuery, "/dns-query")
+		mount(registry, "api", false, "", routes.DNSQuery, http.MethodGet, "/dns-query")
+		mount(registry, "api", false, "", routes.DNSQuery, http.MethodPost, "/dns-query")
 	}
-	mux.Handle("GET /server/healthz", routes.Health)
-	if o.Config.Server.Healthz.Root.Enabled {
-		// Same handler value, never a redirect, per PART 14's optional
-		// root operational alias table.
-		mux.Handle("GET /healthz", routes.Health)
-	}
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/server/healthz", Handler: routes.Health})
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/healthz", MountedWhen: "healthz.root_alias", Handler: routes.Health})
 
 	if routes.SwaggerUI != nil {
-		mux.Handle("GET /server/docs/swagger", routes.SwaggerUI)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/server/docs/swagger", Handler: routes.SwaggerUI})
 	}
 	if routes.GraphQLUI != nil {
-		mux.Handle("GET /server/docs/graphql", routes.GraphQLUI)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/server/docs/graphql", Handler: routes.GraphQLUI})
 	}
 
-	if routes.Metrics != nil && o.Config.Metrics.Enabled {
-		mount(mux, "GET", routes.Metrics,
+	if routes.Metrics != nil {
+		mount(registry, "internal", true, "metrics.enabled", routes.Metrics, http.MethodGet,
 			"/server/metrics",
 			"/server/metrics/{service}",
 			"/api/metrics",
@@ -185,15 +239,8 @@ func NewRouter(o Options) *http.ServeMux {
 			api+"/server/metrics",
 			api+"/server/metrics/{service}",
 		)
-		// The root alias defaults to enabled per PART 14, but stays
-		// gated the same way /healthz is, on the same handler value
-		// rather than a redirect.
-		if o.Config.Metrics.Root.Enabled {
-			mount(mux, "GET", routes.Metrics,
-				"/metrics",
-				"/metrics/{service}",
-			)
-		}
+		mount(registry, "internal", true, "metrics.root_alias", routes.Metrics, http.MethodGet,
+			"/metrics", "/metrics/{service}")
 	}
 
 	if routes.Admin != nil {
@@ -205,8 +252,8 @@ func NewRouter(o Options) *http.ServeMux {
 			}
 			routes.Admin.ServeHTTP(w, r)
 		})
-		mux.Handle("/server/{adminSegment}", adminWeb)
-		mux.Handle("/server/{adminSegment}/", adminWeb)
+		mustAddRoute(registry, Route{Kind: "page", Path: "/server/{adminSegment}", Handler: adminWeb})
+		mustAddRoute(registry, Route{Kind: "page", Path: "/server/{adminSegment}/", Handler: adminWeb})
 	}
 	if routes.AdminAPI != nil {
 		adminAPI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -217,68 +264,68 @@ func NewRouter(o Options) *http.ServeMux {
 			}
 			routes.AdminAPI.ServeHTTP(w, r)
 		})
-		mux.Handle(api+"/server/{adminSegment}/", adminAPI)
+		mustAddRoute(registry, Route{Kind: "api", Path: api + "/server/{adminSegment}/", Handler: adminAPI})
 	}
 
 	// The Regular User surfaces (PART 34, 35, 36). Both are mounted on
 	// prefixes their own handler resolves, which keeps the route table
 	// for those PARTs in one place instead of split across two files.
 	if routes.Users != nil {
-		mountPrefixes(mux, routes.Users, routes.UsersPrefixes)
+		mountPrefixes(registry, "page", false, routes.Users, routes.UsersPrefixes)
 	}
 	if routes.UsersAPI != nil {
-		mountPrefixes(mux, routes.UsersAPI, routes.UsersAPIPrefixes)
+		mountPrefixes(registry, "api", false, routes.UsersAPI, routes.UsersAPIPrefixes)
 	}
 	if routes.SecurityWeb != nil {
-		mountPrefixes(mux, routes.SecurityWeb, []string{"/.well-known/security.txt", "/server/security", "/server/security/", "/server/contact"})
+		mountPrefixes(registry, "page", false, routes.SecurityWeb, []string{"/.well-known/security.txt", "/server/security", "/server/security/", "/server/contact"})
 	}
 	if routes.SecurityAPI != nil {
-		mountPrefixes(mux, routes.SecurityAPI, []string{
+		mountPrefixes(registry, "api", false, routes.SecurityAPI, []string{
 			api + "/server/security", api + "/server/security.txt", api + "/server/security/",
 		})
 	}
 	if routes.MCP != nil {
-		mux.Handle(api+"/server/mcp", routes.MCP)
-		mux.Handle("/api/mcp", routes.MCP)
-		mux.Handle("/mcp", routes.MCP)
+		mustAddRoute(registry, Route{Kind: "api", Path: api + "/server/mcp", Handler: routes.MCP})
+		mustAddRoute(registry, Route{Kind: "api", Path: "/api/mcp", Handler: routes.MCP})
+		mustAddRoute(registry, Route{Kind: "api", Path: "/mcp", Handler: routes.MCP})
 	}
 
 	// The API surface. Each alias shares the handler value with the
 	// versioned path it aliases.
-	mux.Handle("GET "+api, routes.Autodiscover)
-	mux.Handle("GET /api/autodiscover", routes.Autodiscover)
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "api", Path: api, Handler: routes.Autodiscover})
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "api", Path: "/api/autodiscover", Handler: routes.Autodiscover})
 	if routes.AuthCheck != nil {
-		mux.Handle("GET "+api+"/server/auth/check", routes.AuthCheck)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "api", Path: api + "/server/auth/check", Handler: routes.AuthCheck})
 	}
-	mux.Handle("GET "+api+"/cli/binaries/{filename}", routes.CLIBinaries)
-	mux.Handle("GET "+api+"/agent/binaries/{filename}", routes.AgentBinaries)
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "api", Path: api + "/cli/binaries/{filename}", Class: "download", Handler: transferHandler("download", routes.CLIBinaries)})
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "api", Path: api + "/agent/binaries/{filename}", Class: "download", Handler: transferHandler("download", routes.AgentBinaries)})
 	if routes.UsersAPI != nil {
-		mux.Handle("GET "+api+"/users/agents/agent/binaries/{filename}", routes.UserAgentBinaries)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "api", Path: api + "/users/agents/agent/binaries/{filename}", Class: "download", Handler: transferHandler("download", routes.UserAgentBinaries)})
 	}
 	if routes.OrgAgentBinaries != nil && routes.UsersAPI != nil && o.Config != nil && o.Config.Server.Users.Enabled && o.Config.Server.Orgs.Enabled {
-		mux.Handle("GET "+api+"/orgs/{slug}/agents/agent/binaries/{filename}", routes.OrgAgentBinaries)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "api", Path: api + "/orgs/{slug}/agents/agent/binaries/{filename}", Class: "download", Handler: transferHandler("download", routes.OrgAgentBinaries)})
 	}
-	mux.Handle("GET /install-agent", routes.AgentInstaller)
-	mount(mux, "GET", routes.HealthAPI,
+	mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: "/install-agent", Handler: routes.AgentInstaller})
+	mount(registry, "api", false, "", routes.HealthAPI, http.MethodGet,
 		"/api/healthz", "/api/healthz.txt",
 		api+"/server/healthz", api+"/server/healthz.txt",
 	)
 
 	if routes.SwaggerSpec != nil {
-		mount(mux, "GET", routes.SwaggerSpec, "/api/swagger", api+"/server/swagger")
+		mount(registry, "api", false, "", routes.SwaggerSpec, http.MethodGet, "/api/swagger", api+"/server/swagger")
 	}
 	if routes.GraphQLAPI != nil {
-		mount(mux, "POST", routes.GraphQLAPI, "/api/graphql", api+"/server/graphql")
-		mount(mux, "GET", routes.GraphQLAPI, "/api/graphql", api+"/server/graphql")
+		mount(registry, "api", false, "", routes.GraphQLAPI, http.MethodPost, "/api/graphql", api+"/server/graphql")
+		mount(registry, "api", false, "", routes.GraphQLAPI, http.MethodGet, "/api/graphql", api+"/server/graphql")
 	}
 
 	// The ACME HTTP-01 challenge tree is served in the clear on every
 	// listener so a renewal succeeds even before a certificate exists.
 	if routes.ACME != nil {
-		mux.Handle("GET "+ssl.ChallengePathPrefix, routes.ACME)
+		mustAddRoute(registry, Route{Method: http.MethodGet, Kind: "page", Path: ssl.ChallengePathPrefix, Handler: routes.ACME})
 	}
 
-	mux.Handle("/", notFoundHandler(o))
+	mustAddRoute(registry, Route{Kind: "internal", Internal: true, Path: "/", Handler: notFoundHandler(o)})
 
 	return mux
 }
@@ -286,21 +333,44 @@ func NewRouter(o Options) *http.ServeMux {
 // mount registers one handler under several patterns with the same
 // method, which is how PART 14's unversioned aliases avoid becoming
 // redirects or duplicated handler code.
-func mount(mux *http.ServeMux, method string, h http.Handler, patterns ...string) {
+func mount(registry *RouteRegistry, kind string, internal bool, condition string, h http.Handler, method string, patterns ...string) {
 	for _, p := range patterns {
-		mux.Handle(method+" "+p, h)
+		mustAddRoute(registry, Route{Method: method, Kind: kind, Internal: internal, MountedWhen: condition, Path: p, Handler: h})
 	}
 }
 
 // mountPrefixes registers one handler under several path prefixes for
 // every method, leaving method routing to the handler itself.
-func mountPrefixes(mux *http.ServeMux, h http.Handler, patterns []string) {
+func mountPrefixes(registry *RouteRegistry, kind string, internal bool, h http.Handler, patterns []string) {
 	for _, p := range patterns {
 		if p == "" {
 			continue
 		}
-		mux.Handle(p, h)
+		mustAddRoute(registry, Route{Kind: kind, Internal: internal, Path: p, Handler: h})
 	}
+}
+
+func mustAddRoute(registry *RouteRegistry, route Route) {
+	if err := registry.Add(route); err != nil {
+		panic(err)
+	}
+}
+
+func routePathPatternMatches(pattern, path string) bool {
+	patternParts := strings.Split(strings.Trim(pattern, "/"), "/")
+	pathParts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(patternParts) != len(pathParts) {
+		return false
+	}
+	for index, part := range patternParts {
+		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
+			continue
+		}
+		if part != pathParts[index] {
+			return false
+		}
+	}
+	return true
 }
 
 // notFoundHandler answers an unmatched path in the format the caller

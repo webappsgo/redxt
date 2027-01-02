@@ -6,7 +6,7 @@
 <p>{{t "domain_pages.ownership_instruction"}}</p>
 <dl><dt>{{t "domain_pages.record_name"}}</dt><dd>{{.Data.Record.Name}}</dd><dt>{{t "domain_pages.record_type"}}</dt><dd>{{.Data.Record.Type}}</dd><dt>{{t "domain_pages.record_value"}}</dt><dd>{{.Data.Record.Value}}</dd></dl>
 <form method="post" action="{{.Base}}/users/domains/{{.Data.Domain.Domain}}/verify">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <button type="submit">{{t "domain_pages.verify_domain"}}</button>
 </form>
 {{end}}

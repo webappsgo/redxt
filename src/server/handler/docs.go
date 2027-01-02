@@ -1701,6 +1701,24 @@ var apiTypes = []swagger.ObjectType{
 		},
 	},
 	{
+		Name: "OrgTokenCreateInput", Description: "Input for issuing an organization-scoped API token.", Input: true,
+		Fields: []swagger.Field{
+			{Name: "name", Kind: swagger.KindString, Required: true, Description: "Human-readable token label."},
+			{Name: "scope", Kind: swagger.KindString, Required: true, Description: "Token permission scope."},
+			{Name: "expires_in", Kind: swagger.KindString, Description: "Supported relative expiration, or custom when expires_at is supplied."},
+			{Name: "expires_at", Kind: swagger.KindTime, Description: "UTC RFC3339 expiration when expires_in is custom."},
+		},
+	},
+	{
+		Name: "OrgTokenCreateResult", Description: "An organization token record and its one-time secret.",
+		Fields: []swagger.Field{
+			{Name: "id", Kind: swagger.KindInt, Required: true}, {Name: "name", Kind: swagger.KindString, Required: true},
+			{Name: "prefix", Kind: swagger.KindString, Required: true}, {Name: "scope", Kind: swagger.KindString, Required: true},
+			{Name: "created_at", Kind: swagger.KindTime, Required: true}, {Name: "expires_at", Kind: swagger.KindTime},
+			{Name: "status", Kind: swagger.KindString, Required: true}, {Name: "token", Kind: swagger.KindString, Required: true},
+		},
+	},
+	{
 		Name:        "Domain",
 		Description: "A custom domain owned by one user or organization. Custom domains grant no additional access.",
 		Fields: []swagger.Field{
@@ -2222,7 +2240,7 @@ var apiTypes = []swagger.ObjectType{
 	},
 	{
 		Name:        "PublicPrivacyPage",
-		Description: "Public privacy and consent facts derived from server.privacy and the active visitor's CCPA opt-out cookie.",
+		Description: "Public privacy and consent facts derived from privacy and the active visitor's CCPA opt-out cookie.",
 		Fields: []swagger.Field{
 			{Name: "summary", Kind: swagger.KindObject, Ref: "PrivacySummary", Required: true, Description: "Whether data is server-stored or sold and whether users have control."},
 			{Name: "cookies", AdditionalProperties: true, ValueKind: swagger.KindObject, ValueRef: "PrivacyCookie", Required: true, Description: "Cookie categories and their settings."},
@@ -3062,7 +3080,8 @@ func apiRoutes() []apiRoute {
 		{
 			op: swagger.Operation{
 				ID: "users.data.export.request", Method: "POST", Scope: swagger.ScopeAPI,
-				Path: "/users/data/export", Tag: "users", Auth: swagger.AuthBearer,
+				Class: "job",
+				Path:  "/users/data/export", Tag: "users", Auth: swagger.AuthBearer,
 				Summary: "Request a personal data export", Description: "Consumes a fresh identity proof and queues an export of the authenticated account's own data.",
 				SuccessStatus: http.StatusAccepted, ResponseKind: swagger.KindObject, ResponseType: "PrivacyRequestAccepted",
 			},
@@ -3071,7 +3090,8 @@ func apiRoutes() []apiRoute {
 		{
 			op: swagger.Operation{
 				ID: "users.data.export.download", Method: "GET", Scope: swagger.ScopeAPI,
-				Path: "/users/data/export/{export_id}", Tag: "users", Auth: swagger.AuthBearer,
+				Class: "download",
+				Path:  "/users/data/export/{export_id}", Tag: "users", Auth: swagger.AuthBearer,
 				Summary: "Download a ready personal data export", Description: "Downloads the encrypted-at-rest export after decryption for its requesting account only.",
 				Params:       []swagger.Param{{Name: "export_id", In: swagger.ParamPath, Kind: swagger.KindString, Required: true}},
 				ResponseKind: swagger.KindJSON, Binary: "application/json",
@@ -3091,7 +3111,8 @@ func apiRoutes() []apiRoute {
 		{
 			op: swagger.Operation{
 				ID: "users.data.delete.request", Method: "POST", Scope: swagger.ScopeAPI,
-				Path: "/users/data/delete", Tag: "users", Auth: swagger.AuthBearer,
+				Class: "job",
+				Path:  "/users/data/delete", Tag: "users", Auth: swagger.AuthBearer,
 				Summary: "Request account deletion", Description: "Consumes a fresh identity proof and queues deletion after an explicit confirmation. Shared organization ownership must first be transferred.",
 				SuccessStatus: http.StatusAccepted, RequestType: "PrivacyDeletionInput", ResponseKind: swagger.KindObject, ResponseType: "PrivacyRequestAccepted",
 			},
@@ -3474,6 +3495,36 @@ func apiRoutes() []apiRoute {
 				ResponseKind: swagger.KindObject, ResponseType: "Token", ResponseList: true, Paginated: true,
 			},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiListOrgTokens },
+		},
+		{
+			op: swagger.Operation{
+				ID: "orgs.tokens.create", Method: "POST", Scope: swagger.ScopeAPI,
+				Path: "/orgs/{slug}/tokens", Tag: "tokens", Auth: swagger.AuthBearer,
+				Summary: "Create an organization token", Description: "Issues a token scoped to the organization and returns its secret once.",
+				Params: []swagger.Param{slugParam}, RequestType: "OrgTokenCreateInput", ResponseKind: swagger.KindObject,
+				ResponseType: "OrgTokenCreateResult", SuccessStatus: http.StatusCreated,
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiCreateOrgToken },
+		},
+		{
+			op: swagger.Operation{
+				ID: "orgs.tokens.get", Method: "GET", Scope: swagger.ScopeAPI,
+				Path: "/orgs/{slug}/tokens/{token_id}", Tag: "tokens", Auth: swagger.AuthBearer,
+				Summary: "Read an organization token", Description: "Returns metadata for one token issued against this organization, without its secret.",
+				Params:       []swagger.Param{slugParam, {Name: "token_id", In: swagger.ParamPath, Kind: swagger.KindInt, Required: true}},
+				ResponseKind: swagger.KindObject, ResponseType: "Token",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiGetOrgToken },
+		},
+		{
+			op: swagger.Operation{
+				ID: "orgs.tokens.rotate", Method: "POST", Scope: swagger.ScopeAPI,
+				Path: "/orgs/{slug}/tokens/{token_id}/rotate", Tag: "tokens", Auth: swagger.AuthBearer,
+				Summary: "Rotate an organization token", Description: "Replaces the secret in place and returns the new secret once.",
+				Params:       []swagger.Param{slugParam, {Name: "token_id", In: swagger.ParamPath, Kind: swagger.KindInt, Required: true}},
+				ResponseKind: swagger.KindObject, ResponseType: "IssuedToken",
+			},
+			handler: func(h *Handler) http.HandlerFunc { return h.apiRotateOrgToken },
 		},
 		{
 			op: swagger.Operation{
@@ -4167,6 +4218,7 @@ func apiRoutes() []apiRoute {
 		{
 			op: swagger.Operation{ID: "orgs.zones.export", Method: "GET", Scope: swagger.ScopeAPI,
 				Path: "/orgs/{slug}/zones/{zone_id}/export", Tag: "zones", Auth: swagger.AuthBearer,
+				Class:   "download",
 				Summary: "Export a DNS zone", Description: "Downloads the zone as BIND, JSON, or CSV. BIND is the default format.",
 				Params: []swagger.Param{slugParam, zoneParam,
 					{Name: "format", In: swagger.ParamQuery, Kind: swagger.KindString, Description: "bind (default), json, or csv."}},
@@ -4176,6 +4228,7 @@ func apiRoutes() []apiRoute {
 		{
 			op: swagger.Operation{ID: "orgs.zones.import", Method: "POST", Scope: swagger.ScopeAPI,
 				Path: "/orgs/{slug}/zones/import", Tag: "zones", Auth: swagger.AuthBearer,
+				Class:   "upload",
 				Summary: "Import a BIND zone", Description: "Validates a BIND master file and caller-supplied in-memory include files, then atomically creates a pending primary zone, or accepts a secondary declaration with explicit primaries and no copied records. Include paths never read from the server filesystem. The response includes the one-time TXT ownership challenge.",
 				Params: []swagger.Param{slugParam}, RequestType: "ZoneImportInput", ResponseKind: swagger.KindObject, ResponseType: "ImportedZone"},
 			handler: func(h *Handler) http.HandlerFunc { return h.apiImportZone },

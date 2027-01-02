@@ -117,6 +117,22 @@ func TestRedisOptionsSupportSeparateUnixSocketHostSettings(t *testing.T) {
 	}
 }
 
+func TestRedisOptionsClusterNodesEnableClusterMode(t *testing.T) {
+	options, cluster, err := redisOptions(Config{
+		Type:         TypeValkey,
+		Host:         "cache-a.example.test",
+		Port:         6379,
+		ClusterNodes: []string{"cache-a.example.test:6379", "cache-b.example.test:6379"},
+		Timeout:      time.Second,
+	})
+	if err != nil {
+		t.Fatalf("redisOptions: %v", err)
+	}
+	if options != nil || cluster == nil || len(cluster.Addrs) != 2 || cluster.Addrs[0] != "cache-a.example.test:6379" || cluster.Addrs[1] != "cache-b.example.test:6379" {
+		t.Fatalf("redis cluster options = %#v, standalone options = %#v", cluster, options)
+	}
+}
+
 func TestRedisOptionsRejectInvalidUnixSocketURL(t *testing.T) {
 	for _, raw := range []string{"unix://relative.sock", "unix:///run/cache.sock?tls=true", "unix://user:pass@/run/cache.sock"} {
 		if _, _, err := redisOptions(Config{Type: TypeValkey, URL: raw}); err == nil {

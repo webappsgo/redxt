@@ -1,7 +1,14 @@
 package database
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -9,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/webappsgo/redxt/src/config"
 )
 
@@ -84,6 +92,47 @@ func TestOpenReadOnlyServerRequiresExistingDatabaseAndRejectsWrites(t *testing.T
 	}
 }
 
+func TestOpenReadOnlyServerFollowsDatabaseSymlinkWithoutLosingLinkPath(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.db")
+	link := filepath.Join(dir, ServerDBFile)
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatalf("create database target: %v", err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	db, err := OpenReadOnlyServer(sqliteConfig(), dir)
+	if err != nil {
+		t.Fatalf("OpenReadOnlyServer() through symlink: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if db.Path() != link {
+		t.Fatalf("Path() = %q, want symlink path %q", db.Path(), link)
+	}
+	if _, err := db.Exec(`CREATE TABLE forbidden_write (id INTEGER)`); err == nil {
+		t.Fatal("read-only linked database accepted a write")
+	}
+}
+
+func TestSQLiteFilePathUsesConfiguredURLAndSiblingUsersStore(t *testing.T) {
+	dir := t.TempDir()
+	serverPath := filepath.Join(dir, "configured-server.db")
+	cfg := sqliteConfig()
+	cfg.URL = serverPath
+	gotServer, err := SQLiteFilePath(cfg, filepath.Join(dir, "default"), ServerDBFile)
+	if err != nil {
+		t.Fatalf("SQLiteFilePath(server): %v", err)
+	}
+	gotUsers, err := SQLiteFilePath(cfg, filepath.Join(dir, "default"), UsersDBFile)
+	if err != nil {
+		t.Fatalf("SQLiteFilePath(users): %v", err)
+	}
+	if gotServer != serverPath || gotUsers != filepath.Join(dir, UsersDBFile) {
+		t.Fatalf("SQLite paths = %q and %q, want %q and %q", gotServer, gotUsers, serverPath, filepath.Join(dir, UsersDBFile))
+	}
+}
+
 // TestOpenCreatesDirectory covers the mkdir -p behaviour: a nested data
 // directory that does not exist yet must be created rather than failing the
 // first start.
@@ -146,9 +195,7 @@ func TestOpenUnavailableDriver(t *testing.T) {
 		name   string
 		driver string
 	}{
-		{name: "mysql", driver: DriverMySQL},
-		{name: "mssql", driver: DriverMSSQL},
-		{name: "mongodb", driver: DriverMongoDB},
+		{name: "mongodb", driver: "mongodb"},
 		{name: "unknown", driver: "cassandra"},
 	}
 	for _, tt := range tests {
@@ -184,6 +231,199 @@ func TestOpenLibSQLRejectsUnsafeOrMalformedURLs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMSSQLConnectionSettingsApplyCanonicalTLS(t *testing.T) {
+	caFile, certFile, keyFile := writeDatabaseTLSFixture(t)
+
+	tests := []struct {
+		name   string
+		config config.Database
+		check  func(t *testing.T, settings msdsn.Config)
+	}{
+		{
+			name: "field mode require",
+			config: config.Database{
+				Type:    DriverMSSQL,
+				URL:     "sqlserver://db.example.test/redxt",
+				SSLMode: "require",
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if settings.Encryption != msdsn.EncryptionRequired || settings.TLSConfig == nil || !settings.TLSConfig.InsecureSkipVerify {
+					t.Fatalf("require TLS settings = encryption %d, TLS config %+v", settings.Encryption, settings.TLSConfig)
+				}
+			},
+		},
+		{
+			name: "field CA verifies hostname and sends client certificate",
+			config: config.Database{
+				Type:    DriverMSSQL,
+				URL:     "sqlserver://db.example.test/redxt",
+				SSLMode: "verify-full",
+				SSLCA:   caFile,
+				SSLCert: certFile,
+				SSLKey:  keyFile,
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if settings.Encryption != msdsn.EncryptionRequired || settings.TLSConfig == nil || settings.TLSConfig.InsecureSkipVerify {
+					t.Fatalf("verify-full TLS settings = encryption %d, TLS config %+v", settings.Encryption, settings.TLSConfig)
+				}
+				if settings.TLSConfig.ServerName != "db.example.test" || settings.TLSConfig.RootCAs == nil || len(settings.TLSConfig.Certificates) != 1 {
+					t.Fatalf("verify-full TLS config omitted hostname, CA, or client certificate: %+v", settings.TLSConfig)
+				}
+			},
+		},
+		{
+			name: "field verify-ca skips hostname verification",
+			config: config.Database{
+				Type:    DriverMSSQL,
+				URL:     "sqlserver://db.example.test/redxt",
+				SSLMode: "verify-ca",
+				SSLCA:   caFile,
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if settings.TLSConfig == nil || !settings.TLSConfig.InsecureSkipVerify || settings.TLSConfig.VerifyPeerCertificate == nil {
+					t.Fatalf("verify-ca TLS config does not verify the chain without hostname validation: %+v", settings.TLSConfig)
+				}
+			},
+		},
+		{
+			name: "URL encrypt option overrides config mode",
+			config: config.Database{
+				Type:    DriverMSSQL,
+				URL:     "sqlserver://db.example.test/redxt?encrypt=false",
+				SSLMode: "require",
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if settings.Encryption != msdsn.EncryptionOff || settings.TLSConfig == nil || settings.TLSConfig.ServerName != "db.example.test" {
+					t.Fatalf("URL encryption setting was overridden: encryption %d, TLS config %+v", settings.Encryption, settings.TLSConfig)
+				}
+			},
+		},
+		{
+			name: "URL encrypt true defaults to unverified TLS",
+			config: config.Database{
+				Type: DriverMSSQL,
+				URL:  "sqlserver://db.example.test/redxt?encrypt=true",
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if settings.Encryption != msdsn.EncryptionRequired || !settings.TrustServerCertificate {
+					t.Fatalf("encrypt=true defaults = encryption %d, trust server certificate %t", settings.Encryption, settings.TrustServerCertificate)
+				}
+			},
+		},
+		{
+			name: "URL encrypt true with configured CA verifies server",
+			config: config.Database{
+				Type:  DriverMSSQL,
+				URL:   "sqlserver://db.example.test/redxt?encrypt=true",
+				SSLCA: caFile,
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if settings.Encryption != msdsn.EncryptionRequired || settings.TrustServerCertificate || settings.TLSConfig == nil || settings.TLSConfig.InsecureSkipVerify || settings.TLSConfig.RootCAs == nil {
+					t.Fatalf("configured CA did not enable verification: encryption %d, trust server certificate %t, TLS config %+v", settings.Encryption, settings.TrustServerCertificate, settings.TLSConfig)
+				}
+			},
+		},
+		{
+			name: "explicit URL trust setting takes precedence over configured CA",
+			config: config.Database{
+				Type:  DriverMSSQL,
+				URL:   "sqlserver://db.example.test/redxt?encrypt=true&trustservercertificate=true",
+				SSLCA: caFile,
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if !settings.TrustServerCertificate {
+					t.Fatal("explicit URL trustservercertificate=true was overridden by configured CA")
+				}
+			},
+		},
+		{
+			name: "explicit URL trust false preserves verification",
+			config: config.Database{
+				Type: DriverMSSQL,
+				URL:  "sqlserver://db.example.test/redxt?encrypt=true&trustservercertificate=false",
+			},
+			check: func(t *testing.T, settings msdsn.Config) {
+				t.Helper()
+				if settings.TrustServerCertificate || settings.TLSConfig == nil || settings.TLSConfig.InsecureSkipVerify {
+					t.Fatalf("explicit trustservercertificate=false did not preserve verification: trust server certificate %t, TLS config %+v", settings.TrustServerCertificate, settings.TLSConfig)
+				}
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			settings, err := mssqlConnectionSettings(test.config)
+			if err != nil {
+				t.Fatalf("mssqlConnectionSettings: %v", err)
+			}
+			test.check(t, settings)
+		})
+	}
+}
+
+func TestMSSQLConnectionSettingsRejectTLSFilesWhenURLDisablesEncryption(t *testing.T) {
+	caFile, _, _ := writeDatabaseTLSFixture(t)
+	_, err := mssqlConnectionSettings(config.Database{
+		Type:  DriverMSSQL,
+		URL:   "sqlserver://db.example.test/redxt?encrypt=disable",
+		SSLCA: caFile,
+	})
+	if err == nil || !strings.Contains(err.Error(), "TLS files") {
+		t.Fatalf("mssqlConnectionSettings error = %v, want disabled encryption conflict", err)
+	}
+}
+
+func writeDatabaseTLSFixture(t *testing.T) (string, string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate TLS fixture key: %v", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		t.Fatalf("generate TLS fixture serial: %v", err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "redxt database fixture"},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create TLS fixture certificate: %v", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal TLS fixture key: %v", err)
+	}
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "ca.pem")
+	certFile := filepath.Join(dir, "client.pem")
+	keyFile := filepath.Join(dir, "client-key.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	for path, data := range map[string][]byte{caFile: certPEM, certFile: certPEM, keyFile: keyPEM} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("write TLS fixture %s: %v", filepath.Base(path), err)
+		}
+	}
+	return caFile, certFile, keyFile
 }
 
 // TestOpenErrorOmitsCredentials guards the rule that a connection error never

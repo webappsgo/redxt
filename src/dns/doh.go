@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	dnstapwire "github.com/dnstap/golang-dnstap"
 	mdns "github.com/miekg/dns"
 )
 
@@ -17,6 +18,11 @@ const (
 	dohMediaType  = "application/dns-message"
 	maxDNSMessage = 65535
 )
+
+type dohRemoteAddress string
+
+func (a dohRemoteAddress) Network() string { return "tcp" }
+func (a dohRemoteAddress) String() string  { return string(a) }
 
 // DoHHandler exposes the shared DNS answer engine through RFC 8484 GET and
 // POST requests on the existing HTTP(S) listener.
@@ -148,6 +154,10 @@ func (h *DoHHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if event, ok := queryAuditEvent(request, response, clientIP, "doh", started); ok {
 		h.authoritative.ReportQueryAudit(ctx, event)
+	}
+	if request.Opcode == mdns.OpcodeQuery && !isDNSZoneTransferMessage(request) {
+		local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		h.authoritative.reportDnstap(request, response, dohRemoteAddress(r.RemoteAddr), local, dnstapwire.SocketProtocol_DOH, time.Since(started))
 	}
 }
 

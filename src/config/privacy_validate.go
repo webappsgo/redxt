@@ -15,60 +15,60 @@ func ValidatePrivacy(value Privacy) error {
 		value string
 		limit int
 	}{
-		{"server.privacy.consent.message", value.Consent.Message, 2000},
-		{"server.privacy.consent.message_if_sold", value.Consent.MessageIfSold, 2000},
-		{"server.privacy.retention.period", value.Retention.Period, 2000},
-		{"server.privacy.consent.buttons_accept", value.Consent.ButtonsAccept, 40},
-		{"server.privacy.consent.buttons_decline", value.Consent.ButtonsDecline, 40},
-		{"server.privacy.consent.preferences_text", value.Consent.PreferencesText, 40},
-		{"server.privacy.consent.policy_text", value.Consent.PolicyText, 80},
+		{"privacy.consent.message", value.Consent.Message, 2000},
+		{"privacy.consent.message_sold", value.Consent.MessageIfSold, 2000},
+		{"privacy.retention.period", value.Retention.Period, 2000},
+		{"privacy.consent.buttons_accept", value.Consent.ButtonsAccept, 40},
+		{"privacy.consent.buttons_decline", value.Consent.ButtonsDecline, 40},
+		{"privacy.consent.preferences_text", value.Consent.PreferencesText, 40},
+		{"privacy.consent.policy_text", value.Consent.PolicyText, 80},
 	}
 	for _, field := range fields {
 		if err := validatePrivacyText(field.path, field.value, field.limit); err != nil {
 			return err
 		}
 	}
-	if err := validatePrivacyText("server.privacy.consent.policy_version", value.Consent.PolicyVersion, 32); err != nil {
+	if err := validatePrivacyText("privacy.consent.policy_version", value.Consent.PolicyVersion, 32); err != nil {
 		return err
 	}
 	if !validPrivacyPolicyVersion(value.Consent.PolicyVersion) {
-		return fmt.Errorf("server.privacy.consent.policy_version must contain 1-32 letters, numbers, dots, underscores, or hyphens")
+		return fmt.Errorf("privacy.consent.policy_version must contain 1-32 letters, numbers, dots, underscores, or hyphens")
 	}
 	if value.Consent.PolicyURL != "" && !validPrivacyPolicyURL(value.Consent.PolicyURL) {
-		return fmt.Errorf("server.privacy.consent.policy_url must be HTTPS or a local path")
+		return fmt.Errorf("privacy.consent.policy_url must be HTTPS or a local path")
 	}
 	if len(value.Data.Sharing) > 20 {
-		return fmt.Errorf("server.privacy.data.sharing allows at most 20 entries")
+		return fmt.Errorf("privacy.data.sharing allows at most 20 entries")
 	}
 	for index, entry := range value.Data.Sharing {
 		for _, field := range []struct{ name, value string }{{"condition", entry.Condition}, {"when", entry.When}, {"data", entry.Data}} {
-			if err := validatePrivacyText(fmt.Sprintf("server.privacy.data.sharing[%d].%s", index, field.name), field.value, 500); err != nil {
+			if err := validatePrivacyText(fmt.Sprintf("privacy.data.sharing[%d].%s", index, field.name), field.value, 500); err != nil {
 				return err
 			}
 		}
 	}
 	if len(value.ThirdParty.Services) > 50 {
-		return fmt.Errorf("server.privacy.third_party.services allows at most 50 entries")
+		return fmt.Errorf("privacy.third_party.services allows at most 50 entries")
 	}
 	for index, service := range value.ThirdParty.Services {
 		for _, field := range []struct{ name, value string }{{"name", service.Name}, {"purpose", service.Purpose}, {"data_sent", service.DataSent}} {
-			if err := validatePrivacyText(fmt.Sprintf("server.privacy.third_party.services[%d].%s", index, field.name), field.value, 200); err != nil {
+			if err := validatePrivacyText(fmt.Sprintf("privacy.third_party.services[%d].%s", index, field.name), field.value, 200); err != nil {
 				return err
 			}
 		}
 		if !validPrivacyHTTPSURL(service.PolicyURL) {
-			return fmt.Errorf("server.privacy.third_party.services[%d].policy_url must be an HTTPS URL", index)
+			return fmt.Errorf("privacy.third_party.services[%d].policy_url must be an HTTPS URL", index)
 		}
 	}
 	return nil
 }
 
 func validateConfigValue(path string, value reflect.Value) error {
-	if strings.HasPrefix(path, "server.scheduler.tasks.") && strings.HasSuffix(path, ".timeout") &&
+	if strings.HasPrefix(path, "scheduler.") && strings.HasSuffix(path, ".timeout") &&
 		value.Kind() == reflect.Int64 && value.Int() <= 0 {
 		return fmt.Errorf("scheduler task timeout must be positive")
 	}
-	if !strings.HasPrefix(path, "server.privacy.") {
+	if !strings.HasPrefix(path, "privacy.") {
 		return nil
 	}
 	if value.Kind() == reflect.String {
@@ -76,16 +76,16 @@ func validateConfigValue(path string, value reflect.Value) error {
 		if constrained {
 			return validatePrivacyText(path, value.String(), limit)
 		}
-		if path == "server.privacy.consent.policy_version" && !validPrivacyPolicyVersion(value.String()) {
+		if path == "privacy.consent.policy_version" && !validPrivacyPolicyVersion(value.String()) {
 			return fmt.Errorf("invalid policy version")
 		}
-		if path == "server.privacy.consent.policy_url" && value.String() != "" && !validPrivacyPolicyURL(value.String()) {
+		if path == "privacy.consent.policy_url" && value.String() != "" && !validPrivacyPolicyURL(value.String()) {
 			return fmt.Errorf("invalid policy URL")
 		}
 		return nil
 	}
 	switch path {
-	case "server.privacy.data.sharing":
+	case "privacy.data.sharing":
 		entries, ok := value.Interface().([]SharingCondition)
 		if !ok || len(entries) > 20 {
 			return fmt.Errorf("sharing list allows at most 20 entries")
@@ -97,7 +97,7 @@ func validateConfigValue(path string, value reflect.Value) error {
 				}
 			}
 		}
-	case "server.privacy.third_party.services":
+	case "privacy.third_party.services":
 		entries, ok := value.Interface().([]ThirdPartyService)
 		if !ok || len(entries) > 50 {
 			return fmt.Errorf("third-party service list allows at most 50 entries")
@@ -118,14 +118,14 @@ func validateConfigValue(path string, value reflect.Value) error {
 
 func privacyStringLimit(path string) (int, bool) {
 	limits := map[string]int{
-		"server.privacy.consent.message": 2000, "server.privacy.consent.message_if_sold": 2000,
-		"server.privacy.retention.period": 2000, "server.privacy.consent.buttons_accept": 40,
-		"server.privacy.consent.buttons_decline": 40, "server.privacy.consent.preferences_text": 40,
-		"server.privacy.consent.policy_text": 80, "server.privacy.consent.policy_version": 32,
-		"server.privacy.data.sharing.condition": 500,
-		"server.privacy.data.sharing.when":      500, "server.privacy.data.sharing.data": 500,
-		"server.privacy.third_party.services.name": 200, "server.privacy.third_party.services.purpose": 200,
-		"server.privacy.third_party.services.data_sent": 200, "server.privacy.third_party.services.policy_url": 2048,
+		"privacy.consent.message": 2000, "privacy.consent.message_sold": 2000,
+		"privacy.retention.period": 2000, "privacy.consent.buttons_accept": 40,
+		"privacy.consent.buttons_decline": 40, "privacy.consent.preferences_text": 40,
+		"privacy.consent.policy_text": 80, "privacy.consent.policy_version": 32,
+		"privacy.data.sharing.condition": 500,
+		"privacy.data.sharing.when":      500, "privacy.data.sharing.data": 500,
+		"privacy.third_party.services.name": 200, "privacy.third_party.services.purpose": 200,
+		"privacy.third_party.services.data_sent": 200, "privacy.third_party.services.policy_url": 2048,
 	}
 	limit, ok := limits[path]
 	return limit, ok

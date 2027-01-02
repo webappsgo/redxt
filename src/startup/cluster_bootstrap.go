@@ -21,19 +21,6 @@ func (s *Server) nodeIdentityID(ctx context.Context) (string, error) {
 	if id := strings.TrimSpace(s.Config.Server.Cluster.NodeID); id != "" {
 		return id, nil
 	}
-	if s.ServerDB != nil && s.ServerDB.Driver() == database.DriverPostgres {
-		legacyID, err := database.NodeID(ctx, s.ServerDB)
-		if err != nil {
-			return "", err
-		}
-		registered, err := database.ClusterNodeIDExists(ctx, s.ServerDB, legacyID)
-		if err != nil {
-			return "", err
-		}
-		if registered {
-			return s.persistNodeIdentityID(legacyID)
-		}
-	}
 	hostname, _ := os.Hostname()
 	id, err := config.DefaultClusterNodeID(hostname)
 	if err != nil {
@@ -91,7 +78,7 @@ func (s *Server) buildClusterBootstrap(ctx context.Context, token, hostname, tok
 		}
 	}
 	if version := s.Config.Server.Security.EncryptionKeyVersion; version > 0 {
-		secrets["server.security.encryption_key_version"] = strconv.Itoa(version)
+		secrets["security.encryption_key_version"] = strconv.Itoa(version)
 	}
 	dbConfig := s.Config.Server.Database
 	cacheConfig := s.Config.Server.Cache

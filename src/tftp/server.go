@@ -146,7 +146,6 @@ func (s *Server) Serve(ctx context.Context, listener net.PacketConn) error {
 			}
 			responseConn, responseErr := transferPacketConn(listener.LocalAddr(), peer)
 			if responseErr != nil {
-				_ = sendTFTPError(listener, peer, code, message)
 				continue
 			}
 			_ = sendTFTPError(responseConn, peer, code, message)
@@ -167,7 +166,11 @@ func (s *Server) Serve(ctx context.Context, listener net.PacketConn) error {
 			}()
 		default:
 			s.reportEvent("rejected")
-			_ = sendTFTPError(listener, peer, errorUndefined, "Server is busy")
+			responseConn, responseErr := transferPacketConn(listener.LocalAddr(), peer)
+			if responseErr == nil {
+				_ = sendTFTPError(responseConn, peer, errorUndefined, "Server is busy")
+				_ = responseConn.Close()
+			}
 		}
 	}
 }
@@ -382,17 +385,21 @@ func transferPacketConn(local, peer net.Addr) (net.PacketConn, error) {
 	bind := &net.UDPAddr{}
 	if localUDP != nil {
 		bind.IP = append(net.IP(nil), localUDP.IP...)
+		bind.Zone = localUDP.Zone
 	}
 	network := "udp6"
 	if remote.IP.To4() != nil {
 		network = "udp4"
-		if bind.IP != nil && bind.IP.To4() != nil {
-			bind.IP = bind.IP.To4()
+		bind.Zone = ""
+		if bind.IP != nil {
+			if ipv4 := bind.IP.To4(); ipv4 != nil {
+				bind.IP = ipv4
+			} else {
+				bind.IP = net.IPv4zero
+			}
 		}
-	} else {
-		if bind.IP != nil && bind.IP.To4() == nil {
-			bind.IP = bind.IP.To16()
-		}
+	} else if bind.IP != nil {
+		bind.IP = bind.IP.To16()
 	}
 	return net.ListenUDP(network, bind)
 }

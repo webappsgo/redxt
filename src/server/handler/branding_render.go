@@ -83,11 +83,11 @@ func (h *Handler) applyBranding(page *template.Page, r *http.Request) {
 	if page.FaviconURL == "" {
 		page.FaviconURL = "/static/icons/icon-192.png?v=" + page.BuildStamp
 	}
-	page.OGImageURL = h.brandingVariantURL(r, seo.OGImage, "og-1200x630", 1200, 630, true)
+	page.OGImageURL = h.brandingVariantURL(r, seo.OpenGraph.Image, "og-1200x630", 1200, 630, true)
 	if page.OGImageURL == "" {
-		page.OGImageURL = h.brandingImageURL(r, seo.OGImage)
+		page.OGImageURL = h.brandingImageURL(r, seo.OpenGraph.Image)
 	}
-	if page.OGImageURL == "" && seo.OGImage != "" {
+	if page.OGImageURL == "" && seo.OpenGraph.Image != "" {
 		page.OGImageURL = "/static/icons/icon-512.png?v=" + page.BuildStamp
 	}
 	page.OpenGraphEnabled = seo.OpenGraph.Enabled
@@ -98,7 +98,7 @@ func (h *Handler) applyBranding(page *template.Page, r *http.Request) {
 	}
 	page.TwitterEnabled = seo.Twitter.Enabled
 	page.TwitterCard = seo.Twitter.Card
-	page.TwitterHandle = seo.TwitterHandle
+	page.TwitterHandle = seo.Twitter.Site
 	page.TwitterCreator = seo.Twitter.Creator
 	for _, name := range sortedStringKeys(seo.MetaTags) {
 		if generatedMetaName(name) {

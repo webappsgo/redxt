@@ -2,7 +2,6 @@ package admin
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/webappsgo/redxt/src/common/domain"
@@ -13,16 +12,6 @@ type urlSettingsPageData struct {
 	PublicOrigin         string
 	PublicOriginSource   string
 	PublicOriginReadOnly bool
-	Learning             bool
-	LearningReadOnly     bool
-	MinSamples           int
-	MinSamplesReadOnly   bool
-	SampleWindow         string
-	SampleWindowReadOnly bool
-	LogChanges           bool
-	LogChangesReadOnly   bool
-	LiveReload           bool
-	LiveReloadReadOnly   bool
 	DetectedDomains      []string
 	InferredWildcard     string
 	ShowHTTPOriginNotice bool
@@ -60,7 +49,7 @@ func (h *Handler) saveURLSettingsPage(w http.ResponseWriter, r *http.Request) {
 		h.renderURLSettingsError(w, r, http.StatusBadRequest, h.translate(w, r, "admin_url.invalid_form"))
 		return
 	}
-	previousOrigin, previousDetection := h.config.Server.PublicOrigin, h.config.Server.URLDetection
+	previousOrigin := h.config.Server.PublicOrigin
 	origin := previousOrigin
 	if !h.config.SourceReadOnly("server.public_origin") {
 		origin = strings.TrimSpace(r.PostFormValue("public_origin"))
@@ -69,46 +58,17 @@ func (h *Handler) saveURLSettingsPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	settings := h.config.Server.URLDetection
-	if !h.config.SourceReadOnly("server.url_detection.learning") {
-		settings.Learning = r.PostFormValue("learning") == "on"
-	}
-	if !h.config.SourceReadOnly("server.url_detection.min_samples") {
-		value, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("min_samples")))
-		if err != nil || value < 1 {
-			h.renderURLSettingsError(w, r, http.StatusUnprocessableEntity, h.translate(w, r, "admin_url.invalid_min_samples"))
-			return
-		}
-		settings.MinSamples = value
-	}
-	if !h.config.SourceReadOnly("server.url_detection.sample_window") {
-		value := strings.TrimSpace(r.PostFormValue("sample_window"))
-		parsed, err := config.ParseDuration(value)
-		if err != nil || parsed <= 0 {
-			h.renderURLSettingsError(w, r, http.StatusUnprocessableEntity, h.translate(w, r, "admin_url.invalid_sample_window"))
-			return
-		}
-		settings.SampleWindow = config.Duration(parsed)
-	}
-	if !h.config.SourceReadOnly("server.url_detection.log_changes") {
-		settings.LogChanges = r.PostFormValue("log_changes") == "on"
-	}
-	if !h.config.SourceReadOnly("server.url_detection.live_reload") {
-		settings.LiveReload = r.PostFormValue("live_reload") == "on"
-	}
-	h.config.Server.PublicOrigin, h.config.Server.URLDetection = origin, settings
+	h.config.Server.PublicOrigin = origin
 	if err := h.config.Save(); err != nil {
-		h.config.Server.PublicOrigin, h.config.Server.URLDetection = previousOrigin, previousDetection
+		h.config.Server.PublicOrigin = previousOrigin
 		h.renderURLSettingsError(w, r, http.StatusInternalServerError, h.translate(w, r, "admin_url.save_error"))
 		return
 	}
 	if h.publicURLs != nil {
-		h.publicURLs.SetURLSettings(h.config.Server.PublicOrigin, h.config.Server.URLDetection)
+		h.publicURLs.SetPublicOrigin(origin)
 	}
-	if h.audit != nil {
-		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{
-			"server.public_origin", "server.url_detection",
-		}}, true)
+	if h.audit != nil && previousOrigin != origin {
+		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{"server.public_origin"}}, true)
 	}
 	http.Redirect(w, r, h.config.AdminBasePath()+"/url?saved=1", http.StatusSeeOther)
 }
@@ -123,7 +83,6 @@ func (h *Handler) renderURLSettingsError(w http.ResponseWriter, r *http.Request,
 }
 
 func (h *Handler) urlSettingsPageData(w http.ResponseWriter, r *http.Request) urlSettingsPageData {
-	settings := h.config.Server.URLDetection
 	detected := domain.NormalizeList(config.Domain())
 	if h.publicURLs != nil {
 		detected = append(detected, h.publicURLs.LearnedHosts()...)
@@ -137,11 +96,6 @@ func (h *Handler) urlSettingsPageData(w http.ResponseWriter, r *http.Request) ur
 	return urlSettingsPageData{
 		PublicOrigin: h.config.Server.PublicOrigin, PublicOriginSource: h.settingSource(w, r, "server.public_origin"),
 		PublicOriginReadOnly: h.config.SourceReadOnly("server.public_origin"),
-		Learning:             settings.Learning, LearningReadOnly: h.config.SourceReadOnly("server.url_detection.learning"),
-		MinSamples: settings.MinSamples, MinSamplesReadOnly: h.config.SourceReadOnly("server.url_detection.min_samples"),
-		SampleWindow: settings.SampleWindow.String(), SampleWindowReadOnly: h.config.SourceReadOnly("server.url_detection.sample_window"),
-		LogChanges: settings.LogChanges, LogChangesReadOnly: h.config.SourceReadOnly("server.url_detection.log_changes"),
-		LiveReload: settings.LiveReload, LiveReloadReadOnly: h.config.SourceReadOnly("server.url_detection.live_reload"),
-		DetectedDomains: detected, InferredWildcard: wildcard, ShowHTTPOriginNotice: showNotice,
+		DetectedDomains:      detected, InferredWildcard: wildcard, ShowHTTPOriginNotice: showNotice,
 	}
 }

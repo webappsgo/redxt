@@ -53,6 +53,7 @@ var serverDNSTables = []string{
 		zone_ids        TEXT NOT NULL DEFAULT '[]',
 		policy_ids      TEXT NOT NULL DEFAULT '[]',
 		listeners       TEXT NOT NULL DEFAULT '{}',
+		update_required INTEGER NOT NULL DEFAULT 0,
 		created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		UNIQUE(scope, owner_id, name)
@@ -248,19 +249,6 @@ var serverDNSTables = []string{
 	)`,
 }
 
-// serverDNSUpdates holds the additive server.db DNS schema changes.
-var serverDNSUpdates = []string{
-	// AI.md PART 33 agent health freshness uses three collection intervals.
-	`ALTER TABLE agents ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 60`,
-	`ALTER TABLE agents ADD COLUMN update_available TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE agents ADD COLUMN update_required INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE agents ADD COLUMN update_required_version TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE agents ADD COLUMN policy_state TEXT NOT NULL DEFAULT 'ok'`,
-	`ALTER TABLE agents ADD COLUMN network_addresses TEXT NOT NULL DEFAULT '[]'`,
-	`ALTER TABLE agents ADD COLUMN public_addresses TEXT NOT NULL DEFAULT '[]'`,
-	`ALTER TABLE agents ADD COLUMN instruction_public_key TEXT NOT NULL DEFAULT ''`,
-}
-
 // usersDNSTables holds user-owned data, including org-owned DNS resources.
 // Org-owned resources carry an org_id so isolation is checked server-side.
 var usersDNSTables = []string{
@@ -432,7 +420,7 @@ var usersDNSTables = []string{
 	// dnssec_keys holds the signing keys. role is KSK, ZSK, or CSK.
 	//
 	// SECURITY: private_key_encrypted is the AES-256-GCM ciphertext of the
-	// private key under server.security.encryption_key, never plaintext. A
+	// private key under security.encryption_key, never plaintext. A
 	// hash is impossible here: signing requires the key material back.
 	// IDEA.md rates this data Critical, exportable only by an org owner or
 	// the instance admin, and included only in encrypted backups.
@@ -465,7 +453,7 @@ var usersDNSTables = []string{
 	// updates, transfers, and NOTIFY.
 	//
 	// SECURITY: secret_encrypted is the AES-256-GCM ciphertext under
-	// server.security.encryption_key, not a hash. IDEA.md says TSIG secrets
+	// security.encryption_key, not a hash. IDEA.md says TSIG secrets
 	// are "hashed where verification-only suffices, encrypted where the
 	// secret is needed" — TSIG is a symmetric HMAC over the message, so the
 	// server must recompute the MAC from the raw secret to verify an inbound
@@ -671,7 +659,7 @@ var usersDNSTables = []string{
 	// zone files are pushed to by the embedded pure-Go git implementation.
 	//
 	// SECURITY: credential_encrypted is the AES-256-GCM ciphertext of the
-	// deploy key or token under server.security.encryption_key. IDEA.md rates
+	// deploy key or token under security.encryption_key. IDEA.md rates
 	// git sync credentials High and requires encryption at rest; the secret
 	// must be recoverable to authenticate a push, so hashing is not an
 	// option.
@@ -704,6 +692,7 @@ var usersDNSTables = []string{
 		rdap_last_error  TEXT NOT NULL DEFAULT '',
 		rrsig_expires_at TIMESTAMP,
 		rrsig_alerted_expiry TIMESTAMP,
+		rrsig_last_error TEXT NOT NULL DEFAULT '',
 		ds_match         INTEGER NOT NULL DEFAULT 1,
 		last_checked_at  TIMESTAMP,
 		last_error       TEXT NOT NULL DEFAULT '',
@@ -711,23 +700,4 @@ var usersDNSTables = []string{
 		created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		UNIQUE(org_id, domain)
 	)`,
-}
-
-// usersDNSUpdates holds the additive users.db DNS schema changes.
-var usersDNSUpdates = []string{
-	`ALTER TABLE ddns_hostnames ADD COLUMN mx_exchange TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE ddns_hostnames ADD COLUMN mx_preference INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE zone_transfer_state ADD COLUMN refresh_requested INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE dnssec_keys ADD COLUMN previous_key_id INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE zones ADD COLUMN verification_token_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE zones ADD COLUMN verification_token_encrypted TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE zones ADD COLUMN soa_ttl INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE zones ADD COLUMN soa_comment TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE domain_monitors ADD COLUMN rdap_alerted_expiry TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE domain_monitors ADD COLUMN rdap_last_checked_at TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE domain_monitors ADD COLUMN rdap_last_error TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE domain_monitors ADD COLUMN rrsig_alerted_expiry TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE domain_monitors ADD COLUMN rrsig_last_error TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE query_logs ADD COLUMN answer_json TEXT NOT NULL DEFAULT '[]'`,
-	`UPDATE zones SET soa_ttl = minimum_ttl WHERE soa_ttl = 0`,
 }

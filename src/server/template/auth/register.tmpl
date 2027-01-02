@@ -4,7 +4,7 @@
 <p>{{t "public.pages.registration_closed"}}</p>
 {{else}}
 <form method="post" action="{{.Base}}/server/auth/register">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "auth.username"}}
     <input type="text" name="username" autocomplete="username" required>
   </label>

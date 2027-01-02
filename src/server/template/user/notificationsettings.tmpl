@@ -7,7 +7,7 @@
 <section class="section-card" aria-labelledby="notification-preferences-heading">
   <h2 id="notification-preferences-heading">{{t "notifications.preferences_title"}}</h2>
   <form method="post" action="{{.Base}}/users/settings/notifications">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <div class="table-wrapper">
       <table class="data-table">
         <thead><tr><th scope="col">{{t "notifications.event"}}</th><th scope="col">{{t "notifications.channel_webui"}}</th>{{if .Data.EmailReady}}<th scope="col">{{t "notifications.channel_email"}}</th>{{end}}</tr></thead>

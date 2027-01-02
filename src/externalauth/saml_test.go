@@ -34,12 +34,12 @@ func TestSAMLClientBuildsSignedRequestAndMetadata(t *testing.T) {
 	metadata := `<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.test/entity"><IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><KeyDescriptor use="signing"><KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><X509Data><X509Certificate>` +
 		base64.StdEncoding.EncodeToString(idpCertificate.Raw) + `</X509Certificate></X509Data></KeyInfo></KeyDescriptor><SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.test/sso"/></IDPSSODescriptor></EntityDescriptor>`
 	client, err := NewSAMLClient(context.Background(), map[string]any{
-		"sp_entity_id": "https://app.example.test/server/auth/saml/corp/metadata",
-		"acs_url": "https://app.example.test/server/auth/saml/corp/acs",
-		"idp_metadata_xml": metadata,
+		"sp_entity_id":       "https://app.example.test/server/auth/saml/corp/metadata",
+		"acs_url":            "https://app.example.test/server/auth/saml/corp/acs",
+		"idp_metadata_xml":   metadata,
 		"sp_certificate_pem": certificatePEM,
 		"sp_private_key_pem": privateKeyPEM,
-		"sign_requests": true,
+		"sign_requests":      true,
 	})
 	if err != nil {
 		t.Fatalf("NewSAMLClient() error = %v", err)

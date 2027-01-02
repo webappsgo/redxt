@@ -3,7 +3,7 @@
 <p>{{t "admin_web.robots_description"}}</p>
 {{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <form method="post" action="{{.Base}}/web/robots" class="admin-form">
-<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+{{csrfField .CSRF}}
 <label for="robots-allow">{{t "admin_web.allow_paths"}}</label>
 <textarea id="robots-allow" name="allow" rows="8" spellcheck="false">{{range $index, $path := .Data.RobotsAllow}}{{if $index}}
 {{end}}{{$path}}{{end}}</textarea>

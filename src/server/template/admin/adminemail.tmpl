@@ -2,7 +2,7 @@
 <header class="page-header"><h1 class="page-title">{{t "admin_email.title"}}</h1><p class="admin-muted">{{t "admin_email.lead"}}</p></header>
 <section class="admin-panel">
   <form method="post" action="{{.Base}}/email" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin_email.host"}}<input name="host" value="{{.Data.Host}}" maxlength="253" autocomplete="off"></label>
     <label>{{t "admin_email.port"}}<input name="port" type="number" min="1" max="65535" value="{{.Data.Port}}" required></label>
     <label>{{t "admin_email.username"}}<input name="username" value="{{.Data.Username}}" maxlength="255" autocomplete="username"></label>
@@ -13,7 +13,7 @@
     <label>{{t "admin_email.from_email"}}<input type="email" name="from_email" value="{{.Data.FromEmail}}" autocomplete="email"></label>
     <button type="submit">{{t "admin_email.save"}}</button>
   </form>
-  <form method="post" action="{{.Base}}/email/test" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_email.send_test"}}</button></form>
+  <form method="post" action="{{.Base}}/email/test" class="admin-inline-form">{{csrfField .CSRF}}<button type="submit">{{t "admin_email.send_test"}}</button></form>
   <p><a href="{{.Base}}/email/templates">{{t "admin_email.templates_link"}}</a></p>
 </section>
 {{end}}

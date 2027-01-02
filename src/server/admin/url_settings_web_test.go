@@ -17,13 +17,10 @@ func TestURLSettingsAdminFormReadsSavesAndValidates(t *testing.T) {
 	get.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	page := httptest.NewRecorder()
 	mux.ServeHTTP(page, get)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="public_origin"`) || !strings.Contains(page.Body.String(), `name="sample_window"`) {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="public_origin"`) || strings.Contains(page.Body.String(), `name="learning"`) {
 		t.Fatalf("GET URL settings = %d: %s", page.Code, page.Body.String())
 	}
-	form := url.Values{
-		"public_origin": {"https://admin.example.com"}, "learning": {"on"}, "min_samples": {"4"},
-		"sample_window": {"10m"}, "log_changes": {"on"}, "live_reload": {"on"},
-	}
+	form := url.Values{"public_origin": {"https://admin.example.com"}}
 	post := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	post.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
@@ -32,8 +29,8 @@ func TestURLSettingsAdminFormReadsSavesAndValidates(t *testing.T) {
 	if saved.Code != http.StatusSeeOther || saved.Header().Get("Location") != path+"?saved=1" {
 		t.Fatalf("POST URL settings = %d location=%q body=%s", saved.Code, saved.Header().Get("Location"), saved.Body.String())
 	}
-	if h.config.Server.PublicOrigin != "https://admin.example.com" || h.config.Server.URLDetection.MinSamples != 4 || h.config.Server.URLDetection.SampleWindow.Duration().String() != "10m0s" {
-		t.Fatalf("saved URL settings: origin=%q detection=%+v", h.config.Server.PublicOrigin, h.config.Server.URLDetection)
+	if h.config.Server.PublicOrigin != "https://admin.example.com" {
+		t.Fatalf("saved public origin: %q", h.config.Server.PublicOrigin)
 	}
 	form.Set("public_origin", "https://admin.example.com/path")
 	post = httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))

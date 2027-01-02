@@ -2,7 +2,11 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -10,8 +14,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+	mssqldb "github.com/microsoft/go-mssqldb"
+	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/tursodatabase/libsql-client-go/libsql"
 	"github.com/webappsgo/redxt/src/config"
 )
@@ -81,6 +89,17 @@ func OpenReadOnlyServer(cfg config.Database, dir string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: inspect existing server database: %w", err)
 	}
+	openPath := path
+	if info.Mode()&os.ModeSymlink != 0 {
+		openPath, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, fmt.Errorf("database: resolve existing server database: %w", err)
+		}
+		info, err = os.Stat(openPath)
+		if err != nil {
+			return nil, fmt.Errorf("database: inspect linked server database: %w", err)
+		}
+	}
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("database: existing server database is not a regular file")
 	}
@@ -88,7 +107,7 @@ func OpenReadOnlyServer(cfg config.Database, dir string) (*DB, error) {
 	query.Set("mode", "ro")
 	query.Add("_pragma", "foreign_keys(1)")
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", SQLiteBusyTimeout))
-	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
+	dsn := (&url.URL{Scheme: "file", Path: openPath, RawQuery: query.Encode()}).String()
 	handle, err := sql.Open(DriverSQLite, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("database: open existing server database: %w", err)
@@ -117,6 +136,28 @@ func OpenUsers(cfg config.Database, dir string) (*DB, error) {
 	return Open(cfg, dir, UsersDBFile, "users")
 }
 
+// SQLiteFilePath returns the resolved path for one SQLite store without
+// creating its parent directory or file.
+func SQLiteFilePath(cfg config.Database, dir, file string) (string, error) {
+	if config.NormalizeDatabaseDriver(cfg.Type) != "" && config.NormalizeDatabaseDriver(cfg.Type) != DriverSQLite {
+		return "", errors.New("database: SQLite path requested for a remote driver")
+	}
+	if cfg.URL != "" {
+		path, err := configuredSQLitePath(cfg.URL)
+		if err != nil {
+			return "", err
+		}
+		if file == UsersDBFile {
+			return filepath.Join(filepath.Dir(path), UsersDBFile), nil
+		}
+		return path, nil
+	}
+	if dir == "" || file == "" {
+		return "", errors.New("database: invalid SQLite store path")
+	}
+	return filepath.Join(dir, file), nil
+}
+
 // Open creates a pooled handle for one of the application's databases.
 //
 // dir is the SQLite directory, normally paths.Paths.DB; file is the SQLite
@@ -141,6 +182,12 @@ func Open(cfg config.Database, dir, file, name string) (*DB, error) {
 	}
 	if driver == DriverPostgres {
 		return openPostgres(cfg, name)
+	}
+	if driver == DriverMySQL {
+		return openMySQL(cfg, name)
+	}
+	if driver == DriverMSSQL {
+		return openMSSQL(cfg, name)
 	}
 	if driver != DriverSQLite {
 		return nil, fmt.Errorf("database: type %q: %w", driver, ErrDriverUnavailable)
@@ -175,6 +222,241 @@ func Open(cfg config.Database, dir, file, name string) (*DB, error) {
 	}
 
 	return &DB{DB: handle, driver: DriverSQLite, name: name, path: path}, nil
+}
+
+func openMySQL(cfg config.Database, name string) (*DB, error) {
+	settings := mysql.NewConfig()
+	settings.ParseTime = true
+	settings.User = cfg.User
+	settings.Passwd = cfg.Password
+	settings.DBName = cfg.Name
+	settings.Net = "tcp"
+	port := cfg.Port
+	if port <= 0 {
+		port = 3306
+	}
+	settings.Addr = net.JoinHostPort(cfg.Host, fmt.Sprint(port))
+	if cfg.URL != "" {
+		u, err := url.Parse(cfg.URL)
+		if err != nil || (u.Scheme != "mysql" && u.Scheme != "mariadb") || u.Hostname() == "" {
+			return nil, errors.New("database: invalid MySQL connection URL")
+		}
+		if u.User != nil {
+			settings.User = u.User.Username()
+			settings.Passwd, _ = u.User.Password()
+		}
+		settings.Addr = u.Host
+		if u.Port() == "" {
+			settings.Addr = net.JoinHostPort(u.Hostname(), "3306")
+		}
+		settings.DBName = strings.TrimPrefix(u.Path, "/")
+		if u.Query().Get("tls") == "false" || strings.EqualFold(cfg.SSLMode, "disable") {
+			settings.TLSConfig = "false"
+		} else if cfg.SSLMode != "" && !strings.EqualFold(cfg.SSLMode, "prefer") {
+			settings.TLSConfig = "true"
+		}
+	}
+	if cfg.SSLMode != "" && !strings.EqualFold(cfg.SSLMode, "disable") {
+		tlsConfig, err := databaseTLSConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		digest := sha256.Sum256([]byte(cfg.SSLMode + "|" + cfg.SSLCA + "|" + cfg.SSLCert + "|" + cfg.SSLKey + "|" + cfg.Host))
+		name := "redxt-" + hex.EncodeToString(digest[:8])
+		if err := mysql.RegisterTLSConfig(name, tlsConfig); err != nil {
+			return nil, errors.New("database: cannot register MySQL TLS settings")
+		}
+		settings.TLSConfig = name
+	}
+	handle, err := sql.Open(DriverMySQL, settings.FormatDSN())
+	if err != nil {
+		return nil, errors.New("database: cannot configure MySQL connection")
+	}
+	return pingRemote(handle, DriverMySQL, name, cfg)
+}
+
+func databaseTLSConfig(cfg config.Database) (*tls.Config, error) {
+	result := &tls.Config{MinVersion: tls.VersionTLS12}
+	if err := applyDatabaseTLSFiles(result, cfg); err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(cfg.SSLMode, "require") {
+		result.InsecureSkipVerify = true
+	} else if strings.EqualFold(cfg.SSLMode, "verify-ca") {
+		result.InsecureSkipVerify = true
+		result.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("database: server did not present a TLS certificate")
+			}
+			leaf, err := x509.ParseCertificate(rawCerts[0])
+			if err != nil {
+				return errors.New("database: invalid server TLS certificate")
+			}
+			intermediates := x509.NewCertPool()
+			for _, raw := range rawCerts[1:] {
+				certificate, err := x509.ParseCertificate(raw)
+				if err != nil {
+					return errors.New("database: invalid server TLS certificate chain")
+				}
+				intermediates.AddCert(certificate)
+			}
+			_, err = leaf.Verify(x509.VerifyOptions{Roots: result.RootCAs, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+			return err
+		}
+	}
+	return result, nil
+}
+
+func applyDatabaseTLSFiles(result *tls.Config, cfg config.Database) error {
+	if cfg.SSLCA != "" {
+		caPEM, err := os.ReadFile(cfg.SSLCA)
+		if err != nil {
+			return errors.New("database: cannot read database TLS CA file")
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(caPEM) {
+			return errors.New("database: invalid database TLS CA file")
+		}
+		result.RootCAs = roots
+	}
+	if cfg.SSLCert != "" || cfg.SSLKey != "" {
+		if cfg.SSLCert == "" || cfg.SSLKey == "" {
+			return errors.New("database: both database TLS client certificate and key are required")
+		}
+		certificate, err := tls.LoadX509KeyPair(cfg.SSLCert, cfg.SSLKey)
+		if err != nil {
+			return errors.New("database: cannot load database TLS client certificate")
+		}
+		result.Certificates = []tls.Certificate{certificate}
+	}
+	return nil
+}
+
+func openMSSQL(cfg config.Database, name string) (*DB, error) {
+	settings, err := mssqlConnectionSettings(cfg)
+	if err != nil {
+		return nil, err
+	}
+	handle := sql.OpenDB(&mssqlQueryRewriteConnector{Connector: mssqldb.NewConnectorConfig(settings)})
+	return pingRemote(handle, DriverMSSQL, name, cfg)
+}
+
+func mssqlConnectionSettings(cfg config.Database) (msdsn.Config, error) {
+	var dsn string
+	if cfg.URL != "" && (strings.HasPrefix(strings.ToLower(cfg.URL), "server=") || strings.Contains(cfg.URL, ";")) {
+		dsn = cfg.URL
+	} else if cfg.URL != "" {
+		u, err := url.Parse(cfg.URL)
+		if err != nil || (u.Scheme != "sqlserver" && u.Scheme != "mssql") || u.Hostname() == "" {
+			return msdsn.Config{}, errors.New("database: invalid SQL Server connection URL")
+		}
+		dsn = u.String()
+		if u.Scheme == "mssql" {
+			u.Scheme = "sqlserver"
+			dsn = u.String()
+		}
+	} else {
+		port := cfg.Port
+		if port <= 0 {
+			port = 1433
+		}
+		u := &url.URL{Scheme: "sqlserver", Host: net.JoinHostPort(cfg.Host, fmt.Sprint(port)), Path: "/" + cfg.Name}
+		if cfg.User != "" {
+			u.User = url.UserPassword(cfg.User, cfg.Password)
+		}
+		dsn = u.String()
+	}
+	settings, err := msdsn.Parse(dsn)
+	if err != nil {
+		return msdsn.Config{}, errors.New("database: cannot configure SQL Server connection")
+	}
+	_, hasEncrypt := settings.Parameters["encrypt"]
+	_, hasTrustSetting := settings.Parameters["trustservercertificate"]
+	hasURLTLSSetting := hasEncrypt || hasTrustSetting
+	hasTLSFiles := cfg.SSLCA != "" || cfg.SSLCert != "" || cfg.SSLKey != ""
+	if hasURLTLSSetting {
+		if settings.Encryption == msdsn.EncryptionDisabled && hasTLSFiles {
+			return msdsn.Config{}, errors.New("database: SQL Server TLS files cannot be used when URL encryption is disabled")
+		}
+		if hasEncrypt && settings.Encryption == msdsn.EncryptionRequired && !hasTrustSetting {
+			settings.TrustServerCertificate = true
+		}
+		if hasTLSFiles {
+			if settings.Encryption == msdsn.EncryptionDisabled {
+				return msdsn.Config{}, errors.New("database: SQL Server TLS files require encrypted connections")
+			}
+			if settings.TLSConfig == nil {
+				settings.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: settings.Host}
+			} else {
+				settings.TLSConfig = settings.TLSConfig.Clone()
+				if settings.TLSConfig.MinVersion < tls.VersionTLS12 {
+					settings.TLSConfig.MinVersion = tls.VersionTLS12
+				}
+			}
+			if err := applyDatabaseTLSFiles(settings.TLSConfig, cfg); err != nil {
+				return msdsn.Config{}, err
+			}
+			if cfg.SSLCA != "" && !hasTrustSetting {
+				settings.TrustServerCertificate = false
+				settings.TLSConfig.InsecureSkipVerify = false
+			}
+		}
+		return settings, nil
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(cfg.SSLMode))
+	if mode == "" {
+		switch {
+		case cfg.SSLCA != "":
+			mode = "verify-full"
+		case cfg.SSLCert != "" || cfg.SSLKey != "":
+			mode = "require"
+		}
+	}
+	if mode == "" {
+		return settings, nil
+	}
+	if mode == "disable" {
+		if hasTLSFiles {
+			return msdsn.Config{}, errors.New("database: SQL Server TLS files cannot be used when TLS is disabled")
+		}
+		settings.Encryption = msdsn.EncryptionDisabled
+		settings.TLSConfig = nil
+		settings.TrustServerCertificate = false
+		return settings, nil
+	}
+	if mode != "require" && mode != "verify-ca" && mode != "verify-full" {
+		return msdsn.Config{}, errors.New("database: invalid SQL Server TLS mode")
+	}
+	tlsConfig, err := databaseTLSConfig(config.Database{
+		SSLMode: mode,
+		SSLCA:   cfg.SSLCA,
+		SSLCert: cfg.SSLCert,
+		SSLKey:  cfg.SSLKey,
+	})
+	if err != nil {
+		return msdsn.Config{}, err
+	}
+	if settings.HostInCertificateProvided && settings.TLSConfig != nil {
+		tlsConfig.ServerName = settings.TLSConfig.ServerName
+	} else {
+		tlsConfig.ServerName = settings.Host
+	}
+	settings.Encryption = msdsn.EncryptionRequired
+	settings.TLSConfig = tlsConfig
+	settings.TrustServerCertificate = mode == "require"
+	return settings, nil
+}
+
+func pingRemote(handle *sql.DB, driver, name string, cfg config.Database) (*DB, error) {
+	applyPool(handle, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), PingTimeout)
+	defer cancel()
+	if err := handle.PingContext(ctx); err != nil {
+		_ = handle.Close()
+		return nil, fmt.Errorf("database: ping %s: %s connection failed", name, driver)
+	}
+	return &DB{DB: handle, driver: driver, name: name}, nil
 }
 
 func openLibSQL(cfg config.Database, name string) (*DB, error) {

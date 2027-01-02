@@ -3,7 +3,7 @@
 {{if .Data.Error}}<section class="admin-panel"><p role="alert">{{.Data.Error}}</p></section>{{end}}
 <section class="admin-panel">
 <form method="post" action="{{.Base}}/tftp/access" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <fieldset><legend>{{t "admin_tftp.mode"}}</legend>
     <label><input type="radio" name="mode" value="private" {{if eq .Data.Mode "private"}}checked{{end}}> {{t "admin_tftp.private"}}</label>
     <label><input type="radio" name="mode" value="all" {{if eq .Data.Mode "all"}}checked{{end}}> {{t "admin_tftp.all"}}</label>

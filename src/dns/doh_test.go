@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	dnstapwire "github.com/dnstap/golang-dnstap"
 	mdns "github.com/miekg/dns"
 )
 
@@ -81,6 +84,31 @@ func TestDoHRecordsAnonymizedQueryAudit(t *testing.T) {
 	}
 	if len(event.Answer) != 1 || event.Answer[0] != "www.example.com.\t120\tIN\tA\t192.0.2.10" {
 		t.Fatalf("DoH query answer audit = %#v", event.Answer)
+	}
+}
+
+func TestDoHReportsCompletedQueryToDnstapObserver(t *testing.T) {
+	server := testAuthoritative()
+	var called int
+	var gotProtocol dnstapwire.SocketProtocol
+	server.SetDnstapObserver(func(request, response *mdns.Msg, remote, local net.Addr, protocol dnstapwire.SocketProtocol, _ time.Duration) {
+		called++
+		gotProtocol = protocol
+		if request == nil || response == nil || remote == nil {
+			t.Error("dnstap observer received an incomplete DoH exchange")
+		}
+	})
+	handler := NewDoHHandler(server, func(*http.Request) bool { return true })
+	wire, err := query("www.example.com", mdns.TypeA).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader(wire))
+	req.Header.Set("Content-Type", dohMediaType)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK || called != 1 || gotProtocol != dnstapwire.SocketProtocol_DOH {
+		t.Fatalf("DoH status=%d dnstap calls=%d protocol=%v", recorder.Code, called, gotProtocol)
 	}
 }
 

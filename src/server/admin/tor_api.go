@@ -13,15 +13,15 @@ import (
 )
 
 type torSettingsUpdate struct {
-	Enabled             *bool `json:"enabled"`
-	UseNetwork          *bool `json:"use_network"`
-	AllowUserPreference *bool `json:"allow_user_preference"`
+	Enabled           *bool `json:"enabled"`
+	Outbound          *bool `json:"outbound"`
+	AllowUserOutbound *bool `json:"allow_user_outbound"`
 }
 
 type torSettingsView struct {
-	Enabled             bool `json:"enabled"`
-	UseNetwork          bool `json:"use_network"`
-	AllowUserPreference bool `json:"allow_user_preference"`
+	Enabled           bool `json:"enabled"`
+	Outbound          bool `json:"outbound"`
+	AllowUserOutbound bool `json:"allow_user_outbound"`
 }
 
 type torAPIStatus struct {
@@ -53,8 +53,8 @@ func (h *Handler) apiTor(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendOK(w, map[string]any{
 			"status": status,
 			"config": torSettingsView{
-				Enabled: h.config.Server.Tor.Enabled, UseNetwork: h.config.Server.Tor.UseNetwork,
-				AllowUserPreference: h.config.Server.Tor.AllowUserPreference,
+				Enabled: h.config.Server.Tor.Enabled, Outbound: h.config.Server.Tor.UseNetwork,
+				AllowUserOutbound: h.config.Server.Tor.AllowUserPreference,
 			},
 		})
 	case http.MethodPatch:
@@ -172,23 +172,23 @@ func (h *Handler) apiTorValidate(w http.ResponseWriter, r *http.Request) {
 }
 
 func applyTorSettings(current *config.Tor, update torSettingsUpdate) error {
-	if update.Enabled == nil && update.UseNetwork == nil && update.AllowUserPreference == nil {
+	if update.Enabled == nil && update.Outbound == nil && update.AllowUserOutbound == nil {
 		return errors.New("at least one Tor setting is required")
 	}
 	if update.Enabled != nil {
 		current.Enabled = *update.Enabled
 	}
-	if update.UseNetwork != nil {
-		current.UseNetwork = *update.UseNetwork
+	if update.Outbound != nil {
+		current.UseNetwork = *update.Outbound
 	}
-	if update.AllowUserPreference != nil {
-		current.AllowUserPreference = *update.AllowUserPreference
+	if update.AllowUserOutbound != nil {
+		current.AllowUserPreference = *update.AllowUserOutbound
 	}
 	return nil
 }
 
 func torSettings(cfg *config.Tor) torSettingsView {
-	return torSettingsView{Enabled: cfg.Enabled, UseNetwork: cfg.UseNetwork, AllowUserPreference: cfg.AllowUserPreference}
+	return torSettingsView{Enabled: cfg.Enabled, Outbound: cfg.UseNetwork, AllowUserOutbound: cfg.AllowUserPreference}
 }
 
 func torStatusValue(h *Handler) torAPIStatus {

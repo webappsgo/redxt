@@ -130,6 +130,50 @@ func TestSharedLayoutPrimitivesMatchFrontendContract(t *testing.T) {
 	}
 }
 
+func TestFooterOverlayRowsStaySingleLineAndWrapTheirAddress(t *testing.T) {
+	h := NewHandler(Options{Config: config.DefaultConfig()}).(*handler)
+	asset := httptest.NewRecorder()
+	h.ServeHTTP(asset, httptest.NewRequest(http.MethodGet, "/static/css/components.css", nil))
+	if asset.Code != http.StatusOK {
+		t.Fatalf("component stylesheet status = %d", asset.Code)
+	}
+
+	css := asset.Body.String()
+	for _, rule := range []string{
+		".site-footer .footer-onion,\n.site-footer .footer-i2p {\n  display: flex;\n  flex-wrap: nowrap;",
+		".site-footer .footer-onion code, .site-footer .footer-i2p code { min-width: 0; overflow-wrap: anywhere; white-space: normal; }",
+	} {
+		if !strings.Contains(css, rule) {
+			t.Errorf("footer overlay layout is missing required CSS rule %q", rule)
+		}
+	}
+	if strings.Contains(css, ".footer-onion, .footer-i2p { overflow-x: auto; overflow-wrap: normal; white-space: nowrap; }") {
+		t.Fatal("footer address rows must not scroll as a unit")
+	}
+}
+
+func TestAutomaticThemeUsesLiveSystemColorScheme(t *testing.T) {
+	h := NewHandler(Options{Config: config.DefaultConfig()}).(*handler)
+	asset := httptest.NewRecorder()
+	h.ServeHTTP(asset, httptest.NewRequest(http.MethodGet, "/static/css/common.css", nil))
+	if asset.Code != http.StatusOK {
+		t.Fatalf("common stylesheet status = %d", asset.Code)
+	}
+
+	css := asset.Body.String()
+	for _, rule := range []string{
+		"@media (prefers-color-scheme: light)",
+		":root:not([data-theme]) {\n      color-scheme: light;",
+		"--color-bg: #ffffff;",
+		"--color-text: #1f2328;",
+		"--color-primary: #0969da;",
+	} {
+		if !strings.Contains(css, rule) {
+			t.Errorf("automatic light theme is missing CSS rule %q", rule)
+		}
+	}
+}
+
 func TestAppScriptImplementsSingleSubmitRecovery(t *testing.T) {
 	h := NewHandler(Options{Config: config.DefaultConfig()})
 	asset := httptest.NewRecorder()

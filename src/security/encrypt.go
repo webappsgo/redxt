@@ -13,7 +13,7 @@ import (
 )
 
 // KeyLength is the required length in bytes of the AES-256-GCM encryption key
-// held in server.security.encryption_key.
+// held in security.encryption_key.
 const KeyLength = 32
 
 var (
@@ -35,7 +35,7 @@ var (
 )
 
 // GenerateEncryptionKey returns a new base64 std-encoded 32-byte AES-256 key,
-// which is the exact value written to server.security.encryption_key in
+// which is the exact value written to security.encryption_key in
 // server.yml on first run. The key itself is never logged.
 func GenerateEncryptionKey() (string, error) {
 	key := make([]byte, KeyLength)
@@ -89,7 +89,7 @@ type Cipher struct {
 }
 
 // NewCipher builds a Cipher from the base64 std-encoded key stored in
-// server.yml and the companion server.security.encryption_key_version integer.
+// server.yml and the companion security.encryption_key_version integer.
 func NewCipher(base64Key string, version int) (*Cipher, error) {
 	if version < 1 {
 		return nil, ErrInvalidKeyVersion

@@ -12,7 +12,7 @@ import (
 	"github.com/webappsgo/redxt/src/config"
 )
 
-// ParseSizeCap resolves server.backup.retention.max_total_size against
+// ParseSizeCap resolves backup.retention.max_total_size against
 // volumeTotalBytes (the backup filesystem's total capacity, needed only for
 // a "%" value). It returns capBytes=0, enabled=false for any of the AI.md
 // PART 22 falsey values (0, false, no, none, disable, disabled, off).

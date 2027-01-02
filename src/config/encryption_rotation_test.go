@@ -18,10 +18,10 @@ func TestStageAndActivateEncryptionKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Server.Security.EncryptionKey = oldKey
-	cfg.Server.Security.EncryptionKeyVersion = 1
-	cfg.Server.Agents.SigningKey = "agent-signing-test-key"
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"CF_API_TOKEN": "dns-provider-test-key"}
+	cfg.Security.EncryptionKey = oldKey
+	cfg.Security.EncryptionKeyVersion = 1
+	cfg.Agent.SigningKey = "agent-signing-test-key"
+	cfg.SSL.LetsEncrypt.DNS.Credentials = map[string]string{"CF_API_TOKEN": "dns-provider-test-key"}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +96,8 @@ func TestDiscardStagedEncryptionKeyRequiresMatchingGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Server.Security.EncryptionKey = oldKey
-	cfg.Server.Security.EncryptionKeyVersion = 1
+	cfg.Security.EncryptionKey = oldKey
+	cfg.Security.EncryptionKeyVersion = 1
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -148,8 +149,8 @@ func TestStartBindsTheHTTPListener(t *testing.T) {
 	if _, ok := openAPI.Paths[server.Config.APIBasePath()+"/server/healthz"]; !ok {
 		t.Error("served OpenAPI document is missing the canonical health route")
 	}
-	if _, ok := openAPI.Paths[server.Config.APIBasePath()+server.Config.AdminBasePath()+"/{admin_username}/profile/security"]; !ok {
-		t.Error("served OpenAPI document is missing the configured admin profile security route")
+	if _, ok := openAPI.Paths[server.Config.APIBasePath()+server.Config.AdminBasePath()+"/{admin_username}/profile/security"]; ok {
+		t.Error("served public OpenAPI document includes an operator-only admin profile route")
 	}
 	if host := server.URLVars.StartupFQDN(); host == "" {
 		if len(openAPI.Servers) != 0 {
@@ -405,6 +406,57 @@ func TestHealthProbeUsesLiveRequestAndDNSCounters(t *testing.T) {
 	persisted := server.healthProbe(context.Background()).Stats
 	if persisted.RequestsTotal != 3 || persisted.Requests24h != 3 {
 		t.Errorf("reloaded HTTP stats = (total %d, 24h %d), want persisted (3, 3)", persisted.RequestsTotal, persisted.Requests24h)
+	}
+}
+
+func TestHTTPPolicyWebhookIsPrivacySafeAndDNSDoesNotTriggerIt(t *testing.T) {
+	server, _ := startForTest(t, testArgs(t))
+	if server.Blocklists == nil {
+		t.Fatal("blocklist manager is unavailable")
+	}
+	blocklistDir := filepath.Join(server.Paths.Data, "security", "blocklists")
+	if err := os.MkdirAll(blocklistDir, 0o700); err != nil {
+		t.Fatalf("create test blocklist directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(blocklistDir, "policy_test.txt"), []byte("blocked.example.test\n"), 0o600); err != nil {
+		t.Fatalf("write test blocklist: %v", err)
+	}
+	server.Blocklists.Load([]blocklist.Source{{
+		ID: "policy_test", Type: blocklist.TypeDomain, URL: "https://lists.example.test/policy.txt",
+		Format: blocklist.FormatPlain, Enabled: true,
+	}})
+	server.Config.Server.Security.Blocklists.Enabled = true
+	server.Config.Server.Contact.Security.Webhooks = map[string]string{"generic": "https://hooks.example.test/receive"}
+	server.Config.Server.Contact.Security.WebhookSecrets = map[string]string{"generic": "policy-test-signing-key"}
+
+	requestURL := server.listenURLs()[0] + "/server/healthz?probe_name=private-query.example.test"
+	response := getURL(t, requestURL, map[string]string{"Origin": "https://blocked.example.test"})
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("blocklisted HTTP status = %d, want %d", response.StatusCode, http.StatusForbidden)
+	}
+
+	var payload string
+	if err := server.ServerDB.QueryRowContext(context.Background(), `SELECT payload FROM outbound_webhook_deliveries`).Scan(&payload); err != nil {
+		t.Fatalf("read HTTP policy webhook payload: %v", err)
+	}
+	for _, forbidden := range []string{"/server/healthz", "blocked.example.test", "private-query.example.test", "127.0.0.1"} {
+		if strings.Contains(payload, forbidden) {
+			t.Fatalf("policy webhook payload contains private request data %q: %s", forbidden, payload)
+		}
+	}
+	if !strings.Contains(payload, `"event":"policy_hit"`) || !strings.Contains(payload, `"subject":"HTTP request blocked by policy"`) {
+		t.Fatalf("policy webhook payload lacks the expected summary: %s", payload)
+	}
+
+	query := new(mdns.Msg)
+	query.SetQuestion("private-query.example.test.", mdns.TypeA)
+	server.DNSQuery.Answer(context.Background(), query)
+	var count int
+	if err := server.ServerDB.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM outbound_webhook_deliveries`).Scan(&count); err != nil {
+		t.Fatalf("count policy webhook deliveries after DNS query: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("outbound webhooks after one HTTP policy rejection and one DNS query = %d, want 1", count)
 	}
 }
 

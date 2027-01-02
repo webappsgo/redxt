@@ -100,8 +100,8 @@ func TestBuildAutodiscovery(t *testing.T) {
 func TestBuildAutodiscoveryIncludesConfiguredAndLearnedOriginsAndOptInOverlays(t *testing.T) {
 	o := testOptions(t)
 	t.Setenv("DOMAIN", "configured.example.com,second.example.com")
-	o.Config.Server.Tor.Expose = true
-	o.Config.Server.I2P.Expose = true
+	o.Config.Server.Tor.PublishAddress = true
+	o.Config.Server.I2P.PublishAddress = true
 	o.LearnedHosts = func() []string { return []string{"learned.example.com", "second.example.com"} }
 	o.OverlayAddresses = func() (string, string) { return "abc.onion", "xyz.b32.i2p" }
 
@@ -122,8 +122,8 @@ func TestBuildAutodiscoveryIncludesConfiguredAndLearnedOriginsAndOptInOverlays(t
 		t.Errorf("overlay addresses = (%q, %q), want exposed active addresses", doc.Onion, doc.I2P)
 	}
 
-	o.Config.Server.Tor.Expose = false
-	o.Config.Server.I2P.Expose = false
+	o.Config.Server.Tor.PublishAddress = false
+	o.Config.Server.I2P.PublishAddress = false
 	doc = BuildAutodiscovery(o, req)
 	if doc.Onion != "" || doc.I2P != "" {
 		t.Errorf("disabled overlay exposure returned addresses: %#v", doc)

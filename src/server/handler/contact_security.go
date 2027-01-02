@@ -259,43 +259,6 @@ func (h *Handler) apiContact(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) apiContactPost(w http.ResponseWriter, r *http.Request) {
-	if !h.config.Server.Pages.Contact.Enabled {
-		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
-		return
-	}
-	var raw map[string]json.RawMessage
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&raw); err != nil {
-		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
-		return
-	}
-	encoded, err := json.Marshal(raw)
-	if err != nil {
-		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
-		return
-	}
-	var input securityContactForm
-	if err := json.Unmarshal(encoded, &input); err != nil {
-		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
-		return
-	}
-	_, _, valid, err := h.securityID(r.Context(), input.SecurityID, time.Now().UTC())
-	if err != nil {
-		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
-		return
-	}
-	securityMode := input.SecurityID != "" && valid
-	if securityMode && input.Type != "" {
-		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
-		return
-	}
-	if !contactKeysAllowed(input, securityMode, mapKeys(raw), false) {
-		_ = apierror.SendErrorCode(w, apierror.CodeValidationFailed)
-		return
-	}
-	h.processSecurityContact(w, r, input, true)
-}
-
 func (h *Handler) webContactPost(w http.ResponseWriter, r *http.Request) {
 	if !h.config.Server.Pages.Contact.Enabled {
 		http.NotFound(w, r)
@@ -806,14 +769,6 @@ func validContactOrigin(r *http.Request, resolve func(*http.Request) (string, st
 }
 
 func formKeys(values url.Values) []string {
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	return keys
-}
-
-func mapKeys(values map[string]json.RawMessage) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)

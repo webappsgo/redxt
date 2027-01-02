@@ -1,13 +1,16 @@
 package cve
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,67 +20,57 @@ import (
 	"github.com/webappsgo/redxt/src/retry"
 )
 
-func TestUpdatePagesAndAtomicallyStoresCVEObjects(t *testing.T) {
-	var offsets []string
+func TestUpdateDownloadsVerifiedYearAndModifiedFeeds(t *testing.T) {
+	var requests []string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("resultsPerPage") != "2000" {
-			t.Errorf("resultsPerPage = %q", r.URL.Query().Get("resultsPerPage"))
-		}
-		offset := r.URL.Query().Get("startIndex")
-		offsets = append(offsets, offset)
-		start, _ := url.QueryUnescape(offset)
-		if start == "0" {
-			items := make([]map[string]map[string]string, pageSize)
-			for index := range items {
-				items[index] = map[string]map[string]string{"cve": {"id": fmt.Sprintf("CVE-2025-%04d", index+1)}}
-			}
-			body, _ := json.Marshal(map[string]any{"resultsPerPage": pageSize, "startIndex": 0, "totalResults": pageSize + 1, "vulnerabilities": items})
-			_, _ = w.Write(body)
+		requests = append(requests, r.URL.Path)
+		name := nvdTestFeedName(r.URL.Path)
+		records := []map[string]any{{"id": "CVE-" + name + "-0001", "published": "2025-01-01T00:00:00.000", "lastModified": "2025-01-02T00:00:00.000"}}
+		feed, _ := json.Marshal(map[string]any{"vulnerabilities": []any{map[string]any{"cve": records[0]}}})
+		if strings.HasSuffix(r.URL.Path, ".meta") {
+			digest := sha256.Sum256(feed)
+			_, _ = fmt.Fprintf(w, "lastModifiedDate: 2025-01-02T00:00:00.000\nsize: %d\nsha256: %s\n", len(feed), hex.EncodeToString(digest[:]))
 			return
 		}
-		_, _ = w.Write([]byte(`{"resultsPerPage":2000,"startIndex":2000,"totalResults":2001,"vulnerabilities":[{"cve":{"id":"CVE-2025-2001"}}]}`))
+		var compressed bytes.Buffer
+		writer := gzip.NewWriter(&compressed)
+		_, _ = writer.Write(feed)
+		_ = writer.Close()
+		_, _ = w.Write(compressed.Bytes())
 	}))
 	defer server.Close()
-	dir := t.TempDir()
-	updater := &Updater{Source: server.URL, Dir: dir, Client: server.Client(), Wait: func(context.Context, time.Duration) error { return nil }}
+	now := time.Date(2025, time.January, 3, 0, 0, 0, 0, time.UTC)
+	updater := &Updater{Source: server.URL, Dir: t.TempDir(), Client: server.Client(), Now: func() time.Time { return now }, RetryPolicy: &retry.Policy{Retries: 0}}
 	if err := updater.Update(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(offsets) != 2 || offsets[0] != "0" || offsets[1] != "2000" {
-		t.Fatalf("offsets = %#v", offsets)
+	if len(requests) != 2*((2025-2002)+2) {
+		t.Fatalf("feed request count = %d, want metadata and data for each year plus modified", len(requests))
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "nvd.json"))
+	if requests[0] != "/nvdcve-2.0-2002.meta" || requests[len(requests)-2] != "/nvdcve-2.0-modified.meta" {
+		t.Fatalf("feed request order starts/ends with %q / %q", requests[0], requests[len(requests)-2])
+	}
+	data, err := os.ReadFile(filepath.Join(updater.Dir, "nvd.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var records []map[string]string
-	if err := json.Unmarshal(data, &records); err != nil {
-		t.Fatal(err)
+	if got := strings.Count(string(data), "\"id\""); got != 25 {
+		t.Fatalf("merged feed has %d records, want 25", got)
 	}
-	if len(records) != 2001 || records[0]["id"] != "CVE-2025-0001" || records[2000]["id"] != "CVE-2025-2001" {
-		t.Fatalf("records = %#v", records)
+	if got := updater.HealthStatus(now); got != "ok" {
+		t.Fatalf("health = %q, want ok", got)
 	}
-	searchResults, total := updater.Search("CVE-2025-2001", 0, 10)
-	if total != 1 || len(searchResults) != 1 {
-		t.Fatalf("search returned %d of %d results, want one", len(searchResults), total)
-	}
-	if record, ok := updater.Lookup("CVE-2025-2001"); !ok || len(record) == 0 {
-		t.Fatal("lookup did not find the CVE by identifier")
-	}
-	if got := updater.HealthStatus(time.Now().UTC()); got != "ok" {
-		t.Fatalf("health = %q", got)
+	if _, err := os.Stat(filepath.Join(updater.Dir, "feeds", feedFilename("2025"))); err != nil {
+		t.Fatalf("verified year feed was not retained: %v", err)
 	}
 }
 
 func TestSearchExcludingFiltersBeforePagination(t *testing.T) {
-	updater := &Updater{
-		records: map[string]json.RawMessage{
-			"CVE-2025-0001": json.RawMessage(`{"id":"CVE-2025-0001","description":"remote code"}`),
-			"CVE-2025-0002": json.RawMessage(`{"id":"CVE-2025-0002","description":"remote code"}`),
-			"CVE-2025-0003": json.RawMessage(`{"id":"CVE-2025-0003","description":"remote code"}`),
-		},
-		ids: []string{"CVE-2025-0001", "CVE-2025-0002", "CVE-2025-0003"},
-	}
+	updater := &Updater{records: map[string]json.RawMessage{
+		"CVE-2025-0001": json.RawMessage(`{"id":"CVE-2025-0001","description":"remote code"}`),
+		"CVE-2025-0002": json.RawMessage(`{"id":"CVE-2025-0002","description":"remote code"}`),
+		"CVE-2025-0003": json.RawMessage(`{"id":"CVE-2025-0003","description":"remote code"}`),
+	}, ids: []string{"CVE-2025-0001", "CVE-2025-0002", "CVE-2025-0003"}}
 	results, total := updater.SearchExcluding("remote code", 1, 1, map[string]struct{}{"CVE-2025-0001": {}})
 	if total != 2 || len(results) != 1 || !strings.Contains(string(results[0]), "CVE-2025-0003") {
 		t.Fatalf("filtered page = %q, total %d; want CVE-2025-0003 from two visible records", results, total)
@@ -87,7 +80,7 @@ func TestSearchExcludingFiltersBeforePagination(t *testing.T) {
 func TestFailedUpdatePreservesLastGoodFiles(t *testing.T) {
 	dir := t.TempDir()
 	dataPath := filepath.Join(dir, "nvd.json")
-	markerPath := filepath.Join(dir, "nvd.last_updated")
+	markerPath := filepath.Join(dir, ".last_updated")
 	originalData := []byte(`[{"id":"CVE-2024-0001"}]`)
 	originalMarker := []byte("2025-01-01T00:00:00Z\n")
 	if err := os.WriteFile(dataPath, originalData, 0o600); err != nil {
@@ -98,12 +91,13 @@ func TestFailedUpdatePreservesLastGoodFiles(t *testing.T) {
 	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer server.Close()
-	updater := &Updater{Source: server.URL, Dir: dir, Client: server.Client(), Wait: func(context.Context, time.Duration) error { return nil }}
+	now := time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC)
+	updater := &Updater{Source: server.URL, Dir: dir, Client: server.Client(), Now: func() time.Time { return now }, RetryPolicy: &retry.Policy{Retries: 0}}
 	if err := updater.Load(); err != nil {
 		t.Fatal(err)
 	}
 	if err := updater.Update(context.Background()); err == nil {
-		t.Fatal("expected failed NVD request")
+		t.Fatal("expected failed NVD feed request")
 	}
 	data, err := os.ReadFile(dataPath)
 	if err != nil {
@@ -116,30 +110,30 @@ func TestFailedUpdatePreservesLastGoodFiles(t *testing.T) {
 	if string(data) != string(originalData) || string(marker) != string(originalMarker) {
 		t.Fatal("failed update changed last-good files")
 	}
-	if got := updater.HealthStatus(time.Now().UTC()); got != "degraded" {
-		t.Fatalf("health = %q", got)
+	if got := updater.HealthStatus(now); got != "degraded" {
+		t.Fatalf("health = %q, want degraded", got)
 	}
 }
 
 func TestMarkerFailureRollsBackNVDReplacement(t *testing.T) {
 	dir := t.TempDir()
-	dataPath := filepath.Join(dir, "nvd.json")
 	original := []byte(`[{"id":"CVE-2024-0001"}]`)
-	if err := os.WriteFile(dataPath, original, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "nvd.json"), original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, "nvd.last_updated"), 0o750); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, ".last_updated"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"resultsPerPage":2000,"startIndex":0,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-0001"}}]}`))
-	}))
+	server := newNVDTestServer(t, func(name string) []byte {
+		return []byte(fmt.Sprintf(`{"vulnerabilities":[{"cve":{"id":"CVE-%s-0001","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000"}}]}`, name))
+	})
 	defer server.Close()
-	updater := &Updater{Source: server.URL, Dir: dir, Client: server.Client(), Wait: func(context.Context, time.Duration) error { return nil }}
+	now := time.Date(2025, time.January, 3, 0, 0, 0, 0, time.UTC)
+	updater := &Updater{Source: server.URL, Dir: dir, Client: server.Client(), Now: func() time.Time { return now }, RetryPolicy: &retry.Policy{Retries: 0}}
 	if err := updater.Update(context.Background()); err == nil {
 		t.Fatal("expected marker write to fail")
 	}
-	got, err := os.ReadFile(dataPath)
+	got, err := os.ReadFile(filepath.Join(dir, "nvd.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +144,7 @@ func TestMarkerFailureRollsBackNVDReplacement(t *testing.T) {
 
 func TestHealthErrorsWithoutValidDataset(t *testing.T) {
 	if got := (&Updater{Dir: t.TempDir()}).HealthStatus(time.Now().UTC()); got != "error" {
-		t.Fatalf("health = %q", got)
+		t.Fatalf("health = %q, want error", got)
 	}
 }
 
@@ -158,15 +152,7 @@ func TestNVDSourceAddressPolicy(t *testing.T) {
 	for _, test := range []struct {
 		address string
 		public  bool
-	}{
-		{address: "8.8.8.8", public: true},
-		{address: "2001:4860:4860::8888", public: true},
-		{address: "127.0.0.1"},
-		{address: "10.0.0.1"},
-		{address: "100.64.0.1"},
-		{address: "192.0.2.1"},
-		{address: "2001:db8::1"},
-	} {
+	}{{"8.8.8.8", true}, {"2001:4860:4860::8888", true}, {"127.0.0.1", false}, {"10.0.0.1", false}, {"100.64.0.1", false}, {"192.0.2.1", false}, {"2001:db8::1", false}} {
 		address := netip.MustParseAddr(test.address)
 		if got := isPublicAddress(address); got != test.public {
 			t.Errorf("isPublicAddress(%s) = %t, want %t", address, got, test.public)
@@ -174,37 +160,39 @@ func TestNVDSourceAddressPolicy(t *testing.T) {
 	}
 }
 
-func TestRetryClassificationMatchesNVDContract(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		status int
-		body   string
-		want   bool
-	}{
-		{name: "forbidden", status: http.StatusForbidden, body: "denied"},
-		{name: "rate limited", status: http.StatusTooManyRequests, body: "slow down", want: true},
-		{name: "bad gateway", status: http.StatusBadGateway, body: "unavailable", want: true},
-		{name: "service unavailable", status: http.StatusServiceUnavailable, body: "unavailable", want: true},
-		{name: "gateway timeout", status: http.StatusGatewayTimeout, body: "unavailable", want: true},
-		{name: "request timeout", status: http.StatusRequestTimeout, body: "timeout", want: true},
-		{name: "internal server error", status: http.StatusInternalServerError, body: "failed"},
-		{name: "client error", status: http.StatusBadRequest, body: "invalid query"},
-		{name: "invalid JSON", status: http.StatusOK, body: "not json"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(test.status)
-				_, _ = w.Write([]byte(test.body))
-			}))
-			defer server.Close()
-			updater := &Updater{Source: server.URL, Dir: t.TempDir(), Client: server.Client(), Wait: func(context.Context, time.Duration) error { return nil }, RetryPolicy: &retry.Policy{Retries: 0}}
-			err := updater.Update(context.Background())
-			if err == nil {
-				t.Fatal("expected failed NVD update")
-			}
-			if got := IsRetryable(err); got != test.want {
-				t.Fatalf("IsRetryable() = %t, want %t: %v", got, test.want, err)
-			}
-		})
+func TestRetryClassificationMatchesNVDFeedContract(t *testing.T) {
+	for _, status := range []int{408, 429, 500, 501, 502, 503, 504, 524} {
+		if !IsRetryable(&retry.HTTPStatusError{Status: status}) {
+			t.Errorf("HTTP %d was not classified transient", status)
+		}
 	}
+	for _, status := range []int{400, 401, 403, 404, 405, 410} {
+		if IsRetryable(&retry.HTTPStatusError{Status: status}) {
+			t.Errorf("HTTP %d was classified transient", status)
+		}
+	}
+}
+
+func newNVDTestServer(t *testing.T, body func(string) []byte) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := nvdTestFeedName(r.URL.Path)
+		feed := body(name)
+		if strings.HasSuffix(r.URL.Path, ".meta") {
+			digest := sha256.Sum256(feed)
+			_, _ = fmt.Fprintf(w, "sha256: %s\n", hex.EncodeToString(digest[:]))
+			return
+		}
+		var compressed bytes.Buffer
+		writer := gzip.NewWriter(&compressed)
+		_, _ = writer.Write(feed)
+		_ = writer.Close()
+		_, _ = w.Write(compressed.Bytes())
+	}))
+}
+
+func nvdTestFeedName(path string) string {
+	name := strings.TrimPrefix(filepath.Base(path), "nvdcve-2.0-")
+	name = strings.TrimSuffix(name, ".json.gz")
+	return strings.TrimSuffix(name, ".meta")
 }

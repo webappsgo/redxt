@@ -82,19 +82,20 @@ GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthchec
 	-v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app \
 	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
+	-e TMPDIR=$(PROJECT_TMP_DIR)/runs \
 	-e CGO_ENABLED=0 \
 	-e GOFLAGS=-buildvcs=false
 GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 # CGO_ENABLED=0 and GOFLAGS=-buildvcs=false are casjaysdev/go:latest defaults; set explicitly for clarity
 
 .DEFAULT_GOAL := help
-.PHONY: build test release docker clean help
+.PHONY: build test lint release docker clean help
 
 # =============================================================================
 # BUILD - Build all platforms + local binary (via Docker with cached modules)
 # =============================================================================
 build: clean
-	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
+	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD) $(PROJECT_TMP_DIR)/runs
 	@echo "Building version $(VERSION)..."
 
 	# Tidy, download, local build and every platform in one toolchain container.
@@ -136,7 +137,7 @@ build: clean
 # RELEASE - Production binaries for all platforms, source archive and checksums
 # =============================================================================
 release:
-	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
+	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD) $(PROJECT_TMP_DIR)/runs
 	@rm -f $(RELDIR)/$(PROJECT_NAME)-* $(RELDIR)/version.txt $(RELDIR)/sha256.txt $(RELDIR)/sha512.txt
 	@echo "Building production binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c ' \
@@ -226,6 +227,10 @@ test:
 	@echo "Running the binary checks (start, --help, --version, CLI)..."
 	@PROJECT_TMP_DIR="$(PROJECT_TMP_DIR)" BINDIR="$(BINDIR)" GO_CACHE="$(GO_CACHE)" GO_BUILD="$(GO_BUILD)" DOCKER_TIMEOUT="$(DOCKER_TIMEOUT)" "$(PWD)/tests/run_tests.sh"
 
+lint:
+	@mkdir -p $(GO_CACHE) $(GO_BUILD) $(PROJECT_TMP_DIR)/runs
+	@$(GO_DOCKER) sh -c 'go mod download && go vet ./... && staticcheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi'
+
 # =============================================================================
 # CLEAN - Remove build artifacts
 # =============================================================================
@@ -239,6 +244,7 @@ help:
 	@echo "Targets:"
 	@echo "  build    Debug binaries for all platforms to $(BINDIR)/"
 	@echo "  test     Lint, vulnerability scan, unit tests, then the binary checks (start, --help, --version, CLI)"
+	@echo "  lint     Static analysis and format checks, no tests"
 	@echo "  release  Production binaries for all platforms, source archive and checksums to $(RELDIR)/"
 	@echo "  docker   Container image for the host platform (no push)"
 	@echo "  clean    Remove $(BINDIR)/ and $(RELDIR)/"

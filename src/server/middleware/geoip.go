@@ -51,6 +51,8 @@ type GeoIPOptions struct {
 	// PolicyBlocked applies request-aware GeoIP rules that need the
 	// resolved country or the trusted request host (UNKNOWN/TOR).
 	PolicyBlocked func(*http.Request, string, GeoResult, bool) bool
+	// OnPolicyHit reports a request rejected by an explicit GeoIP policy.
+	OnPolicyHit func()
 }
 
 // GeoIP returns the PART 12 GeoIP middleware.
@@ -105,9 +107,13 @@ func GeoIP(opts GeoIPOptions) Middleware {
 			if found {
 				req = withValue(req, geoKey, result)
 			}
-			if !IsAllowlisted(req.Context()) &&
+			blocked := !IsAllowlisted(req.Context()) &&
 				((opts.Blocked != nil && opts.Blocked(ip)) ||
-					(opts.PolicyBlocked != nil && opts.PolicyBlocked(req, ip, result, found))) {
+					(opts.PolicyBlocked != nil && opts.PolicyBlocked(req, ip, result, found)))
+			if blocked {
+				if opts.OnPolicyHit != nil {
+					opts.OnPolicyHit()
+				}
 				_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
 				return
 			}

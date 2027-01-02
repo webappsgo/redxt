@@ -3,7 +3,7 @@
 {{if .Data.Error}}<section class="admin-panel"><p role="alert">{{.Data.Error}}</p></section>{{end}}
 <section class="admin-panel">
 <form method="post" action="{{.Base}}/dns/forwarding" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "admin_dns_forwarding.rules"}}
     <textarea name="rules_json" rows="22" class="long-string" spellcheck="false" required>{{.Data.RulesJSON}}</textarea>
     <small>{{t "admin_dns_forwarding.rules_help"}}</small>

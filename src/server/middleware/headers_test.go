@@ -80,7 +80,7 @@ func TestSecurityHeadersUsesLiveCSPSetting(t *testing.T) {
 	if first.Header().Get(HeaderHSTS) == "" {
 		t.Fatal("enabled HSTS header is missing on TLS")
 	}
-	cfg.Web.CSP.Enabled = false
+	cfg.Web.CSP.Mode = "off"
 	cfg.Web.HSTS.Enabled = false
 	second := httptest.NewRecorder()
 	secondRequest := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -138,7 +138,7 @@ func TestSecurityHeadersRequestID(t *testing.T) {
 
 func TestSecurityHeadersCSPReportOnly(t *testing.T) {
 	rec := httptest.NewRecorder()
-	SecurityHeaders(HeadersOptions{CSPReportOnly: true})(okHandler).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	SecurityHeaders(HeadersOptions{CSPMode: func() string { return "report-only" }})(okHandler).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	if rec.Header().Get(HeaderCSP) != "" {
 		t.Error("Content-Security-Policy is set in report-only mode: a report-only policy must not enforce")

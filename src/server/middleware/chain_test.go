@@ -113,7 +113,6 @@ func TestNewRunsTheFullStackInPartTwelveOrder(t *testing.T) {
 	store := NewMemoryStore()
 	opts := Options{}
 	opts.CORS.Configured = "https://example.test"
-	opts.CSRF.Enabled = true
 	opts.Allowlist.Enabled = true
 	opts.Allowlist.Contains = func(string) bool { return false }
 	opts.Blocklist.Enabled = true
@@ -152,7 +151,7 @@ func TestNewCoalescesIdenticalPostSubmissions(t *testing.T) {
 		_, _ = w.Write([]byte("saved"))
 	})
 	wrapped := New(Options{
-		CSRF: CSRFOptions{Enabled: true, SessionCookieNames: []string{"session"}},
+		CSRF: CSRFOptions{},
 	})(handler)
 
 	request := func(body string) *httptest.ResponseRecorder {

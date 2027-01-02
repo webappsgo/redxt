@@ -38,36 +38,6 @@ func TestIsTruthy(t *testing.T) {
 	}
 }
 
-func TestIsFalsey(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want bool
-	}{
-		{"false", "false", true},
-		{"no", "no", true},
-		{"off", "off", true},
-		{"zero", "0", true},
-		{"disable", "disable", true},
-		{"disabled", "disabled", true},
-		{"never", "never", true},
-		{"reject", "reject", true},
-		{"none is not boolean", "none", false},
-		{"mixed case", "NO", true},
-		{"true", "true", false},
-		{"yes", "yes", false},
-		{"garbage", "maybe", false},
-		{"empty", "", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := IsFalsey(tt.in); got != tt.want {
-				t.Errorf("IsFalsey(%q) = %v, want %v", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestParseBool(t *testing.T) {
 	tests := []struct {
 		name       string

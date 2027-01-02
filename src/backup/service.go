@@ -19,7 +19,7 @@ import (
 )
 
 // DefaultDiskThreshold is the disk-usage percentage a scheduled backup
-// aborts above when server.backup.disk_threshold is left at zero.
+// aborts above when backup.disk_threshold is left at zero.
 const DefaultDiskThreshold = 90
 
 // defaultCreatedBy names a scheduled backup's actor when the caller leaves
@@ -38,7 +38,7 @@ type Service struct {
 	DatabaseConfig config.Database
 	AppSecretsDB   *database.DB
 	RestoreConfig  config.Restore
-	// Retention is server.backup.retention, per AI.md PART 22.
+	// Retention is backup.retention, per AI.md PART 22.
 	Retention config.BackupRetention
 	Logger    Logger
 	Audit     AuditRecorder
@@ -600,7 +600,7 @@ func incrementalEntries(current []fileEntry, baseFiles []ManifestFile) ([]fileEn
 	return changed, deleted, nil
 }
 
-// diskThreshold resolves server.backup.disk_threshold, defaulting to 90.
+// diskThreshold resolves backup.disk_threshold, defaulting to 90.
 func (s *Service) diskThreshold() int {
 	if s.Config.DiskThreshold <= 0 {
 		return DefaultDiskThreshold

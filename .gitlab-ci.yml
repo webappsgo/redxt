@@ -13,9 +13,9 @@ variables:
   CGO_ENABLED: "0"
   GIT_DEPTH: "0"
   BUILD_IMAGE: casjaysdev/go@sha256:0db19a251249c5aca053d4c25a7b832cdc66422bdb10067a8b072f15a785330a
-  PROJECT_NAME: redxt
-  PROJECT_ORG: webappsgo
-  INTERNAL_NAME: redxt
+  PROJECT_NAME: $CI_PROJECT_NAME
+  PROJECT_ORG: $CI_PROJECT_ROOT_NAMESPACE
+  INTERNAL_NAME: $CI_PROJECT_NAME
 
 .go-cache-template:
   before_script: &go_cache_setup
@@ -91,13 +91,13 @@ build:
       export OFFICIAL_SITE
     - export LDFLAGS="-s -w -X 'main.Version=$VERSION' -X 'main.CommitID=$COMMIT_ID' -X 'main.BuildEpoch=$BUILD_EPOCH' -X 'main.OfficialSite=$OFFICIAL_SITE'"
     - echo "RELEASE_VERSION=$VERSION" > binaries/release.env
-    - if [ "$GOOS" = linux ] && [ "$GOARCH" = amd64 ]; then cyclonedx-gomod mod -json -output binaries/redxt-sbom.cdx.json; fi
+    - if [ "$GOOS" = linux ] && [ "$GOARCH" = amd64 ]; then cyclonedx-gomod mod -json -output binaries/$PROJECT_NAME-sbom.cdx.json; fi
     - export EXT=""; [ "$GOOS" != windows ] || EXT=.exe
-    - go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/redxt-$GOOS-$GOARCH$EXT" ./src
-    - go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/redxt-cli-$GOOS-$GOARCH$EXT" ./src/client
-    - go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/redxt-agent-$GOOS-$GOARCH$EXT" ./src/agent
+    - go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/$PROJECT_NAME-$GOOS-$GOARCH$EXT" ./src
+    - go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/$PROJECT_NAME-cli-$GOOS-$GOARCH$EXT" ./src/client
+    - go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "binaries/$PROJECT_NAME-agent-$GOOS-$GOARCH$EXT" ./src/agent
   artifacts:
-    paths: [binaries/redxt-*, binaries/release.env]
+    paths: [binaries/$PROJECT_NAME-*, binaries/release.env]
     reports:
       dotenv: binaries/release.env
     expire_in: 30 days
@@ -115,8 +115,8 @@ test:
   before_script: *go_cache_setup
   script:
     - |
-      mkdir -p "${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt/runs"
-      COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt/runs/redxt-XXXXXX")
+      mkdir -p "${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME/runs"
+      COVDIR=$(mktemp -d "${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME/runs/${INTERNAL_NAME}-XXXXXX")
       mkdir -p "$COVDIR"
       trap 'rm -r -- "$COVDIR"' EXIT
       mkdir -p "$COVDIR/data"
@@ -196,11 +196,11 @@ image-build-for-scan:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
   script:
-    - docker build -f docker/Dockerfile -t redxt:ci .
+    - docker build -f docker/Dockerfile -t $PROJECT_NAME:ci .
     - mkdir -p binaries
-    - docker save redxt:ci -o binaries/redxt-ci.tar
+    - docker save $PROJECT_NAME:ci -o binaries/$PROJECT_NAME-ci.tar
   artifacts:
-    paths: [binaries/redxt-ci.tar]
+    paths: [binaries/$PROJECT_NAME-ci.tar]
     expire_in: 1 day
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET != "image"'
@@ -214,7 +214,7 @@ image-scan:
     - job: image-build-for-scan
       artifacts: true
   script:
-    - trivy image --input binaries/redxt-ci.tar --exit-code 1 --severity HIGH,CRITICAL
+    - trivy image --input binaries/$PROJECT_NAME-ci.tar --exit-code 1 --severity HIGH,CRITICAL
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET != "image"'
       when: never
@@ -254,7 +254,7 @@ release:
         echo "::error::Release notes contain an unexpanded variable or placeholder."
         exit 1
       fi
-    - tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='*.tar.gz' -czf "binaries/redxt-$CI_COMMIT_TAG-source.tar.gz" .
+    - tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='*.tar.gz' -czf "binaries/$PROJECT_NAME-$CI_COMMIT_TAG-source.tar.gz" .
     - cd binaries && FILES="$(find . -maxdepth 1 -type f -printf '%f\n' | sort)" && sha256sum $FILES > SHA256SUMS && sha512sum $FILES > SHA512SUMS
   artifacts:
     paths: [binaries/]
@@ -268,9 +268,9 @@ release:
         - name: "Checksums"
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/SHA256SUMS?job=release"
         - name: "SBOM"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/redxt-sbom.cdx.json?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/$PROJECT_NAME-sbom.cdx.json?job=release"
         - name: "Source archive"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/redxt-${CI_COMMIT_TAG}-source.tar.gz?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/$PROJECT_NAME-${CI_COMMIT_TAG}-source.tar.gz?job=release"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^[vV]?[0-9]+\.[0-9]+\.[0-9]+$/'
 
@@ -291,7 +291,7 @@ release:beta:
     - mkdir -p binaries
     - export RELEASE_VERSION="$CI_COMMIT_TAG"
     - echo "$RELEASE_VERSION" > binaries/version.txt
-    - tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='*.tar.gz' -czf "binaries/redxt-$RELEASE_VERSION-source.tar.gz" .
+    - tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='*.tar.gz' -czf "binaries/$PROJECT_NAME-$RELEASE_VERSION-source.tar.gz" .
     - cd binaries && FILES="$(find . -maxdepth 1 -type f -printf '%f\n' | sort)" && sha256sum $FILES > SHA256SUMS && sha512sum $FILES > SHA512SUMS
   artifacts:
     paths: [binaries/]
@@ -299,7 +299,7 @@ release:beta:
   release:
     tag_name: $CI_COMMIT_TAG
     name: "Beta $CI_COMMIT_TAG"
-    description: "Beta release artifacts for redxt."
+    description: "Beta release artifacts for $PROJECT_NAME."
   rules:
     - if: '$CI_COMMIT_TAG =~ /^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$/'
 
@@ -320,7 +320,7 @@ release:devel:
     - mkdir -p binaries
     - export RELEASE_VERSION="$(git rev-parse --short=7 HEAD)"
     - echo "$RELEASE_VERSION" > binaries/version.txt
-    - tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='*.tar.gz' -czf "binaries/redxt-$RELEASE_VERSION-source.tar.gz" .
+    - tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='*.tar.gz' -czf "binaries/$PROJECT_NAME-$RELEASE_VERSION-source.tar.gz" .
     - cd binaries && FILES="$(find . -maxdepth 1 -type f -printf '%f\n' | sort)" && sha256sum $FILES > SHA256SUMS && sha512sum $FILES > SHA512SUMS
   artifacts:
     paths: [binaries/]
@@ -328,7 +328,7 @@ release:devel:
   release:
     tag_name: devel
     name: "Devel Build $RELEASE_VERSION"
-    description: "Rolling devel build for redxt."
+    description: "Rolling devel build for $PROJECT_NAME."
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
@@ -346,7 +346,7 @@ container-publish:
     DOCKER_TLS_CERTDIR: ""
   script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
-    - docker buildx create --name redxt-builder --use 2>/dev/null || docker buildx use redxt-builder
+    - docker buildx create --name $PROJECT_NAME-builder --use 2>/dev/null || docker buildx use $PROJECT_NAME-builder
     - export COMMIT_ID="$(git rev-parse --short=7 HEAD)" BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d "@$BUILD_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
     - export VERSION="${CI_COMMIT_TAG#[vV]}"; [ -n "$CI_COMMIT_TAG" ] || VERSION="$COMMIT_ID"
@@ -368,7 +368,7 @@ container-publish:
           exit 1
         fi
       fi
-    - docker buildx build -f docker/Dockerfile --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg BUILD_DATE="$BUILD_DATE" --build-arg COMMIT_ID="$COMMIT_ID" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" --label "org.opencontainers.image.vendor=webappsgo" --label "org.opencontainers.image.title=redxt" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$COMMIT_ID" --label "org.opencontainers.image.created=$BUILD_DATE" --label "org.opencontainers.image.url=$CI_PROJECT_URL" --label "org.opencontainers.image.source=$CI_PROJECT_URL" --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" --label "org.opencontainers.image.licenses=MIT" $TAGS --push .
+    - docker buildx build -f docker/Dockerfile --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg BUILD_DATE="$BUILD_DATE" --build-arg COMMIT_ID="$COMMIT_ID" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" --label "org.opencontainers.image.vendor=$PROJECT_ORG" --label "org.opencontainers.image.title=$PROJECT_NAME" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$COMMIT_ID" --label "org.opencontainers.image.created=$BUILD_DATE" --label "org.opencontainers.image.url=$CI_PROJECT_URL" --label "org.opencontainers.image.source=$CI_PROJECT_URL" --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" --label "org.opencontainers.image.licenses=MIT" $TAGS --push .
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && ($SCHEDULE_TARGET == "binary" || $SCHEDULE_TARGET == "image")'
       when: never
@@ -389,7 +389,7 @@ container-publish-aio:
     DOCKER_TLS_CERTDIR: ""
   script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
-    - docker buildx create --name redxt-aio-builder --use 2>/dev/null || docker buildx use redxt-aio-builder
+    - docker buildx create --name $PROJECT_NAME-aio-builder --use 2>/dev/null || docker buildx use $PROJECT_NAME-aio-builder
     - export COMMIT_ID="$(git rev-parse --short=7 HEAD)" BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d "@$BUILD_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
     - export VERSION="${CI_COMMIT_TAG#[vV]}"; [ -n "$CI_COMMIT_TAG" ] || VERSION="$COMMIT_ID"
@@ -411,7 +411,7 @@ container-publish-aio:
       case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
       if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
       export OFFICIAL_SITE="$SITE"
-    - docker buildx build -f docker/Dockerfile.aio --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg BUILD_DATE="$BUILD_DATE" --build-arg COMMIT_ID="$COMMIT_ID" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" --label "org.opencontainers.image.vendor=webappsgo" --label "org.opencontainers.image.title=redxt-aio" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$COMMIT_ID" --label "org.opencontainers.image.created=$BUILD_DATE" --label "org.opencontainers.image.url=$CI_PROJECT_URL" --label "org.opencontainers.image.source=$CI_PROJECT_URL" --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" --label "org.opencontainers.image.licenses=MIT" $TAGS --push .
+    - docker buildx build -f docker/Dockerfile.aio --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg BUILD_DATE="$BUILD_DATE" --build-arg COMMIT_ID="$COMMIT_ID" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" --label "org.opencontainers.image.vendor=$PROJECT_ORG" --label "org.opencontainers.image.title=$PROJECT_NAME-aio" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$COMMIT_ID" --label "org.opencontainers.image.created=$BUILD_DATE" --label "org.opencontainers.image.url=$CI_PROJECT_URL" --label "org.opencontainers.image.source=$CI_PROJECT_URL" --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" --label "org.opencontainers.image.licenses=MIT" $TAGS --push .
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && ($SCHEDULE_TARGET == "binary" || $SCHEDULE_TARGET == "image")'
       when: never
@@ -439,8 +439,8 @@ container-publish-devel:
       case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
       if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
       export OFFICIAL_SITE="$SITE"
-    - docker buildx create --name redxt-devel-builder --use 2>/dev/null || docker buildx use redxt-devel-builder
-    - docker buildx build -f docker/Dockerfile.dev --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg BUILD_DATE="$BUILD_DATE" --build-arg COMMIT_ID="$COMMIT_ID" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" --label "org.opencontainers.image.vendor=webappsgo" --label "org.opencontainers.image.title=redxt-devel" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$COMMIT_ID" --label "org.opencontainers.image.created=$BUILD_DATE" --label "org.opencontainers.image.url=$CI_PROJECT_URL" --label "org.opencontainers.image.source=$CI_PROJECT_URL" --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" --label "org.opencontainers.image.licenses=MIT" -t "$CI_REGISTRY_IMAGE:devel" --push .
+    - docker buildx create --name $PROJECT_NAME-devel-builder --use 2>/dev/null || docker buildx use $PROJECT_NAME-devel-builder
+    - docker buildx build -f docker/Dockerfile.dev --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg BUILD_DATE="$BUILD_DATE" --build-arg COMMIT_ID="$COMMIT_ID" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" --label "org.opencontainers.image.vendor=$PROJECT_ORG" --label "org.opencontainers.image.title=$PROJECT_NAME-devel" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$COMMIT_ID" --label "org.opencontainers.image.created=$BUILD_DATE" --label "org.opencontainers.image.url=$CI_PROJECT_URL" --label "org.opencontainers.image.source=$CI_PROJECT_URL" --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" --label "org.opencontainers.image.licenses=MIT" -t "$CI_REGISTRY_IMAGE:devel" --push .
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never

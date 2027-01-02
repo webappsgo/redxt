@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // argon2Version is the only Argon2 version this package accepts; it matches
@@ -105,6 +106,16 @@ func HashPasswordWithParams(password string, p Argon2Params) (string, error) {
 // A wrong password returns (false, nil); only a malformed or unsupported
 // encoded hash returns an error. The digest comparison is constant time.
 func VerifyPassword(password, encoded string) (bool, error) {
+	if strings.HasPrefix(encoded, "$2") {
+		err := bcrypt.CompareHashAndPassword([]byte(encoded), []byte(password))
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: bcrypt hash", ErrInvalidHash)
+		}
+		return true, nil
+	}
 	p, salt, want, err := decodeHash(encoded)
 	if err != nil {
 		return false, err
@@ -119,6 +130,12 @@ func VerifyPassword(password, encoded string) (bool, error) {
 func NeedsRehash(encoded string, p Argon2Params) (bool, error) {
 	if !p.valid() {
 		return false, ErrInvalidParams
+	}
+	if strings.HasPrefix(encoded, "$2") {
+		if _, err := bcrypt.Cost([]byte(encoded)); err != nil {
+			return false, fmt.Errorf("%w: bcrypt hash", ErrInvalidHash)
+		}
+		return true, nil
 	}
 	current, salt, key, err := decodeHash(encoded)
 	if err != nil {

@@ -2,7 +2,7 @@
 // configuration.
 //
 // It implements AI.md PART 5 (Configuration) for the file location,
-// legacy-name migration, and the random 64000-64999 first-run port
+// unknown-key removal, and the random 64000-64999 first-run port
 // range, and AI.md PART 12 (Server Configuration) for the full
 // configuration tree: base URL, request limits, compression, trusted
 // proxies, Tor, sessions, rate limiting, i18n, cache, and the PART 11
@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -31,46 +32,83 @@ import (
 
 // Config is the full in-memory server.yml document.
 type Config struct {
-	Server     Server          `yaml:"server"`
-	DNS        DNS             `yaml:"dns"`
-	DHCPv4     DHCP            `yaml:"dhcpv4"`
-	DHCPv6     DHCP            `yaml:"dhcpv6"`
-	TFTP       TFTP            `yaml:"tftp"`
-	ConfigPath ConfigDirectory `yaml:"config,omitempty"`
-	Data       Data            `yaml:"data,omitempty"`
-	CachePath  ConfigDirectory `yaml:"cache,omitempty"`
-	Logs       Logs            `yaml:"log,omitempty"`
-	Metrics    RemoteMetrics   `yaml:"metrics,omitempty"`
-	BackupPath ConfigDirectory `yaml:"backup,omitempty"`
-	Web        Web             `yaml:"web,omitempty"`
-	Limit      LimitSettings   `yaml:"limit,omitempty"`
-	CLI        CLI             `yaml:"cli,omitempty"`
+	Server        Server            `yaml:"server"`
+	I2P           I2P               `yaml:"i2p"`
+	Tor           Tor               `yaml:"tor"`
+	DNS           DNS               `yaml:"dns"`
+	DHCPv4        DHCP              `yaml:"dhcpv4"`
+	DHCPv6        DHCP              `yaml:"dhcpv6"`
+	TFTP          TFTP              `yaml:"tftp"`
+	ConfigPath    ConfigDirectory   `yaml:"-"`
+	Data          Data              `yaml:"data,omitempty"`
+	CachePath     ConfigDirectory   `yaml:"cache,omitempty"`
+	Logs          Logs              `yaml:"logging,omitempty"`
+	Metrics       RemoteMetrics     `yaml:"metric,omitempty"`
+	Terminal      Output            `yaml:"terminal,omitempty"`
+	BackupPath    BackupSettings    `yaml:"backup,omitempty"`
+	Web           Web               `yaml:"web,omitempty"`
+	Announcements SiteAnnouncements `yaml:"announcements,omitempty"`
+	Limit         LimitSettings     `yaml:"limit,omitempty"`
+	CLI           CLI               `yaml:"cli,omitempty"`
+	DB            DBSettings        `yaml:"db"`
+	Auth          ExternalAuth      `yaml:"auth,omitempty"`
+	SEO           SEO               `yaml:"seo,omitempty"`
+	Branding      Branding          `yaml:"branding,omitempty"`
+	SSL           SSL               `yaml:"ssl,omitempty"`
+	Compression   Compression       `yaml:"compression,omitempty"`
+	Proxy         TrustedProxies    `yaml:"proxy,omitempty"`
+	Session       Session           `yaml:"session,omitempty"`
+	I18n          I18n              `yaml:"i18n,omitempty"`
+	Cluster       ClusterConfig     `yaml:"cluster,omitempty"`
+	Security      Security          `yaml:"security,omitempty"`
+	MFA           MFAPolicy         `yaml:"mfa,omitempty"`
+	Compliance    Compliance        `yaml:"compliance,omitempty"`
+	Healthz       Healthz           `yaml:"healthz,omitempty"`
+	Contact       Contact           `yaml:"contact,omitempty"`
+	User          Users             `yaml:"user,omitempty"`
+	Org           Orgs              `yaml:"org,omitempty"`
+	Domains       Domains           `yaml:"domains,omitempty"`
+	Notify        Notifications     `yaml:"notify,omitempty"`
+	Scheduler     Scheduler         `yaml:"scheduler,omitempty"`
+	Builds        Builds            `yaml:"builds,omitempty"`
+	GeoIP         GeoIP             `yaml:"geoip,omitempty"`
+	Maps          Maps              `yaml:"maps,omitempty"`
+	Restore       Restore           `yaml:"restore,omitempty"`
+	Update        Update            `yaml:"update,omitempty"`
+	Privacy       Privacy           `yaml:"privacy,omitempty"`
+	Analytics     Tracking          `yaml:"analytics,omitempty"`
+	Page          Pages             `yaml:"page,omitempty"`
+	Agent         Agents            `yaml:"agent,omitempty"`
+	PXE           PXEConfig         `yaml:"pxe,omitempty"`
 
 	// path is the resolved location server.yml was loaded from and
 	// will be saved to.
-	path                           string
-	secretsPath                    string
-	secretsWriteBlocked            bool
-	secretsUnavailable             bool
-	secretsErrorLine               int
-	configConflict                 bool
-	dnsSecretsMigrationDeferred    bool
-	backupSecretsMigrationDeferred bool
-	samlSecretsMigrationDeferred   bool
-	dropInPaths                    []string
-	sources                        map[string]string
-	snapshot                       *Config
-	firstRun                       bool
-	readOnlyLoad                   bool
-	portFallback                   int
-	clusterAPIKey                  string
-	clusterAPIServer               string
-	startupErrors                  []string
-	databaseEnvMissingDriver       bool
-	smtpRuntimeMu                  *sync.RWMutex
-	smtpRuntimeHost                string
-	smtpRuntimePort                int
-	smtpRuntimeAvailable           bool
+	path                      string
+	secretsPath               string
+	secretsWriteBlocked       bool
+	secretsUnavailable        bool
+	secretsErrorLine          int
+	dnsSecretWriteDeferred    bool
+	backupSecretWriteDeferred bool
+	samlSecretWriteDeferred   bool
+	dropInPaths               []string
+	sources                   map[string]string
+	snapshot                  *Config
+	firstRun                  bool
+	readOnlyLoad              bool
+	portFallback              int
+	clusterAPIKey             string
+	clusterAPIServer          string
+	startupErrors             []string
+	databaseEnvMissingDriver  bool
+	databaseURLListNormalized bool
+	databaseURLListRejected   bool
+	databaseURLListOriginal   Database
+	databaseClusterOriginal   DBClusterSettings
+	smtpRuntimeMu             *sync.RWMutex
+	smtpRuntimeHost           string
+	smtpRuntimePort           int
+	smtpRuntimeAvailable      bool
 
 	// warnings collects every value that failed validation and was
 	// replaced with its default. Startup logs these; they never abort
@@ -85,12 +123,130 @@ type Config struct {
 	restartDeferral     bool
 }
 
+func syncConfigPair[T any](root, runtime, baseRoot, baseRuntime *T) {
+	if root == nil || runtime == nil || baseRoot == nil || baseRuntime == nil {
+		return
+	}
+	syncConfigValues(reflect.ValueOf(root).Elem(), reflect.ValueOf(runtime).Elem(), reflect.ValueOf(baseRoot).Elem(), reflect.ValueOf(baseRuntime).Elem())
+}
+
+func syncConfigValues(root, runtime, baseRoot, baseRuntime reflect.Value) {
+	if root.Kind() == reflect.Struct {
+		canRecurse := true
+		for index := 0; index < root.NumField(); index++ {
+			if root.Type().Field(index).PkgPath != "" {
+				canRecurse = false
+				break
+			}
+		}
+		if canRecurse {
+			for index := 0; index < root.NumField(); index++ {
+				if strings.Split(root.Type().Field(index).Tag.Get("yaml"), ",")[0] == "-" {
+					continue
+				}
+				syncConfigValues(root.Field(index), runtime.Field(index), baseRoot.Field(index), baseRuntime.Field(index))
+			}
+			return
+		}
+	}
+	rootChanged := !reflect.DeepEqual(root.Interface(), baseRoot.Interface())
+	runtimeChanged := !reflect.DeepEqual(runtime.Interface(), baseRuntime.Interface())
+	if rootChanged {
+		runtime.Set(cloneConfigValue(root))
+	} else if runtimeChanged {
+		root.Set(cloneConfigValue(runtime))
+	}
+}
+
+func detachConfigPair[T any](root, runtime *T) {
+	if root != nil {
+		*root = cloneConfigValue(reflect.ValueOf(*root)).Interface().(T)
+	}
+	if runtime != nil {
+		*runtime = cloneConfigValue(reflect.ValueOf(*runtime)).Interface().(T)
+	}
+}
+
+func (c *Config) detachConfigMirrors() {
+	detachConfigPair(&c.Auth, &c.Server.Auth)
+	detachConfigPair(&c.SEO, &c.Server.SEO)
+	detachConfigPair(&c.Branding, &c.Server.Branding)
+	detachConfigPair(&c.Announcements, &c.Web.Announcements)
+	detachConfigPair(&c.Compression, &c.Server.Compression)
+	detachConfigPair(&c.Proxy, &c.Server.TrustedProxies)
+	detachConfigPair(&c.Session, &c.Server.Session)
+	detachConfigPair(&c.I18n, &c.Server.I18n)
+	detachConfigPair(&c.Cluster, &c.Server.Cluster)
+	detachConfigPair(&c.Security, &c.Server.Security)
+	detachConfigPair(&c.MFA, &c.Server.Security.MFA)
+	detachConfigPair(&c.Compliance, &c.Server.Compliance)
+	detachConfigPair(&c.Healthz, &c.Server.Healthz)
+	detachConfigPair(&c.Contact, &c.Server.Contact)
+	detachConfigPair(&c.User, &c.Server.Users)
+	detachConfigPair(&c.Org, &c.Server.Orgs)
+	detachConfigPair(&c.Domains.CustomDomains, &c.Server.Features.CustomDomains)
+	detachConfigPair(&c.Domains.DDNS, &c.Server.Features.DDNS)
+	detachConfigPair(&c.Notify, &c.Server.Notifications)
+	detachConfigPair(&c.Scheduler, &c.Server.Scheduler)
+	detachConfigPair(&c.GeoIP, &c.Server.GeoIP)
+	detachConfigPair(&c.SSL, &c.Server.SSL)
+	detachConfigPair(&c.Restore, &c.Server.Restore)
+	detachConfigPair(&c.Update, &c.Server.Update)
+	detachConfigPair(&c.Privacy, &c.Server.Privacy)
+	detachConfigPair(&c.Analytics, &c.Server.Tracking)
+	detachConfigPair(&c.Page, &c.Server.Pages)
+	detachConfigPair(&c.Agent, &c.Server.Agents)
+	detachConfigPair(&c.PXE, &c.Server.PXE)
+	detachConfigPair(&c.Notify.Email.SMTP.User, &c.Server.Notifications.Email.SMTP.Username)
+	detachConfigPair(&c.Notify.Email.SMTP.TLSMode.Mode, &c.Server.Notifications.Email.SMTP.TLS)
+	detachConfigPair(&c.SSL.LetsEncrypt.DNS.Provider, &c.Server.SSL.LetsEncrypt.DNSProvider)
+	detachConfigPair(&c.SSL.LetsEncrypt.DNS.Credentials, &c.Server.SSL.LetsEncrypt.DNSCredentials)
+	detachConfigPair(&c.Page.Contact.CaptchaConfig.Provider, &c.Server.Pages.Contact.Captcha)
+	detachConfigPair(&c.Page.Contact.CaptchaConfig.SiteKey, &c.Server.Pages.Contact.CaptchaSiteKey)
+	detachConfigPair(&c.Page.Contact.CaptchaConfig.SecretKey, &c.Server.Pages.Contact.CaptchaSecretKey)
+	detachConfigPair(&c.Update.MinVersion.CLI, &c.Server.Update.CLIMinVersion)
+	detachConfigPair(&c.Update.MinVersion.Agent, &c.Server.Update.AgentMinVersion)
+	detachConfigPair(&c.Healthz.RootAlias, &c.Server.Healthz.Root.Enabled)
+	detachConfigPair(&c.User.ReservedNames, &c.Server.Users.UsernameBlocklistExtra)
+	detachConfigPair(&c.Org.Members.RequireMFA, &c.Server.Orgs.Members.Require2FA)
+}
+
 var smtpRuntimeInitMu sync.Mutex
 
 // ConfigDirectory describes the resolved configuration directory for display.
 // It is informational and never participates in locating server.yml.
 type ConfigDirectory struct {
 	Dir string `yaml:"dir,omitempty"`
+}
+
+// BackupSettings combines backup storage and policy under backup.*.
+type BackupSettings struct {
+	Dir           string           `yaml:"dir,omitempty"`
+	Encryption    BackupEncryption `yaml:"encryption,omitempty"`
+	Compliance    BackupCompliance `yaml:"compliance,omitempty"`
+	Retention     BackupRetention  `yaml:"retention,omitempty"`
+	DiskThreshold int              `yaml:"disk_threshold,omitempty"`
+}
+
+// Domains contains the canonical domains.* settings for PART 36.
+type Domains struct {
+	CustomDomains `yaml:",inline"`
+	DDNS          DDNSProvider `yaml:"ddns,omitempty"`
+}
+
+// Builds contains the restricted outbound proxy available to build jobs.
+type Builds struct {
+	EgressProxy      string `yaml:"egress_proxy,omitempty"`
+	EgressProxyToken string `yaml:"egress_proxy_token,omitempty"`
+}
+
+// Maps contains the optional map provider settings declared by PART 5.
+type Maps struct {
+	Provider    string `yaml:"provider,omitempty"`
+	TileURL     string `yaml:"tile_url,omitempty"`
+	Attribution string `yaml:"attribution,omitempty"`
+	Proxy       bool   `yaml:"proxy,omitempty"`
+	GeocoderURL string `yaml:"geocoder_url,omitempty"`
 }
 
 // CLI contains the server-side binary distribution settings from PART 33.
@@ -109,13 +265,15 @@ type CLIBinaryDownload struct {
 // server listener address; a dedicated address can isolate the data plane.
 type DNS struct {
 	// Enabled keeps the core DNS service available by default.
-	Enabled bool `yaml:"enabled"`
-	// Address overrides server.listen when a separate DNS interface is needed.
+	Enabled bool `yaml:"-"`
+	// Address overrides server.address when a separate DNS interface is needed.
 	Address string `yaml:"address,omitempty"`
 	// Port is the standard DNS port unless an operator explicitly overrides it.
 	Port int `yaml:"port"`
 	// QueryLogRetentionDays bounds local DNS query-audit retention.
 	QueryLogRetentionDays int `yaml:"query_log_retention_days"`
+	// Dnstap controls optional local Frame Streams export of DNS exchanges.
+	Dnstap DNSDnstap `yaml:"dnstap"`
 	// DoT configures the independent DNS-over-TLS listener.
 	DoT DoT `yaml:"dot"`
 	// DoQ configures the independent DNS-over-QUIC listener.
@@ -126,6 +284,12 @@ type DNS struct {
 	Forwarders DNSForwarderPair `yaml:"forwarders"`
 	// Migration controls whether live migration may connect to private BIND sources.
 	Migration DNSMigration `yaml:"migration"`
+}
+
+// DNSDnstap configures the optional local dnstap consumer socket.
+type DNSDnstap struct {
+	Enabled bool   `yaml:"enabled"`
+	Socket  string `yaml:"socket"`
 }
 
 // DNSForwarderPair selects distinct primary and secondary upstreams.
@@ -210,37 +374,37 @@ type ClusterConfig struct {
 // Server holds the server.* section of server.yml.
 type Server struct {
 	// Output controls color and emoji output emitted by the server binary.
-	Output Output `yaml:"output"`
+	Output Output `yaml:"-"`
 	// Token is the built-in operator credential. It is stored only in
 	// secrets.yml and is never written to server.yml.
-	Token string `yaml:"token,omitempty"`
+	Token string `yaml:"operator_token,omitempty"`
 	// Mode is the persisted application mode set by `--maintenance mode`
 	// per PART 24: production, development, or debug. It sits below the
 	// --mode flag and the MODE environment variable in PART 6's chain.
 	Mode string `yaml:"mode"`
+	// SpecVersion records the AI.md version that established this install.
+	SpecVersion string `yaml:"spec_version,omitempty"`
 	// Daemonize requests background execution for manual Unix starts.
 	Daemonize bool `yaml:"daemonize"`
 	// PIDFile controls PID file creation on Unix outside application containers.
-	PIDFile bool `yaml:"pidfile"`
+	PIDFile bool `yaml:"pid_file"`
 	// Listen is the bind address for the HTTP admin/API surface.
-	Listen string `yaml:"listen"`
+	Listen string `yaml:"address"`
 	// Port is the HTTP admin/API port, persisted after the first-run
 	// random selection described in PART 5.
 	Port int `yaml:"port"`
 	// FQDN is the operator's primary domain reference. Request URL
 	// resolution remains governed by DOMAIN and the request host.
-	FQDN string `yaml:"fqdn,omitempty"`
+	FQDN string `yaml:"-"`
 	// PublicOrigin is the fixed origin used to build links without a request.
 	PublicOrigin string `yaml:"public_origin"`
-	// URLDetection controls trusted-proxy FQDN learning.
-	URLDetection URLDetection `yaml:"url_detection"`
 	// BaseURL is the URL path prefix for all routes. Reverse-proxy
 	// headers take priority over this value at request time.
-	BaseURL string `yaml:"baseurl"`
+	BaseURL string `yaml:"base_path"`
 	// ApplicationName is the display title.
-	ApplicationName string `yaml:"application_name"`
+	ApplicationName string `yaml:"-"`
 	// ApplicationTagline is the display description.
-	ApplicationTagline string `yaml:"application_tagline"`
+	ApplicationTagline string `yaml:"-"`
 	// AdminPath is the URL segment the admin panel is isolated under,
 	// mounted as /server/{admin_path}. PART 17 requires this to be
 	// configurable rather than fixed.
@@ -248,47 +412,46 @@ type Server struct {
 	// Auth holds external authentication provider settings. Provider maps
 	// preserve the complete OIDC, LDAP, and SAML schema while secrets are
 	// stored separately in secrets.yml.
-	Auth ExternalAuth `yaml:"auth,omitempty"`
+	Auth ExternalAuth `yaml:"-"`
 	// APIVersion is the version segment of every versioned API route,
 	// used to build /api/{api_version}/... per PART 14.
 	APIVersion string   `yaml:"api_version"`
-	SEO        SEO      `yaml:"seo"`
-	Branding   Branding `yaml:"branding"`
+	SEO        SEO      `yaml:"-"`
+	Branding   Branding `yaml:"-"`
 
-	SSL  SSL  `yaml:"ssl"`
-	CSRF CSRF `yaml:"csrf"`
+	SSL SSL `yaml:"-"`
 
-	Limits         Limits         `yaml:"limits"`
-	Compression    Compression    `yaml:"compression"`
-	TrustedProxies TrustedProxies `yaml:"trusted_proxies"`
-	Session        Session        `yaml:"session"`
+	Limits         Limits         `yaml:"-"`
+	Compression    Compression    `yaml:"-"`
+	TrustedProxies TrustedProxies `yaml:"-"`
+	Session        Session        `yaml:"-"`
 	RateLimit      RateLimit      `yaml:"-"`
-	I18n           I18n           `yaml:"i18n"`
-	Cache          Cache          `yaml:"cache"`
-	Cluster        ClusterConfig  `yaml:"cluster"`
-	Database       Database       `yaml:"database"`
-	Security       Security       `yaml:"security"`
-	Compliance     Compliance     `yaml:"compliance"`
-	Healthz        Healthz        `yaml:"healthz"`
-	Contact        Contact        `yaml:"contact"`
-	Users          Users          `yaml:"users"`
-	Orgs           Orgs           `yaml:"orgs"`
-	Features       Features       `yaml:"features"`
-	Notifications  Notifications  `yaml:"notifications"`
-	Scheduler      Scheduler      `yaml:"scheduler"`
-	GeoIP          GeoIP          `yaml:"geoip"`
-	I2P            I2P            `yaml:"i2p"`
+	I18n           I18n           `yaml:"-"`
+	Cache          Cache          `yaml:"-"`
+	Cluster        ClusterConfig  `yaml:"-"`
+	Database       Database       `yaml:"-"`
+	Security       Security       `yaml:"-"`
+	Compliance     Compliance     `yaml:"-"`
+	Healthz        Healthz        `yaml:"-"`
+	Contact        Contact        `yaml:"-"`
+	Users          Users          `yaml:"-"`
+	Orgs           Orgs           `yaml:"-"`
+	Features       Features       `yaml:"-"`
+	Notifications  Notifications  `yaml:"-"`
+	Scheduler      Scheduler      `yaml:"-"`
+	GeoIP          GeoIP          `yaml:"-"`
+	I2P            I2P            `yaml:"-"`
 	Metrics        Metrics        `yaml:"-"`
-	Backup         Backup         `yaml:"backup"`
-	Restore        Restore        `yaml:"restore"`
-	Update         Update         `yaml:"update"`
-	Maintenance    Maintenance    `yaml:"maintenance"`
-	Tor            Tor            `yaml:"tor"`
-	Tracking       Tracking       `yaml:"tracking"`
-	Privacy        Privacy        `yaml:"privacy"`
-	Pages          Pages          `yaml:"pages"`
-	Agents         Agents         `yaml:"agents,omitempty"`
-	PXE            PXEConfig      `yaml:"pxe"`
+	Backup         Backup         `yaml:"-"`
+	Restore        Restore        `yaml:"-"`
+	Update         Update         `yaml:"-"`
+	Maintenance    Maintenance    `yaml:"-"`
+	Tor            Tor            `yaml:"-"`
+	Tracking       Tracking       `yaml:"-"`
+	Privacy        Privacy        `yaml:"-"`
+	Pages          Pages          `yaml:"-"`
+	Agents         Agents         `yaml:"-"`
+	PXE            PXEConfig      `yaml:"-"`
 }
 
 // PXEConfig defines operator-controlled boot asset limits.
@@ -315,6 +478,8 @@ type Branding struct {
 	Description LocalizedText              `yaml:"description"`
 	Favicon     string                     `yaml:"favicon"`
 	Logo        string                     `yaml:"logo"`
+	Theme       string                     `yaml:"theme"`
+	Accent      string                     `yaml:"accent"`
 	Content     map[string]BrandingContent `yaml:"content"`
 }
 
@@ -433,11 +598,9 @@ func (b LocalizedBody) Resolve(language string) (string, bool) {
 type SEO struct {
 	Keywords       []string          `yaml:"keywords"`
 	Author         string            `yaml:"author"`
-	OGImage        string            `yaml:"og_image"`
-	TwitterHandle  string            `yaml:"twitter_handle"`
 	TitleSeparator string            `yaml:"title_separator"`
 	MetaTags       map[string]string `yaml:"meta_tags"`
-	Canonical      string            `yaml:"canonical"`
+	Canonical      string            `yaml:"canonical_url"`
 	Noindex        bool              `yaml:"noindex"`
 	OpenGraph      OpenGraph         `yaml:"opengraph"`
 	Twitter        TwitterCard       `yaml:"twitter"`
@@ -446,26 +609,19 @@ type SEO struct {
 	Feed           Feed              `yaml:"feed"`
 }
 
-// URLDetection controls URL variable learning from trusted proxies.
-type URLDetection struct {
-	Learning     bool     `yaml:"learning"`
-	MinSamples   int      `yaml:"min_samples"`
-	SampleWindow Duration `yaml:"sample_window"`
-	LogChanges   bool     `yaml:"log_changes"`
-	LiveReload   bool     `yaml:"live_reload"`
-}
-
 // OpenGraph controls generated OpenGraph metadata.
 type OpenGraph struct {
 	Enabled  bool   `yaml:"enabled"`
-	Type     string `yaml:"type"`
+	Image    string `yaml:"image"`
 	SiteName string `yaml:"site_name"`
+	Type     string `yaml:"-"`
 }
 
 // TwitterCard controls generated Twitter card metadata.
 type TwitterCard struct {
 	Enabled bool   `yaml:"enabled"`
 	Card    string `yaml:"card"`
+	Site    string `yaml:"site"`
 	Creator string `yaml:"creator"`
 }
 
@@ -500,20 +656,21 @@ type Feed struct {
 
 // Compliance lists the independent deployment standards configured by PART 0.
 type Compliance struct {
-	GDPR bool `yaml:"gdpr"`
-	CCPA bool `yaml:"ccpa"`
+	Standards []string `yaml:"standards"`
+	GDPR      bool     `yaml:"-"`
+	CCPA      bool     `yaml:"-"`
 	// HIPAA activates the healthcare security minimums.
-	HIPAA bool `yaml:"hipaa"`
+	HIPAA bool `yaml:"-"`
 	// SOC2 activates the service-organization security minimums.
-	SOC2 bool `yaml:"soc2"`
+	SOC2 bool `yaml:"-"`
 	// PCIDSS activates the payment-card security minimums.
-	PCIDSS   bool `yaml:"pci_dss"`
-	ISO27001 bool `yaml:"iso27001"`
-	FedRAMP  bool `yaml:"fedramp"`
-	LGPD     bool `yaml:"lgpd"`
-	PIPEDA   bool `yaml:"pipeda"`
-	APPI     bool `yaml:"appi"`
-	PDPA     bool `yaml:"pdpa"`
+	PCIDSS   bool `yaml:"-"`
+	ISO27001 bool `yaml:"-"`
+	FedRAMP  bool `yaml:"-"`
+	LGPD     bool `yaml:"-"`
+	PIPEDA   bool `yaml:"-"`
+	APPI     bool `yaml:"-"`
+	PDPA     bool `yaml:"-"`
 }
 
 // Maintenance configures recovery pacing and disk-pressure cleanup.
@@ -551,9 +708,9 @@ type Privacy struct {
 	ThirdParty PrivacyThirdParty `yaml:"third_party"`
 }
 
-// Tracking selects one optional analytics integration.
+// Tracking configures one optional analytics provider.
 type Tracking struct {
-	Type string `yaml:"type"`
+	Type string `yaml:"provider"`
 	ID   string `yaml:"id"`
 	URL  string `yaml:"url"`
 }
@@ -579,7 +736,7 @@ type PrivacyRetention struct {
 type PrivacyConsent struct {
 	ShowUntilAcknowledged bool   `yaml:"show_until_acknowledged"`
 	Message               string `yaml:"message"`
-	MessageIfSold         string `yaml:"message_if_sold"`
+	MessageIfSold         string `yaml:"message_sold"`
 	PolicyText            string `yaml:"policy_text"`
 	PolicyURL             string `yaml:"policy_url"`
 	PolicyVersion         string `yaml:"policy_version"`
@@ -608,20 +765,20 @@ type ThirdPartyService struct {
 // Data holds data.* settings whose credentials are managed by the server.
 type Data struct {
 	Dir   string    `yaml:"dir,omitempty"`
-	CVE   CVEData   `yaml:"cve"`
+	CVE   CVEData   `yaml:"nvd"`
 	Trivy TrivyData `yaml:"trivy"`
 }
 
-// CVEData configures the NVD API integration.
+// CVEData configures the NVD JSON feed source.
 type CVEData struct {
-	Source string `yaml:"source,omitempty"`
-	APIKey string `yaml:"api_key,omitempty"`
+	URL string `yaml:"url"`
 }
 
 // TrivyData configures the optional OCI vulnerability database.
 type TrivyData struct {
 	Enabled bool   `yaml:"enabled"`
-	Source  string `yaml:"source,omitempty"`
+	URL     string `yaml:"url,omitempty"`
+	Source  string `yaml:"-"`
 }
 
 // Pages groups page-specific settings.
@@ -632,17 +789,26 @@ type Pages struct {
 
 // HelpPages holds the project-specific expansion of built-in public help pages.
 type HelpPages struct {
-	MCP string `yaml:"mcp"`
+	Content string `yaml:"content"`
+	MCP     string `yaml:"mcp"`
 }
 
 // ContactPage configures the public report/contact form.
 type ContactPage struct {
 	Enabled          bool            `yaml:"enabled"`
-	Captcha          string          `yaml:"captcha"`
-	CaptchaSiteKey   string          `yaml:"captcha_site_key,omitempty"`
-	CaptchaSecretKey string          `yaml:"captcha_secret_key,omitempty"`
+	CaptchaConfig    CaptchaSettings `yaml:"captcha"`
+	Captcha          string          `yaml:"-"`
+	CaptchaSiteKey   string          `yaml:"-"`
+	CaptchaSecretKey string          `yaml:"-"`
 	Antispam         ContactAntispam `yaml:"antispam"`
 	SuccessMessage   string          `yaml:"success_message"`
+}
+
+// CaptchaSettings stores the canonical page.contact.captcha.* keys.
+type CaptchaSettings struct {
+	Provider  string `yaml:"provider"`
+	SiteKey   string `yaml:"site_key,omitempty"`
+	SecretKey string `yaml:"secret_key,omitempty"`
 }
 
 // ContactAntispam contains all rate and fill-time guards for the public
@@ -668,7 +834,7 @@ type ContactAntispam struct {
 
 // ExternalAuth contains the named external identity provider families.
 type ExternalAuth struct {
-	PartialSessionTTL Duration           `yaml:"partial_session_ttl"`
+	PartialSessionTTL Duration           `yaml:"-"`
 	OIDC              AuthProviderFamily `yaml:"oidc"`
 	LDAP              AuthProviderFamily `yaml:"ldap"`
 	SAML              AuthProviderFamily `yaml:"saml"`
@@ -676,11 +842,11 @@ type ExternalAuth struct {
 
 // AuthProviderFamily stores provider configuration by name.
 type AuthProviderFamily struct {
-	Enabled   bool             `yaml:"enabled,omitempty"`
+	Enabled   bool             `yaml:"-"`
 	Providers []map[string]any `yaml:"providers,omitempty"`
 }
 
-// Users holds server.users.* per AI.md PART 34 "Multi-User".
+// Users holds user.* per AI.md PART 34 "Multi-User".
 type Users struct {
 	// Enabled turns the Regular User subsystem on. Regular Users are
 	// end users; they are never Server Admins and live in their own
@@ -688,7 +854,8 @@ type Users struct {
 	Enabled bool `yaml:"enabled"`
 	// UsernameBlocklistExtra adds exact entries to the built-in regular-user
 	// username blocklist. It never changes the shared reserved-name list.
-	UsernameBlocklistExtra []string `yaml:"username_blocklist_extra"`
+	ReservedNames          []string `yaml:"reserved_names"`
+	UsernameBlocklistExtra []string `yaml:"-"`
 
 	Registration Registration `yaml:"registration"`
 	Auth         UserAuth     `yaml:"auth"`
@@ -696,7 +863,7 @@ type Users struct {
 	Profile      UserProfile  `yaml:"profile"`
 }
 
-// Registration holds server.users.registration.* per PART 34.
+// Registration holds user.registration.* per PART 34.
 type Registration struct {
 	// Mode is open, invite, admin_only, or disabled. redxt defaults to
 	// invite per IDEA.md, which overrides the spec-wide default of open.
@@ -706,21 +873,22 @@ type Registration struct {
 	RequireEmailVerification bool `yaml:"require_email_verification"`
 	// AllowedDomains restricts signup to these email domains. An empty
 	// list allows every domain that is not blocked.
-	AllowedDomains []string `yaml:"allowed_domains"`
+	AllowedDomains []string `yaml:"allowed_email_domains"`
 	// BlockedDomains refuses signup from these email domains.
-	BlockedDomains []string `yaml:"blocked_domains"`
+	BlockedDomains []string `yaml:"blocked_email_domains"`
 	// InviteExpirationDays is how long an issued invite stays redeemable.
 	InviteExpirationDays int `yaml:"invite_expiration_days"`
 }
 
-// UserAuth holds server.users.auth.* per PART 34.
+// UserAuth holds user.auth.* per PART 34.
 type UserAuth struct {
 	// SessionDuration is the absolute lifetime of a user session.
 	SessionDuration Duration `yaml:"session_duration"`
 	// Allow2FA lets a user enroll a second factor.
 	Allow2FA bool `yaml:"allow_2fa"`
 	// Require2FA refuses a session until a second factor is enrolled.
-	Require2FA bool `yaml:"require_2fa"`
+	Require2FA bool `yaml:"-"`
+	RequireMFA bool `yaml:"require_mfa"`
 	// PasswordMinLength is the shortest accepted password.
 	PasswordMinLength int `yaml:"password_min_length"`
 	// PasswordRequireUppercase demands an uppercase letter.
@@ -733,7 +901,7 @@ type UserAuth struct {
 	PasswordRequireSpecial bool `yaml:"password_require_special"`
 }
 
-// UserTokens holds server.users.tokens.* per PART 34.
+// UserTokens holds user.tokens.* per PART 34.
 type UserTokens struct {
 	// Enabled lets a user mint personal API tokens.
 	Enabled bool `yaml:"enabled"`
@@ -744,7 +912,7 @@ type UserTokens struct {
 	ExpirationDays int `yaml:"expiration_days"`
 }
 
-// UserProfile holds server.users.profile.* per PART 34.
+// UserProfile holds user.profile.* per PART 34.
 type UserProfile struct {
 	// DefaultVisibility is public or private for a new account.
 	DefaultVisibility string `yaml:"default_visibility"`
@@ -758,18 +926,25 @@ type UserProfile struct {
 	AllowAvatar bool `yaml:"allow_avatar"`
 }
 
-// Orgs holds server.orgs.* per AI.md PART 35 "Organizations".
+// Orgs holds org.* per AI.md PART 35 "Organizations".
 type Orgs struct {
 	// Enabled turns organizations on. PART 35 requires PART 34, so this
 	// has no effect while users are disabled.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"-"`
 
 	Creation OrgCreation `yaml:"creation"`
 	Profile  OrgProfile  `yaml:"profile"`
 	Members  OrgMembers  `yaml:"members"`
+	Tokens   OrgTokens   `yaml:"tokens"`
 }
 
-// OrgCreation holds server.orgs.creation.* per PART 35.
+// OrgTokens holds org.tokens.* lifetime policy per AI.md PART 35.
+type OrgTokens struct {
+	// MaxExpiry is the longest lifetime for an organization-owned token.
+	MaxExpiry Duration `yaml:"max_expiry"`
+}
+
+// OrgCreation holds org.creation.* per PART 35.
 type OrgCreation struct {
 	// Mode is open, invite, admin_only, or disabled.
 	Mode string `yaml:"mode"`
@@ -778,13 +953,13 @@ type OrgCreation struct {
 	MaxPerUser int `yaml:"max_per_user"`
 }
 
-// OrgProfile holds server.orgs.profile.* per PART 35.
+// OrgProfile holds org.profile.* per PART 35.
 type OrgProfile struct {
 	// DefaultVisibility is public or private for a new organization.
 	DefaultVisibility string `yaml:"default_visibility"`
 }
 
-// OrgMembers holds server.orgs.members.* per PART 35.
+// OrgMembers holds org.members.* per PART 35.
 type OrgMembers struct {
 	// DefaultRole is the role a new member receives.
 	DefaultRole string `yaml:"default_role"`
@@ -792,10 +967,11 @@ type OrgMembers struct {
 	AllowInvites bool `yaml:"allow_invites"`
 	// Require2FA refuses membership to an account without a second
 	// factor enrolled.
-	Require2FA bool `yaml:"require_2fa"`
+	Require2FA bool `yaml:"-"`
+	RequireMFA bool `yaml:"require_mfa"`
 }
 
-// Features holds server.features.* — the optional subsystems that are
+// Features holds domains.* — the optional subsystems that are
 // switched on per deployment rather than per request.
 type Features struct {
 	CustomDomains CustomDomains `yaml:"custom_domains"`
@@ -810,20 +986,20 @@ type DDNSProvider struct {
 	MaxHostsPerUser int `yaml:"max_hosts_per_user"`
 }
 
-// CustomDomains holds server.features.custom_domains.* per AI.md PART 36.
+// CustomDomains holds domains.* per AI.md PART 36.
 type CustomDomains struct {
 	// MaxDomainsPerUser caps how many domains one user may hold in their
 	// personal organization. Zero means unlimited.
-	MaxDomainsPerUser int `yaml:"max_domains_per_user"`
+	MaxDomainsPerUser int `yaml:"max_per_user"`
 	// MaxDomainsPerOrg caps how many domains one shared organization may
 	// hold. Zero means unlimited.
-	MaxDomainsPerOrg int `yaml:"max_domains_per_org"`
+	MaxDomainsPerOrg int `yaml:"max_per_org"`
 	// RequireSSL refuses to activate a domain without a certificate.
-	RequireSSL bool `yaml:"require_ssl"`
+	RequireSSL bool `yaml:"-"`
 	// AllowApex permits a registrable apex such as example.com.
 	AllowApex bool `yaml:"allow_apex"`
 	// AllowSubdomain permits a subdomain such as api.example.com.
-	AllowSubdomain bool `yaml:"allow_subdomain"`
+	AllowSubdomain bool `yaml:"-"`
 	// AllowWildcard permits a wildcard such as *.example.com. A
 	// wildcard needs a DNS-01 challenge, so it is off by default.
 	AllowWildcard bool `yaml:"allow_wildcard"`
@@ -836,7 +1012,7 @@ type CustomDomains struct {
 	BlockedPatterns []string `yaml:"blocked_patterns"`
 }
 
-// Notifications holds server.notifications.* per AI.md PART 18 "Email &
+// Notifications holds notify.* per AI.md PART 18 "Email &
 // Notifications" — the WebUI toast/banner/notification-center settings
 // and the SMTP-backed email settings, including the per-event send
 // toggles.
@@ -858,11 +1034,11 @@ type DatabaseErrorNotification struct {
 // DiskLowNotification controls filesystem capacity alerts.
 type DiskLowNotification struct {
 	Enabled          bool     `yaml:"enabled"`
-	ThresholdPercent int      `yaml:"threshold_percent"`
+	ThresholdPercent int      `yaml:"threshold"`
 	Repeat           Duration `yaml:"repeat"`
 }
 
-// NotificationsWebUI holds server.notifications.webui.*.
+// NotificationsWebUI holds notify.webui.*.
 type NotificationsWebUI struct {
 	// Position is where a toast is anchored on screen.
 	Position string `yaml:"position"`
@@ -873,7 +1049,7 @@ type NotificationsWebUI struct {
 	WarningDuration Duration `yaml:"warning_duration"`
 }
 
-// NotificationsEmail holds server.notifications.email.*.
+// NotificationsEmail holds notify.email.*.
 type NotificationsEmail struct {
 	SMTP SMTPConfig `yaml:"smtp"`
 	From EmailFrom  `yaml:"from"`
@@ -883,16 +1059,22 @@ type NotificationsEmail struct {
 	Events map[string]bool `yaml:"events"`
 }
 
-// SMTPConfig holds server.notifications.email.smtp.*. An empty Host
+// SMTPConfig holds notify.email.smtp.*. An empty Host
 // means autodetect at startup; a non-empty Host is tested at startup
 // instead.
 type SMTPConfig struct {
-	Host     string `yaml:"host"`
-	Port     int    `yaml:"port"`
-	Username string `yaml:"username"`
-	Password string `yaml:"password,omitempty"`
-	// TLS is one of config.SMTPTLSModes: auto, starttls, tls, none.
-	TLS string `yaml:"tls"`
+	Host     string           `yaml:"host"`
+	Port     int              `yaml:"port"`
+	User     string           `yaml:"user"`
+	Password string           `yaml:"password,omitempty"`
+	TLSMode  SMTPTransportTLS `yaml:"tls"`
+	Username string           `yaml:"-"`
+	TLS      string           `yaml:"-"`
+}
+
+// SMTPTransportTLS is the canonical SMTP transport mode object.
+type SMTPTransportTLS struct {
+	Mode string `yaml:"mode"`
 }
 
 // SetSMTPRuntime records the endpoint that passed the startup handshake.
@@ -948,24 +1130,25 @@ func (c *Config) SMTPAvailable() bool {
 	return available
 }
 
-// EmailFrom holds server.notifications.email.from.*. An empty Name
+// EmailFrom holds notify.email.from.*. An empty Name
 // falls back to the application name; an empty Email falls back to
 // no-reply@{fqdn}.
 type EmailFrom struct {
 	Name  string `yaml:"name"`
-	Email string `yaml:"email"`
+	Email string `yaml:"address"`
 }
 
-// SSL holds server.ssl.* per AI.md PART 15 "SSL/TLS & Let's Encrypt".
+// SSL holds ssl.* per AI.md PART 15 "SSL/TLS & Let's Encrypt".
 // Empty Cert and Key mean the certificate is auto-detected through the
 // PART 15 lookup order rather than loaded from a fixed path.
 type SSL struct {
 	// Enabled forces HTTPS on the configured port. Port 443 implies
 	// HTTPS on its own; this setting overrides for any other port.
-	Enabled bool `yaml:"enabled"`
+	Enabled     bool   `yaml:"-"`
+	EnabledMode string `yaml:"enabled"`
 	// Port is the HTTPS listener port when the server runs a dual
 	// HTTP/HTTPS pair, as written `port: "80,443"` on the command line
-	// or in a legacy config. Zero means no separate HTTPS listener.
+	// or in server.yml. Zero means no separate HTTPS listener.
 	Port int `yaml:"port"`
 	// Cert is an optional manual certificate path override.
 	Cert string `yaml:"cert"`
@@ -977,7 +1160,7 @@ type SSL struct {
 	LetsEncrypt LetsEncrypt `yaml:"letsencrypt"`
 }
 
-// LetsEncrypt holds server.ssl.letsencrypt.* per PART 15.
+// LetsEncrypt holds ssl.letsencrypt.* per PART 15.
 type LetsEncrypt struct {
 	// Enabled turns on automatic ACME certificate issuance and renewal.
 	Enabled bool `yaml:"enabled"`
@@ -988,10 +1171,15 @@ type LetsEncrypt struct {
 	// Staging directs issuance at the Let's Encrypt staging endpoint.
 	Staging bool `yaml:"staging"`
 	// DNSProvider is the lego DNS provider name used by dns-01.
-	DNSProvider string `yaml:"dns_provider,omitempty"`
-	// DNSCredentials maps lego environment-variable names to encrypted
-	// provider credentials. Values are plaintext only in memory.
-	DNSCredentials map[string]string `yaml:"dns_credentials,omitempty"`
+	DNSProvider    string            `yaml:"-"`
+	DNSCredentials map[string]string `yaml:"-"`
+	DNS            LetsEncryptDNS    `yaml:"dns"`
+}
+
+// LetsEncryptDNS contains the canonical dns-01 provider settings.
+type LetsEncryptDNS struct {
+	Provider    string            `yaml:"provider"`
+	Credentials map[string]string `yaml:"credentials,omitempty"`
 }
 
 // Web holds the root web.* policy knobs defined in AI.md PART 15 and 16.
@@ -1002,20 +1190,20 @@ type Web struct {
 	Headers       WebHeaders        `yaml:"headers"`
 	Robots        Robots            `yaml:"robots"`
 	LLMS          LLMS              `yaml:"llms"`
-	Announcements SiteAnnouncements `yaml:"announcements" json:"announcements"`
+	Announcements SiteAnnouncements `yaml:"-" json:"announcements"`
 
 	HSTS     HSTS        `yaml:"hsts"`
 	Reports  WebReports  `yaml:"reports"`
 	CSP      CSP         `yaml:"csp"`
-	Security WebSecurity `yaml:"security"`
-	UI       WebUI       `yaml:"ui"`
+	Security WebSecurity `yaml:"security_txt"`
+	UI       WebUI       `yaml:"-" json:"ui"`
 }
 
 // CSP controls whether the generated Content-Security-Policy is enforced.
 type CSP struct {
-	Enabled           bool    `yaml:"enabled"`
-	ReportsEnabled    bool    `yaml:"reports_enabled"`
-	ReportsSampleRate float64 `yaml:"reports_sample_rate"`
+	Mode              string  `yaml:"mode"`
+	ReportsEnabled    bool    `yaml:"-"`
+	ReportsSampleRate float64 `yaml:"-"`
 }
 
 // LLMS configures optional generated llms.txt details.
@@ -1033,7 +1221,6 @@ type LLMSSection struct {
 
 // SiteAnnouncements holds operator-authored public maintenance notices.
 type SiteAnnouncements struct {
-	Enabled  bool           `yaml:"enabled" json:"enabled"`
 	Messages []Announcement `yaml:"messages" json:"messages"`
 }
 
@@ -1061,6 +1248,7 @@ type WebHeaders struct {
 	ClearSiteDataOnConsentWithdrawal bool    `yaml:"clear_site_data_on_consent_withdrawal"`
 	ClearSiteDataExecutionContexts   bool    `yaml:"clear_site_data_execution_contexts"`
 	HonorDNT                         bool    `yaml:"honor_dnt"`
+	HonorGPC                         bool    `yaml:"honor_gpc"`
 	ServerTimingInDebugOnly          bool    `yaml:"server_timing_in_debug_only"`
 	NELEnabled                       bool    `yaml:"nel_enabled"`
 	NELMaxAgeSeconds                 int     `yaml:"nel_max_age_seconds"`
@@ -1089,31 +1277,20 @@ type WebSecurity struct {
 	Expires    string   `yaml:"expires,omitempty"`
 }
 
-// CSRF holds server.csrf.* per PART 16 "CSRF Protection".
-type CSRF struct {
-	// Enabled turns on same-site token validation for cookie-authed
-	// state-changing requests.
-	Enabled bool `yaml:"enabled"`
-	// Secure controls the CSRF cookie's Secure attribute: auto, true, or false.
-	Secure string `yaml:"secure"`
-	// ExemptPaths lists route prefixes that skip CSRF validation.
-	ExemptPaths []string `yaml:"exempt_paths"`
-}
-
 // HSTS holds web.hsts.* per PART 15. The header is emitted only
 // when the request was served over TLS.
 type HSTS struct {
 	// Enabled turns on Strict-Transport-Security.
 	Enabled bool `yaml:"enabled"`
 	// MaxAge is the max-age directive in seconds.
-	MaxAge int `yaml:"max_age_seconds"`
+	MaxAge int `yaml:"max_age"`
 	// IncludeSubdomains adds the includeSubDomains directive.
 	IncludeSubdomains bool `yaml:"include_subdomains"`
 	// Preload adds the preload directive.
 	Preload bool `yaml:"preload"`
 }
 
-// Limits holds server.limits.* per PART 12 "Request Limits".
+// Limits holds limit.* per PART 12 "Request Limits".
 type Limits struct {
 	// MaxBodySize is the largest accepted request body.
 	MaxBodySize ByteSize `yaml:"max_body_size"`
@@ -1125,26 +1302,26 @@ type Limits struct {
 	IdleTimeout Duration `yaml:"idle_timeout"`
 }
 
-// Compression holds server.compression.* per PART 12 "Response
+// Compression holds compression.* per PART 12 "Response
 // Compression".
 type Compression struct {
-	// Enabled turns response compression on.
-	Enabled bool `yaml:"enabled"`
-	// Level is the gzip compression level, 1 through 9.
-	Level int `yaml:"level"`
-	// Types lists the MIME types eligible for compression.
-	Types []string `yaml:"types"`
+	// Enabled is runtime state derived from Level.
+	Enabled bool `yaml:"-"`
+	// Level is the gzip compression level, 1 through 9; zero disables compression.
+	Level int      `yaml:"level"`
+	Types []string `yaml:"-"`
 }
 
-// TrustedProxies holds server.trusted_proxies.* per PART 12. Private
+// TrustedProxies holds proxy.* per PART 12. Private
 // and loopback ranges are always trusted and are never listed here.
 type TrustedProxies struct {
 	// Additional lists extra IPs, CIDRs, or DNS names to trust as
 	// upstream proxies, for proxies on routable networks.
-	Additional []string `yaml:"additional"`
+	Additional []string `yaml:"trusted"`
+	IPHeader   string   `yaml:"ip_header"`
 }
 
-// Session holds server.session.* per PART 12 "Session Configuration".
+// Session holds session.* per PART 12 "Session Configuration".
 type Session struct {
 	// Admin configures the admin session cookie.
 	Admin SessionScope `yaml:"admin"`
@@ -1166,12 +1343,12 @@ type SessionScope struct {
 	// CookieName is the session cookie name.
 	CookieName string `yaml:"cookie_name"`
 	// MaxAge is the absolute session lifetime.
-	MaxAge Duration `yaml:"max_age"`
+	MaxAge Duration `yaml:"expiry"`
 	// IdleTimeout expires a session after inactivity.
 	IdleTimeout Duration `yaml:"idle_timeout"`
 }
 
-// RateLimit holds server.rate_limit.* per PART 12 "Rate Limiting".
+// RateLimit holds limit.rate.* per PART 12 "Rate Limiting".
 type RateLimit struct {
 	// Read limits GET and HEAD requests.
 	Read RateBucket `yaml:"read"`
@@ -1187,7 +1364,7 @@ type RateLimit struct {
 	Auth AuthRateLimit `yaml:"auth"`
 }
 
-// AuthRateLimit holds server.rate_limit.auth.* per PART 12.
+// AuthRateLimit holds limit.rate.auth.* per PART 12.
 type AuthRateLimit struct {
 	// Login limits login attempts per IP and per identifier.
 	Login RateBucket `yaml:"login"`
@@ -1208,32 +1385,43 @@ type RateBucket struct {
 // LimitSettings is the canonical root limit.* request policy. Windows are
 // stored as integer seconds as required by AI.md PART 12.
 type LimitSettings struct {
-	Read              LimitBucket       `yaml:"read"`
-	Write             LimitBucket       `yaml:"write"`
-	Health            LimitBucket       `yaml:"health"`
-	Strict            LimitBucket       `yaml:"strict"`
-	AuthFailures      LimitAuthFailures `yaml:"auth_failures"`
-	FileUpload        LimitBucket       `yaml:"file_upload"`
-	GlobalBurst       int               `yaml:"global_burst"`
-	MaxBodySize       ByteSize          `yaml:"max_body_size"`
-	MaxActiveRequests *int              `yaml:"max_active_requests,omitempty"`
-	ReadTimeout       Duration          `yaml:"read_timeout"`
-	WriteTimeout      Duration          `yaml:"write_timeout"`
-	IdleTimeout       Duration          `yaml:"idle_timeout"`
+	Rate              LimitRate    `yaml:"rate"`
+	MaxBodySize       ByteSize     `yaml:"max_body_size"`
+	MaxActiveRequests *int         `yaml:"max_active_requests,omitempty"`
+	Timeout           LimitTimeout `yaml:"timeout"`
+}
+
+// LimitRate contains the request counts documented under limit.rate.*.
+type LimitRate struct {
+	Read         LimitRequestCount `yaml:"read"`
+	Write        LimitRequestCount `yaml:"write"`
+	Health       LimitRequestCount `yaml:"health"`
+	TokenOps     LimitRequestCount `yaml:"token_ops"`
+	AuthFailures AuthFailureLimit  `yaml:"auth_failures"`
+	Upload       LimitRequestCount `yaml:"upload"`
+	PerClientMax int               `yaml:"per_client_max"`
+}
+
+// LimitRequestCount holds the configurable request budget for one fixed window.
+type LimitRequestCount struct {
+	Requests int `yaml:"requests"`
+}
+
+// AuthFailureLimit holds the per-IP failed-login budget.
+type AuthFailureLimit struct {
+	PerIP int `yaml:"per_ip"`
+}
+
+// LimitTimeout contains the documented ordinary HTTP read and write limits.
+type LimitTimeout struct {
+	Read  Duration `yaml:"read"`
+	Write Duration `yaml:"write"`
 }
 
 // LimitBucket is one request class in the canonical limit.* tree.
 type LimitBucket struct {
 	Requests int `yaml:"requests"`
 	Window   int `yaml:"window"`
-}
-
-// LimitAuthFailures contains the documented shared failed-authentication budget.
-type LimitAuthFailures struct {
-	Requests       int `yaml:"requests"`
-	Window         int `yaml:"window"`
-	PrefixRequests int `yaml:"prefix_requests"`
-	GlobalRequests int `yaml:"global_requests"`
 }
 
 // ActiveRequestLimit resolves the optional override or the CPU-scaled default.
@@ -1263,34 +1451,37 @@ func defaultActiveRequestLimit(logicalCPUs int) int {
 // SetRateLimit updates the runtime compatibility view and canonical config.
 func (c *Config) SetRateLimit(value RateLimit) {
 	c.Server.RateLimit = value
-	c.Limit.Read = LimitBucket{Requests: value.Read.Requests, Window: int(time.Duration(value.Read.Window).Seconds())}
-	c.Limit.Write = LimitBucket{Requests: value.Write.Requests, Window: int(time.Duration(value.Write.Window).Seconds())}
-	c.Limit.Health = LimitBucket{Requests: value.Health.Requests, Window: int(time.Duration(value.Health.Window).Seconds())}
-	c.Limit.AuthFailures.Requests = value.Auth.Login.Requests
-	c.Limit.AuthFailures.Window = int(time.Duration(value.Auth.Login.Window).Seconds())
-	c.Limit.GlobalBurst = value.GlobalBurst
-	if c.Limit.AuthFailures.PrefixRequests == 0 {
-		c.Limit.AuthFailures.PrefixRequests = 20
-	}
-	if c.Limit.AuthFailures.GlobalRequests == 0 {
-		c.Limit.AuthFailures.GlobalRequests = 1000
-	}
+	c.Limit.Rate.Read.Requests = value.Read.Requests
+	c.Limit.Rate.Write.Requests = value.Write.Requests
+	c.Limit.Rate.Health.Requests = value.Health.Requests
+	c.Limit.Rate.PerClientMax = value.GlobalBurst
+	c.Limit.Rate.AuthFailures.PerIP = value.Auth.Login.Requests
+	c.ApplyLimitSettings()
 }
 
 // ApplyLimitSettings projects canonical YAML settings into the runtime view.
 func (c *Config) ApplyLimitSettings() {
-	c.Server.RateLimit.Read = RateBucket{Requests: c.Limit.Read.Requests, Window: Duration(time.Duration(c.Limit.Read.Window) * time.Second)}
-	c.Server.RateLimit.Write = RateBucket{Requests: c.Limit.Write.Requests, Window: Duration(time.Duration(c.Limit.Write.Window) * time.Second)}
-	c.Server.RateLimit.Health = RateBucket{Requests: c.Limit.Health.Requests, Window: Duration(time.Duration(c.Limit.Health.Window) * time.Second)}
-	c.Server.RateLimit.GlobalBurst = c.Limit.GlobalBurst
-	c.Server.RateLimit.Auth.Login = RateBucket{Requests: c.Limit.AuthFailures.Requests, Window: Duration(time.Duration(c.Limit.AuthFailures.Window) * time.Second)}
+	c.Server.RateLimit.Read = RateBucket{Requests: c.Limit.Rate.Read.Requests, Window: Duration(60 * time.Second)}
+	c.Server.RateLimit.Write = RateBucket{Requests: c.Limit.Rate.Write.Requests, Window: Duration(60 * time.Second)}
+	c.Server.RateLimit.Health = RateBucket{Requests: c.Limit.Rate.Health.Requests, Window: Duration(60 * time.Second)}
+	c.Server.RateLimit.GlobalBurst = c.Limit.Rate.PerClientMax
+	c.Server.RateLimit.Auth.Login = RateBucket{Requests: c.Limit.Rate.AuthFailures.PerIP, Window: Duration(15 * time.Minute)}
 	c.Server.Limits.MaxBodySize = c.Limit.MaxBodySize
-	c.Server.Limits.ReadTimeout = c.Limit.ReadTimeout
-	c.Server.Limits.WriteTimeout = c.Limit.WriteTimeout
-	c.Server.Limits.IdleTimeout = c.Limit.IdleTimeout
+	c.Server.Limits.ReadTimeout = c.Limit.Timeout.Read
+	c.Server.Limits.WriteTimeout = c.Limit.Timeout.Write
 }
 
-// I18n holds server.i18n.* per PART 12 "Internationalization" and
+// TokenOpsLimit returns the fixed-window runtime view for token operations.
+func (c *Config) TokenOpsLimit() LimitBucket {
+	return LimitBucket{Requests: c.Limit.Rate.TokenOps.Requests, Window: 900}
+}
+
+// UploadLimit returns the fixed-window runtime view for file uploads.
+func (c *Config) UploadLimit() LimitBucket {
+	return LimitBucket{Requests: c.Limit.Rate.Upload.Requests, Window: 3600}
+}
+
+// I18n holds i18n.* per PART 12 "Internationalization" and
 // PART 31 "I18N & A11Y". redxt ships translations for all 7 supported
 // languages (src/common/i18n) in every build; this section only
 // controls which of them are offered and how the active one is
@@ -1304,7 +1495,7 @@ type I18n struct {
 	// is detected.
 	DefaultLanguage string `yaml:"default_language"`
 	// Supported lists the language tags this deployment offers,
-	// server.i18n.available_languages in server.yml. A visitor
+	// i18n.available_languages in server.yml. A visitor
 	// requesting a language outside this list falls back to
 	// FallbackLanguage, never an error.
 	Supported []string `yaml:"available_languages"`
@@ -1320,7 +1511,7 @@ type I18n struct {
 	CookieMaxAge Duration `yaml:"cookie_max_age"`
 }
 
-// Cache holds server.cache.* per PART 12 "Cache Configuration".
+// Cache holds db.cache.* per PART 12 "Cache Configuration".
 // Clustered and mixed-mode deployments require valkey or redis; a
 // single instance runs on the in-process memory driver.
 type Cache struct {
@@ -1334,20 +1525,21 @@ type Cache struct {
 	// Port is the cache server port.
 	Port int `yaml:"port"`
 	// Username is the ACL username (Redis 6 and later).
-	Username string `yaml:"username"`
+	Username string `yaml:"user"`
 	// Password is the cache server password.
 	Password string `yaml:"password,omitempty"`
 	// DB is the numbered logical database.
 	DB int `yaml:"db"`
 	// TLS enables a TLS connection to the cache server.
-	TLS bool `yaml:"tls"`
+	TLS bool `yaml:"-"`
 	// TLSSkipVerify disables certificate verification.
-	TLSSkipVerify bool `yaml:"tls_skip_verify"`
+	TLSSkipVerify bool `yaml:"-"`
 	// TLSCA, TLSCert, and TLSKey name private TLS files below the
 	// resolved config SSL directory.
-	TLSCA   string `yaml:"tls_ca"`
-	TLSCert string `yaml:"tls_cert"`
-	TLSKey  string `yaml:"tls_key"`
+	TLSCA   string `yaml:"-"`
+	TLSCert string `yaml:"-"`
+	TLSKey  string `yaml:"-"`
+	TLSMode string `yaml:"-"`
 	// PoolSize is the maximum number of pooled connections.
 	PoolSize int `yaml:"pool_size"`
 	// MinIdle is the minimum number of idle connections kept open.
@@ -1356,7 +1548,7 @@ type Cache struct {
 	Timeout Duration `yaml:"timeout"`
 	// Prefix namespaces every key to avoid cross-application
 	// collisions.
-	Prefix string `yaml:"prefix"`
+	Prefix string `yaml:"key_prefix"`
 	// TTL is the default entry lifetime.
 	TTL Duration `yaml:"ttl"`
 	// Cluster enables Valkey/Redis cluster mode.
@@ -1365,31 +1557,31 @@ type Cache struct {
 	ClusterNodes []string `yaml:"cluster_nodes"`
 }
 
-// Logs holds top-level log.* per AI.md PART 12 "Logging".
+// Logs holds the canonical logging.* settings from AI.md PART 11.
 type Logs struct {
 	Dir string `yaml:"dir"`
 	// Level is the global log level: debug, info, warn, error.
 	Level string `yaml:"level"`
 	// Rotate and Keep are the default rotation and retention policies.
 	Rotate   string    `yaml:"rotate"`
-	Keep     string    `yaml:"keep"`
+	Keep     string    `yaml:"retention"`
 	Compress bool      `yaml:"compress"`
-	Custom   string    `yaml:"custom"`
+	Custom   string    `yaml:"-"`
 	Syslog   SyslogLog `yaml:"syslog"`
 
-	Access   AccessLog                             `yaml:"access"`
-	Server   LogFile                               `yaml:"server"`
-	Error    LogFile                               `yaml:"error"`
-	Audit    AuditLog                              `yaml:"audit"`
-	Security LogFile                               `yaml:"security"`
-	Debug    DebugLog                              `yaml:"debug"`
+	Access   AccessLog                             `yaml:"access_log"`
+	Server   LogFile                               `yaml:"server_log"`
+	Error    LogFile                               `yaml:"error_log"`
+	Audit    AuditLog                              `yaml:"audit_log"`
+	Security SecurityLog                           `yaml:"security_log"`
+	Debug    DebugLog                              `yaml:"debug_log"`
 	Protocol map[string]map[string]ProtocolLogFile `yaml:"protocol"`
 }
 
 // RemoteMetrics holds operator-configured outbound metrics sinks.
 type RemoteMetrics struct {
 	Enabled              bool           `yaml:"enabled"`
-	Root                 MetricsRoot    `yaml:"root"`
+	RootAlias            bool           `yaml:"root_alias"`
 	AllowUnauthenticated bool           `yaml:"allow_unauthenticated"`
 	Prometheus           MetricsService `yaml:"prometheus"`
 	Grafana              MetricsService `yaml:"grafana"`
@@ -1399,6 +1591,7 @@ type RemoteMetrics struct {
 	DurationBuckets      []float64      `yaml:"duration_buckets"`
 	SizeBuckets          []float64      `yaml:"size_buckets"`
 	Auth                 MetricsAuth    `yaml:"-"`
+	Root                 MetricsRoot    `yaml:"-"`
 }
 
 // MetricsService contains the secret access token for one metrics service.
@@ -1412,8 +1605,11 @@ type RemoteLoki struct {
 	Debug       bool      `yaml:"debug"`
 	URL         string    `yaml:"url"`
 	Tenant      string    `yaml:"tenant"`
-	Token       LokiToken `yaml:"token"`
-	Username    string    `yaml:"username"`
+	PushToken   string    `yaml:"push_token,omitempty"`
+	StatusToken string    `yaml:"status_token,omitempty"`
+	User        string    `yaml:"user"`
+	Token       LokiToken `yaml:"-"`
+	Username    string    `yaml:"-"`
 	Password    string    `yaml:"password"`
 	Environment string    `yaml:"environment"`
 }
@@ -1431,9 +1627,9 @@ type LogFile struct {
 	Filename string `yaml:"file"`
 	// Format selects the output encoding. Valid values vary by log
 	// type; see the PART 11 format tables.
-	Format string `yaml:"type"`
+	Format string `yaml:"-"`
 	// Custom is the format template used when Format is "custom".
-	Custom string `yaml:"custom"`
+	Custom string `yaml:"-"`
 	// Rotate is the rotation policy: never, daily, weekly, monthly,
 	// yearly, a size such as 50MB, or a combined "weekly,50MB".
 	Rotate string `yaml:"-"`
@@ -1446,61 +1642,78 @@ type LogFile struct {
 // protocol stream; rotation and retention inherit the shared log policy.
 type ProtocolLogFile struct {
 	Filename string `yaml:"file"`
-	Format   string `yaml:"type"`
+	Format   string `yaml:"format"`
 	Rotate   string `yaml:"-"`
 	Keep     string `yaml:"-"`
 }
 
 // SyslogLog holds the configured remote syslog sink.
 type SyslogLog struct {
-	Enabled       bool   `yaml:"enabled"`
-	ForwardDebug  bool   `yaml:"forward_debug"`
-	Address       string `yaml:"address"`
-	Transport     string `yaml:"transport"`
-	AppName       string `yaml:"app_name"`
-	Facility      string `yaml:"facility"`
-	TLSVerifyPeer bool   `yaml:"tls_verify_peer"`
-	TLSCAFile     string `yaml:"tls_ca_file"`
-	TLSClientCert string `yaml:"tls_client_cert_file"`
-	TLSClientKey  string `yaml:"tls_client_key_file"`
+	Enabled       bool              `yaml:"-"`
+	ForwardDebug  bool              `yaml:"debug"`
+	Address       string            `yaml:"address"`
+	Transport     string            `yaml:"transport"`
+	AppName       string            `yaml:"app_name"`
+	Facility      string            `yaml:"facility"`
+	TLSVerifyPeer bool              `yaml:"-"`
+	TLSCAFile     string            `yaml:"-"`
+	TLSClientCert string            `yaml:"-"`
+	TLSClientKey  string            `yaml:"-"`
+	TLS           SyslogTLSSettings `yaml:"tls"`
+}
+
+// SyslogTLSSettings contains the canonical logging.syslog.tls.* settings.
+type SyslogTLSSettings struct {
+	Verify bool   `yaml:"verify"`
+	CA     string `yaml:"ca"`
+	Cert   string `yaml:"cert"`
+	Key    string `yaml:"key"`
 }
 
 // AccessLog adds its rotation policy to the common log settings.
 type AccessLog struct {
 	LogFile `yaml:",inline"`
+	Format  string `yaml:"format"`
+	Custom  string `yaml:"pattern"`
 	Rotate  string `yaml:"rotate"`
 }
 
-// AuditLog adds the enable and compress switches to the common log
-// settings. The audit log is always JSON so it stays machine
-// parseable.
+// SecurityLog adds its accepted output format to the common file settings.
+type SecurityLog struct {
+	LogFile `yaml:",inline"`
+	Format  string `yaml:"format"`
+}
+
+// AuditLog adds the required OCSF or CEF format and restricted permissions.
 type AuditLog struct {
 	// Enabled turns the audit log on.
-	Enabled bool `yaml:"enabled"`
-	LogFile `yaml:",inline"`
-	Rotate  string `yaml:"rotate"`
-	Keep    string `yaml:"keep"`
+	Enabled          bool `yaml:"-"`
+	LogFile          `yaml:",inline"`
+	Format           string `yaml:"format"`
+	Rotate           string `yaml:"rotate"`
+	Keep             string `yaml:"retention"`
+	MaskUsernames    bool   `yaml:"mask_usernames"`
+	IncludeUserAgent bool   `yaml:"include_user_agent"`
 	// Group grants the configured system group read access to the audit log.
 	Group string `yaml:"group"`
 	// Compress gzips rotated audit logs, which is only useful when
 	// Keep retains them.
-	Compress string `yaml:"compress"`
+	Compress string `yaml:"-"`
 }
 
-// DebugLog adds an enable switch to the common log settings, since
-// the debug log exists only for troubleshooting.
+// DebugLog contains the file destination for troubleshooting output.
 type DebugLog struct {
 	// Enabled turns the debug log on.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"-"`
 	LogFile `yaml:",inline"`
 }
 
-// Database holds server.database.* per PART 10. SQLite is the default
+// Database holds db.* per PART 10. SQLite is the default
 // and needs no configuration; the remaining fields apply only to a
 // remote driver.
 type Database struct {
 	// Type selects the driver: sqlite, libsql, postgres, mysql,
-	// mssql, mongodb.
+	// mssql.
 	Type string `yaml:"driver"`
 	// URL is a full connection string. When set it takes precedence
 	// over the individual host, port, name, user, and password
@@ -1519,23 +1732,423 @@ type Database struct {
 	// Token is an optional database-service credential.
 	Token string `yaml:"token,omitempty"`
 	// SSLMode is the driver-specific TLS mode.
-	SSLMode string `yaml:"sslmode"`
+	SSLMode string `yaml:"-"`
 	// SSLCA, SSLCert, and SSLKey name private TLS files below the
 	// resolved config SSL directory.
-	SSLCA   string `yaml:"ssl_ca"`
-	SSLCert string `yaml:"ssl_cert"`
-	SSLKey  string `yaml:"ssl_key"`
+	SSLCA   string `yaml:"-"`
+	SSLCert string `yaml:"-"`
+	SSLKey  string `yaml:"-"`
 	// MaxOpenConns caps the total open connections.
-	MaxOpenConns int `yaml:"max_open_conns"`
+	MaxOpenConns int `yaml:"-"`
 	// MaxIdleConns caps the idle connections kept in the pool.
-	MaxIdleConns int `yaml:"max_idle_conns"`
+	MaxIdleConns int `yaml:"-"`
 	// ConnMaxLifetime retires a connection after this age.
-	ConnMaxLifetime Duration `yaml:"conn_max_lifetime"`
+	ConnMaxLifetime Duration `yaml:"-"`
 	// ConnMaxIdleTime retires an idle connection after this long.
-	ConnMaxIdleTime Duration `yaml:"conn_max_idle_time"`
+	ConnMaxIdleTime Duration `yaml:"-"`
 }
 
-// Security holds server.security.* per PART 11 "Cryptographic Keys".
+// DatabaseTLSSettings contains the canonical db.tls.* connection keys.
+type DatabaseTLSSettings struct {
+	Mode string `yaml:"mode"`
+	CA   string `yaml:"ca"`
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
+}
+
+// DatabasePoolSettings contains the canonical db.pool.* connection keys.
+type DatabasePoolSettings struct {
+	MaxOpen     int      `yaml:"max_open"`
+	MaxIdle     int      `yaml:"max_idle"`
+	MaxLifetime Duration `yaml:"max_lifetime"`
+	MaxIdleTime Duration `yaml:"max_idle_time"`
+}
+
+// CacheTLSSettings contains the canonical db.cache.tls.* connection keys.
+type CacheTLSSettings struct {
+	Mode string `yaml:"mode"`
+	CA   string `yaml:"ca"`
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
+}
+
+// DBCacheSettings contains cache connection settings under db.cache.*.
+type DBCacheSettings struct {
+	Cache `yaml:",inline"`
+	TLS   CacheTLSSettings `yaml:"tls"`
+}
+
+// DBSettings is the canonical db.* configuration section.
+type DBSettings struct {
+	Database `yaml:",inline"`
+	TLS      DatabaseTLSSettings  `yaml:"tls"`
+	Pool     DatabasePoolSettings `yaml:"pool"`
+	Cache    DBCacheSettings      `yaml:"cache"`
+	Cluster  DBClusterSettings    `yaml:"cluster,omitempty"`
+}
+
+func (c *Config) syncDatabaseFromCanonical() {
+	if c == nil {
+		return
+	}
+	c.Server.Database = c.DB.Database
+	c.Server.Database.SSLMode = c.DB.TLS.Mode
+	c.Server.Database.SSLCA = c.DB.TLS.CA
+	c.Server.Database.SSLCert = c.DB.TLS.Cert
+	c.Server.Database.SSLKey = c.DB.TLS.Key
+	c.Server.Database.MaxOpenConns = c.DB.Pool.MaxOpen
+	c.Server.Database.MaxIdleConns = c.DB.Pool.MaxIdle
+	c.Server.Database.ConnMaxLifetime = c.DB.Pool.MaxLifetime
+	c.Server.Database.ConnMaxIdleTime = c.DB.Pool.MaxIdleTime
+	c.Server.Cache = c.DB.Cache.Cache
+	c.Server.Cache.TLSMode = c.DB.Cache.TLS.Mode
+	c.Server.Cache.TLSCA = c.DB.Cache.TLS.CA
+	c.Server.Cache.TLSCert = c.DB.Cache.TLS.Cert
+	c.Server.Cache.TLSKey = c.DB.Cache.TLS.Key
+	c.Logs.Syslog.TLSVerifyPeer = c.Logs.Syslog.TLS.Verify
+	c.Logs.Syslog.TLSCAFile = c.Logs.Syslog.TLS.CA
+	c.Logs.Syslog.TLSClientCert = c.Logs.Syslog.TLS.Cert
+	c.Logs.Syslog.TLSClientKey = c.Logs.Syslog.TLS.Key
+	c.Logs.Syslog.Enabled = strings.TrimSpace(c.Logs.Syslog.Address) != ""
+}
+
+func (c *Config) syncCanonicalFromDatabase() {
+	if c == nil {
+		return
+	}
+	c.DB.Database = c.Server.Database
+	c.DB.TLS = DatabaseTLSSettings{Mode: c.Server.Database.SSLMode, CA: c.Server.Database.SSLCA, Cert: c.Server.Database.SSLCert, Key: c.Server.Database.SSLKey}
+	c.DB.Pool = DatabasePoolSettings{MaxOpen: c.Server.Database.MaxOpenConns, MaxIdle: c.Server.Database.MaxIdleConns, MaxLifetime: c.Server.Database.ConnMaxLifetime, MaxIdleTime: c.Server.Database.ConnMaxIdleTime}
+	c.DB.Database.SSLMode = ""
+	c.DB.Database.SSLCA = ""
+	c.DB.Database.SSLCert = ""
+	c.DB.Database.SSLKey = ""
+	c.DB.Database.MaxOpenConns = 0
+	c.DB.Database.MaxIdleConns = 0
+	c.DB.Database.ConnMaxLifetime = Duration(0)
+	c.DB.Database.ConnMaxIdleTime = Duration(0)
+	c.DB.Cache = DBCacheSettings{Cache: c.Server.Cache, TLS: CacheTLSSettings{Mode: c.Server.Cache.TLSMode, CA: c.Server.Cache.TLSCA, Cert: c.Server.Cache.TLSCert, Key: c.Server.Cache.TLSKey}}
+	c.DB.Cache.Cache.TLS = false
+	c.DB.Cache.Cache.TLSSkipVerify = false
+	c.DB.Cache.Cache.TLSCA = ""
+	c.DB.Cache.Cache.TLSCert = ""
+	c.DB.Cache.Cache.TLSKey = ""
+	c.DB.Cache.Cache.TLSMode = ""
+	c.Logs.Syslog.TLS = SyslogTLSSettings{
+		Verify: c.Logs.Syslog.TLSVerifyPeer,
+		CA:     c.Logs.Syslog.TLSCAFile,
+		Cert:   c.Logs.Syslog.TLSClientCert,
+		Key:    c.Logs.Syslog.TLSClientKey,
+	}
+	c.Logs.Syslog.Enabled = strings.TrimSpace(c.Logs.Syslog.Address) != ""
+	c.syncConfigRootsFromServer()
+}
+
+func (c *Config) syncConfigRootsToServer() {
+	if c == nil {
+		return
+	}
+	c.Server.Auth = c.Auth
+	c.Server.SEO = c.SEO
+	c.Server.Branding = c.Branding
+	c.Web.UI = WebUI{Theme: c.Branding.Theme, Accent: c.Branding.Accent}
+	c.Web.Announcements = c.Announcements
+	c.Server.ApplicationName = c.Branding.Title
+	c.Server.ApplicationTagline = c.Branding.Tagline.Resolve(c.I18n.DefaultLanguage, "")
+	c.Server.SSL = c.SSL
+	c.Server.SSL.Enabled = strings.EqualFold(strings.TrimSpace(c.SSL.EnabledMode), "true") || strings.EqualFold(strings.TrimSpace(c.SSL.EnabledMode), "auto") && (c.SSL.LetsEncrypt.Enabled || c.SSL.Cert != "")
+	c.Server.SSL.LetsEncrypt.DNSProvider = c.SSL.LetsEncrypt.DNS.Provider
+	c.Server.SSL.LetsEncrypt.DNSCredentials = cloneStringMap(c.SSL.LetsEncrypt.DNS.Credentials)
+	c.Server.Compression = c.Compression
+	c.Server.Compression.Enabled = c.Compression.Level > 0
+	c.Server.TrustedProxies = c.Proxy
+	c.Server.Session = c.Session
+	c.Server.I18n = c.I18n
+	c.Server.Cluster = c.Cluster
+	c.Server.Security = c.Security
+	c.Server.Security.MFA = MFAPolicy{AdminRequired: c.MFA.AdminRequired, UserRequired: c.MFA.UserRequired,
+		Methods: c.MFA.Methods, Enabled: c.MFA.AdminRequired}
+	c.Server.Compliance = complianceForRuntime(c.Compliance)
+	c.Server.Healthz = c.Healthz
+	c.Server.Contact = c.Contact
+	c.Server.Users = c.User
+	c.Server.Users.UsernameBlocklistExtra = append([]string(nil), c.User.ReservedNames...)
+	c.Server.Orgs = c.Org
+	c.Server.Orgs.Members.Require2FA = c.Org.Members.RequireMFA
+	c.Server.Features = Features{CustomDomains: c.Domains.CustomDomains, DDNS: c.Domains.DDNS}
+	c.Server.Notifications = c.Notify
+	c.Server.Notifications.Email.SMTP.Username = c.Notify.Email.SMTP.User
+	c.Server.Notifications.Email.SMTP.TLS = c.Notify.Email.SMTP.TLSMode.Mode
+	c.Server.Notifications.Email.From.Email = c.Notify.Email.From.Email
+	c.Server.Scheduler = c.Scheduler
+	c.Server.GeoIP = c.GeoIP
+	c.Server.Backup = Backup{Encryption: c.BackupPath.Encryption, Compliance: c.BackupPath.Compliance,
+		Retention: c.BackupPath.Retention, DiskThreshold: c.BackupPath.DiskThreshold}
+	c.Server.Restore = c.Restore
+	c.Server.Update = c.Update
+	c.Server.Privacy = c.Privacy
+	c.Server.Tracking = c.Analytics
+	c.Server.Pages = c.Page
+	c.Server.Pages.Contact.Captcha = c.Page.Contact.CaptchaConfig.Provider
+	c.Server.Pages.Contact.CaptchaSiteKey = c.Page.Contact.CaptchaConfig.SiteKey
+	c.Server.Pages.Contact.CaptchaSecretKey = c.Page.Contact.CaptchaConfig.SecretKey
+	c.Server.Update.CLIMinVersion = c.Update.MinVersion.CLI
+	c.Server.Update.AgentMinVersion = c.Update.MinVersion.Agent
+	c.Server.Healthz.Root = HealthzRoot{Enabled: c.Healthz.RootAlias}
+	c.Server.Security.EncryptionKey = c.Security.EncryptionKey
+	c.Server.Security.EncryptionKeyVersion = c.Security.EncryptionKeyVersion
+	c.Server.Security.EncryptionKeyRotatedAt = c.Security.EncryptionKeyRotatedAt
+	c.Server.Agents = c.Agent
+	c.Server.PXE = c.PXE
+	c.Data.Trivy.Source = c.Data.Trivy.URL
+	c.Metrics.Root = MetricsRoot{Enabled: c.Metrics.RootAlias}
+	c.Metrics.Loki.Token = LokiToken{Push: c.Metrics.Loki.PushToken, Pull: c.Metrics.Loki.StatusToken}
+	c.Metrics.Loki.Username = c.Metrics.Loki.User
+	c.Server.Metrics = Metrics{
+		Enabled: c.Metrics.Enabled, Root: c.Metrics.Root,
+		Auth: MetricsAuth{AllowUnauthenticated: c.Metrics.AllowUnauthenticated, Tokens: MetricsTokens{
+			Prometheus: c.Metrics.Prometheus.Token, Grafana: c.Metrics.Grafana.Token, Loki: c.Metrics.Loki.StatusToken,
+		}},
+		IncludeSystem: c.Metrics.IncludeSystem, IncludeRuntime: c.Metrics.IncludeRuntime,
+		DurationBuckets: append([]float64(nil), c.Metrics.DurationBuckets...),
+		SizeBuckets:     append([]float64(nil), c.Metrics.SizeBuckets...),
+	}
+	c.detachConfigMirrors()
+}
+
+func (c *Config) syncConfigRootsFromServer() {
+	if c == nil {
+		return
+	}
+	if c.snapshot != nil {
+		syncConfigPair(&c.Auth, &c.Server.Auth, &c.snapshot.Auth, &c.snapshot.Server.Auth)
+		syncConfigPair(&c.SEO, &c.Server.SEO, &c.snapshot.SEO, &c.snapshot.Server.SEO)
+		syncConfigPair(&c.Branding, &c.Server.Branding, &c.snapshot.Branding, &c.snapshot.Server.Branding)
+		syncConfigPair(&c.Announcements, &c.Web.Announcements, &c.snapshot.Announcements, &c.snapshot.Web.Announcements)
+		syncConfigPair(&c.Branding.Theme, &c.Web.UI.Theme, &c.snapshot.Branding.Theme, &c.snapshot.Web.UI.Theme)
+		syncConfigPair(&c.Branding.Accent, &c.Web.UI.Accent, &c.snapshot.Branding.Accent, &c.snapshot.Web.UI.Accent)
+		syncConfigPair(&c.Compression, &c.Server.Compression, &c.snapshot.Compression, &c.snapshot.Server.Compression)
+		syncConfigPair(&c.Proxy, &c.Server.TrustedProxies, &c.snapshot.Proxy, &c.snapshot.Server.TrustedProxies)
+		syncConfigPair(&c.Session, &c.Server.Session, &c.snapshot.Session, &c.snapshot.Server.Session)
+		syncConfigPair(&c.I18n, &c.Server.I18n, &c.snapshot.I18n, &c.snapshot.Server.I18n)
+		syncConfigPair(&c.Cluster, &c.Server.Cluster, &c.snapshot.Cluster, &c.snapshot.Server.Cluster)
+		syncConfigPair(&c.Security, &c.Server.Security, &c.snapshot.Security, &c.snapshot.Server.Security)
+		syncConfigPair(&c.MFA, &c.Server.Security.MFA, &c.snapshot.MFA, &c.snapshot.Server.Security.MFA)
+		syncConfigPair(&c.MFA.AdminRequired, &c.Server.Security.MFA.Enabled, &c.snapshot.MFA.AdminRequired, &c.snapshot.Server.Security.MFA.Enabled)
+		syncConfigPair(&c.Compliance, &c.Server.Compliance, &c.snapshot.Compliance, &c.snapshot.Server.Compliance)
+		syncConfigPair(&c.Healthz, &c.Server.Healthz, &c.snapshot.Healthz, &c.snapshot.Server.Healthz)
+		syncConfigPair(&c.Healthz.RootAlias, &c.Server.Healthz.Root.Enabled, &c.snapshot.Healthz.RootAlias, &c.snapshot.Server.Healthz.Root.Enabled)
+		syncConfigPair(&c.Contact, &c.Server.Contact, &c.snapshot.Contact, &c.snapshot.Server.Contact)
+		syncConfigPair(&c.User, &c.Server.Users, &c.snapshot.User, &c.snapshot.Server.Users)
+		syncConfigPair(&c.User.ReservedNames, &c.Server.Users.UsernameBlocklistExtra, &c.snapshot.User.ReservedNames, &c.snapshot.Server.Users.UsernameBlocklistExtra)
+		syncConfigPair(&c.Org, &c.Server.Orgs, &c.snapshot.Org, &c.snapshot.Server.Orgs)
+		syncConfigPair(&c.Org.Members.RequireMFA, &c.Server.Orgs.Members.Require2FA, &c.snapshot.Org.Members.RequireMFA, &c.snapshot.Server.Orgs.Members.Require2FA)
+		if !reflect.DeepEqual(c.Domains, c.snapshot.Domains) {
+			c.Server.Features = Features{CustomDomains: c.Domains.CustomDomains, DDNS: c.Domains.DDNS}
+		} else if !reflect.DeepEqual(c.Server.Features, c.snapshot.Server.Features) {
+			c.Domains = Domains{CustomDomains: c.Server.Features.CustomDomains, DDNS: c.Server.Features.DDNS}
+		}
+		syncConfigPair(&c.Notify, &c.Server.Notifications, &c.snapshot.Notify, &c.snapshot.Server.Notifications)
+		syncConfigPair(&c.Notify.Email.SMTP.User, &c.Server.Notifications.Email.SMTP.Username, &c.snapshot.Notify.Email.SMTP.User, &c.snapshot.Server.Notifications.Email.SMTP.Username)
+		syncConfigPair(&c.Notify.Email.SMTP.TLSMode.Mode, &c.Server.Notifications.Email.SMTP.TLS, &c.snapshot.Notify.Email.SMTP.TLSMode.Mode, &c.snapshot.Server.Notifications.Email.SMTP.TLS)
+		syncConfigPair(&c.Scheduler, &c.Server.Scheduler, &c.snapshot.Scheduler, &c.snapshot.Server.Scheduler)
+		syncConfigPair(&c.GeoIP, &c.Server.GeoIP, &c.snapshot.GeoIP, &c.snapshot.Server.GeoIP)
+		sslModeChanged := c.SSL.EnabledMode != c.snapshot.SSL.EnabledMode
+		sslEnabledChanged := c.Server.SSL.Enabled != c.snapshot.Server.SSL.Enabled
+		if sslModeChanged {
+			c.Server.SSL.EnabledMode = c.SSL.EnabledMode
+		} else if sslEnabledChanged {
+			if c.Server.SSL.Enabled {
+				c.SSL.EnabledMode = "true"
+			} else {
+				c.SSL.EnabledMode = "false"
+			}
+		}
+		syncConfigPair(&c.SSL, &c.Server.SSL, &c.snapshot.SSL, &c.snapshot.Server.SSL)
+		syncConfigPair(&c.SSL.LetsEncrypt.DNS.Provider, &c.Server.SSL.LetsEncrypt.DNSProvider, &c.snapshot.SSL.LetsEncrypt.DNS.Provider, &c.snapshot.Server.SSL.LetsEncrypt.DNSProvider)
+		syncConfigPair(&c.SSL.LetsEncrypt.DNS.Credentials, &c.Server.SSL.LetsEncrypt.DNSCredentials, &c.snapshot.SSL.LetsEncrypt.DNS.Credentials, &c.snapshot.Server.SSL.LetsEncrypt.DNSCredentials)
+		if !reflect.DeepEqual(c.BackupPath, c.snapshot.BackupPath) {
+			c.Server.Backup = Backup{Encryption: c.BackupPath.Encryption, Compliance: c.BackupPath.Compliance,
+				Retention: c.BackupPath.Retention, DiskThreshold: c.BackupPath.DiskThreshold}
+		} else if !reflect.DeepEqual(c.Server.Backup, c.snapshot.Server.Backup) {
+			c.BackupPath.Encryption = c.Server.Backup.Encryption
+			c.BackupPath.Compliance = c.Server.Backup.Compliance
+			c.BackupPath.Retention = c.Server.Backup.Retention
+			c.BackupPath.DiskThreshold = c.Server.Backup.DiskThreshold
+		}
+		syncConfigPair(&c.Restore, &c.Server.Restore, &c.snapshot.Restore, &c.snapshot.Server.Restore)
+		syncConfigPair(&c.Update, &c.Server.Update, &c.snapshot.Update, &c.snapshot.Server.Update)
+		syncConfigPair(&c.Update.MinVersion.CLI, &c.Server.Update.CLIMinVersion, &c.snapshot.Update.MinVersion.CLI, &c.snapshot.Server.Update.CLIMinVersion)
+		syncConfigPair(&c.Update.MinVersion.Agent, &c.Server.Update.AgentMinVersion, &c.snapshot.Update.MinVersion.Agent, &c.snapshot.Server.Update.AgentMinVersion)
+		syncConfigPair(&c.Privacy, &c.Server.Privacy, &c.snapshot.Privacy, &c.snapshot.Server.Privacy)
+		syncConfigPair(&c.Analytics, &c.Server.Tracking, &c.snapshot.Analytics, &c.snapshot.Server.Tracking)
+		syncConfigPair(&c.Page, &c.Server.Pages, &c.snapshot.Page, &c.snapshot.Server.Pages)
+		syncConfigPair(&c.Page.Contact.CaptchaConfig.Provider, &c.Server.Pages.Contact.Captcha, &c.snapshot.Page.Contact.CaptchaConfig.Provider, &c.snapshot.Server.Pages.Contact.Captcha)
+		syncConfigPair(&c.Page.Contact.CaptchaConfig.SiteKey, &c.Server.Pages.Contact.CaptchaSiteKey, &c.snapshot.Page.Contact.CaptchaConfig.SiteKey, &c.snapshot.Server.Pages.Contact.CaptchaSiteKey)
+		syncConfigPair(&c.Page.Contact.CaptchaConfig.SecretKey, &c.Server.Pages.Contact.CaptchaSecretKey, &c.snapshot.Page.Contact.CaptchaConfig.SecretKey, &c.snapshot.Server.Pages.Contact.CaptchaSecretKey)
+		syncConfigPair(&c.Agent, &c.Server.Agents, &c.snapshot.Agent, &c.snapshot.Server.Agents)
+		syncConfigPair(&c.PXE, &c.Server.PXE, &c.snapshot.PXE, &c.snapshot.Server.PXE)
+		c.syncConfigRootsToServer()
+	}
+	c.Auth = c.Server.Auth
+	c.SEO = c.Server.SEO
+	c.Branding = c.Server.Branding
+	if c.snapshot == nil || c.Server.ApplicationName != c.snapshot.Server.ApplicationName && c.Server.Branding.Title == c.snapshot.Server.Branding.Title {
+		c.Branding.Title = c.Server.ApplicationName
+	} else {
+		c.Branding.Title = c.Server.Branding.Title
+		c.Server.ApplicationName = c.Branding.Title
+	}
+	c.Web.UI = WebUI{Theme: c.Branding.Theme, Accent: c.Branding.Accent}
+	c.Announcements = c.Web.Announcements
+	if c.Server.Branding.Tagline.Text == "" && len(c.Server.Branding.Tagline.Translations) == 0 {
+		c.Branding.Tagline = LocalizedText{Text: c.Server.ApplicationTagline}
+	}
+	c.SSL = c.Server.SSL
+	if c.SSL.EnabledMode == "" {
+		c.SSL.EnabledMode = "auto"
+	}
+	c.SSL.LetsEncrypt.DNS.Provider = c.Server.SSL.LetsEncrypt.DNSProvider
+	c.SSL.LetsEncrypt.DNS.Credentials = cloneStringMap(c.Server.SSL.LetsEncrypt.DNSCredentials)
+	c.Compression = c.Server.Compression
+	c.Proxy = c.Server.TrustedProxies
+	c.Session = c.Server.Session
+	c.I18n = c.Server.I18n
+	c.Cluster = c.Server.Cluster
+	c.Security = c.Server.Security
+	c.Security.EncryptionKey = c.Server.Security.EncryptionKey
+	c.Security.EncryptionKeyVersion = c.Server.Security.EncryptionKeyVersion
+	c.Security.EncryptionKeyRotatedAt = c.Server.Security.EncryptionKeyRotatedAt
+	c.Security.MFA = MFAPolicy{}
+	c.MFA = c.Server.Security.MFA
+	c.MFA.AdminRequired = c.Server.Security.MFA.Enabled
+	c.Compliance = complianceForConfig(c.Server.Compliance)
+	c.Healthz = c.Server.Healthz
+	c.Contact = c.Server.Contact
+	c.User = c.Server.Users
+	c.User.ReservedNames = append([]string(nil), c.Server.Users.UsernameBlocklistExtra...)
+	c.Org = c.Server.Orgs
+	c.Org.Members.RequireMFA = c.Server.Orgs.Members.Require2FA
+	c.Domains = Domains{CustomDomains: c.Server.Features.CustomDomains, DDNS: c.Server.Features.DDNS}
+	c.Notify = c.Server.Notifications
+	c.Notify.Email.SMTP.User = c.Server.Notifications.Email.SMTP.Username
+	c.Notify.Email.SMTP.TLSMode.Mode = c.Server.Notifications.Email.SMTP.TLS
+	c.Notify.Email.From.Email = c.Server.Notifications.Email.From.Email
+	c.Scheduler = c.Server.Scheduler
+	c.GeoIP = c.Server.GeoIP
+	c.BackupPath.Encryption = c.Server.Backup.Encryption
+	c.BackupPath.Compliance = c.Server.Backup.Compliance
+	c.BackupPath.Retention = c.Server.Backup.Retention
+	c.BackupPath.DiskThreshold = c.Server.Backup.DiskThreshold
+	c.Restore = c.Server.Restore
+	c.Update = c.Server.Update
+	c.Update.MinVersion = UpdateMinVersion{CLI: c.Server.Update.CLIMinVersion, Agent: c.Server.Update.AgentMinVersion}
+	c.Privacy = c.Server.Privacy
+	c.Analytics = c.Server.Tracking
+	c.Page = c.Server.Pages
+	c.Page.Contact.CaptchaConfig = CaptchaSettings{Provider: c.Server.Pages.Contact.Captcha, SiteKey: c.Server.Pages.Contact.CaptchaSiteKey, SecretKey: c.Server.Pages.Contact.CaptchaSecretKey}
+	c.Agent = c.Server.Agents
+	c.PXE = c.Server.PXE
+	c.Metrics.RootAlias = c.Server.Metrics.Root.Enabled
+	c.Metrics.Prometheus.Token = c.Server.Metrics.Auth.Tokens.Prometheus
+	c.Metrics.Grafana.Token = c.Server.Metrics.Auth.Tokens.Grafana
+	c.Metrics.Loki.StatusToken = c.Server.Metrics.Auth.Tokens.Loki
+	c.Metrics.Loki.Token = LokiToken{Push: c.Metrics.Loki.PushToken, Pull: c.Metrics.Loki.StatusToken}
+	c.Metrics.Loki.User = c.Metrics.Loki.Username
+	c.Healthz.RootAlias = c.Server.Healthz.Root.Enabled
+	c.Data.Trivy.URL = c.Data.Trivy.Source
+	c.detachConfigMirrors()
+}
+
+func (c *Config) syncSecretRootsFromServer() {
+	if c == nil {
+		return
+	}
+	c.Security.EncryptionKey = c.Server.Security.EncryptionKey
+	c.Security.EncryptionKeyVersion = c.Server.Security.EncryptionKeyVersion
+	c.Security.EncryptionKeyRotatedAt = c.Server.Security.EncryptionKeyRotatedAt
+	c.Agent.SigningKey = c.Server.Agents.SigningKey
+	c.BackupPath.Encryption.Password = c.Server.Backup.Encryption.Password
+	c.Page.Contact.CaptchaConfig.SecretKey = c.Server.Pages.Contact.CaptchaSecretKey
+	c.SSL.LetsEncrypt.DNS.Credentials = cloneStringMap(c.Server.SSL.LetsEncrypt.DNSCredentials)
+	c.Notify.Email.SMTP.Password = c.Server.Notifications.Email.SMTP.Password
+	c.DB.Database.Password = c.Server.Database.Password
+	c.DB.Database.Token = c.Server.Database.Token
+	c.DB.Database.URL = c.Server.Database.URL
+	c.DB.Cache.Password = c.Server.Cache.Password
+	c.DB.Cache.URL = c.Server.Cache.URL
+	c.Metrics.Prometheus.Token = c.Server.Metrics.Auth.Tokens.Prometheus
+	c.Metrics.Grafana.Token = c.Server.Metrics.Auth.Tokens.Grafana
+	c.Metrics.Loki.StatusToken = c.Server.Metrics.Auth.Tokens.Loki
+	c.Auth = c.Server.Auth
+}
+
+func complianceForRuntime(value Compliance) Compliance {
+	active := make(map[string]bool, len(value.Standards))
+	for _, standard := range value.Standards {
+		active[strings.ToLower(strings.TrimSpace(standard))] = true
+	}
+	value.GDPR = active["gdpr"]
+	value.CCPA = active["ccpa"]
+	value.HIPAA = active["hipaa"]
+	value.SOC2 = active["soc2"]
+	value.PCIDSS = active["pci_dss"]
+	value.ISO27001 = active["iso27001"]
+	value.FedRAMP = active["fedramp"]
+	value.LGPD = active["lgpd"]
+	value.PIPEDA = active["pipeda"]
+	value.APPI = active["appi"]
+	value.PDPA = active["pdpa_th"] || active["pdpa_sg"]
+	return value
+}
+
+func complianceForConfig(value Compliance) Compliance {
+	value.Standards = value.Standards[:0]
+	for _, item := range []struct {
+		name  string
+		value bool
+	}{{"gdpr", value.GDPR}, {"ccpa", value.CCPA}, {"hipaa", value.HIPAA}, {"soc2", value.SOC2}, {"pci_dss", value.PCIDSS}, {"iso27001", value.ISO27001}, {"fedramp", value.FedRAMP}, {"lgpd", value.LGPD}, {"pipeda", value.PIPEDA}, {"appi", value.APPI}} {
+		if item.value {
+			value.Standards = append(value.Standards, item.name)
+		}
+	}
+	if value.PDPA {
+		value.Standards = append(value.Standards, "pdpa_th")
+	}
+	return value
+}
+
+func (c *Config) syncOverlayToServer() {
+	if c == nil {
+		return
+	}
+	c.Server.Tor = c.Tor
+	c.Server.I2P = c.I2P
+}
+
+func (c *Config) syncOverlayFromServer() {
+	if c == nil {
+		return
+	}
+	c.Tor = c.Server.Tor
+	c.I2P = c.Server.I2P
+}
+
+func (c *Config) syncTerminalToServer() {
+	if c == nil {
+		return
+	}
+	c.Server.Output = c.Terminal
+}
+
+func (c *Config) syncTerminalFromServer() {
+	if c == nil {
+		return
+	}
+	c.Terminal = c.Server.Output
+}
+
+// Security holds security.* per PART 11 "Cryptographic Keys".
 // The encryption key is persisted in secrets.yml, never server.yml.
 type Security struct {
 	// EncryptionKey is the base64-encoded 32-byte AES-256-GCM key
@@ -1546,7 +2159,8 @@ type Security struct {
 	// EncryptionKeyVersion identifies which key generation encrypted
 	// a given ciphertext, so a rotation can decrypt old data during
 	// the grace window.
-	EncryptionKeyVersion int `yaml:"encryption_key_version,omitempty"`
+	EncryptionKeyVersion   int    `yaml:"encryption_key_version,omitempty"`
+	EncryptionKeyRotatedAt string `yaml:"encryption_key_rotated_at,omitempty"`
 	// Allowlist contains trusted IP addresses and CIDRs. It never bypasses authentication.
 	Allowlist []AllowlistEntry `yaml:"allowlist"`
 	// Blocklists configures the public request filter and its downloaded
@@ -1560,16 +2174,18 @@ type Security struct {
 	Reports        SecurityReports `yaml:"reports"`
 	AccountLockout AccountLockout  `yaml:"account_lockout"`
 	Password       PasswordPolicy  `yaml:"password"`
-	MFA            MFAPolicy       `yaml:"mfa"`
+	MFA            MFAPolicy       `yaml:"-"`
 }
 
 // MFAPolicy configures the second factors accepted for Server Admin access.
 type MFAPolicy struct {
-	Enabled bool     `yaml:"enabled"`
-	Methods []string `yaml:"methods"`
+	AdminRequired bool     `yaml:"admin_required"`
+	UserRequired  bool     `yaml:"user_required"`
+	Methods       []string `yaml:"methods"`
+	Enabled       bool     `yaml:"-"`
 }
 
-// SecurityIPBlock holds server.security.ip_block.* settings.
+// SecurityIPBlock holds security.ip_block.* settings.
 type SecurityIPBlock struct {
 	Enabled              bool     `yaml:"enabled"`
 	Escalation           bool     `yaml:"escalation"`
@@ -1592,9 +2208,9 @@ type SecurityBlocklists struct {
 	Enabled       bool                      `yaml:"enabled"`
 	AutoUpdate    bool                      `yaml:"auto_update"`
 	Action        string                    `yaml:"action"`
-	RejectMessage string                    `yaml:"reject_message,omitempty"`
+	RejectMessage string                    `yaml:"message,omitempty"`
 	LogBlocked    bool                      `yaml:"log_blocked"`
-	ExtraSources  []SecurityBlocklistSource `yaml:"extra_sources"`
+	ExtraSources  []SecurityBlocklistSource `yaml:"sources"`
 }
 
 // SecurityBlocklistSource is one operator-added downloaded feed.
@@ -1606,7 +2222,7 @@ type SecurityBlocklistSource struct {
 	Enabled *bool  `yaml:"enabled,omitempty" json:"enabled"`
 }
 
-// PasswordPolicy holds server.security.password.* as specified in PART 11.
+// PasswordPolicy holds security.password.* as specified in PART 11.
 type PasswordPolicy struct {
 	// MinLength is the shortest permitted password.
 	MinLength int `yaml:"min_length"`
@@ -1619,30 +2235,36 @@ type PasswordPolicy struct {
 	// RequireSpecial requires at least one non-alphanumeric character.
 	RequireSpecial bool `yaml:"require_special"`
 	// MaxAgeDays is the maximum password age; zero means no expiry.
-	MaxAgeDays int `yaml:"max_age_days"`
+	MaxAgeDays int `yaml:"max_age"`
 	// HistoryCount is how many previous passwords must be remembered.
-	HistoryCount int `yaml:"history_count"`
+	HistoryCount int `yaml:"history"`
 }
 
 // AccountLockout defines the shared rolling thresholds for user and admin
 // account authentication failures.
 type AccountLockout struct {
-	SoftLockAttempts      int      `yaml:"soft_lock_attempts"`
-	SoftLockWindow        Duration `yaml:"soft_lock_window"`
-	SoftLockDuration      Duration `yaml:"soft_lock_duration"`
-	HardLockAttempts      int      `yaml:"hard_lock_attempts"`
-	HardLockWindow        Duration `yaml:"hard_lock_window"`
-	HardLockDuration      Duration `yaml:"hard_lock_duration"`
-	PermanentLockAttempts int      `yaml:"permanent_lock_attempts"`
-	PermanentLockWindow   Duration `yaml:"permanent_lock_window"`
+	Soft      AccountLockoutTier      `yaml:"soft"`
+	Hard      AccountLockoutTier      `yaml:"hard"`
+	Permanent PermanentAccountLockout `yaml:"permanent"`
+}
+
+// AccountLockoutTier holds one temporary account lock threshold.
+type AccountLockoutTier struct {
+	Attempts int      `yaml:"attempts"`
+	Duration Duration `yaml:"duration"`
+}
+
+// PermanentAccountLockout holds the threshold for an admin-cleared lock.
+type PermanentAccountLockout struct {
+	Attempts int `yaml:"attempts"`
 }
 
 // SecurityReports controls retention for closed vulnerability reports.
 type SecurityReports struct {
-	RetentionDays int `yaml:"retention_days"`
+	Retention RetentionDuration `yaml:"retention"`
 }
 
-// SecurityTokens holds server.security.tokens.*.
+// SecurityTokens holds security.tokens.*.
 type SecurityTokens struct {
 	// DefaultExpiry sets the lifetime used when token creation omits expiry.
 	// Zero means no expiry.
@@ -1653,21 +2275,22 @@ type SecurityTokens struct {
 	RotationReminder Duration `yaml:"rotation_reminder"`
 }
 
-// Healthz holds server.healthz.* per PART 13.
+// Healthz holds healthz.* per PART 13.
 type Healthz struct {
 	// Root gates the optional root-level /healthz alias. The canonical
 	// route stays /server/healthz whether or not the alias is mounted.
-	Root HealthzRoot `yaml:"root"`
+	RootAlias bool        `yaml:"root_alias"`
+	Root      HealthzRoot `yaml:"-"`
 }
 
-// HealthzRoot holds server.healthz.root.* per AI.md PART 13 and PART 14.
+// HealthzRoot is a runtime view of healthz.root_alias per AI.md PART 13 and PART 14.
 type HealthzRoot struct {
 	// Enabled mounts /healthz on the SAME handler as /server/healthz.
 	// It is never a redirect, and it defaults to false.
 	Enabled bool `yaml:"enabled"`
 }
 
-// Scheduler holds server.scheduler.* per AI.md PART 19. The scheduler
+// Scheduler holds scheduler.* per AI.md PART 19. The scheduler
 // itself has no enable/disable switch — it always runs — but each
 // built-in task can be individually tuned or disabled unless the
 // task is marked non-skippable in PART 19's task table.
@@ -1681,13 +2304,13 @@ type Scheduler struct {
 	// Tasks holds the per-task overrides keyed by task name (e.g.
 	// "backup_daily", "ssl_renewal"). A task absent from this map
 	// runs on its documented default schedule.
-	Tasks map[string]SchedulerTask `yaml:"tasks"`
+	Tasks map[string]SchedulerTask `yaml:",inline"`
 }
 
-// SchedulerTask holds one server.scheduler.tasks.{name}.* entry.
+// SchedulerTask holds one scheduler.{name}.* entry.
 type SchedulerTask struct {
 	// Description is the localized scheduler-page label for this task.
-	Description string `yaml:"description"`
+	Description string `yaml:"-"`
 	// Schedule is a cron expression or an "@every"/"@hourly"-style
 	// shorthand.
 	Schedule string `yaml:"schedule"`
@@ -1695,11 +2318,11 @@ type SchedulerTask struct {
 	Enabled bool `yaml:"enabled"`
 	// RetryOnFail reschedules a failed run after RetryDelay instead
 	// of waiting for the next normal occurrence.
-	RetryOnFail bool `yaml:"retry_on_fail"`
+	RetryOnFail bool `yaml:"-"`
 	// RetryDelay is how long to wait before a retried run.
-	RetryDelay Duration `yaml:"retry_delay"`
+	RetryDelay Duration `yaml:"-"`
 	// Timeout bounds one complete task run, including its retries.
-	Timeout Duration `yaml:"timeout"`
+	Timeout Duration `yaml:"-"`
 }
 
 // GeoIP holds the operator-authored country and content rules from
@@ -1712,9 +2335,9 @@ type GeoIP struct {
 	// exclusively. It wins whenever both lists are set.
 	AllowCountries []string `yaml:"allow_countries"`
 	// UnknownBehavior controls country rules when lookup cannot locate an IP.
-	UnknownBehavior string `yaml:"unknown_behavior"`
+	UnknownBehavior string `yaml:"unknown"`
 	// TorBehavior controls country rules for requests reliably identified as Tor.
-	TorBehavior string `yaml:"tor_behavior"`
+	TorBehavior string `yaml:"tor"`
 	// ContentRestrictions maps country codes, UNKNOWN, or TOR to stable public content IDs.
 	ContentRestrictions map[string][]string `yaml:"content_restrictions"`
 	// Presets stores operator-authored country lists for review and reuse.
@@ -1770,7 +2393,7 @@ type MetricsTokens struct {
 	Loki       string `yaml:"loki,omitempty"`
 }
 
-// Backup holds server.backup.* per AI.md PART 22.
+// Backup holds backup.* per AI.md PART 22.
 type Backup struct {
 	Encryption BackupEncryption `yaml:"encryption"`
 	Compliance BackupCompliance `yaml:"compliance"`
@@ -1789,7 +2412,7 @@ type Restore struct {
 	MaxPathLength   int      `yaml:"max_path_length"`
 }
 
-// BackupEncryption holds server.backup.encryption.* per PART 22.
+// BackupEncryption holds backup.encryption.* per PART 22.
 type BackupEncryption struct {
 	// Enabled encrypts every backup with AES-256-GCM, key derived via
 	// Argon2id from the operator-supplied password.
@@ -1802,29 +2425,29 @@ type BackupEncryption struct {
 	Password string `yaml:"password,omitempty"`
 }
 
-// BackupCompliance holds server.backup.compliance.* per PART 22.
+// BackupCompliance holds backup.compliance.* per PART 22.
 type BackupCompliance struct {
 	// Enabled refuses to create an unencrypted backup at all.
 	Enabled bool `yaml:"enabled"`
 }
 
-// BackupRetention holds server.backup.retention.* per AI.md PART 22.
+// BackupRetention holds backup.retention.* per AI.md PART 22.
 type BackupRetention struct {
 	// MaxBackups is how many daily full backups to keep, 1-365.
-	MaxBackups int `yaml:"max_backups"`
+	MaxBackups int `yaml:"daily"`
 	// KeepWeekly is how many Sunday backups to keep, 0-52 (0 disables).
-	KeepWeekly int `yaml:"keep_weekly"`
+	KeepWeekly int `yaml:"weekly"`
 	// KeepMonthly is how many 1st-of-month backups to keep, 0-12.
-	KeepMonthly int `yaml:"keep_monthly"`
+	KeepMonthly int `yaml:"monthly"`
 	// KeepYearly is how many January 1st backups to keep, 0-10.
-	KeepYearly int `yaml:"keep_yearly"`
+	KeepYearly int `yaml:"yearly"`
 	// MaxTotalSize is a hard cap on total backup volume, as a percent
 	// ("10%") or an absolute size ("50G"). Empty/zero disables it.
 	// The cap overrides every count limit above.
-	MaxTotalSize string `yaml:"max_total_size"`
+	MaxTotalSize string `yaml:"max_size"`
 }
 
-// Update holds server.update.* per AI.md PART 23.
+// Update holds update.* per AI.md PART 23.
 type Update struct {
 	// Branch is the release channel: stable, beta, or devel. Legacy
 	// rolling-channel names are normalized to devel during validation.
@@ -1835,14 +2458,21 @@ type Update struct {
 	// DeferDays delays a version's eligibility for the scheduled
 	// check by this many days after its release; manual commands
 	// always see the true latest regardless of this setting.
-	DeferDays int `yaml:"defer_days"`
+	DeferDays int `yaml:"defer"`
 	// CLIMinVersion is the minimum supported CLI version advertised by autodiscover.
-	CLIMinVersion string `yaml:"cli_min_version"`
+	CLIMinVersion string `yaml:"-"`
 	// AgentMinVersion is the minimum supported agent version advertised by autodiscover.
-	AgentMinVersion string `yaml:"agent_min_version"`
+	AgentMinVersion string           `yaml:"-"`
+	MinVersion      UpdateMinVersion `yaml:"min_version"`
 }
 
-// Contact holds server.contact.* per PART 12 "Contact Configuration".
+// UpdateMinVersion contains canonical minimum accepted client versions.
+type UpdateMinVersion struct {
+	CLI   string `yaml:"cli"`
+	Agent string `yaml:"agent"`
+}
+
+// Contact holds contact.* per PART 12 "Contact Configuration".
 // It is the single place that answers "where do server messages go".
 type Contact struct {
 	// Admin receives administrative notifications and is the
@@ -1853,10 +2483,10 @@ type Contact struct {
 	Security ContactRole `yaml:"security"`
 	// Abuse receives abuse reports.
 	Abuse ContactRole `yaml:"abuse"`
-	// Support receives contact-form submissions.
-	Support ContactRole `yaml:"support"`
-	General ContactRole `yaml:"general"`
-	DPO     ContactDPO  `yaml:"dpo"`
+	// Postmaster receives mail-system problems and is never public.
+	Postmaster ContactRole `yaml:"postmaster"`
+	General    ContactRole `yaml:"general"`
+	DPO        ContactDPO  `yaml:"dpo"`
 }
 
 // ContactDPO is public contact metadata whose submissions route through the
@@ -1879,13 +2509,13 @@ type ContactRole struct {
 	WebhookSecrets map[string]string `yaml:"-"`
 }
 
-// Tor holds server.tor.* per PART 12 and PART 32.1. Tor detection is disabled while
+// Tor holds tor.* per PART 5 and PART 32.1. Tor detection is disabled while
 // OnionAddress is empty.
 type Tor struct {
 	// Enabled controls whether the app-scoped hidden service starts.
 	Enabled bool `yaml:"enabled"`
-	// Expose allows the active onion address to appear in autodiscover.
-	Expose bool `yaml:"expose"`
+	// PublishAddress allows the active onion address on public surfaces.
+	PublishAddress bool `yaml:"publish_address"`
 	// OnionAddress is runtime state read from Tor's HiddenServiceDir.
 	// It is never persisted in server.yml.
 	OnionAddress string `yaml:"-"`
@@ -1901,10 +2531,10 @@ type Tor struct {
 	// StartupTimeout bounds the wait for Tor's control port, in seconds.
 	StartupTimeout int `yaml:"startup_timeout"`
 	// UseNetwork routes this server's own outbound HTTP through Tor.
-	UseNetwork bool `yaml:"use_network"`
+	UseNetwork bool `yaml:"outbound"`
 	// AllowUserPreference lets an individual request opt in or out of
 	// Tor for outbound work, overriding UseNetwork.
-	AllowUserPreference bool `yaml:"allow_user_preference"`
+	AllowUserPreference bool `yaml:"allow_user_outbound"`
 	// MaxCircuits caps concurrent circuits, 1-128.
 	MaxCircuits int `yaml:"max_circuits"`
 	// CircuitTimeout is the per-circuit build timeout in seconds,
@@ -1936,14 +2566,14 @@ type Tor struct {
 	VirtualPort int `yaml:"virtual_port"`
 }
 
-// I2P holds server.i2p.* per AI.md PART 32.2. Its default is computed
+// I2P holds i2p.* per AI.md PART 5 and PART 32.2. Its default is computed
 // from application-container detection; an explicit false is preserved.
 type I2P struct {
 	// Enabled turns the eepsite on. Its default is true in application
 	// containers and false on hosts and in VMs.
 	Enabled bool `yaml:"enabled"`
-	// Expose allows the active eepsite address to appear in autodiscover.
-	Expose bool `yaml:"expose"`
+	// PublishAddress allows the active eepsite address on public surfaces.
+	PublishAddress bool `yaml:"publish_address"`
 	// Binary overrides i2pd binary auto-detection with an explicit
 	// path. Empty searches the well-known locations and then $PATH.
 	Binary string `yaml:"binary"`
@@ -1965,12 +2595,11 @@ type I2P struct {
 	SignatureType int `yaml:"signature_type"`
 }
 
-// Load reads server.yml from the resolved config path, migrating a
-// legacy server.yaml if one is present, filling every unset field
-// with its default, and validating the result. Invalid values are
+// Load reads server.yml from the resolved config path, filling every
+// unset field with its default, and validating the result. Invalid values are
 // replaced with defaults and recorded in Warnings rather than
 // aborting startup. An unparseable file is ignored and its parse error
-// is recorded; the file is written back when validation or migration
+// is recorded; the file is written back when validation changes a parseable document
 // changes a parseable document.
 func Load(p paths.Paths) (*Config, error) {
 	return LoadWithPortFallback(p, 0)
@@ -1996,7 +2625,7 @@ func LoadWithStartupSettings(p paths.Paths, settings StartupSettings) (*Config, 
 }
 
 // LoadReadOnly loads and validates the existing configuration without creating,
-// migrating, repairing permissions, or persisting any configuration files.
+// repairing permissions, or persisting any configuration files.
 func LoadReadOnly(p paths.Paths, settings StartupSettings) (*Config, error) {
 	return loadWithStartupSettingsMode(p, settings.HTTPPort, &settings, true)
 }
@@ -2010,22 +2639,16 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 	cfg.ConfigPath.Dir = p.Config
 	defaults := DefaultConfig()
 	defaults.ConfigPath.Dir = p.Config
+	baseline, err := cloneConfigSnapshot(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("config: snapshot default configuration: %w", err)
+	}
+	cfg.snapshot = baseline
 	cfg.portFallback = portFallback
 	cfg.path = p.ConfigFile
 	cfg.readOnlyLoad = readOnly
 	cfg.secretsPath = filepath.Join(filepath.Dir(p.ConfigFile), "secrets.yml")
 	cfg.sources = make(map[string]string)
-	var assetWarnings []string
-	var err error
-	if !readOnly {
-		assetWarnings, err = migrateLegacyBrandingAssets(p.Config, p.Data)
-		if err != nil {
-			return nil, err
-		}
-	}
-	for _, warning := range assetWarnings {
-		cfg.warnf("%s", warning)
-	}
 
 	if !readOnly {
 		if err := os.MkdirAll(filepath.Dir(p.ConfigFile), 0o750); err != nil {
@@ -2033,9 +2656,6 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 		}
 	}
 
-	if !readOnly {
-		migrateLegacyYAML(p.ConfigFile)
-	}
 	if !readOnly {
 		if err := ensureConfigMode(p.ConfigFile); err != nil {
 			return nil, fmt.Errorf("config: secure %s: %w", p.ConfigFile, err)
@@ -2048,39 +2668,8 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 	data, err := os.ReadFile(p.ConfigFile)
 	switch {
 	case err == nil:
-		originalConfigBytes := append([]byte(nil), data...)
 		existed = true
 		cfg.firstRun = false
-		persistedConfig := append([]byte(nil), data...)
-		migrated, runtimeConfig, changed, conflicts, migrateErr := migrateLegacyConfigYAMLForLoad(data)
-		if migrateErr == nil {
-			persistedConfig = migrated
-			data = runtimeConfig
-		}
-		legacyKeysChanged := migrateErr == nil && changed
-		var torChanged bool
-		data, torChanged, err = migrateLegacyTorYAML(data)
-		if err != nil {
-			return nil, fmt.Errorf("config: migrate tor settings in %s: %w", p.ConfigFile, err)
-		}
-		persistedConfig, _, err = migrateLegacyTorYAML(persistedConfig)
-		if err != nil {
-			return nil, fmt.Errorf("config: migrate tor settings in %s: %w", p.ConfigFile, err)
-		}
-		var i2pChanged bool
-		data, i2pChanged, err = migrateLegacyI2PYAML(data)
-		if err != nil {
-			return nil, fmt.Errorf("config: migrate i2p settings in %s: %w", p.ConfigFile, err)
-		}
-		persistedConfig, _, err = migrateLegacyI2PYAML(persistedConfig)
-		if err != nil {
-			return nil, fmt.Errorf("config: migrate i2p settings in %s: %w", p.ConfigFile, err)
-		}
-		if legacyKeysChanged || torChanged || i2pChanged {
-			if !readOnly {
-				cfg.persistLegacyKeyMigration(p.ConfigFile, originalConfigBytes, persistedConfig)
-			}
-		}
 		lowerLayer := cloneConfigForLayer(cfg)
 		if err := unmarshalConfigYAML(data, cfg, *defaults, p.ConfigFile); err != nil {
 			parseFailed = true
@@ -2091,7 +2680,6 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 			cfg.secretsPath = filepath.Join(filepath.Dir(p.ConfigFile), "secrets.yml")
 			cfg.warnf("ignoring unparseable config %s: %v", p.ConfigFile, err)
 		}
-		cfg.recordLegacyAliasConflicts(p.ConfigFile, conflicts)
 		if !parseFailed {
 			validateConfigLayer(cfg, lowerLayer, p.ConfigFile, data, startupConfigShadows(startupSettings))
 		}
@@ -2102,8 +2690,17 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 	}
 
 	loadAreaDropIns(cfg, filepath.Dir(p.ConfigFile), startupConfigShadows(startupSettings))
-	migrateSecrets := hasPersistableSecrets(cfg)
+	configHasSecrets := hasPersistableSecrets(cfg)
 	loadSecrets(cfg, readOnly)
+	cfg.syncDatabaseFromCanonical()
+	if readOnly && !existed {
+		cfg.applyDatabaseInitEnv(defaults)
+		cfg.applyCacheInitEnv()
+	}
+	expandDatabaseEnvironmentReferences(cfg)
+	cfg.syncCanonicalFromDatabase()
+	decryptBackupPassword(cfg)
+	cfg.syncSecretRootsFromServer()
 	if !readOnly {
 		cfg.applyInitEnv(!existed)
 	}
@@ -2112,120 +2709,50 @@ func loadWithStartupSettingsMode(p paths.Paths, portFallback int, startupSetting
 	if startupSettings != nil {
 		startupSettings.Apply(cfg)
 	}
-	if normalizeLibSQLURL(cfg) {
-		migrateSecrets = true
+	cfg.syncCanonicalFromDatabase()
+	cfg.snapshot, err = cloneConfigSnapshot(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("config: snapshot loaded configuration layer: %w", err)
 	}
-	migrateSecrets = migrateSecrets || decryptDNSCredentials(cfg) || backupPasswordNeedsEncryption(cfg) || decryptSAMLPrivateKeys(cfg) || decryptAgentSigningKey(cfg)
+	secretURLNormalized := normalizeLibSQLURL(cfg)
+	configHasSecrets = configHasSecrets || secretURLNormalized
+	dnsNeedsEncryption := decryptDNSCredentials(cfg)
+	backupNeedsEncryption := backupPasswordNeedsEncryption(cfg)
+	samlNeedsEncryption := decryptSAMLPrivateKeys(cfg)
+	agentNeedsEncryption := decryptAgentSigningKey(cfg)
+	configHasSecrets = configHasSecrets || secretURLNormalized || dnsNeedsEncryption || backupNeedsEncryption || samlNeedsEncryption || agentNeedsEncryption
+	cfg.syncSecretRootsFromServer()
 	cfg.Validate()
-	dnsCredentialsNeedKey := dnsCredentialsNeedEncryptionKey(cfg.Server.SSL.LetsEncrypt.DNSCredentials) && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
-	if dnsCredentialsNeedKey {
-		cfg.dnsSecretsMigrationDeferred = true
-	}
-	backupPasswordNeedsKey := cfg.Server.Backup.Encryption.Password != "" && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
-	if backupPasswordNeedsKey {
-		cfg.backupSecretsMigrationDeferred = true
-	}
-	samlPrivateKeysNeedKey := len(generatedSAMLPrivateKeyEntries(cfg.Server.Auth.SAML.Providers)) > 0 && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
-	if samlPrivateKeysNeedKey {
-		cfg.samlSecretsMigrationDeferred = true
-	}
+	cfg.syncCanonicalFromDatabase()
+	dnsNeedsKey := dnsNeedsEncryption && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
+	backupNeedsKey := backupNeedsEncryption && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
+	samlNeedsKey := samlNeedsEncryption && strings.TrimSpace(cfg.Server.Security.EncryptionKey) == ""
+	cfg.dnsSecretWriteDeferred = dnsNeedsKey
+	cfg.backupSecretWriteDeferred = backupNeedsKey
+	cfg.samlSecretWriteDeferred = samlNeedsKey
 	cfg.snapshot, err = cloneConfigSnapshot(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("config: snapshot loaded configuration: %w", err)
 	}
-	saveRequired := !readOnly && !parseFailed && (!existed || migrateSecrets)
-	if saveRequired && (!migrateSecrets || !cfg.secretsWriteBlocked) && !dnsCredentialsNeedKey && !backupPasswordNeedsKey && !samlPrivateKeysNeedKey {
+	if cfg.databaseURLListNormalized && cfg.snapshot != nil {
+		cfg.snapshot.Server.Database = cfg.databaseURLListOriginal
+		cfg.snapshot.DB.Database = cfg.databaseURLListOriginal
+		cfg.snapshot.DB.Cluster = cfg.databaseClusterOriginal
+	}
+	saveRequired := !readOnly && !parseFailed && !cfg.databaseURLListRejected && (!existed || configHasSecrets || cfg.databaseURLListNormalized)
+	if saveRequired && (!configHasSecrets || !cfg.secretsWriteBlocked) && !dnsNeedsKey && !backupNeedsKey && !samlNeedsKey {
 		if err := cfg.Save(); err != nil {
 			return nil, fmt.Errorf("config: save %s: %w", p.ConfigFile, err)
 		}
 	}
-	if !readOnly && migrateSecrets && !cfg.secretsWriteBlocked && !dnsCredentialsNeedKey {
-		for _, path := range cfg.dropInPaths {
-			if _, err := migrateDropInSecrets(path); err != nil {
-				cfg.warnf("could not migrate secrets from config drop-in %s: %v", path, err)
+	if !readOnly && !cfg.databaseURLListRejected && configHasSecrets && !cfg.secretsWriteBlocked && !dnsNeedsKey && !backupNeedsKey && !samlNeedsKey {
+		for _, path := range append([]string{cfg.path}, cfg.dropInPaths...) {
+			if _, err := moveInlineSecretsFromFile(path); err != nil {
+				return nil, fmt.Errorf("config: move credentials from %s: %w", path, err)
 			}
 		}
 	}
-
 	return cfg, nil
-}
-
-func (c *Config) persistLegacyKeyMigration(path string, original, migrated []byte) bool {
-	if err := writePrivateAtomic(path+".bak", original, ".config-migration-backup-*"); err != nil {
-		c.warnf("could not back up legacy configuration %s; using migrated values for this run: %v", path, err)
-		return false
-	}
-	if err := writePrivateAtomic(path, migrated, ".config-migration-*"); err != nil {
-		c.warnf("could not rewrite legacy configuration %s; using migrated values for this run: %v", path, err)
-		return false
-	}
-	return true
-}
-
-// migrateLegacyTorYAML moves the former top-level tor block in place and
-// drops its persisted onion address, which is runtime state.
-func migrateLegacyTorYAML(data []byte) ([]byte, bool, error) {
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
-		return data, false, nil
-	}
-	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
-		return data, false, nil
-	}
-	root := document.Content[0]
-	legacy, legacyIndex, hasLegacy := mappingValue(root, "tor")
-	if !hasLegacy || legacy.Kind != yaml.MappingNode {
-		return data, false, nil
-	}
-	server, _, hasServer := mappingValue(root, "server")
-	if hasServer && server.Kind != yaml.MappingNode {
-		return data, false, nil
-	}
-	if server == nil {
-		server = ensureYAMLMap(root, "server")
-	}
-	if _, _, alreadyCanonical := mappingValue(server, "tor"); alreadyCanonical {
-		return data, false, nil
-	}
-	value := cloneYAMLNode(legacy)
-	if _, onionIndex, hasOnion := mappingValue(value, "onion_address"); hasOnion {
-		removeMappingEntry(value, onionIndex)
-	}
-	setMappingValue(server, "tor", value)
-	removeMappingEntry(root, legacyIndex)
-	encoded, err := yaml.Marshal(root)
-	return encoded, true, err
-}
-
-// migrateLegacyI2PYAML moves the top-level i2p block into the server area,
-// matching the canonical in-memory configuration path.
-func migrateLegacyI2PYAML(data []byte) ([]byte, bool, error) {
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
-		return data, false, nil
-	}
-	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
-		return data, false, nil
-	}
-	root := document.Content[0]
-	legacy, legacyIndex, hasLegacy := mappingValue(root, "i2p")
-	if !hasLegacy || legacy.Kind != yaml.MappingNode {
-		return data, false, nil
-	}
-	server, _, hasServer := mappingValue(root, "server")
-	if hasServer && server.Kind != yaml.MappingNode {
-		return data, false, nil
-	}
-	if server == nil {
-		server = ensureYAMLMap(root, "server")
-	}
-	if _, _, alreadyCanonical := mappingValue(server, "i2p"); alreadyCanonical {
-		return data, false, nil
-	}
-	setMappingValue(server, "i2p", cloneYAMLNode(legacy))
-	removeMappingEntry(root, legacyIndex)
-	encoded, err := yaml.Marshal(root)
-	return encoded, true, err
 }
 
 // PersistedMode reports the server.mode value stored in server.yml
@@ -2257,7 +2784,7 @@ func PersistedMode(p paths.Paths) string {
 func SetMode(cfg *Config, value string) error {
 	value = strings.ToLower(strings.TrimSpace(value))
 	if !containsFold(ValidModes, value) {
-		return fmt.Errorf("config: invalid mode %q: must be production or development", value)
+		return fmt.Errorf("config: invalid mode %q: must be production, development, or debug", value)
 	}
 	cfg.Server.Mode = value
 	return cfg.Save()
@@ -2270,18 +2797,6 @@ func (c *Config) Warnings() []string {
 	out := make([]string, len(c.warnings))
 	copy(out, c.warnings)
 	return out
-}
-
-// ConfigConflict reports whether conflicting legacy aliases were skipped.
-func (c *Config) ConfigConflict() bool {
-	return c != nil && c.configConflict
-}
-
-func (c *Config) recordLegacyAliasConflicts(source string, conflicts []legacyAliasConflict) {
-	for _, conflict := range conflicts {
-		c.configConflict = true
-		c.warnf("conflicting legacy keys %s and %s in %s; using built-in defaults", conflict.LeftKey, conflict.RightKey, source)
-	}
 }
 
 // StartupErrors returns startup errors recorded for security-sensitive
@@ -2345,23 +2860,6 @@ func (c *Config) SecretsErrorLine() int {
 // warnf records a validation warning.
 func (c *Config) warnf(format string, args ...any) {
 	c.warnings = append(c.warnings, fmt.Sprintf(format, args...))
-}
-
-// migrateLegacyYAML renames a legacy server.yaml to server.yml on
-// startup, per the PART 5 configuration-file migration rule. An
-// existing server.yml always wins.
-func migrateLegacyYAML(ymlPath string) {
-	if len(ymlPath) < len("yml") {
-		return
-	}
-	legacy := ymlPath[:len(ymlPath)-len("yml")] + "yaml"
-	if _, err := os.Stat(ymlPath); err == nil {
-		return
-	}
-	if _, err := os.Stat(legacy); err != nil {
-		return
-	}
-	_ = os.Rename(legacy, ymlPath)
 }
 
 // APIBasePath returns the versioned API prefix, "/api/" plus the
@@ -2475,6 +2973,14 @@ func (c *Config) HTTPPort() int {
 
 // Save atomically writes the current configuration to its private path.
 func (c *Config) Save() error {
+	if c.snapshot == nil {
+		c.syncConfigRootsToServer()
+	} else {
+		c.syncConfigRootsFromServer()
+	}
+	c.syncCanonicalFromDatabase()
+	c.syncOverlayFromServer()
+	c.syncTerminalFromServer()
 	if c.clusterWriteMu != nil {
 		c.clusterWriteMu.Lock()
 		defer c.clusterWriteMu.Unlock()
@@ -2508,26 +3014,18 @@ func (c *Config) Save() error {
 		}
 	}
 	var remove [][]string
-	remove = append(remove, []string{"server", "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE"})
-	remove = append(remove,
-		[]string{"server", "metrics", "auth", "tokens", "prometheus"},
-		[]string{"server", "metrics", "auth", "tokens", "grafana"},
-		[]string{"server", "metrics", "auth", "tokens", "loki"},
-		[]string{"logs", "loki", "auth_bearer_token"},
-		[]string{"server", "logs", "loki", "auth_bearer_token"},
-	)
-	if !databaseStringHasCredential(c.Server.Database.URL) {
-		remove = append(remove, []string{"server", "database", "url"})
+	if c.databaseURLListNormalized || !databaseStringHasCredential(c.Server.Database.URL) {
+		remove = append(remove, []string{"db", "url"})
 	}
 	if !urlHasCredential(c.Server.Cache.URL) {
-		remove = append(remove, []string{"server", "cache", "url"})
+		remove = append(remove, []string{"db", "cache", "url"})
 	}
 	if _, err := os.Stat(c.secretsPath); os.IsNotExist(err) {
 		remove = nil
 	}
 	if len(secrets) > 0 || (len(remove) > 0 && !c.secretsWriteBlocked) {
 		if c.secretsWriteBlocked {
-			return fmt.Errorf("config: cannot migrate secrets while %s is unparseable", c.secretsPath)
+			return fmt.Errorf("config: cannot save secrets while %s is unparseable", c.secretsPath)
 		}
 		if err := saveSecretValues(c.secretsPath, secrets, remove...); err != nil {
 			return err
@@ -2536,21 +3034,14 @@ func (c *Config) Save() error {
 	if err := c.saveConfigChanges(); err != nil {
 		return err
 	}
-	if c.dnsSecretsMigrationDeferred || c.backupSecretsMigrationDeferred || c.samlSecretsMigrationDeferred {
-		for _, path := range c.dropInPaths {
-			if _, err := migrateDropInSecrets(path); err != nil {
-				c.warnf("could not migrate secrets from config drop-in %s: %v", path, err)
-			}
-		}
-		c.dnsSecretsMigrationDeferred = false
-		c.backupSecretsMigrationDeferred = false
-		c.samlSecretsMigrationDeferred = false
-	}
 	for _, path := range append([]string{c.path}, c.dropInPaths...) {
-		if _, err := migrateDropInSecrets(path); err != nil {
+		if _, err := moveInlineSecretsFromFile(path); err != nil {
 			return fmt.Errorf("config: move credentials from %s: %w", path, err)
 		}
 	}
+	c.dnsSecretWriteDeferred = false
+	c.backupSecretWriteDeferred = false
+	c.samlSecretWriteDeferred = false
 	c.firstRun = false
 	var err error
 	c.snapshot, err = cloneConfigSnapshot(c)

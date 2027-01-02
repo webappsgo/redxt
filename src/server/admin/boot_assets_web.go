@@ -52,7 +52,7 @@ func (h *Handler) bootAssetPageRoutes(base string) []adminPageRoute {
 	return []adminPageRoute{
 		{method: http.MethodGet, path: base + "/boot-assets", handler: h.bootAssetsPage},
 		{method: http.MethodGet, path: base + "/boot-assets/add", handler: h.bootAssetAddPage},
-		{method: http.MethodPost, path: base + "/boot-assets/add", handler: h.uploadBootAssetPage},
+		{method: http.MethodPost, path: base + "/boot-assets/add", class: "upload", handler: h.uploadBootAssetPage},
 		{method: http.MethodPost, path: base + "/boot-assets/import", handler: h.importBootAssetPage},
 		{method: http.MethodPost, path: base + "/boot-assets/{asset_id}/delete", handler: h.deleteBootAssetPage},
 	}

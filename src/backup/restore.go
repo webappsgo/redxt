@@ -329,15 +329,7 @@ func (s *Service) Restore(opts RestoreOptions) (*RestoreResult, error) {
 }
 
 func manifestHasSQLiteSource(manifest Manifest) bool {
-	if manifest.SourceDriver != "" {
-		return config.NormalizeDatabaseDriver(manifest.SourceDriver) == database.DriverSQLite
-	}
-	hasServer, hasUsers := false, false
-	for _, name := range manifest.Contents {
-		hasServer = hasServer || name == database.ServerDBFile
-		hasUsers = hasUsers || name == database.UsersDBFile
-	}
-	return hasServer && hasUsers
+	return manifest.SourceDriver != "" && config.NormalizeDatabaseDriver(manifest.SourceDriver) == database.DriverSQLite
 }
 
 func seedVerifiedSQLiteArchive(ctx context.Context, target *database.DB, entries []fileEntry, tempDir string) error {
@@ -407,7 +399,7 @@ func (s *Service) storeRestoreSetupToken(token string) error {
 
 func (s *Service) targetOperatorToken() (string, error) {
 	paths := []string{filepath.Join(s.Paths.Config, "secrets.yml")}
-	for _, dropInDir := range []string{filepath.Join(s.Paths.Config, "server.d"), filepath.Join(s.Paths.Config, "yaml.d")} {
+	for _, dropInDir := range []string{filepath.Join(s.Paths.Config, "server.d")} {
 		dropIns, err := os.ReadDir(dropInDir)
 		if err != nil && !os.IsNotExist(err) {
 			return "", fmt.Errorf("backup: scan operator token drop-ins: %w", err)
@@ -495,8 +487,6 @@ func (s *Service) restoreDestination(name string) string {
 		return filepath.Join(s.Paths.Config, name)
 	case strings.HasPrefix(name, "server.d/"):
 		return filepath.Join(s.Paths.Config, name)
-	case strings.HasPrefix(name, "yaml.d/"):
-		return filepath.Join(s.Paths.Config, "server.d", strings.TrimPrefix(name, "yaml.d/"))
 	case strings.HasPrefix(name, "assets/"):
 		return filepath.Join(s.Paths.Data, name)
 	case strings.HasPrefix(name, "ssl/"):
@@ -515,6 +505,6 @@ func (s *Service) restoreDestination(name string) string {
 func privateBackupPath(name string) bool {
 	return name == "server.yml" || name == "secrets.yml" ||
 		name == "security/pgp.priv.asc.enc" || name == "security/keyservers.state" ||
-		strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "assets/") ||
+		strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "assets/") ||
 		strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "ssl-external/")
 }

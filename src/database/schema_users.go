@@ -6,10 +6,6 @@ import "slices"
 // first, then the org-owned DNS data that depends on them by foreign key.
 var usersTables = slices.Concat(usersCoreTables, usersDNSTables)
 
-// usersUpdates is the full users.db additive update list. The same PART 10
-// rules apply as for serverUpdates: idempotent, defaulted, add-only.
-var usersUpdates = slices.Concat(usersCoreUpdates, usersDNSUpdates)
-
 // usersCoreTables holds accounts, sessions, and organizations. Per the PART 5
 // "Full Database Schema Summary" rule, anything a user owns lives here.
 var usersCoreTables = []string{
@@ -37,7 +33,8 @@ var usersCoreTables = []string{
 		last_sync      TIMESTAMP,
 		last_login_at  TIMESTAMP,
 		created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		pgp_public_key TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE TABLE IF NOT EXISTS admin_setup_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -189,7 +186,8 @@ var usersCoreTables = []string{
 		last_sync          TIMESTAMP,
 		last_login_at      TIMESTAMP,
 		created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		permanent_locked INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE TABLE IF NOT EXISTS user_notifications (
 		id         TEXT PRIMARY KEY,
@@ -550,28 +548,6 @@ var usersCoreTables = []string{
 	`CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash)`,
 	`CREATE INDEX IF NOT EXISTS idx_tokens_owner ON tokens(owner_type, owner_id)`,
 
-	// api_tokens is the pre-PART-11 table name. It remains only as a migration
-	// source so upgrades retain existing credentials while all current reads
-	// and writes use the unified tokens table.
-	`CREATE TABLE IF NOT EXISTS api_tokens (
-		id           INTEGER PRIMARY KEY,
-		owner_type   TEXT NOT NULL,
-		owner_id     INTEGER NOT NULL,
-		name         TEXT NOT NULL DEFAULT '',
-		token_hash   TEXT NOT NULL UNIQUE,
-		token_prefix TEXT NOT NULL DEFAULT '',
-		scope        TEXT NOT NULL DEFAULT 'read',
-		role         TEXT NOT NULL DEFAULT '',
-		org_id       INTEGER NOT NULL DEFAULT 0,
-		zone_id      INTEGER NOT NULL DEFAULT 0,
-		capability   TEXT NOT NULL DEFAULT '',
-		last_used_at TIMESTAMP,
-		revoked_at   TIMESTAMP,
-		expires_at   TIMESTAMP,
-		created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_api_tokens_owner ON api_tokens(owner_type, owner_id)`,
-
 	// invitations backs the invite-default registration mode from IDEA.md.
 	// The invite code is stored hashed; the plaintext code exists only in the
 	// invitation message.
@@ -631,23 +607,9 @@ var usersCoreTables = []string{
 	`CREATE INDEX IF NOT EXISTS idx_custom_domains_status ON custom_domains(status)`,
 	`CREATE INDEX IF NOT EXISTS idx_custom_domains_ssl_expires ON custom_domains(ssl_expires_at)`,
 
-	// custom_domain_audit records every state change of a custom domain.
-	`CREATE TABLE IF NOT EXISTS custom_domain_audit (
-		id         INTEGER PRIMARY KEY,
-		domain_id  INTEGER NOT NULL REFERENCES custom_domains(id) ON DELETE CASCADE,
-		event      TEXT NOT NULL,
-		actor_type TEXT NOT NULL DEFAULT 'user',
-		actor_id   INTEGER,
-		details    TEXT NOT NULL DEFAULT '{}',
-		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_domain_audit_domain ON custom_domain_audit(domain_id)`,
-	// custom_domain_audit_history preserves the current PART 36 snapshot and
-	// NO ACTION semantics while the older cascade table remains for additive
-	// compatibility with already-created users databases.
+	// custom_domain_audit_history preserves PART 36 events after a domain is removed.
 	`CREATE TABLE IF NOT EXISTS custom_domain_audit_history (
 		id         INTEGER PRIMARY KEY AUTOINCREMENT,
-		legacy_id  INTEGER UNIQUE,
 		domain_id  INTEGER REFERENCES custom_domains(id) ON DELETE NO ACTION,
 		domain_name TEXT NOT NULL,
 		action     TEXT NOT NULL,
@@ -657,126 +619,14 @@ var usersCoreTables = []string{
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_domain_audit_history_domain ON custom_domain_audit_history(domain_id)`,
-}
-
-// usersCoreUpdates holds the additive users.db schema changes.
-var usersCoreUpdates = []string{
-	`ALTER TABLE partial_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
-	`ALTER TABLE partial_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE partial_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE user_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
 	`CREATE INDEX IF NOT EXISTS idx_user_sessions_source ON user_sessions(source)`,
-	`ALTER TABLE user_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE user_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_user_sessions_idp ON user_sessions(source, idp_sid, idp_sub)`,
-	`ALTER TABLE privacy_requests ADD COLUMN subject_ref TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE privacy_requests ADD COLUMN active_key TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE privacy_requests ADD COLUMN run_after INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE privacy_requests ADD COLUMN file_path TEXT DEFAULT NULL`,
-	`ALTER TABLE privacy_requests ADD COLUMN file_size INTEGER DEFAULT NULL`,
-	`ALTER TABLE privacy_requests ADD COLUMN status_hash TEXT DEFAULT NULL`,
-	`ALTER TABLE privacy_requests ADD COLUMN status_expires_at INTEGER DEFAULT NULL`,
-	`ALTER TABLE privacy_requests ADD COLUMN status_used_at INTEGER DEFAULT NULL`,
-	`ALTER TABLE privacy_requests ADD COLUMN finished_at INTEGER DEFAULT NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status, run_after)`,
-	`ALTER TABLE user_preferences ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}'`,
-	`ALTER TABLE admin_preferences ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}'`,
-	`ALTER TABLE admin_setup_state ADD COLUMN two_factor_required INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE admins ADD COLUMN pgp_public_key TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admins ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`,
-	`ALTER TABLE admins ADD COLUMN notification_email TEXT DEFAULT NULL`,
-	`ALTER TABLE admins ADD COLUMN notification_email_verified INTEGER NOT NULL DEFAULT 1`,
 	// AI.md PART 34 — stable external identities must not depend on a mutable
 	// username or email address. Empty external_id preserves local accounts.
-	`ALTER TABLE admins ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
-	`ALTER TABLE admins ADD COLUMN external_id TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admins ADD COLUMN groups TEXT NOT NULL DEFAULT '[]'`,
-	`ALTER TABLE admins ADD COLUMN last_sync TIMESTAMP DEFAULT NULL`,
-	`UPDATE admins SET source = 'setup_pending' WHERE disabled = 1 AND source = 'local' AND id = (
-		SELECT admin_id FROM admin_setup_state WHERE id = 1 AND setup_complete = 0 AND account_done = 1
-	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_external_identity ON admins(source, external_id) WHERE source <> 'local' AND external_id <> ''`,
-	`ALTER TABLE users ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
-	`ALTER TABLE users ADD COLUMN external_id TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE users ADD COLUMN groups TEXT NOT NULL DEFAULT '[]'`,
-	`ALTER TABLE users ADD COLUMN last_sync TIMESTAMP DEFAULT NULL`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_identity ON users(source, external_id) WHERE source <> 'local' AND external_id <> ''`,
 	// AI.md PART 11 — account lockout state introduced 2026-11-27.
-	`ALTER TABLE admins ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE admins ADD COLUMN locked_until TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE admins ADD COLUMN permanent_locked INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE admins ADD COLUMN password_changed_at TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE users ADD COLUMN permanent_locked INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE users ADD COLUMN password_changed_at TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE users ADD COLUMN must_change_pw INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'active'`,
-	`ALTER TABLE custom_domains ADD COLUMN verification_expires_at TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE custom_domains ADD COLUMN owner_type TEXT NOT NULL DEFAULT 'org'`,
-	`ALTER TABLE custom_domains ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE custom_domains ADD COLUMN ssl_provider TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE custom_domains ADD COLUMN ssl_credentials TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE custom_domains ADD COLUMN ssl_cert_pem TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE custom_domains ADD COLUMN ssl_key_pem TEXT NOT NULL DEFAULT ''`,
-	`UPDATE custom_domains SET ssl_status = 'active' WHERE ssl_status = 'issued'`,
-	`UPDATE custom_domains SET ssl_status = 'error' WHERE ssl_status = 'failed'`,
-	`UPDATE custom_domains SET owner_id = org_id WHERE owner_type = 'org' AND owner_id = 0`,
-	`INSERT INTO custom_domain_audit_history (legacy_id, domain_id, domain_name, action, actor_type, actor_id, details, created_at)
-	 SELECT a.id, a.domain_id, COALESCE(d.domain, 'deleted-domain-' || CAST(a.id AS TEXT)), a.event, a.actor_type, a.actor_id, a.details, a.created_at
-	 FROM custom_domain_audit a LEFT JOIN custom_domains d ON d.id = a.domain_id
-	 WHERE NOT EXISTS (SELECT 1 FROM custom_domain_audit_history h WHERE h.legacy_id = a.id)`,
-	`CREATE INDEX IF NOT EXISTS idx_custom_domains_owner ON custom_domains(owner_type, owner_id)`,
-	`ALTER TABLE users ADD COLUMN avatar_type TEXT NOT NULL DEFAULT 'gravatar' CHECK (avatar_type IN ('gravatar', 'upload'))`,
-	`ALTER TABLE organizations ADD COLUMN avatar_type TEXT NOT NULL DEFAULT 'gravatar' CHECK (avatar_type IN ('gravatar', 'upload'))`,
-	`ALTER TABLE tokens ADD COLUMN token_last4 TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkeys ADD COLUMN acknowledgement_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkeys ADD COLUMN recovery_digest TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkeys ADD COLUMN recovery_codes TEXT NOT NULL DEFAULT '[]'`,
-	`ALTER TABLE admin_passkeys ADD COLUMN public_id TEXT NOT NULL DEFAULT ''`,
-	`UPDATE admin_passkeys SET public_id = lower(printf('%08x-0000-4000-8000-%012x', admin_id, id)) WHERE public_id = ''`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_passkeys_public_id ON admin_passkeys(public_id)`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN challenge_id_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN challenge_id_encrypted TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE passkey_challenges ADD COLUMN challenge_id_encrypted TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE passkey_challenges ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN session_data TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN origin TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN rp_id TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN purpose TEXT NOT NULL DEFAULT 'registration'`,
-	`ALTER TABLE admin_passkey_challenges ADD COLUMN partial_token_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE passkeys ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1`,
-	`ALTER TABLE passkeys ADD COLUMN setup_verified INTEGER NOT NULL DEFAULT 1`,
-	`ALTER TABLE passkeys ADD COLUMN pending_expires_at TIMESTAMP DEFAULT NULL`,
-	`ALTER TABLE passkeys ADD COLUMN acknowledgement_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE passkeys ADD COLUMN recovery_digest TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE passkeys ADD COLUMN recovery_codes TEXT NOT NULL DEFAULT '[]'`,
-	// Copy credentials from the old table name without replacing or deleting
-	// any token already present in the unified table.
-	`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix,
-		scope, role, org_id, zone_id, capability, last_used_at, revoked_at,
-		expires_at, created_at)
-	 SELECT old.owner_type, old.owner_id, old.name, old.token_hash,
-		old.token_prefix, old.scope, old.role, old.org_id, old.zone_id,
-		old.capability, old.last_used_at, old.revoked_at, old.expires_at,
-		old.created_at
-	 FROM api_tokens AS old
-	 WHERE old.revoked_at IS NULL
-	   AND NOT EXISTS (
-		SELECT 1 FROM tokens AS new_token
-		WHERE new_token.token_hash = old.token_hash
-		   OR (new_token.owner_type = old.owner_type
-		       AND new_token.owner_id = old.owner_id
-		       AND new_token.name = old.name)
-	   )
-	   AND NOT EXISTS (
-		SELECT 1 FROM api_tokens AS earlier
-		WHERE earlier.owner_type = old.owner_type
-		  AND earlier.owner_id = old.owner_id
-		  AND earlier.name = old.name
-		  AND earlier.id < old.id
-	   )`,
-	// Mark copied legacy rows as retired so a later token deletion in the
-	// unified table cannot cause this migration to recreate the credential.
-	`UPDATE api_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE revoked_at IS NULL`,
 }

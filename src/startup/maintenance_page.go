@@ -73,7 +73,7 @@ func (h *databaseMaintenancePanel) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	data := maintenancePanelData{
 		Reason:              state.Reason,
 		Message:             state.Message,
-		MissingAdminContact: strings.TrimSpace(h.config.Server.Contact.Admin.Email) == "",
+		MissingAdminContact: strings.TrimSpace(h.config.Contact.Admin.Email) == "",
 		SelfHealingEnabled:  state.SelfHealing.Enabled,
 		AttemptsDisplay:     commonformat.CountInLanguage(int64(state.SelfHealing.Attempts), lang),
 		Exhausted:           state.SelfHealing.Exhausted,

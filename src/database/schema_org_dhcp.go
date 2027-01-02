@@ -3,9 +3,8 @@ package database
 import "context"
 
 // EnsureOrgDHCPSchema creates organization-owned scopes, reservations, and leases.
-func EnsureOrgDHCPSchema(ctx context.Context, db *DB) error {
-	return ensureSchema(ctx, db, "organization DHCP", []string{
-		`CREATE TABLE IF NOT EXISTS org_dhcp_scopes (
+var orgDHCPTables = []string{
+	`CREATE TABLE IF NOT EXISTS org_dhcp_scopes (
 			id INTEGER PRIMARY KEY,
 			org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 			family TEXT NOT NULL,
@@ -22,7 +21,7 @@ func EnsureOrgDHCPSchema(ctx context.Context, db *DB) error {
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			UNIQUE(org_id, id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS org_dhcp_reservations (
+	`CREATE TABLE IF NOT EXISTS org_dhcp_reservations (
 			id INTEGER PRIMARY KEY,
 			org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 			scope_id INTEGER NOT NULL,
@@ -37,7 +36,7 @@ func EnsureOrgDHCPSchema(ctx context.Context, db *DB) error {
 			UNIQUE(scope_id, address),
 			FOREIGN KEY(org_id, scope_id) REFERENCES org_dhcp_scopes(org_id, id) ON DELETE RESTRICT
 		)`,
-		`CREATE TABLE IF NOT EXISTS org_dhcp_leases (
+	`CREATE TABLE IF NOT EXISTS org_dhcp_leases (
 			id INTEGER PRIMARY KEY,
 			org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 			scope_id INTEGER NOT NULL,
@@ -53,11 +52,12 @@ func EnsureOrgDHCPSchema(ctx context.Context, db *DB) error {
 			FOREIGN KEY(org_id, scope_id) REFERENCES org_dhcp_scopes(org_id, id) ON DELETE RESTRICT,
 			FOREIGN KEY(org_id, reservation_id) REFERENCES org_dhcp_reservations(org_id, id) ON DELETE RESTRICT
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_org_dhcp_scopes_org ON org_dhcp_scopes(org_id, enabled, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_org_dhcp_reservations_scope ON org_dhcp_reservations(org_id, scope_id, enabled, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_org_dhcp_leases_org_expiry ON org_dhcp_leases(org_id, state, expires_at, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_org_dhcp_leases_scope ON org_dhcp_leases(org_id, scope_id, id)`,
-	}, []string{
-		`ALTER TABLE org_dhcp_scopes ADD COLUMN server_assignments TEXT NOT NULL DEFAULT '[]'`,
-	})
+	`CREATE INDEX IF NOT EXISTS idx_org_dhcp_scopes_org ON org_dhcp_scopes(org_id, enabled, id)`,
+	`CREATE INDEX IF NOT EXISTS idx_org_dhcp_reservations_scope ON org_dhcp_reservations(org_id, scope_id, enabled, id)`,
+	`CREATE INDEX IF NOT EXISTS idx_org_dhcp_leases_org_expiry ON org_dhcp_leases(org_id, state, expires_at, id)`,
+	`CREATE INDEX IF NOT EXISTS idx_org_dhcp_leases_scope ON org_dhcp_leases(org_id, scope_id, id)`,
+}
+
+func EnsureOrgDHCPSchema(ctx context.Context, db *DB) error {
+	return ensureSchema(ctx, db, "organization DHCP", orgDHCPTables)
 }

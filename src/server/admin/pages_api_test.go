@@ -72,9 +72,13 @@ func TestAdminPagesAPIUpdatePreviewResetAndContactSecret(t *testing.T) {
 	if clearRecipient.Code != http.StatusOK || h.config.Server.Contact.General.Email != "" {
 		t.Fatalf("PATCH clear contact recipient: status=%d body=%s recipient=%q", clearRecipient.Code, clearRecipient.Body.String(), h.config.Server.Contact.General.Email)
 	}
-	help := call(http.MethodPatch, base+"/help", `{"mcp":"Project tool guide"}`)
-	if help.Code != http.StatusOK || h.config.Server.Pages.Help.MCP != "Project tool guide" {
+	help := call(http.MethodPatch, base+"/help", `{"content":"## Operator DNS help","mcp":"Project tool guide"}`)
+	if help.Code != http.StatusOK || h.config.Server.Pages.Help.Content != "## Operator DNS help" || h.config.Server.Pages.Help.MCP != "Project tool guide" {
 		t.Fatalf("PATCH help: status=%d body=%s", help.Code, help.Body.String())
+	}
+	helpRead := call(http.MethodGet, base+"/help", "")
+	if helpRead.Code != http.StatusOK || !strings.Contains(helpRead.Body.String(), `"content": "## Operator DNS help"`) || !strings.Contains(helpRead.Body.String(), `"mcp": "Project tool guide"`) {
+		t.Fatalf("GET help settings: status=%d body=%s", helpRead.Code, helpRead.Body.String())
 	}
 	readWriteBearer, err := security.GenerateToken(security.PrefixAdmin)
 	if err != nil {

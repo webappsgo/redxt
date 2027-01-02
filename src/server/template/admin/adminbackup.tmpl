@@ -4,7 +4,7 @@
 <section class="admin-panel" aria-labelledby="backup-settings-title">
   <h2 id="backup-settings-title">{{t "admin_backup.settings"}}</h2>
   <form method="post" action="{{.Base}}/backup/settings" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label><input type="checkbox" name="backup.enabled" value="1" {{if .Data.Settings.Backup.Enabled}}checked{{end}}> {{t "admin_backup.enabled"}}</label>
     <label><input type="checkbox" name="backup.hourly_enabled" value="1" {{if .Data.Settings.Backup.HourlyEnabled}}checked{{end}}> {{t "admin_backup.hourly_enabled"}}</label>
     <label for="backup-schedule">{{t "admin_backup.schedule"}}</label>
@@ -23,7 +23,7 @@
   </form>
   <p>{{t "admin_backup.encryption_status"}}: {{if .Data.Settings.Backup.Encryption.Enabled}}{{t "common.yes"}}{{else}}{{t "common.no"}}{{end}}</p>
   <form method="post" action="{{.Base}}/backup/password" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label for="backup-set-password">{{t "admin_backup.set_password"}}</label>
     <input id="backup-set-password" type="password" name="password" autocomplete="new-password" required>
     <label for="backup-confirm-password">{{t "admin_backup.confirm_password"}}</label>
@@ -32,7 +32,7 @@
   </form>
   {{if .Data.Settings.Backup.Encryption.Enabled}}
   <form method="post" action="{{.Base}}/backup/password/remove" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <button type="submit">{{t "admin_backup.remove_password"}}</button>
   </form>
   {{end}}
@@ -40,7 +40,7 @@
 <section class="admin-panel" aria-labelledby="backup-create-title">
   <h2 id="backup-create-title">{{t "admin_backup.create"}}</h2>
   <form method="post" action="{{.Base}}/backup" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label for="backup-filename">{{t "admin_backup.filename"}}</label>
     <input id="backup-filename" type="text" name="filename" autocomplete="off">
     <label for="backup-password">{{t "admin_backup.password"}}</label>
@@ -72,7 +72,7 @@
         <td>
           <a href="{{$.Base}}/backup/download?filename={{urlquery .Filename}}">{{t "admin_backup.download"}}</a>
           <form method="post" action="{{$.Base}}/backup/{{urlquery .Filename}}/delete" class="admin-inline-form">
-            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            {{csrfField $.CSRF}}
             <label>{{t "admin_backup.delete_confirm"}}<input name="confirm" autocomplete="off" required></label>
             <button type="submit">{{t "common.delete"}}</button>
           </form>
@@ -86,7 +86,7 @@
 <section class="admin-panel" aria-labelledby="backup-test-title">
   <h2 id="backup-test-title">{{t "admin_backup.test"}}</h2>
   <form method="post" action="{{.Base}}/backup/test" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label for="backup-test-file">{{t "admin_backup.filename"}}</label>
     <select id="backup-test-file" name="filename">
       <option value="">{{t "admin_backup.test_default"}}</option>
@@ -101,7 +101,7 @@
   <h2 id="backup-restore-title">{{t "admin_backup.restore"}}</h2>
   <p>{{t "admin_backup.restore_warning"}}</p>
   <form method="post" action="{{.Base}}/backup/restore" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label for="backup-restore-file">{{t "admin_backup.filename"}}</label>
     <select id="backup-restore-file" name="filename" required>
       {{range .Data.Files}}<option value="{{.Filename}}">{{.Filename}}</option>{{end}}

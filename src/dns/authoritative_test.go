@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	dnstapwire "github.com/dnstap/golang-dnstap"
 	mdns "github.com/miekg/dns"
 )
 
@@ -115,6 +116,23 @@ func TestQueryAuditAnonymizesClientAndCapturesOutcome(t *testing.T) {
 	}
 	if len(event.Answer) != 0 {
 		t.Fatalf("negative answer records = %#v, want empty list", event.Answer)
+	}
+}
+
+func TestServeDNSReportsCompletedQueryToDnstapObserver(t *testing.T) {
+	server := testAuthoritative()
+	var gotRequest, gotResponse *mdns.Msg
+	var gotRemote, gotLocal net.Addr
+	var gotProtocol dnstapwire.SocketProtocol
+	server.SetDnstapObserver(func(request, response *mdns.Msg, remote, local net.Addr, protocol dnstapwire.SocketProtocol, _ time.Duration) {
+		gotRequest, gotResponse = request, response
+		gotRemote, gotLocal, gotProtocol = remote, local, protocol
+	})
+	request := query("www.example.com", mdns.TypeA)
+	writer := &captureDNSResponseWriter{network: "udp"}
+	server.ServeDNS(writer, request)
+	if gotRequest != request || gotResponse == nil || gotRemote == nil || gotLocal == nil || gotRemote.String() != writer.RemoteAddr().String() || gotLocal.String() != writer.LocalAddr().String() || gotProtocol != dnstapwire.SocketProtocol_UDP {
+		t.Fatalf("dnstap observer exchange = request %p response %p remote %v local %v protocol %v", gotRequest, gotResponse, gotRemote, gotLocal, gotProtocol)
 	}
 }
 

@@ -86,7 +86,7 @@ func TestHealthDegradedReasonLabelsExistInEveryLocale(t *testing.T) {
 		if got := Translate(language, "health.degraded_reasons_title"); got == "health.degraded_reasons_title" {
 			t.Errorf("Translate(%q, %q) returned the key", language, "health.degraded_reasons_title")
 		}
-		for _, reason := range []string{"server_token_invalid", "secrets_unreadable", "config_conflict"} {
+		for _, reason := range []string{"server_token_invalid", "secrets_unreadable"} {
 			key := "health.degraded_reasons." + reason
 			if got := Translate(language, key); got == key {
 				t.Errorf("Translate(%q, %q) returned the key", language, key)

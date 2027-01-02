@@ -17,6 +17,7 @@ func TestSecurityPolicyAPIReadsReplacesAndResetsMarkdown(t *testing.T) {
 	}
 	h.config.Server.Token = token
 	h.config.Server.ApplicationName = "Example App"
+	h.config.Branding.Title = "Example App"
 	h.fqdn = func() string { return "example.test" }
 	var event string
 	var variables []string
@@ -66,7 +67,7 @@ func TestSecurityPolicyAPIReadsReplacesAndResetsMarkdown(t *testing.T) {
 	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), "Example App at example.test") || !strings.Contains(updated.Body.String(), `"is_default": false`) {
 		t.Fatalf("PUT policy = %d: %s", updated.Code, updated.Body.String())
 	}
-	if event != "config.updated" || len(variables) != 1 || variables[0] != "web.security.policy" || auditedBytes != len("# Scope\n{app_name} at {fqdn}") {
+	if event != "config.updated" || len(variables) != 1 || variables[0] != "web.security_txt.policy" || auditedBytes != len("# Scope\n{app_name} at {fqdn}") {
 		t.Fatalf("policy audit = %q %v %d", event, variables, auditedBytes)
 	}
 	unknown := call(http.MethodPut, `{"policy":"safe","extra":true}`)

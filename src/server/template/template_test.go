@@ -655,6 +655,38 @@ func TestNewParsesEveryPage(t *testing.T) {
 	}
 }
 
+func TestPublicFooterLinksToRepositoryDocumentation(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	page := Page{
+		Title: "About", AppName: "redxt", Language: "en",
+		Data: struct {
+			Tagline     string
+			Description string
+			Version     string
+			Features    []string
+			Links       []struct{ Title, URL string }
+		}{
+			Tagline: "Efficient DNS service", Description: "Authoritative and recursive DNS.",
+			Version: "test", Features: []string{"DNS"},
+			Links: []struct{ Title, URL string }{{Title: "Repository", URL: "https://github.com/webappsgo/redxt"}},
+		},
+	}
+	if err := set.Render(rec, http.StatusOK, "about", page); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `href="https://github.com/webappsgo/redxt/tree/main/docs"`) {
+		t.Fatal("public footer must link to the canonical repository docs tree")
+	}
+	if !strings.Contains(body, `href="/server/docs/swagger">API</a>`) {
+		t.Fatal("public footer must link to the API explorer with its API label")
+	}
+}
+
 func TestPasswordChangePageOnlyRequestsNewPassword(t *testing.T) {
 	set, err := New()
 	if err != nil {
@@ -732,13 +764,16 @@ func TestRenderWritesTheRequestedStatusAndType(t *testing.T) {
 	if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
 		t.Errorf("Content-Type = %q, want text/html; charset=utf-8", got)
 	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store for a page that contains forms", got)
+	}
 
 	body := rec.Body.String()
 	if body == "" {
 		t.Fatal("rendered an empty body")
 	}
-	if !strings.Contains(body, "tok") {
-		t.Error("body omits the CSRF token")
+	if !strings.Contains(body, `<input type="hidden" name="csrf_token" value="tok">`) {
+		t.Error("body omits the canonical CSRF field")
 	}
 	if strings.Contains(body, "submit_id") {
 		t.Error("rendered forms must not include a submit_id field")
@@ -754,6 +789,14 @@ func TestRenderWritesTheRequestedStatusAndType(t *testing.T) {
 	}
 	if strings.Contains(body, "<script>") || strings.Contains(body, "<script ") && !strings.Contains(body, "/static/js/app.js?v=") {
 		t.Error("body contains inline or non-PWA JavaScript")
+	}
+}
+
+func TestCSRFFieldEscapesCookieValue(t *testing.T) {
+	got := string(csrfField(`a"<&`))
+	want := `<input type="hidden" name="csrf_token" value="a&#34;&lt;&amp;">`
+	if got != want {
+		t.Fatalf("csrfField = %q, want %q", got, want)
 	}
 }
 
@@ -808,6 +851,7 @@ func TestPublicHeaderNavigationAndThemeControls(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
+		`<html lang="en" dir="ltr" class="theme-dark" data-theme="dark">`,
 		`class="site-brand"`, `class="nav-links" id="navigation"`,
 		`href="/server/auth/login" aria-current="page"`,
 		`id="nav-toggle" class="nav-checkbox"`, `class="nav-panel" id="nav-panel"`,
@@ -850,6 +894,37 @@ func TestPreferencesPageOmitsHeaderThemeForm(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "theme-toggle-form") || strings.Contains(rec.Body.String(), "class=\"theme-button\"") {
 		t.Fatal("preferences page header must omit the theme form")
+	}
+}
+
+func TestThemePreferenceIsRenderedOnTheDocumentRoot(t *testing.T) {
+	set, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		theme string
+		want  string
+	}{
+		{name: "light", theme: "light", want: `<html lang="en" dir="ltr" class="theme-light" data-theme="light">`},
+		{name: "auto", want: `<html lang="en" dir="ltr" class="theme-auto">`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			page := Page{Title: "About", AppName: "redxt", Language: "en", Theme: tc.theme, Data: struct {
+				Tagline, Description, Version string
+				Features                      []string
+				Links                         []struct{ URL, Title string }
+			}{}}
+			if err := set.Render(rec, http.StatusOK, "about", page); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			if !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("document root does not reflect %s theme: missing %q", tc.name, tc.want)
+			}
+		})
 	}
 }
 

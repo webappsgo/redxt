@@ -56,8 +56,8 @@ func (h *Handler) adminBrandingData() adminBrandingData {
 		Title: b.Title, Tagline: b.Tagline.Resolve(h.config.Server.I18n.DefaultLanguage, h.config.Server.I18n.DefaultLanguage),
 		Description:         b.Description.Resolve(h.config.Server.I18n.DefaultLanguage, h.config.Server.I18n.DefaultLanguage),
 		TaglineTranslations: taglineTranslations, DescriptionTranslations: descriptionTranslations,
-		Logo: b.Logo, Favicon: b.Favicon, OGImage: seo.OGImage,
-		Keywords: strings.Join(seo.Keywords, ", "), Author: seo.Author, TwitterHandle: seo.TwitterHandle,
+		Logo: b.Logo, Favicon: b.Favicon, OGImage: seo.OpenGraph.Image,
+		Keywords: strings.Join(seo.Keywords, ", "), Author: seo.Author, TwitterHandle: seo.Twitter.Site,
 		TitleSeparator: seo.TitleSeparator, Canonical: seo.Canonical, Noindex: seo.Noindex,
 		OpenGraphEnabled: seo.OpenGraph.Enabled, OpenGraphType: seo.OpenGraph.Type, SiteName: seo.OpenGraph.SiteName,
 		TwitterEnabled: seo.Twitter.Enabled, TwitterCard: seo.Twitter.Card, TwitterCreator: seo.Twitter.Creator,
@@ -130,9 +130,10 @@ func (h *Handler) saveBrandingPage(w http.ResponseWriter, r *http.Request) {
 	data.TaglineTranslations = r.PostFormValue("tagline_translations")
 	data.DescriptionTranslations = r.PostFormValue("description_translations")
 	data.Author = strings.TrimSpace(r.PostFormValue("author"))
-	data.TwitterHandle = strings.TrimSpace(r.PostFormValue("twitter_handle"))
+	data.OGImage = strings.TrimSpace(r.PostFormValue("seo.opengraph.image"))
+	data.TwitterHandle = strings.TrimSpace(r.PostFormValue("seo.twitter.site"))
 	data.TitleSeparator = r.PostFormValue("title_separator")
-	data.Canonical = strings.TrimSpace(r.PostFormValue("canonical"))
+	data.Canonical = strings.TrimSpace(r.PostFormValue("seo.canonical_url"))
 	data.Theme = strings.TrimSpace(r.PostFormValue("theme"))
 	data.Accent = strings.TrimSpace(r.PostFormValue("accent"))
 	data.Keywords = strings.TrimSpace(r.PostFormValue("keywords"))
@@ -233,7 +234,7 @@ func (h *Handler) saveBrandingPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	for key, value := range map[string]string{"logo": data.Logo, "favicon": data.Favicon, "seo.og_image": data.OGImage} {
+	for key, value := range map[string]string{"logo": data.Logo, "favicon": data.Favicon, "seo.opengraph.image": data.OGImage} {
 		if !formImageValueValid(h.dataDir, value) {
 			for _, path := range assets {
 				_ = os.Remove(path)
@@ -250,11 +251,11 @@ func (h *Handler) saveBrandingPage(w http.ResponseWriter, r *http.Request) {
 	branding.Logo, branding.Favicon = data.Logo, data.Favicon
 	seo := &h.config.Server.SEO
 	seo.Keywords = splitKeywords(data.Keywords)
-	seo.Author, seo.OGImage, seo.TwitterHandle = data.Author, data.OGImage, data.TwitterHandle
+	seo.Author, seo.OpenGraph.Image, seo.Twitter.Site = data.Author, data.OGImage, data.TwitterHandle
 	seo.TitleSeparator, seo.MetaTags, seo.Canonical = data.TitleSeparator, meta, data.Canonical
 	seo.Noindex = data.Noindex
-	seo.OpenGraph = config.OpenGraph{Enabled: data.OpenGraphEnabled, Type: data.OpenGraphType, SiteName: data.SiteName}
-	seo.Twitter = config.TwitterCard{Enabled: data.TwitterEnabled, Card: data.TwitterCard, Creator: data.TwitterCreator}
+	seo.OpenGraph = config.OpenGraph{Enabled: data.OpenGraphEnabled, Image: data.OGImage, Type: data.OpenGraphType, SiteName: data.SiteName}
+	seo.Twitter = config.TwitterCard{Enabled: data.TwitterEnabled, Card: data.TwitterCard, Site: data.TwitterHandle, Creator: data.TwitterCreator}
 	seo.Verification = config.Verification{Google: data.Google, Bing: data.Bing, Yandex: data.Yandex, Baidu: data.Baidu, Pinterest: data.Pinterest, Facebook: data.Facebook, Custom: custom}
 	h.config.Web.UI = config.WebUI{Theme: data.Theme, Accent: data.Accent}
 	_ = h.config.Validate()
@@ -267,7 +268,7 @@ func (h *Handler) saveBrandingPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.audit != nil {
-		h.audit("admin.branding.update", admin.Username, map[string]any{"fields": []string{"branding", "seo", "web.ui"}}, true)
+		h.audit("admin.branding.update", admin.Username, map[string]any{"fields": []string{"branding", "seo", "branding.theme", "branding.accent"}}, true)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/branding?saved=1")
 }

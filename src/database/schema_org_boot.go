@@ -4,9 +4,8 @@ import "context"
 
 // EnsureOrgBootSchema creates organization-owned profiles. Asset identifiers
 // are logical references because the instance catalog lives in server.db.
-func EnsureOrgBootSchema(ctx context.Context, db *DB) error {
-	return ensureSchema(ctx, db, "organization boot profiles", []string{
-		`CREATE TABLE IF NOT EXISTS org_boot_profiles (
+var orgBootTables = []string{
+	`CREATE TABLE IF NOT EXISTS org_boot_profiles (
 			id INTEGER PRIMARY KEY,
 			org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 			name TEXT NOT NULL,
@@ -21,6 +20,9 @@ func EnsureOrgBootSchema(ctx context.Context, db *DB) error {
 			UNIQUE(org_id, id),
 			UNIQUE(org_id, name, architecture, firmware)
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_org_boot_profiles_asset ON org_boot_profiles(asset_id, enabled, id)`,
-	}, nil)
+	`CREATE INDEX IF NOT EXISTS idx_org_boot_profiles_asset ON org_boot_profiles(asset_id, enabled, id)`,
+}
+
+func EnsureOrgBootSchema(ctx context.Context, db *DB) error {
+	return ensureSchema(ctx, db, "organization boot profiles", orgBootTables)
 }

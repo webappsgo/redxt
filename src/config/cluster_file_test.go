@@ -10,10 +10,10 @@ import (
 func TestWriteClusterSettingsCreatesGeneratedPrivateDropIn(t *testing.T) {
 	dir := t.TempDir()
 	values := map[string]string{
-		"server.branding.title":      `"Example"`,
-		"server.seo.keywords":        `["one","two"]`,
-		"web.ui.theme":               `"light"`,
-		"server.cluster.prune_after": `"24h0m0s"`,
+		"branding.title":      `"Example"`,
+		"seo.keywords":        `["one","two"]`,
+		"branding.theme":      `"light"`,
+		"cluster.prune_after": `"24h0m0s"`,
 	}
 	if err := WriteClusterSettings(dir, values); err != nil {
 		t.Fatalf("WriteClusterSettings: %v", err)
@@ -24,7 +24,7 @@ func TestWriteClusterSettingsCreatesGeneratedPrivateDropIn(t *testing.T) {
 		t.Fatalf("ReadFile: %v", err)
 	}
 	content := string(data)
-	for _, want := range []string{clusterConfigHeader, "branding:\n        title: \"Example\"", "keywords: [\"one\", \"two\"]", "theme: \"light\"", "prune_after: \"24h0m0s\""} {
+	for _, want := range []string{clusterConfigHeader, "title: \"Example\"", "keywords: [\"one\", \"two\"]", "theme: \"light\"", "prune_after: \"24h0m0s\""} {
 		if !strings.Contains(content, want) {
 			t.Errorf("generated cluster file missing %q:\n%s", want, content)
 		}
@@ -42,8 +42,8 @@ func TestWriteClusterSettingsCreatesGeneratedPrivateDropIn(t *testing.T) {
 func TestWriteClusterSettingsRejectsLocalKeysAndInvalidValues(t *testing.T) {
 	for _, values := range []map[string]string{
 		{"server.port": `80`},
-		{"server.branding.title": `not-json`},
-		{"server.token": `"private"`},
+		{"branding.title": `not-json`},
+		{"server.operator_token": `"private"`},
 	} {
 		if err := WriteClusterSettings(t.TempDir(), values); err == nil {
 			t.Errorf("WriteClusterSettings(%v) succeeded", values)

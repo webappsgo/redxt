@@ -50,6 +50,7 @@ func newTestHandler(t *testing.T, isRegularUser func(*http.Request) bool) (*Hand
 	cfg.SetPath(filepath.Join(t.TempDir(), "server.yml"))
 	h, err := New(Options{
 		Service:       svc,
+		SecurityDB:    svc.serverDB,
 		Config:        cfg,
 		Templates:     pages,
 		IsRegularUser: isRegularUser,
@@ -177,6 +178,13 @@ func TestSetupPageBeforeAndAfterSetup(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `name="setup_token"`) {
 		t.Fatal("GET setup: expected the initial setup-token entry field")
 	}
+	configPage := httptest.NewRecorder()
+	configRequest := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/setup", nil)
+	configData := h.setupPageData("config", token)
+	h.render(configPage, configRequest, http.StatusOK, "adminsetup", h.translate(configPage, configRequest, "admin_panel.setup_title"), configData)
+	if configPage.Code != http.StatusOK || !strings.Contains(configPage.Body.String(), `<option value="debug"`) || !strings.Contains(configPage.Body.String(), "Debug") {
+		t.Fatalf("setup config page is missing the localized debug mode option: status=%d body=%s", configPage.Code, configPage.Body.String())
+	}
 
 	createAdmin(t, svc, token)
 
@@ -245,7 +253,6 @@ func TestRestoreReauthenticationPageConsumesTokenAndPreservesAdmin(t *testing.T)
 
 func TestAdminCSRFCookieIsReadableAndUsesTrustedHTTPS(t *testing.T) {
 	h, _, token := newTestHandler(t, nil)
-	h.config.Server.CSRF.Secure = "auto"
 	h.isHTTPS = func(*http.Request) bool { return true }
 	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/setup?token="+token, nil)
 	rec := httptest.NewRecorder()
@@ -470,7 +477,7 @@ func TestAdminSettingsAndInfoRequireSession(t *testing.T) {
 func TestAdminSettingsShowsEffectiveSettingSources(t *testing.T) {
 	h, svc, setupToken := newTestHandler(t, nil)
 	sessionToken := createAdmin(t, svc, setupToken)
-	h.config.SetSource("server.application_name", "environment variable APPLICATION_NAME")
+	h.config.SetSource("branding.title", "environment variable APPLICATION_NAME")
 	req := httptest.NewRequest(http.MethodGet, h.config.AdminBasePath()+"/settings", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
 	rec := httptest.NewRecorder()
@@ -479,9 +486,7 @@ func TestAdminSettingsShowsEffectiveSettingSources(t *testing.T) {
 		t.Fatalf("GET settings: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	for _, want := range []string{
-		`name="application_name"`,
-		`readonly`,
-		`Source: environment variable APPLICATION_NAME (Read-only)`,
+		`name="pxe_max_upload_bytes"`,
 		`Source: built-in default`,
 	} {
 		if !strings.Contains(rec.Body.String(), want) {
@@ -504,7 +509,7 @@ func TestAdminTrackingSettingsRequireSessionAndRenderProviderForm(t *testing.T) 
 	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	response := httptest.NewRecorder()
 	h.Web().ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `name="type"`) || !strings.Contains(response.Body.String(), `value="plausible"`) || !strings.Contains(response.Body.String(), `action="`+path+`/test"`) {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `name="analytics.provider"`) || !strings.Contains(response.Body.String(), `value="plausible"`) || !strings.Contains(response.Body.String(), `action="`+path+`/test"`) {
 		t.Fatalf("tracking page status=%d body=%s", response.Code, response.Body.String())
 	}
 }
@@ -521,7 +526,7 @@ func TestAdminTrackingSettingsSaveValidatesAndPersists(t *testing.T) {
 		h.Web().ServeHTTP(response, request)
 		return response
 	}
-	valid := post(url.Values{"type": {"matomo"}, "id": {"1"}, "url": {"https://analytics.example.test"}})
+	valid := post(url.Values{"analytics.provider": {"matomo"}, "id": {"1"}, "url": {"https://analytics.example.test"}})
 	want := config.Tracking{Type: "matomo", ID: "1", URL: "https://analytics.example.test"}
 	if valid.Code != http.StatusSeeOther || valid.Header().Get("Location") != path+"?saved=1" || h.config.Server.Tracking != want {
 		t.Fatalf("valid tracking save: status=%d tracking=%+v body=%s", valid.Code, h.config.Server.Tracking, valid.Body.String())
@@ -533,7 +538,7 @@ func TestAdminTrackingSettingsSaveValidatesAndPersists(t *testing.T) {
 	if saved.Code != http.StatusOK || !strings.Contains(saved.Body.String(), "Tracking settings saved.") {
 		t.Fatalf("saved tracking page: status=%d body=%s", saved.Code, saved.Body.String())
 	}
-	invalid := post(url.Values{"type": {"google"}, "id": {"invalid"}})
+	invalid := post(url.Values{"analytics.provider": {"google"}, "id": {"invalid"}})
 	if invalid.Code != http.StatusBadRequest || h.config.Server.Tracking != want {
 		t.Fatalf("invalid tracking save: status=%d tracking=%+v body=%s", invalid.Code, h.config.Server.Tracking, invalid.Body.String())
 	}
@@ -1734,10 +1739,7 @@ func TestAdminTokenExpirationPolicy(t *testing.T) {
 func TestSaveAdminSettings(t *testing.T) {
 	h, svc, token := newTestHandler(t, nil)
 	sessionToken := createAdmin(t, svc, token)
-	form := url.Values{
-		"application_name":    {"Redxt Operations"},
-		"application_tagline": {"Authoritative DNS"},
-	}
+	form := url.Values{"pxe_max_upload_bytes": {"16MB"}}
 	req := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/settings", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken})
@@ -1746,7 +1748,7 @@ func TestSaveAdminSettings(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != h.config.AdminBasePath()+"/settings?saved=1" {
 		t.Fatalf("POST settings: status = %d, location = %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if h.config.Server.ApplicationName != "Redxt Operations" || h.config.Server.ApplicationTagline != "Authoritative DNS" {
+	if h.config.Server.PXE.MaxUploadBytes != config.ByteSize(16<<20) {
 		t.Fatal("POST settings did not update the live configuration")
 	}
 }
@@ -1790,6 +1792,24 @@ func TestAdminCanEditMCPHelpProjectContent(t *testing.T) {
 	h.Web().ServeHTTP(emptyRec, empty)
 	if emptyRec.Code != http.StatusBadRequest || h.config.Server.Pages.Help.MCP != content {
 		t.Fatalf("empty MCP help update: status=%d, content=%q", emptyRec.Code, h.config.Server.Pages.Help.MCP)
+	}
+}
+
+func TestAdminCanEditPublicHelpContentWithoutChangingMCPGuide(t *testing.T) {
+	h, svc, setupToken := newTestHandler(t, nil)
+	sessionToken := createAdmin(t, svc, setupToken)
+	path := h.config.AdminBasePath() + "/pages/help"
+	session := &http.Cookie{Name: SessionCookieName(h.config), Value: sessionToken}
+	mcpBefore := h.config.Server.Pages.Help.MCP
+	content := "## DNS operations\n\nUse `dig` to query the configured resolver."
+	form := url.Values{"content": {content}, "mcp": {mcpBefore}}
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(session)
+	rec := httptest.NewRecorder()
+	h.Web().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || h.config.Server.Pages.Help.Content != content || h.config.Server.Pages.Help.MCP != mcpBefore {
+		t.Fatalf("save public Help content: status=%d content=%q mcp_changed=%t", rec.Code, h.config.Server.Pages.Help.Content, h.config.Server.Pages.Help.MCP != mcpBefore)
 	}
 }
 
@@ -1861,7 +1881,7 @@ func TestAdminPrivacySettingsRenderSaveAndValidate(t *testing.T) {
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET privacy settings: status=%d body=%s", getRec.Code, getRec.Body.String())
 	}
-	for _, want := range []string{"Data policies", "name=\"data_sold\"", "Stored on this server: yes (read-only)", "name=\"sharing\"", "name=\"services\"", "name=\"retention_period\"", "name=\"consent_message_sold\" rows=\"4\" disabled", "name=\"operator_privacy_content\"", "name=\"cookie_preferences_enabled\"", "name=\"cookie_analytics_enabled\"", "Preview full Privacy page"} {
+	for _, want := range []string{"Data policies", "name=\"data_sold\"", "Stored on this server: yes (read-only)", "name=\"sharing\"", "name=\"services\"", "name=\"retention_period\"", "name=\"privacy.consent.message_sold\" rows=\"4\" disabled", "name=\"operator_privacy_content\"", "name=\"cookie_preferences_enabled\"", "name=\"cookie_analytics_enabled\"", "Preview full Privacy page"} {
 		if !strings.Contains(getRec.Body.String(), want) {
 			t.Errorf("GET privacy settings: missing %q", want)
 		}
@@ -1898,10 +1918,10 @@ func TestAdminPrivacySettingsRenderSaveAndValidate(t *testing.T) {
 		"retention_period": {"Keep data while the account is active."},
 		"retention_export": {"on"}, "retention_deletion": {"on"},
 		"consent_show": {"on"}, "consent_show_preferences": {"on"},
-		"consent_preferences_text": {"Manage choices"},
-		"consent_message":          {"Optional cookies require consent."},
-		"consent_message_sold":     {"Some data may be shared."},
-		"policy_text":              {"Cookie policy"}, "policy_url": {"/server/privacy"}, "policy_version": {"2"},
+		"consent_preferences_text":     {"Manage choices"},
+		"consent_message":              {"Optional cookies require consent."},
+		"privacy.consent.message_sold": {"Some data may be shared."},
+		"policy_text":                  {"Cookie policy"}, "policy_url": {"/server/privacy"}, "policy_version": {"2"},
 		"button_accept": {"Accept"}, "button_decline": {"Decline"},
 		"cookie_preferences_enabled": {"on"}, "cookie_analytics_enabled": {"on"},
 		"operator_privacy_content": {"Additional privacy details."}, "sold_preview": {"sold"},
@@ -2104,12 +2124,11 @@ func TestSchedulerPageUpdatesAndRunsTasks(t *testing.T) {
 	calls := make(chan struct{}, 1)
 	manager := scheduler.New(svc.serverDB, "test-node", time.UTC, time.Hour, nil, nil)
 	if err := manager.Register(scheduler.Task{
-		Name: "test_task", Schedule: "@hourly", Enabled: true,
+		Name: "backup_daily", Schedule: "0 2 * * *", Enabled: true,
 		Run: func(context.Context) error { calls <- struct{}{}; return nil },
 	}); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	h.config.Server.Scheduler.Tasks["test_task"] = config.SchedulerTask{Schedule: "@hourly", Enabled: true}
 	if err := manager.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -2133,14 +2152,14 @@ func TestSchedulerPageUpdatesAndRunsTasks(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET scheduler: status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	for _, want := range []string{"Geplante Aufgaben", "test_task", `name="schedule"`, "/scheduler/test_task/run", "/scheduler/test_task/disable", `<time datetime="` + nextRunISO + `">` + nextRunText + `</time>`} {
+	for _, want := range []string{"Geplante Aufgaben", "backup_daily", `name="scheduler.backup_daily.schedule"`, "/scheduler/backup_daily/run", "/scheduler/backup_daily/disable", `<time datetime="` + nextRunISO + `">` + nextRunText + `</time>`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("GET scheduler: response missing %q", want)
 		}
 	}
 
-	form := url.Values{"schedule": {"@daily"}}
-	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/test_task", strings.NewReader(form.Encode()))
+	form := url.Values{"scheduler.backup_daily.schedule": {"0 3 * * *"}}
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/backup_daily", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()
@@ -2149,7 +2168,7 @@ func TestSchedulerPageUpdatesAndRunsTasks(t *testing.T) {
 		t.Fatalf("POST scheduler update: status = %d, location = %q, body = %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/test_task/disable", nil)
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/backup_daily/disable", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -2160,14 +2179,14 @@ func TestSchedulerPageUpdatesAndRunsTasks(t *testing.T) {
 	if err != nil || len(tasks) != 1 || tasks[0].Enabled {
 		t.Fatalf("scheduler task after disable: tasks=%+v err=%v", tasks, err)
 	}
-	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/test_task/enable", nil)
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/backup_daily/enable", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST scheduler enable: status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/test_task/run", nil)
+	req = httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/scheduler/backup_daily/run", nil)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	rec = httptest.NewRecorder()

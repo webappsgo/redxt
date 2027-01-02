@@ -172,12 +172,12 @@ func TestStartWithUnreadableSecretsFailsClosed(t *testing.T) {
 func TestStartWithInvalidOperatorTokenRemainsAvailableAndDegraded(t *testing.T) {
 	args := testArgs(t)
 	secretsPath := filepath.Join(args[1], "secrets.yml")
-	if err := os.WriteFile(secretsPath, []byte("server:\n  token: invalid-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretsPath, []byte("server:\n  operator_token: invalid-token\n"), 0o600); err != nil {
 		t.Fatalf("write secrets.yml: %v", err)
 	}
 	server, _ := startForTest(t, args)
 	if server.Config.Server.Token != "invalid-token" {
-		t.Fatalf("server.token = %q, want invalid value preserved", server.Config.Server.Token)
+		t.Fatalf("server.operator_token = %q, want invalid value preserved", server.Config.Server.Token)
 	}
 	if server.firstRunOperatorToken != "" {
 		t.Fatal("invalid operator token was queued for first-run disclosure")
@@ -254,7 +254,7 @@ func TestStartCreatesTheWholeTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read audit.log: %v", err)
 	}
-	if !strings.Contains(string(auditData), `"event":"config.secret_generated"`) || !strings.Contains(string(auditData), `"name":"server.token"`) || strings.Contains(string(auditData), server.Config.Server.Token) {
+	if !strings.Contains(string(auditData), `"event":"config.secret_generated"`) || !strings.Contains(string(auditData), `"name":"server.operator_token"`) || strings.Contains(string(auditData), server.Config.Server.Token) {
 		t.Fatal("secret-generation audit entry must contain only the key name, never the token")
 	}
 	server.announce(IO{Out: out, Err: io.Discard})
@@ -345,7 +345,7 @@ func TestStartSkipsPIDFileWhenDisabled(t *testing.T) {
 	}
 	server, _ := startForTest(t, args)
 	if server.Config.Server.PIDFile {
-		t.Fatal("server.pidfile = true, want false")
+		t.Fatal("server.pid_file = true, want false")
 	}
 	if _, err := os.Stat(server.Paths.PIDFile); !os.IsNotExist(err) {
 		t.Fatalf("PID file exists when disabled: %v", err)
@@ -501,14 +501,14 @@ func TestContactWebhookSecretIsGeneratedAndPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contents = append(contents, []byte("  contact:\n    admin:\n      webhooks:\n        telegram: https://hooks.example.test/telegram\n")...)
+	contents = append(contents, []byte("contact:\n  admin:\n    webhooks:\n      telegram: https://hooks.example.test/telegram\n")...)
 	if err := os.WriteFile(configPath, contents, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	first, _ := startForTest(t, args)
-	secret := first.Config.Server.Contact.Admin.WebhookSecrets["telegram"]
+	secret := first.Config.Contact.Admin.WebhookSecrets["telegram"]
 	if secret == "" {
-		t.Fatal("startup did not generate the configured webhook signing secret")
+		t.Fatalf("startup did not generate the configured webhook signing secret: webhooks=%v unavailable=%t secrets=%s warnings=%v", first.Config.Server.Contact.Admin.Webhooks, first.Config.SecretsUnavailable(), first.Config.SecretsFile(), first.Config.Warnings())
 	}
 	secretData, err := os.ReadFile(filepath.Join(first.Paths.Config, "secrets.yml"))
 	if err != nil {
@@ -521,7 +521,7 @@ func TestContactWebhookSecretIsGeneratedAndPersisted(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, _ := startForTest(t, args)
-	if got := second.Config.Server.Contact.Admin.WebhookSecrets["telegram"]; got != secret {
+	if got := second.Config.Contact.Admin.WebhookSecrets["telegram"]; got != secret {
 		t.Fatal("restart did not retain the webhook signing secret")
 	}
 }
@@ -784,7 +784,7 @@ func TestStartServesHealthInDatabaseMaintenance(t *testing.T) {
 		t.Fatal("test arguments are missing --config or --data")
 	}
 	configFile := filepath.Join(args[configIndex], "server.yml")
-	contents := "dns:\n  enabled: false\nserver:\n  port: 0\n  maintenance:\n    self_healing:\n      retry_interval: 20ms\n      max_attempts: 0\n"
+	contents := "dns:\n  enabled: false\nserver:\n  port: 0\n"
 	if err := os.WriteFile(configFile, []byte(contents), 0o600); err != nil {
 		t.Fatalf("write short-retry config: %v", err)
 	}
@@ -909,7 +909,7 @@ func TestStartServesHealthInDatabaseMaintenance(t *testing.T) {
 		t.Fatalf("POST during maintenance: %v", err)
 	}
 	defer func() { _ = writeResponse.Body.Close() }()
-	if writeResponse.StatusCode != http.StatusServiceUnavailable || writeResponse.Header.Get("X-Maintenance-Mode") != "true" || writeResponse.Header.Get("Retry-After") != "1" {
+	if writeResponse.StatusCode != http.StatusServiceUnavailable || writeResponse.Header.Get("X-Maintenance-Mode") != "true" || writeResponse.Header.Get("Retry-After") != "30" {
 		t.Fatalf("maintenance write response = status %d, maintenance %q, retry %q", writeResponse.StatusCode, writeResponse.Header.Get("X-Maintenance-Mode"), writeResponse.Header.Get("Retry-After"))
 	}
 	writeBody, err := io.ReadAll(writeResponse.Body)
@@ -922,7 +922,7 @@ func TestStartServesHealthInDatabaseMaintenance(t *testing.T) {
 	if err := os.Remove(filepath.Join(databaseDir, database.ServerDBFile)); err != nil {
 		t.Fatalf("remove database path blocker: %v", err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(45 * time.Second)
 	for running.databaseMaintenance.Load() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -944,6 +944,55 @@ func TestStartServesHealthInDatabaseMaintenance(t *testing.T) {
 	}
 }
 
+func TestStartKeepsDataWhenResetDatabaseIsUnavailable(t *testing.T) {
+	args := testArgs(t)
+	configIndex := slices.Index(args, "--config")
+	dataIndex := slices.Index(args, "--data")
+	if configIndex < 0 || configIndex+1 >= len(args) || dataIndex < 0 || dataIndex+1 >= len(args) {
+		t.Fatal("test arguments are missing --config or --data")
+	}
+	configFile := filepath.Join(args[configIndex+1], "server.yml")
+	contents, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatalf("read test config: %v", err)
+	}
+	contents = []byte(strings.Replace(string(contents), "server:\n", "server:\n  spec_version: \"0\"\n", 1))
+	contents = append(contents, []byte("db:\n  driver: postgres\n  host: 127.0.0.1\n  port: 1\n  name: redxt\n")...)
+	if err := os.WriteFile(configFile, contents, 0o600); err != nil {
+		t.Fatalf("write stale remote config: %v", err)
+	}
+	marker := filepath.Join(args[dataIndex+1], "reset-preserved.txt")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatalf("create data directory: %v", err)
+	}
+	if err := os.WriteFile(marker, []byte("preserve until every configured database is reachable"), 0o600); err != nil {
+		t.Fatalf("write data marker: %v", err)
+	}
+
+	opts, err := cli.Parse("redxt", args, io.Discard)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	running, err := Start(context.Background(), opts, IO{Out: io.Discard, Err: io.Discard})
+	if err != nil {
+		t.Fatalf("Start should keep HTTP available in database maintenance: %v", err)
+	}
+	t.Cleanup(func() { _ = running.Shutdown() })
+	if !running.databaseMaintenance.Load() {
+		t.Fatal("unavailable configured database did not enter maintenance state")
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "preserve until every configured database is reachable" {
+		t.Fatalf("reset changed application data before all databases were reachable: data=%q err=%v", data, err)
+	}
+	resetConfig, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatalf("read config after unavailable database: %v", err)
+	}
+	if !strings.Contains(string(resetConfig), "spec_version: \"0\"") {
+		t.Fatalf("reset advanced the config marker despite an unavailable database:\n%s", resetConfig)
+	}
+}
+
 func TestMaintenanceHealthDisablesSelfHealingWhenAttemptsAreExhausted(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Maintenance.SelfHealing.MaxAttempts = 1
@@ -959,6 +1008,7 @@ func TestMaintenancePageLocalizesCountsAndTimestamps(t *testing.T) {
 	t.Setenv("TZ", "America/Los_Angeles")
 	cfg := config.DefaultConfig()
 	cfg.Server.I18n.Enabled = true
+	cfg.Contact.Admin.Email = ""
 	stamp := time.Date(2026, time.January, 5, 12, 3, 4, 0, time.UTC)
 	lastAttempt := stamp.Add(-time.Minute)
 	nextAttempt := stamp.Add(time.Minute)
@@ -991,7 +1041,7 @@ func TestMaintenancePageLocalizesCountsAndTimestamps(t *testing.T) {
 			t.Errorf("maintenance page for %s omits the localized missing-contact notice", test.host)
 		}
 	}
-	cfg.Server.Contact.Admin.Email = "private@example.test"
+	cfg.Contact.Admin.Email = "private@example.test"
 	configuredContact := request("example.test")
 	if strings.Contains(configuredContact.Body.String(), i18n.Translate("de", "maintenance.contact_unavailable")) || strings.Contains(configuredContact.Body.String(), "private@example.test") {
 		t.Fatal("maintenance page showed the contact notice or exposed a configured email address")

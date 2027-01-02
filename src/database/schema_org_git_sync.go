@@ -4,9 +4,8 @@ import "context"
 
 // EnsureOrgGitSyncSchema creates the organization-owned Git sync settings in
 // users.db, beside the organizations and zones that those settings reference.
-func EnsureOrgGitSyncSchema(ctx context.Context, db *DB) error {
-	return ensureSchema(ctx, db, "organization git sync", []string{
-		`CREATE TABLE IF NOT EXISTS org_git_sync_settings (
+var orgGitSyncTables = []string{
+	`CREATE TABLE IF NOT EXISTS org_git_sync_settings (
 			org_id INTEGER PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
 			remote_url TEXT NOT NULL DEFAULT '',
 			branch TEXT NOT NULL DEFAULT 'main',
@@ -21,5 +20,8 @@ func EnsureOrgGitSyncSchema(ctx context.Context, db *DB) error {
 			last_error TEXT NOT NULL DEFAULT '',
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
-	}, nil)
+}
+
+func EnsureOrgGitSyncSchema(ctx context.Context, db *DB) error {
+	return ensureSchema(ctx, db, "organization git sync", orgGitSyncTables)
 }

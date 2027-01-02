@@ -120,8 +120,8 @@ type HeadersOptions struct {
 	HSTS config.HSTS
 	// CurrentHSTS returns the live HSTS policy when config reload is enabled.
 	CurrentHSTS func() config.HSTS
-	// CSPEnabled returns the live CSP enforcement switch when config reload is enabled.
-	CSPEnabled func() bool
+	// CSPMode returns the live web.csp.mode setting when config reload is enabled.
+	CSPMode func() string
 	// CSPReportsEnabled returns the live browser-report switch for CSP.
 	CSPReportsEnabled func() bool
 
@@ -134,11 +134,6 @@ type HeadersOptions struct {
 	// ContentSecurityPolicy is the full policy string. Empty selects the
 	// PART 11 default policy with no learned origins.
 	ContentSecurityPolicy string
-
-	// CSPReportOnly emits the policy as Content-Security-Policy-Report-Only
-	// instead of enforcing it, which is what development mode does so a
-	// violation is logged rather than breaking the page.
-	CSPReportOnly bool
 
 	// PermissionsPolicy is the full Permissions-Policy string. Empty
 	// selects the PART 11 default feature set.
@@ -168,7 +163,7 @@ func DefaultHeadersOptions(cfg *config.Config) HeadersOptions {
 	return HeadersOptions{
 		HSTS:                  cfg.Web.HSTS,
 		CurrentHSTS:           func() config.HSTS { return cfg.Web.HSTS },
-		CSPEnabled:            func() bool { return cfg.Web.CSP.Enabled },
+		CSPMode:               func() string { return cfg.Web.CSP.Mode },
 		CSPReportsEnabled:     func() bool { return cfg.Web.CSP.ReportsEnabled },
 		ContentSecurityPolicy: trackingCSP(DefaultCSP(apiBase, nil), cfg.Server.Tracking),
 		PermissionsPolicy:     DefaultPermissionsPolicy(),
@@ -224,10 +219,6 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 	corp := firstNonEmpty(opts.CORP, DefaultCORP)
 	csp := firstNonEmpty(opts.ContentSecurityPolicy, DefaultCSP("", nil))
 	permissions := firstNonEmpty(opts.PermissionsPolicy, DefaultPermissionsPolicy())
-	cspHeader := HeaderCSP
-	if opts.CSPReportOnly {
-		cspHeader = HeaderCSPReportOnly
-	}
 	reportURL := opts.ReportURL
 	if reportURL == nil {
 		reportURL = ReportURLFunc("")
@@ -256,11 +247,18 @@ func SecurityHeaders(opts HeadersOptions) Middleware {
 			h.Set(HeaderCOOP, coop)
 			h.Set(HeaderCOEP, coep)
 			h.Set(HeaderCORP, corp)
-			cspEnabled := opts.CSPEnabled == nil || opts.CSPEnabled()
-			if cspEnabled {
+			cspMode := "enforce"
+			if opts.CSPMode != nil {
+				cspMode = opts.CSPMode()
+			}
+			if cspMode != "off" {
 				policy := csp
 				if opts.CSPReportsEnabled != nil && !opts.CSPReportsEnabled() {
 					policy = withoutCSPReporting(policy)
+				}
+				cspHeader := HeaderCSP
+				if cspMode == "report-only" {
+					cspHeader = HeaderCSPReportOnly
 				}
 				h.Set(cspHeader, policy)
 			}

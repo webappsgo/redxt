@@ -46,7 +46,7 @@ func (h *Handler) pageEditorValues() []pageEditor {
 	names := []string{"about", "privacy", "terms", "footer"}
 	result := make([]pageEditor, 0, len(names))
 	for _, name := range names {
-		entry, ok := h.config.Server.Branding.Content[name]
+		entry, ok := h.config.Branding.Content[name]
 		format := entry.Format
 		if format == "" {
 			format = "md"
@@ -96,15 +96,15 @@ func (h *Handler) savePageEditor(w http.ResponseWriter, r *http.Request) {
 		h.renderPageEditorError(w, r, http.StatusBadRequest, "admin_panel.settings_validation_error", pageEditor{Name: name, Format: format, Body: body})
 		return
 	}
-	previous := h.config.Server.Branding.Content
+	previous := h.config.Branding.Content
 	next := make(map[string]config.BrandingContent, len(previous)+1)
 	for key, value := range previous {
 		next[key] = value
 	}
 	next[name] = entry
-	h.config.Server.Branding.Content = next
+	h.config.Branding.Content = next
 	if err := h.config.Save(); err != nil {
-		h.config.Server.Branding.Content = previous
+		h.config.Branding.Content = previous
 		h.renderPageEditorError(w, r, http.StatusInternalServerError, "admin_panel.settings_save_error", pageEditor{Name: name, Format: format, Body: body})
 		return
 	}
@@ -124,7 +124,7 @@ func (h *Handler) resetPageEditor(w http.ResponseWriter, r *http.Request) {
 		h.renderPageEditorError(w, r, http.StatusBadRequest, "admin_panel.form_error", pageEditor{Name: name})
 		return
 	}
-	previous := h.config.Server.Branding.Content
+	previous := h.config.Branding.Content
 	if _, exists := previous[name]; exists {
 		next := make(map[string]config.BrandingContent, len(previous)-1)
 		for key, value := range previous {
@@ -132,9 +132,9 @@ func (h *Handler) resetPageEditor(w http.ResponseWriter, r *http.Request) {
 				next[key] = value
 			}
 		}
-		h.config.Server.Branding.Content = next
+		h.config.Branding.Content = next
 		if err := h.config.Save(); err != nil {
-			h.config.Server.Branding.Content = previous
+			h.config.Branding.Content = previous
 			h.renderPageEditorError(w, r, http.StatusInternalServerError, "admin_panel.settings_save_error", pageEditor{Name: name})
 			return
 		}

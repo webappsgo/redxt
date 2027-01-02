@@ -19,10 +19,29 @@ func TestPublicFilesAreMountedAndRespectSitemapScope(t *testing.T) {
 	o := testOptions(t)
 	o.Config.Web.Robots.Allow = []string{"/", "/api"}
 	o.Config.Web.Robots.Deny = []string{"/server/privacy"}
-	o.Routes.SitemapPages = []string{
-		"/server/about", "/server/help", "/server/help/mcp", "/server/privacy",
-		"/server/preferences", "/server/preferences/sync", "/server/preferences/tokens",
-		"/server/auth/login", "/server/contact", "/server/terms",
+	o.Routes.RouteRegistry = NewRouteRegistry(nil, nil)
+	for _, page := range []struct {
+		path    string
+		sitemap bool
+	}{
+		{path: "/server/about", sitemap: true},
+		{path: "/server/help", sitemap: true},
+		{path: "/server/help/mcp", sitemap: true},
+		{path: "/server/privacy", sitemap: true},
+		{path: "/server/preferences", sitemap: true},
+		{path: "/server/preferences/sync", sitemap: true},
+		{path: "/server/preferences/tokens"},
+		{path: "/server/auth/login"},
+		{path: "/server/contact"},
+		{path: "/server/terms", sitemap: true},
+	} {
+		metadata := PageMetadata{Path: page.path, Sitemap: page.sitemap}
+		if err := o.Routes.RouteRegistry.Add(Route{
+			Method: http.MethodGet, Kind: "page", Path: page.path, Page: &metadata,
+			Handler: stubHandler(page.path),
+		}); err != nil {
+			t.Fatalf("register page %s: %v", page.path, err)
+		}
 	}
 	o.Routes.SwaggerUI = stubHandler("swagger")
 	o.Routes.GraphQLUI = nil
@@ -130,7 +149,13 @@ func TestLLMSDiscoveryUsesRegistryAndSafeCustomSections(t *testing.T) {
 			t.Fatalf("Register(%s): %v", op.ID, err)
 		}
 	}
-	public := newPublicFiles(cfg, urlvars.New(urlvars.Options{Domain: "example.com", SkipPublicIPDetection: true}), nil, false, false, registry, "")
+	routes := NewRouteRegistry(nil, nil)
+	for _, operation := range registry.Operations() {
+		if err := routes.DeclareOperation(operation, cfg.APIBasePath(), strings.TrimPrefix(cfg.AdminBasePath(), "/server/")); err != nil {
+			t.Fatalf("declare route %s: %v", operation.ID, err)
+		}
+	}
+	public := newPublicFiles(cfg, urlvars.New(urlvars.Options{Domain: "example.com", SkipPublicIPDetection: true}), registry, routes, "")
 	for _, path := range []string{"/.well-known/llms.txt", "/llms.txt"} {
 		recorder := httptest.NewRecorder()
 		public.llms(recorder, httptest.NewRequest(http.MethodGet, path, nil))
@@ -165,7 +190,7 @@ func TestLLMSOperatorFileOverridesGeneratedContent(t *testing.T) {
 	if err := os.WriteFile(filename, []byte("operator content\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	public := newPublicFiles(config.DefaultConfig(), nil, nil, false, false, nil, data)
+	public := newPublicFiles(config.DefaultConfig(), nil, nil, nil, data)
 	recorder := httptest.NewRecorder()
 	public.llms(recorder, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
 	if recorder.Code != http.StatusOK || recorder.Body.String() != "operator content\n" {
@@ -187,7 +212,7 @@ func TestLLMSOverlayResponsesBypassOperatorFileAndHideClearnetEmails(t *testing.
 	cfg.Server.Contact.Security.Email = "security@example.test"
 	cfg.Server.Tor.ContactEmail = "tor@example.onion"
 	urls := urlvars.New(urlvars.Options{Domain: "example.com", OnionAddress: "hidden.onion", SkipPublicIPDetection: true})
-	public := newPublicFiles(cfg, urls, nil, false, false, nil, data)
+	public := newPublicFiles(cfg, urls, nil, nil, data)
 
 	for _, tc := range []struct {
 		name      string

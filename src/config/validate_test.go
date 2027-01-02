@@ -14,6 +14,65 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestValidateApplicationModeValues(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{input: "production", want: "production"},
+		{input: "development", want: "development"},
+		{input: "debug", want: "debug"},
+		{input: "DeBuG", want: "debug"},
+	} {
+		t.Run(test.input, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Mode = test.input
+			cfg.Validate()
+			if cfg.Server.Mode != test.want {
+				t.Fatalf("server.mode = %q, want %q", cfg.Server.Mode, test.want)
+			}
+		})
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Mode = "staging"
+	cfg.Validate()
+	if cfg.Server.Mode != DefaultMode {
+		t.Fatalf("invalid server.mode = %q, want default %q", cfg.Server.Mode, DefaultMode)
+	}
+}
+
+func TestValidateDatabaseTLSModes(t *testing.T) {
+	wantModes := []string{"disable", "prefer", "require", "verify-ca", "verify-full"}
+	if !reflect.DeepEqual(DatabaseSSLModes, wantModes) {
+		t.Fatalf("database TLS schema modes = %#v, want %#v", DatabaseSSLModes, wantModes)
+	}
+	for _, mode := range []string{"disable", "prefer", "require", "verify-ca", "verify-full"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Database.SSLMode = mode
+			cfg.Validate()
+			if cfg.Server.Database.SSLMode != mode {
+				t.Fatalf("db.tls.mode = %q, want %q", cfg.Server.Database.SSLMode, mode)
+			}
+		})
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Database.SSLMode = "unknown"
+	cfg.Validate()
+	if cfg.Server.Database.SSLMode != "" {
+		t.Fatalf("invalid db.tls.mode = %q, want empty default", cfg.Server.Database.SSLMode)
+	}
+
+	cfg = DefaultConfig()
+	cfg.DB.Cluster = DBClusterSettings{{Key: "1.postgres", Type: "postgres", TLS: DatabaseTLSSettings{Mode: "verify-ca"}}}
+	cfg.Validate()
+	if got := cfg.DB.Cluster[0].TLS.Mode; got != "verify-ca" {
+		t.Fatalf("db.cluster.1.postgres.tls.mode = %q, want verify-ca", got)
+	}
+}
+
 func TestNormalizeBaseURL(t *testing.T) {
 	tests := []struct {
 		name string
@@ -376,6 +435,31 @@ func TestValidateSecurityTokenPolicy(t *testing.T) {
 	}
 }
 
+func TestValidateOrganizationTokenMaximumExpiry(t *testing.T) {
+	defaults := DefaultConfig().Server.Orgs.Tokens.MaxExpiry
+	if defaults.Duration() != 365*24*time.Hour {
+		t.Fatalf("org token max expiry default = %s, want 365d", defaults)
+	}
+	for _, value := range []Duration{0, Duration(23 * time.Hour), Duration(10*365*24*time.Hour + time.Hour)} {
+		cfg := DefaultConfig()
+		cfg.Server.Orgs.Tokens.MaxExpiry = value
+		if !cfg.Validate() {
+			t.Errorf("Validate() did not report org.tokens.max_expiry=%s", value)
+		}
+		if got := cfg.Server.Orgs.Tokens.MaxExpiry; got != defaults {
+			t.Errorf("org.tokens.max_expiry=%s after validation, want default %s", got, defaults)
+		}
+	}
+	for _, value := range []Duration{Duration(24 * time.Hour), Duration(10 * 365 * 24 * time.Hour)} {
+		cfg := DefaultConfig()
+		cfg.Server.Orgs.Tokens.MaxExpiry = value
+		cfg.Validate()
+		if got := cfg.Server.Orgs.Tokens.MaxExpiry; got != value {
+			t.Errorf("valid org.tokens.max_expiry=%s became %s", value, got)
+		}
+	}
+}
+
 func TestValidateBackupRetention(t *testing.T) {
 	cfg := DefaultConfig()
 	want := cfg.Server.Backup.Retention
@@ -393,7 +477,7 @@ func TestValidateBackupRetention(t *testing.T) {
 		t.Fatalf("backup retention = %+v, want invalid values reset and high monthly value retained", got)
 	}
 	warnings := strings.Join(cfg.Warnings(), "\n")
-	for _, key := range []string{"server.backup.retention.max_backups", "server.backup.retention.keep_weekly", "server.backup.retention.keep_monthly", "server.backup.retention.keep_yearly"} {
+	for _, key := range []string{"backup.retention.daily", "backup.retention.weekly", "backup.retention.monthly", "backup.retention.yearly"} {
 		if !strings.Contains(warnings, key) {
 			t.Errorf("warnings omit %s: %v", key, cfg.Warnings())
 		}
@@ -538,7 +622,7 @@ func TestNormalizeDatabaseDriver(t *testing.T) {
 		{"mariadb", "mysql"},
 		{"MySQL", "mysql"},
 		{"mssql", "mssql"},
-		{"mongo", "mongodb"},
+		{"mongo", "mongo"},
 		{" oracle ", "oracle"},
 	}
 	for _, tt := range tests {
@@ -667,7 +751,7 @@ func TestEnsureMetricsTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureMetricsTokens: %v", err)
 	}
-	want := []string{"metrics.prometheus.token", "metrics.loki.token.pull"}
+	want := []string{"metric.prometheus.token", "metric.loki.status_token"}
 	if len(created) != len(want) {
 		t.Fatalf("generated keys = %v, want %v", created, want)
 	}
@@ -727,15 +811,15 @@ func TestValidateRemoteLokiDisablesInvalidConfiguration(t *testing.T) {
 
 func TestEnsureContactWebhookSecrets(t *testing.T) {
 	c := DefaultConfig()
-	c.Server.Contact.Admin.Webhooks = map[string]string{"telegram": "https://example.test/hook"}
+	c.Contact.Admin.Webhooks = map[string]string{"telegram": "https://example.test/hook"}
 	created, err := EnsureContactWebhookSecrets(c, func() (string, error) { return "encoded-random-secret", nil })
 	if err != nil {
 		t.Fatalf("EnsureContactWebhookSecrets: %v", err)
 	}
-	if len(created) != 1 || created[0] != "server.contact.admin.webhooks.telegram_secret" {
+	if len(created) != 1 || created[0] != "contact.admin.webhooks.telegram_secret" {
 		t.Fatalf("created keys = %v", created)
 	}
-	if c.Server.Contact.Admin.WebhookSecrets["telegram"] != "encoded-random-secret" {
+	if c.Contact.Admin.WebhookSecrets["telegram"] != "encoded-random-secret" {
 		t.Fatal("generated webhook secret was not stored on its transport")
 	}
 }
@@ -859,11 +943,11 @@ func TestValidateWarnsAndReplaces(t *testing.T) {
 			},
 		},
 		{
-			name:   "audit format is forced to json",
+			name:   "audit format is forced to OCSF",
 			mutate: func(c *Config) { c.Logs.Audit.Format = "text" },
 			check: func(t *testing.T, c *Config) {
-				if c.Logs.Audit.Format != "json" {
-					t.Fatalf("audit format = %q, want json", c.Logs.Audit.Format)
+				if c.Logs.Audit.Format != "ocsf" {
+					t.Fatalf("audit format = %q, want ocsf", c.Logs.Audit.Format)
 				}
 			},
 		},
@@ -897,6 +981,15 @@ func TestValidateWarnsAndReplaces(t *testing.T) {
 		{
 			name:   "unknown database driver",
 			mutate: func(c *Config) { c.Server.Database.Type = "oracle" },
+			check: func(t *testing.T, c *Config) {
+				if c.Server.Database.Type != "sqlite" {
+					t.Fatalf("driver = %q, want sqlite", c.Server.Database.Type)
+				}
+			},
+		},
+		{
+			name:   "MongoDB is not a standard schema driver",
+			mutate: func(c *Config) { c.Server.Database.Type = "mongodb" },
 			check: func(t *testing.T, c *Config) {
 				if c.Server.Database.Type != "sqlite" {
 					t.Fatalf("driver = %q, want sqlite", c.Server.Database.Type)
@@ -950,9 +1043,9 @@ func TestValidateWarnsAndReplaces(t *testing.T) {
 		},
 		{
 			name:   "non positive read timeout",
-			mutate: func(c *Config) { c.Server.Limits.ReadTimeout = 0 },
+			mutate: func(c *Config) { c.Limit.Timeout.Read = 0 },
 			check: func(t *testing.T, c *Config) {
-				if c.Server.Limits.ReadTimeout <= 0 {
+				if c.Limit.Timeout.Read <= 0 {
 					t.Fatal("read_timeout was left non positive")
 				}
 			},
@@ -967,11 +1060,11 @@ func TestValidateWarnsAndReplaces(t *testing.T) {
 			},
 		},
 		{
-			name:   "rate limit bucket without a window",
-			mutate: func(c *Config) { c.Server.RateLimit.Read.Window = 0 },
+			name:   "rate limit bucket with a non positive request count",
+			mutate: func(c *Config) { c.Limit.Rate.Read.Requests = 0 },
 			check: func(t *testing.T, c *Config) {
-				if c.Server.RateLimit.Read.Window <= 0 {
-					t.Fatal("read rate limit window was left non positive")
+				if c.Limit.Rate.Read.Requests != 120 {
+					t.Fatalf("read request count = %d, want default 120", c.Limit.Rate.Read.Requests)
 				}
 			},
 		},
@@ -1174,4 +1267,14 @@ func TestValidateCacheURLSelectsDriverAndRejectsUnknownSchemes(t *testing.T) {
 			t.Fatalf("cache config = URL %q, type %q; want empty URL and none", cfg.Server.Cache.URL, cfg.Server.Cache.Type)
 		}
 	})
+}
+
+func TestValidateCacheClusterNodesEnableClusterMode(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Cache.Type = "valkey"
+	cfg.Server.Cache.ClusterNodes = []string{"cache-a.example.test:6379", "cache-b.example.test:6379"}
+	cfg.Validate()
+	if !cfg.Server.Cache.Cluster {
+		t.Fatal("cache cluster nodes did not enable cluster mode")
+	}
 }

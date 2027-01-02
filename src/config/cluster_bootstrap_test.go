@@ -27,10 +27,10 @@ func TestApplyClusterBootstrapReplacesConnectionsAndSecrets(t *testing.T) {
 		Cache:         Cache{Type: "valkey", Host: "cache.cluster.test", Port: 6379},
 		EncryptionKey: sharedKey,
 		Secrets: map[string]string{
-			"server.security.encryption_key_version":     "3",
-			"server.token":                               "adm_cluster_token",
-			"server.metrics.auth.tokens.prometheus":      "mtr_prometheus",
-			"server.contact.admin.webhooks.slack_secret": "shared-webhook-secret",
+			"security.encryption_key_version":     "3",
+			"server.operator_token":               "adm_cluster_token",
+			"metric.prometheus.token":             "mtr_prometheus",
+			"contact.admin.webhooks.slack_secret": "shared-webhook-secret",
 		},
 	})
 	if err != nil {
@@ -61,19 +61,10 @@ func TestApplyClusterBootstrapReplacesConnectionsAndSecrets(t *testing.T) {
 	}
 	root := secrets.Content[0]
 	for _, path := range [][]string{
-		{"db", "password"}, {"server", "security", "encryption_key"}, {"server", "security", "encryption_key_version"}, {"metrics", "prometheus", "token"},
+		{"db", "password"}, {"security", "encryption_key"}, {"security", "encryption_key_version"}, {"metric", "prometheus", "token"},
 	} {
 		if _, ok := yamlPathValue(root, path); !ok {
 			t.Errorf("secrets.yml is missing canonical key %s", strings.Join(path, "."))
-		}
-	}
-	for _, path := range [][]string{
-		{"server", "database", "password"}, {"server", "database", "token"}, {"server", "database", "url"},
-		{"server", "cache", "password"}, {"server", "cache", "url"},
-		{"server", "metrics", "auth", "tokens", "prometheus"},
-	} {
-		if _, ok := yamlPathValue(root, path); ok {
-			t.Errorf("secrets.yml retained legacy key %s", strings.Join(path, "."))
 		}
 	}
 	if strings.Contains(string(secretYAML), "local-cache-password") {
@@ -93,8 +84,8 @@ func TestClusterAgentSigningKeyIsSharedAndEncryptedAtRest(t *testing.T) {
 		Cache:         Cache{Type: "valkey", Host: "cache.cluster.test"},
 		EncryptionKey: sharedKey,
 		Secrets: map[string]string{
-			"server.security.encryption_key_version": "1",
-			"server.agents.signing_key":              "private-agent-signing-key",
+			"security.encryption_key_version": "1",
+			"agent.signing_key":               "private-agent-signing-key",
 		},
 	}); err != nil {
 		t.Fatalf("ApplyClusterBootstrap: %v", err)
@@ -156,17 +147,9 @@ func TestApplyClusterBootstrapRemovesLocalConnectionCredentials(t *testing.T) {
 		t.Fatalf("parse secrets.yml: %v", err)
 	}
 	root := secrets.Content[0]
-	for _, path := range [][]string{{"db", "url"}, {"server", "security", "encryption_key"}} {
+	for _, path := range [][]string{{"db", "url"}, {"security", "encryption_key"}} {
 		if _, ok := yamlPathValue(root, path); !ok {
 			t.Errorf("secrets.yml is missing canonical key %s", strings.Join(path, "."))
-		}
-	}
-	for _, path := range [][]string{
-		{"server", "database", "password"}, {"server", "database", "token"}, {"server", "database", "url"},
-		{"server", "cache", "password"}, {"server", "cache", "url"},
-	} {
-		if _, ok := yamlPathValue(root, path); ok {
-			t.Errorf("secrets.yml retained legacy key %s", strings.Join(path, "."))
 		}
 	}
 }

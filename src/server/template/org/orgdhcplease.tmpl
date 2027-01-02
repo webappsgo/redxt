@@ -24,7 +24,7 @@
     {{range .Data.Leases}}
     <tr>
       <td class="long-string">{{.Lease.Address}}</td><td class="long-string">{{.Lease.ClientIdentifier}}</td><td>{{.Lease.Hostname}}</td><td>{{.Lease.State}}</td><td>{{if .ExpiresAtView.Display}}<time datetime="{{.ExpiresAtView.RFC3339}}">{{.ExpiresAtView.Display}}</time>{{else}}—{{end}}</td>
-      {{if $.Data.Admin}}<td><form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/dhcp/leases/{{.Lease.ID}}/release"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="release"><button type="submit">Release</button></form></td>{{end}}
+      {{if $.Data.Admin}}<td><form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/dhcp/leases/{{.Lease.ID}}/release">{{csrfField $.CSRF}}<input type="hidden" name="confirm" value="release"><button type="submit">Release</button></form></td>{{end}}
     </tr>
     {{end}}
   </tbody>

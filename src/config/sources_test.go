@@ -13,10 +13,10 @@ func TestWarningNamesConfigPathUsesPathBoundaries(t *testing.T) {
 		path    string
 		want    bool
 	}{
-		{warning: "invalid server.tor.bandwidth_rate value", path: "server.tor.bandwidth_rate", want: true},
-		{warning: "invalid restore.max_files value", path: "server.backup.restore.max_files", want: true},
-		{warning: "invalid server.security.foo_extra value", path: "server.security.foo", want: false},
-		{warning: "invalid server.security.foo_suffix value", path: "server.security.foo", want: false},
+		{warning: "invalid tor.bandwidth_rate value", path: "tor.bandwidth_rate", want: true},
+		{warning: "invalid restore.max_files value", path: "restore.max_files", want: true},
+		{warning: "invalid security.foo_extra value", path: "security.foo", want: false},
+		{warning: "invalid security.foo_suffix value", path: "security.foo", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path+"/"+tt.warning, func(t *testing.T) {
@@ -29,7 +29,7 @@ func TestWarningNamesConfigPathUsesPathBoundaries(t *testing.T) {
 
 func TestSaveWritesChangedValueToSupplyingDropIn(t *testing.T) {
 	p := testPaths(t)
-	base := "# base settings\nserver:\n  privacy:\n    retention:\n      period: base value\n"
+	base := "# base settings\nprivacy:\n    retention:\n      period: base value\n"
 	if err := os.WriteFile(p.ConfigFile, []byte(base), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestSaveWritesChangedValueToSupplyingDropIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropInPath := filepath.Join(dir, "20-privacy.yml")
-	dropIn := "# operator override\nserver:\n  privacy:\n    retention:\n      period: operator value # keep this comment\n"
+	dropIn := "# operator override\nprivacy:\n    retention:\n      period: operator value # keep this comment\n"
 	if err := os.WriteFile(dropInPath, []byte(dropIn), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +57,8 @@ func TestSaveWritesChangedValueToSupplyingDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(baseAfter) != base {
-		t.Fatalf("base config changed despite the drop-in supplying the value:\n%s", baseAfter)
+	if !strings.Contains(string(baseAfter), "period: base value") || !strings.Contains(string(baseAfter), "spec_version: "+InstallSpecVersion()) {
+		t.Fatalf("base config changed beyond the required template-version record:\n%s", baseAfter)
 	}
 	dropInAfter, err := os.ReadFile(dropInPath)
 	if err != nil {
@@ -71,7 +71,7 @@ func TestSaveWritesChangedValueToSupplyingDropIn(t *testing.T) {
 
 func TestSaveWritesDefaultBackedValueToServerYMLAndPreservesComments(t *testing.T) {
 	p := testPaths(t)
-	contents := "# keep this header\nserver:\n  privacy:\n    retention:\n      period: default source\n"
+	contents := "# keep this header\nprivacy:\n    retention:\n      period: default source\n"
 	if err := os.WriteFile(p.ConfigFile, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestSaveWritesDefaultBackedValueToServerYMLAndPreservesComments(t *testing.
 
 func TestSourceLabelsGeneratedClusterSettingsAsDatabase(t *testing.T) {
 	p := testPaths(t)
-	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  branding:\n    title: Local\n"), 0o600); err != nil {
+	if err := os.WriteFile(p.ConfigFile, []byte("branding:\n    title: Local\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropInDir := filepath.Join(p.Config, "server.d")
@@ -102,17 +102,17 @@ func TestSourceLabelsGeneratedClusterSettingsAsDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	clusterFile := filepath.Join(dropInDir, "cluster.yml")
-	if err := os.WriteFile(clusterFile, []byte("server:\n  branding:\n    title: Shared\n"), 0o600); err != nil {
+	if err := os.WriteFile(clusterFile, []byte("branding:\n    title: Shared\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Source("server.branding.title"); got != "cluster database" {
+	if got := cfg.Source("branding.title"); got != "cluster database" {
 		t.Fatalf("shared title source = %q, want cluster database", got)
 	}
-	if got := cfg.sources["server.branding.title"]; got != clusterFile {
+	if got := cfg.sources["branding.title"]; got != clusterFile {
 		t.Fatalf("internal shared title source = %q, want file path %q", got, clusterFile)
 	}
 }
@@ -120,14 +120,14 @@ func TestSourceLabelsGeneratedClusterSettingsAsDatabase(t *testing.T) {
 func TestSaveRejectsChangesSuppliedByEveryStartEnvironment(t *testing.T) {
 	p := testPaths(t)
 	t.Setenv("REDXT_OUTPUT_COLOR", "sure")
-	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  output:\n    color: never\n"), 0o600); err != nil {
+	if err := os.WriteFile(p.ConfigFile, []byte("terminal:\n    color: never\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Source("server.output.color"); got != "environment variable REDXT_OUTPUT_COLOR" {
+	if got := cfg.Source("terminal.color"); got != "environment variable REDXT_OUTPUT_COLOR" {
 		t.Fatalf("source = %q, want environment variable REDXT_OUTPUT_COLOR", got)
 	}
 	before, err := os.ReadFile(p.ConfigFile)
@@ -136,7 +136,7 @@ func TestSaveRejectsChangesSuppliedByEveryStartEnvironment(t *testing.T) {
 	}
 	cfg.Server.Output.Color = "never"
 	err = cfg.Save()
-	if err == nil || !strings.Contains(err.Error(), "server.output.color is read-only because it is supplied by environment variable REDXT_OUTPUT_COLOR") {
+	if err == nil || !strings.Contains(err.Error(), "terminal.color is read-only because it is supplied by environment variable REDXT_OUTPUT_COLOR") {
 		t.Fatalf("Save error = %v, want source-specific read-only error", err)
 	}
 	after, err := os.ReadFile(p.ConfigFile)
@@ -151,10 +151,10 @@ func TestSaveRejectsChangesSuppliedByEveryStartEnvironment(t *testing.T) {
 func TestValidateConfigChangesWritableNamesCommandLineSource(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.snapshot, _ = cloneConfigSnapshot(cfg)
-	cfg.SetSource("server.baseurl", "command-line flag --baseurl")
+	cfg.SetSource("server.base_path", "command-line flag --base-path")
 	cfg.Server.BaseURL = "/override"
 	err := cfg.validateConfigChangesWritable()
-	if err == nil || !strings.Contains(err.Error(), "command-line flag --baseurl") {
+	if err == nil || !strings.Contains(err.Error(), "command-line flag --base-path") {
 		t.Fatalf("validation error = %v, want the command-line source", err)
 	}
 }

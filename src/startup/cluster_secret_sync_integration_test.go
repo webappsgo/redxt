@@ -118,7 +118,7 @@ func TestPostgresSecondaryNodeReloadsRotatedAgentSigningKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := database.UpdateClusterSecrets(ctx, primaryDB,
-		map[string]string{"server.agents.signing_key": "enc:" + sealed}, nil, "node:primary"); err != nil {
+		map[string]string{"agent.signing_key": "enc:" + sealed}, nil, "node:primary"); err != nil {
 		t.Fatalf("seed shared signing key: %v", err)
 	}
 	if err := primary.syncClusterSecretSnapshot(ctx); err != nil {
@@ -136,10 +136,10 @@ func TestPostgresSecondaryNodeReloadsRotatedAgentSigningKey(t *testing.T) {
 		cancel()
 		secondary.configSyncWG.Wait()
 	})
-	if err := primary.publishClusterSecretValues(map[string]string{"server.agents.signing_key": oldSigningKey}); err != nil {
+	if err := primary.publishClusterSecretValues(map[string]string{"agent.signing_key": oldSigningKey}); err != nil {
 		t.Fatalf("publish unchanged signing key: %v", err)
 	}
-	if err := primary.publishClusterSecretValues(map[string]string{"server.agents.signing_key": "unapproved-key"}); err == nil {
+	if err := primary.publishClusterSecretValues(map[string]string{"agent.signing_key": "unapproved-key"}); err == nil {
 		t.Fatal("generic cluster secret publication accepted an operator signing-key change")
 	}
 	rotatedKID, previousKID, queued, err := primary.rotateAgentSigningKey(ctx, "integration-admin")
@@ -169,7 +169,7 @@ func TestPostgresSecondaryNodeReloadsRotatedAgentSigningKey(t *testing.T) {
 		t.Fatal("secondary node did not keep the reloaded signing key encrypted at rest")
 	}
 	if secondary.clusterSecretVersion <= primary.clusterSecretVersion-1 ||
-		secondary.clusterSecretRevisions["server.agents.signing_key"] != primary.clusterSecretRevisions["server.agents.signing_key"] {
+		secondary.clusterSecretRevisions["agent.signing_key"] != primary.clusterSecretRevisions["agent.signing_key"] {
 		t.Fatalf("secondary revision state = version %d revisions %#v; primary version %d revisions %#v",
 			secondary.clusterSecretVersion, secondary.clusterSecretRevisions,
 			primary.clusterSecretVersion, primary.clusterSecretRevisions)

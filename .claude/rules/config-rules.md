@@ -5,7 +5,9 @@
 ## CRITICAL - NEVER DO
 - Never hardcode development values or secrets.
 - Never store credentials in the public configuration file or expose them in responses/logs.
-- Never silently accept malformed, unknown, or wrongly typed configuration.
+- Remove unknown keys from writable configuration files with a byte-exact
+  `.bak` backup and atomic rewrite; do not warn about unknown keys. Leave
+  unparseable files untouched.
 
 ## CRITICAL - ALWAYS DO
 - Detect runtime environment and select documented defaults.
@@ -24,7 +26,7 @@
 ## TERMINOLOGY
 | Term | Meaning |
 |------|---------|
-| Config drop-in | A sorted YAML file under `server.d/` merged over `server.yml`; legacy `yaml.d/` is migrated per AI.md PART 12 |
+| Config drop-in | A sorted YAML file under `server.d/` merged over `server.yml` |
 | Secret | Credential material kept outside public configuration |
 
 ## QUICK REFERENCE

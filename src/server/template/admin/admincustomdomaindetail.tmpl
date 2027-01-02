@@ -8,18 +8,18 @@
   <dt>SSL</dt><dd>{{.Data.Domain.SSLStatus}}</dd>
 </dl>
 <form method="post" action="{{.Base}}/domains/{{.Data.Domain.Domain}}/suspend">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>Reason<input name="reason" required></label>
   <button type="submit">Suspend domain</button>
 </form>
 <form method="post" action="{{.Base}}/domains/{{.Data.Domain.Domain}}/unsuspend">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <button type="submit">Unsuspend domain</button>
 </form>
 <h2>Force delete</h2>
 <p>Type the exact domain name to delete this claim.</p>
 <form method="post" action="{{.Base}}/domains/{{.Data.Domain.Domain}}/delete">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>Confirm domain name<input name="confirm" autocomplete="off" required></label>
   <button type="submit">Delete domain</button>
 </form>

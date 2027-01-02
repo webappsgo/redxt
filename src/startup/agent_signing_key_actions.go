@@ -32,7 +32,7 @@ func (s *Server) rotateAgentSigningKey(ctx context.Context, actor string) (kid, 
 	}
 	var found bool
 	for _, entry := range snapshot.Entries {
-		if entry.Key != "server.agents.signing_key" {
+		if entry.Key != "agent.signing_key" {
 			continue
 		}
 		encoded, decryptErr := decryptClusterSecret(cipher, entry.ValueEnc)
@@ -74,7 +74,7 @@ func (s *Server) rotateAgentSigningKey(ctx context.Context, actor string) (kid, 
 	}
 	queued = 0
 	version, err := database.UpdateClusterSecretsWithAgentInstructionFactoryAtVersion(ctx, s.ServerDB,
-		map[string]string{"server.agents.signing_key": "enc:" + sealed}, "admin:"+actor, snapshot.Version,
+		map[string]string{"agent.signing_key": "enc:" + sealed}, "admin:"+actor, snapshot.Version,
 		func(ctx context.Context, tx *sql.Tx) ([]database.AgentInstructionBatch, error) {
 			batches, buildErr := admin.BuildAgentSigningKeyRolloverTx(ctx, tx, currentKey, nextKey)
 			queued = len(batches)
@@ -84,7 +84,7 @@ func (s *Server) rotateAgentSigningKey(ctx context.Context, actor string) (kid, 
 		return "", "", 0, fmt.Errorf("startup: commit agent signing-key rotation: %w", err)
 	}
 	s.Config.Server.Agents.SigningKey = nextKey
-	if err := s.Config.ApplyClusterSecretValues(map[string]string{"server.agents.signing_key": string(encoded)}, nil); err != nil {
+	if err := s.Config.ApplyClusterSecretValues(map[string]string{"agent.signing_key": string(encoded)}, nil); err != nil {
 		if s.Log != nil {
 			s.Log.Warnf("Rotated agent signing key committed but local secrets mirror could not be updated; shared-secret sync will retry: %v", err)
 		}
@@ -94,7 +94,7 @@ func (s *Server) rotateAgentSigningKey(ctx context.Context, actor string) (kid, 
 	if s.clusterSecretRevisions == nil {
 		s.clusterSecretRevisions = make(map[string]int64)
 	}
-	s.clusterSecretRevisions["server.agents.signing_key"] = version
+	s.clusterSecretRevisions["agent.signing_key"] = version
 	s.clusterSecretVersion = version
 	s.clusterSecretStateMu.Unlock()
 	return kid, previousKID, queued, nil

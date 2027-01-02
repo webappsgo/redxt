@@ -9,7 +9,7 @@
     <h2 id="security-contact-details">{{t "common.details"}}</h2>
   {{if .Data.Error}}<p role="alert">{{.Data.Error}}</p>{{end}}
   <form method="post" action="{{.Base}}/server/contact">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <input type="hidden" name="security_id" value="{{.Data.Form.SecurityID}}">
     <input type="hidden" name="form_token" value="{{.Data.Form.FormToken}}">
     <input type="hidden" name="step" value="submit">

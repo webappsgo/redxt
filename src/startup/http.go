@@ -27,7 +27,6 @@ import (
 	"github.com/webappsgo/redxt/src/graphql"
 	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/metrics"
-	"github.com/webappsgo/redxt/src/notify"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/pwa"
 	"github.com/webappsgo/redxt/src/redirect"
@@ -80,6 +79,18 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		s.Log.Warnf("Could not resolve an FQDN; generated URLs, links, HTTPS, and TLS DNS transports will be unavailable until one is configured or detected")
 	}
 	s.refreshHealthSnapshot(ctx)
+	routeInventory := server.NewRouteRegistry(http.NewServeMux(), func(condition string) bool {
+		switch condition {
+		case "healthz.root_alias":
+			return s.Config != nil && s.Config.Server.Healthz.Root.Enabled
+		case "metrics.enabled":
+			return s.Config != nil && s.Config.Metrics.Enabled
+		case "metrics.root_alias":
+			return s.Config != nil && s.Config.Metrics.Enabled && s.Config.Metrics.Root.Enabled
+		default:
+			return authProviderCondition(s.Config, condition)
+		}
+	})
 
 	if err := s.openTLS(); err != nil {
 		return err
@@ -105,6 +116,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		return err
 	}
 	if users != nil {
+		users.SetRouteRegistry(routeInventory)
 		users.SetOverlayAddresses(s.overlayAddresses)
 	}
 	publicSecurity := users
@@ -146,6 +158,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 			middleware.ClientIPFunc(s.URLVars),
 		)
 	}
+	publicSecurity.SetRouteRegistry(routeInventory)
 	publicSecurity.SetPGPProvider(securityPGPProvider(s.Paths.Config, s.ServerDB))
 	publicSecurity.SetOverlayAddresses(s.overlayAddresses)
 	if users == nil {
@@ -155,7 +168,11 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if adminHandler != nil {
+		adminHandler.SetRouteRegistry(routeInventory)
+	}
 	routes := s.mergeMetricsRoute(mergeAdminRoutes(userRoutes(users), adminHandler, s.SSL))
+	routes.RouteRegistry = routeInventory
 	routes.Reports = middleware.PublicReports(middleware.PublicReportOptions{
 		CurrentConfig:       func() config.WebReports { return s.Config.Web.Reports },
 		CSPReportsEnabled:   func() bool { return s.Config.Web.CSP.ReportsEnabled },
@@ -225,14 +242,14 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		doh.SetClientIPResolver(middleware.ClientIPFunc(s.URLVars))
 		routes.DNSQuery = doh
 	}
-	if err := s.addAPIDocumentation(&routes, users); err != nil {
+	if err := s.addAPIDocumentation(&routes, users, adminHandler); err != nil {
 		return err
 	}
 	if adminHandler != nil {
 		securityWeb := publicSecurity.SecurityWeb()
 		adminHandler.SetWellKnownPreview(func(req *http.Request, name string) (string, string, string, string, error) {
 			if name == "llms.txt" {
-				return server.PreviewLLMS(s.Config, s.URLVars, routes.APIRegistry, s.Paths.Data, req)
+				return server.PreviewLLMS(s.Config, s.URLVars, routes.APIRegistry, routes.RouteRegistry, s.Paths.Data, req)
 			}
 			if name != "security.txt" && name != "pgp-key.asc" {
 				return "", "", "", "", http.ErrNotSupported
@@ -276,6 +293,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		Debug:            s.Mode.Debug,
 		Routes:           routes,
 		Middleware:       s.middleware(users),
+		TransferLimiter:  s.transferLimiter,
 		TLS:              tlsProvider,
 		HealthProbe:      s.healthProbe,
 		LearnedHosts:     s.URLVars.LearnedHosts,
@@ -347,7 +365,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handler) error {
+func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handler, adminHandler *admin.Handler) error {
 	registry := swagger.NewRegistry()
 	if err := swagger.RegisterServerOperations(registry, users != nil, s.Config.Server.Orgs.Enabled); err != nil {
 		return fmt.Errorf("register server API documentation: %w", err)
@@ -359,6 +377,22 @@ func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handl
 	}
 	if err := registry.Validate(); err != nil {
 		return fmt.Errorf("validate API documentation: %w", err)
+	}
+	if routes.RouteRegistry != nil {
+		apiBase := s.Config.APIBasePath()
+		adminPath := strings.TrimPrefix(s.Config.AdminBasePath(), "/server/")
+		for _, operation := range registry.Operations() {
+			if err := routes.RouteRegistry.DeclareOperation(operation, apiBase, adminPath); err != nil {
+				return fmt.Errorf("declare API route %s %s: %w", operation.Method, operation.FullPath(apiBase), err)
+			}
+		}
+		registry.SetOperationSource(routes.RouteRegistry.Operations)
+	}
+	if err := registry.Validate(); err != nil {
+		return fmt.Errorf("validate shared route inventory: %w", err)
+	}
+	if adminHandler != nil {
+		adminHandler.SetAPIOperationRegistry(registry)
 	}
 	routes.APIRegistry = registry
 	if users != nil {
@@ -376,13 +410,9 @@ func (s *Server) addAPIDocumentation(routes *server.Routes, users *handler.Handl
 		ServerURL: func(req *http.Request) string {
 			return s.URLVars.BuildURL(req, s.URLVars.BaseURLPrefix(req))
 		},
-		URLPath: func(req *http.Request, path string) string { return s.URLVars.BaseURLPrefix(req) + path },
-		IsMounted: func(condition string) bool {
-			if users != nil {
-				return users.ExternalAuthProviderCondition(condition)
-			}
-			return authProviderCondition(s.Config, condition)
-		},
+		URLPath:   func(req *http.Request, path string) string { return s.URLVars.BaseURLPrefix(req) + path },
+		IsMounted: routes.RouteRegistry.IsMounted,
+		IsListed:  routes.RouteRegistry.IsListed,
 	}
 	var err error
 	if routes.SwaggerSpec, err = swagger.NewSpecHandler(specOptions); err != nil {
@@ -533,7 +563,7 @@ func (s *Server) prepareRateLimitCounters() {
 	}
 	s.rateLimitSQL = middleware.NewSQLStore(s.ServerDB.DB, 0)
 
-	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit, s.Config.Limit)
+	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit)
 	maxWindow := time.Duration(0)
 	for _, window := range windows {
 		if window > maxWindow {
@@ -574,7 +604,7 @@ func (s *Server) flushRateLimitCounters() error {
 	if s.rateLimitSQL == nil || s.rateLimitMemory == nil {
 		return nil
 	}
-	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit, s.Config.Limit)
+	windows := middleware.RateLimitWindows(s.Config.Server.RateLimit)
 	maxWindow := time.Duration(0)
 	for _, window := range windows {
 		if window > maxWindow {
@@ -629,15 +659,10 @@ func (s *Server) newResolver(learnedScheme string) *urlvars.Resolver {
 		HTTPSPort:          s.Config.HTTPSPort(),
 		TrustedProxies:     s.Config.Server.TrustedProxies,
 		OnionAddress:       s.Config.Server.Tor.OnionAddress,
-		Learning: urlvars.LearningOptions{
-			Enabled: urlvars.Bool(s.Config.Server.URLDetection.Learning), MinSamples: s.Config.Server.URLDetection.MinSamples,
-			SampleWindow: s.Config.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(s.Config.Server.URLDetection.LogChanges),
-			LiveReload: urlvars.Bool(s.Config.Server.URLDetection.LiveReload),
-		},
-		Mode:        s.Mode.Mode,
-		ProjectName: paths.ProjectName(),
-		Logf:        s.Log.Infof,
-		Warnf:       s.Log.Warnf,
+		Mode:               s.Mode.Mode,
+		ProjectName:        paths.ProjectName(),
+		Logf:               s.Log.Infof,
+		Warnf:              s.Log.Warnf,
 	})
 }
 
@@ -650,6 +675,16 @@ func (s *Server) newResolver(learnedScheme string) *urlvars.Resolver {
 // stage authenticates nothing and every handler guards itself.
 func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Handler {
 	opts := middleware.DefaultOptions(s.Config, s.URLVars, s.allowlistLookup)
+	opts.CSRF.Secrets = func() []security.Secret {
+		return middleware.CSRFSecrets(s.ServerDB, time.Now())
+	}
+	if users != nil {
+		opts.CSRF.RenderFailure = users.RenderCSRFFailure
+	}
+	opts.CSRF.OnFailure = func(request *http.Request, reason string) {
+		ip := middleware.ClientIPFunc(s.URLVars)(request)
+		s.Log.Security("security.csrf_failure", slog.String("ip", ip), slog.String("endpoint", request.URL.Path), slog.String("reason", reason))
+	}
 	opts.Headers.Debug = s.Mode.Debug
 	opts.LoginAttempts.Begin = s.beginLoginAttempt
 	opts.LoginAttempts.Throttle = s.loginAttemptThrottle
@@ -673,7 +708,7 @@ func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Hand
 	opts.RateLimit.OnFallback = s.rateLimitFallback.Store
 	opts.FileUploadLimit.Store = opts.RateLimit.Store
 	opts.FileUploadLimit.Fallback = s.rateLimitMemory
-	opts.FileUploadLimit.CurrentLimit = func() config.LimitBucket { return s.Config.Limit.FileUpload }
+	opts.FileUploadLimit.CurrentLimit = s.Config.UploadLimit
 	opts.FileUploadLimit.ClientIP = opts.ClientIP
 	opts.FileUploadLimit.OnError = func(_ *http.Request, err error) {
 		s.Log.Warnf("File upload rate limit store unavailable; enforcing local counters: %v", err)
@@ -683,6 +718,8 @@ func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Hand
 	opts.GeoIP.Lookup = s.geoIPLookup()
 	opts.GeoIP.Blocked = s.geoIPBlocked()
 	opts.GeoIP.PolicyBlocked = s.geoIPPolicyBlocked()
+	opts.GeoIP.OnPolicyHit = s.queueHTTPPolicyHit
+	opts.Blocklist.OnPolicyHit = s.queueHTTPPolicyHit
 	if s.Blocklists != nil {
 		opts.Blocklist.CurrentSettings = func() middleware.BlocklistRuntimeSettings {
 			settings := s.Config.Server.Security.Blocklists
@@ -700,12 +737,6 @@ func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Hand
 			return current != nil && current.MatchDomain(target)
 		}
 		opts.Blocklist.OnBlocked = s.Blocklists.RecordBlocked
-		opts.Blocklist.OnPolicyHit = func() {
-			_ = s.queueWebhookEvent(context.Background(), notify.WebhookEvent{
-				Role: "security", Event: "policy_hit", Subject: "HTTP request blocked by policy",
-				Body: "A blocked HTTP request matched a configured server policy.", Severity: "warning",
-			})
-		}
 		opts.Blocklist.Logf = func(ip, path string) {
 			s.Log.Warnf("Request blocked by blocklist client_ip=%s path=%q", ip, path)
 		}
@@ -722,6 +753,14 @@ func (s *Server) middleware(users *handler.Handler) func(http.Handler) http.Hand
 	}
 
 	chain := middleware.New(opts)
+	chain = middleware.Chain(func(next http.Handler) http.Handler {
+		return middleware.RequestTimeout("standard", func() middleware.RequestTimeoutPolicy {
+			limits := s.Config.Limit
+			return middleware.RequestTimeoutPolicy{
+				Read: limits.Timeout.Read.Duration(), Write: limits.Timeout.Write.Duration(), Stall: config.DefaultTransferStallTimeout,
+			}
+		}, next)
+	}, chain)
 	var customDomain middleware.Middleware
 	if users != nil {
 		mainDomains := middleware.SplitDomains(config.Domain())
@@ -837,7 +876,6 @@ func userRoutes(users *handler.Handler) server.Routes {
 		Index:            users.Index(),
 		Users:            users.Web(),
 		UsersPrefixes:    users.WebPrefixes(),
-		SitemapPages:     users.PublicSitemapPages(),
 		UsersAPI:         users.API(),
 		UsersAPIPrefixes: users.APIPrefixes(),
 		MCP:              users.MCP(),
@@ -1104,7 +1142,7 @@ func (s *Server) refreshHealthSnapshotState(ctx context.Context, inMaintenance b
 		if service := tor.Service(); service != nil && torState == "running" {
 			if address := service.OnionAddress(); address != "" {
 				snapshot.Features.Tor.Running = true
-				snapshot.Features.Tor.Hostname = publicOverlayHostname(s.Config.Server.Tor.Expose, address)
+				snapshot.Features.Tor.Hostname = publicOverlayHostname(s.Config.Server.Tor.PublishAddress, address)
 			}
 		} else if torState == "running" {
 			snapshot.Features.Tor.State = "error"
@@ -1121,7 +1159,7 @@ func (s *Server) refreshHealthSnapshotState(ctx context.Context, inMaintenance b
 		if service := i2p.Service(); service != nil && i2pState == "running" {
 			if address := service.EepsiteAddress(); address != "" {
 				snapshot.Features.I2P.Running = true
-				snapshot.Features.I2P.Hostname = publicOverlayHostname(s.Config.Server.I2P.Expose, address)
+				snapshot.Features.I2P.Hostname = publicOverlayHostname(s.Config.Server.I2P.PublishAddress, address)
 			}
 		} else if i2pState == "running" {
 			snapshot.Features.I2P.State = "error"

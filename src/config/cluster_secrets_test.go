@@ -17,13 +17,13 @@ func TestClusterSecretValuesSharesAllPersistedSecretsExceptEncryptionKey(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(values["server.database.password"]); got != "database-password" {
+	if got := strings.TrimSpace(values["db.password"]); got != "database-password" {
 		t.Fatalf("database password encoding = %q", got)
 	}
-	if _, ok := values["server.security.encryption_key"]; ok {
+	if _, ok := values["security.encryption_key"]; ok {
 		t.Fatal("cluster snapshot included the local encryption key")
 	}
-	if got := strings.TrimSpace(values["server.security.encryption_key_version"]); got != "1" {
+	if got := strings.TrimSpace(values["security.encryption_key_version"]); got != "1" {
 		t.Fatalf("encryption key version encoding = %q, want 1", got)
 	}
 }
@@ -36,8 +36,8 @@ func TestSavePublishesClusterSecretsBeforeWritingLocalFiles(t *testing.T) {
 	}
 	cfg.Server.Database.Password = "database-password"
 	cfg.SetClusterSecretWriter(func(values map[string]string) error {
-		if strings.TrimSpace(values["server.database.password"]) != "database-password" {
-			t.Fatalf("cluster writer received database password encoding %q", values["server.database.password"])
+		if strings.TrimSpace(values["db.password"]) != "database-password" {
+			t.Fatalf("cluster writer received database password encoding %q", values["db.password"])
 		}
 		return os.ErrPermission
 	})
@@ -52,14 +52,14 @@ func TestSavePublishesClusterSecretsBeforeWritingLocalFiles(t *testing.T) {
 func TestApplyClusterSecretValuesPreservesCommentsAndRemovesStaleKeys(t *testing.T) {
 	p := testPaths(t)
 	path := filepath.Join(p.Config, "secrets.yml")
-	if err := os.WriteFile(path, []byte("# operator comment\nserver:\n  token: old-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("# operator comment\nserver:\n  operator_token: old-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.ApplyClusterSecretValues(map[string]string{"server.token": "new-token\n"}, []string{"server.token", "server.database.password"}); err != nil {
+	if err := cfg.ApplyClusterSecretValues(map[string]string{"server.operator_token": "new-token\n"}, []string{"server.operator_token", "db.password"}); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(path)
@@ -89,7 +89,7 @@ func TestApplyClusterSecretValuesEncryptsProtectedSecretsAtRest(t *testing.T) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.ApplyClusterSecretValues(map[string]string{"server.agents.signing_key": "cluster-agent-key\n"}, nil); err != nil {
+	if err := cfg.ApplyClusterSecretValues(map[string]string{"agent.signing_key": "cluster-agent-key\n"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(cfg.SecretsFile())

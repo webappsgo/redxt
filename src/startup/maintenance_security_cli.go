@@ -48,7 +48,7 @@ func maintenancePGP(ctx context.Context, opts *cli.Options, resolved paths.Paths
 		return ExitFailure
 	}
 	if !paths.IsPrivileged() && strings.TrimSpace(cfg.Server.Token) == "" {
-		streams.diagnostic("pgp requires root or a configured server.token")
+		streams.diagnostic("pgp requires root or a configured server.operator_token")
 		return ExitFailure
 	}
 	serverDB, err := database.OpenServer(cfg.Server.Database, resolved.DB)
@@ -67,7 +67,7 @@ func maintenancePGP(ctx context.Context, opts *cli.Options, resolved paths.Paths
 		return ExitFailure
 	}
 	defer func() { _ = logger.Close() }()
-	actor := "cli:server.token"
+	actor := "cli:server.operator_token"
 	if paths.IsPrivileged() {
 		actor = fmt.Sprintf("cli:uid:%d", os.Geteuid())
 	}
@@ -223,7 +223,7 @@ func maintenanceSecurity(ctx context.Context, opts *cli.Options, resolved paths.
 		return ExitFailure
 	}
 	defer func() { _ = logger.Close() }()
-	actor := "cli:server.token"
+	actor := "cli:server.operator_token"
 	if paths.IsPrivileged() {
 		actor = fmt.Sprintf("cli:uid:%d", os.Geteuid())
 	}
@@ -245,7 +245,7 @@ func authorizeSensitiveCLI(opts *cli.Options, resolved paths.Paths, streams IO, 
 	if !paths.IsPrivileged() {
 		cfg, err := config.Load(resolved)
 		if err != nil || strings.TrimSpace(cfg.Server.Token) == "" {
-			return fmt.Errorf("requires root or a configured server.token")
+			return fmt.Errorf("requires root or a configured server.operator_token")
 		}
 		var token string
 		if opts.TokenFile != "" {
@@ -284,7 +284,7 @@ func authorizeSensitiveCLI(opts *cli.Options, resolved paths.Paths, streams IO, 
 			return fmt.Errorf("requires --token-file - when stdin is not a terminal")
 		}
 		if subtle.ConstantTimeCompare([]byte(security.HashToken(token)), []byte(security.HashToken(cfg.Server.Token))) != 1 {
-			return fmt.Errorf("server.token authentication failed")
+			return fmt.Errorf("server.operator_token authentication failed")
 		}
 	}
 	if phrase != "" {

@@ -149,7 +149,7 @@ type AuthRateRule struct {
 
 // RateLimitOptions configures the PART 12 rate-limit stage.
 type RateLimitOptions struct {
-	// Config carries the server.rate_limit.* settings. Buckets left at
+	// Config carries the limit.rate.* settings. Buckets left at
 	// zero fall back to the PART 12 defaults.
 	Config config.RateLimit
 	// CurrentConfig returns the active settings when they can change without
@@ -380,7 +380,7 @@ func globalBucket(cfg config.RateLimit) config.RateBucket {
 }
 
 // RateLimitWindows returns the active duration for every persisted bucket.
-func RateLimitWindows(cfg config.RateLimit, settings ...config.LimitSettings) map[string]time.Duration {
+func RateLimitWindows(cfg config.RateLimit) map[string]time.Duration {
 	read := resolveBucket(cfg.Read, DefaultReadRequests, DefaultWindow)
 	write := resolveBucket(cfg.Write, DefaultWriteRequests, DefaultWindow)
 	health := resolveBucket(cfg.Health, DefaultHealthRequests, DefaultWindow)
@@ -390,10 +390,6 @@ func RateLimitWindows(cfg config.RateLimit, settings ...config.LimitSettings) ma
 	global := globalBucket(cfg)
 	fileUpload := config.LimitBucket{Requests: 10, Window: 3600}
 	strict := config.LimitBucket{Requests: 10, Window: 900}
-	if len(settings) > 0 {
-		fileUpload = settings[0].FileUpload
-		strict = settings[0].Strict
-	}
 	if fileUpload.Requests <= 0 {
 		fileUpload.Requests = 10
 	}

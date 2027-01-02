@@ -5,9 +5,9 @@
 //
 // Three rules from PART 10 govern everything here:
 //
-//   - The schema creates itself on every start. It is always idempotent, never
-//     destructive, and add-only. There are no migration files and no version
-//     tracking table.
+//   - The current schema is declared directly by CREATE TABLE and CREATE INDEX
+//     statements. A separate ordered migration list is empty during the reset
+//     period, and its runner performs no reads or writes while empty.
 //   - Every query carries a timeout. The class-specific budgets live in
 //     query.go.
 //   - State is split into two logical stores: server.db holds server and
@@ -15,9 +15,8 @@
 //     org-owned DNS data. SQLite uses two files; remote SQL uses the same
 //     distinct table sets in the configured database.
 //
-// SQLite, remote libSQL, and PostgreSQL are compiled into this build using
-// pure-Go drivers, preserving CGO_ENABLED=0. Other configured drivers fail
-// clearly rather than pretending they are supported.
+// SQLite, remote libSQL, PostgreSQL, MySQL/MariaDB, and SQL Server are
+// compiled into this build using pure-Go drivers, preserving CGO_ENABLED=0.
 //
 // SECURITY: every statement in this package binds user-controlled values as
 // parameters. The only strings interpolated into SQL are compile-time constant
@@ -25,7 +24,9 @@
 package database
 
 import (
+	"context"
 	"database/sql"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -44,8 +45,6 @@ const (
 	DriverMSSQL = "mssql"
 	// DriverLibSQL names the libSQL driver from server.yml.
 	DriverLibSQL = "libsql"
-	// DriverMongoDB names the MongoDB driver from server.yml.
-	DriverMongoDB = "mongodb"
 )
 
 // Database file names for the two SQLite stores mandated by PART 10.
@@ -95,6 +94,40 @@ func (d *DB) Path() string {
 // IsSQLite reports whether this handle is backed by the pure-Go SQLite driver.
 func (d *DB) IsSQLite() bool {
 	return d.driver == DriverSQLite
+}
+
+// HasApplicationTables reports whether a store already contains application
+// tables. An empty database is a first start, not stale application state.
+func HasApplicationTables(ctx context.Context, db *DB) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	if db.IsSQLite() {
+		tables, err := sqliteTableNames(ctx, db.DB)
+		if err != nil {
+			return false, err
+		}
+		applicationTables, err := applicationSchemaTableNames(db.Name())
+		if err != nil {
+			return false, err
+		}
+		for name := range tables {
+			if _, exists := applicationTables[strings.ToLower(name)]; exists {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	tables, err := remoteTableNames(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	for name := range tables {
+		if strings.HasPrefix(name, "srv_") || strings.HasPrefix(name, "usr_") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Close releases the pool. It is safe to call on a nil handle so shutdown

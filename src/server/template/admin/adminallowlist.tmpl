@@ -19,7 +19,7 @@
         {{if .AddedAtDisplay}}<div><dt>{{t "admin.allowlist.added_at"}}</dt><dd><time datetime="{{.AddedAtRFC3339}}">{{.AddedAtDisplay}}</time></dd></div>{{end}}
       </dl>
       <form method="post" action="{{$.Base}}/security/allowlist/{{.ID}}/remove">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <button type="submit">{{t "admin.allowlist.remove"}}</button>
       </form>
     </article>
@@ -32,7 +32,7 @@
 <section class="admin-panel" aria-labelledby="allowlist-add-title">
   <h2 id="allowlist-add-title">{{t "admin.allowlist.add_entry"}}</h2>
   <form method="post" action="{{.Base}}/security/allowlist/add" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin.allowlist.cidr"}}<input name="cidr" maxlength="128" autocomplete="off" inputmode="text" required></label>
     <label>{{t "admin.allowlist.description"}}<input name="description" maxlength="256" autocomplete="off"></label>
     <button type="submit">{{t "admin.allowlist.add"}}</button>
@@ -41,7 +41,7 @@
 <section class="admin-panel" aria-labelledby="allowlist-check-title">
   <h2 id="allowlist-check-title">{{t "admin.allowlist.check_ip"}}</h2>
   <form method="post" action="{{.Base}}/security/allowlist/check" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin.allowlist.ip"}}<input name="ip" value="{{.Data.CheckIP}}" inputmode="text" autocomplete="off" required></label>
     <button type="submit">{{t "admin.allowlist.check"}}</button>
   </form>

@@ -14,13 +14,13 @@ func TestDisplaySettingsReportsLayerAndDefaultSources(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.path = "/config/server.yml"
 	cfg.sources = map[string]string{
-		"server.application_name": cfg.path,
-		"server.port":             "/config/server.d/20-listen.yml",
+		"branding.title": cfg.path,
+		"server.port":    "/config/server.d/20-listen.yml",
 	}
-	cfg.Server.ApplicationName = "Configured"
+	cfg.Branding.Title = "Configured"
 	cfg.Server.Port = 8123
 	settings := cfg.DisplaySettings()
-	if got, ok := displayValueAtPath(settings, "server.application_name"); !ok || got.Source != "server.yml" || got.Value != "Configured" {
+	if got, ok := displayValueAtPath(settings, "branding.title"); !ok || got.Source != "server.yml" || got.Value != "Configured" {
 		t.Fatalf("base-file setting = %#v, found %t", got, ok)
 	}
 	if got, ok := displayValueAtPath(settings, "server.port"); !ok || got.Source != "/config/server.d/20-listen.yml" || got.Value != 8123 {
@@ -37,7 +37,7 @@ func TestLoadReadOnlyDoesNotCreateOrRepairConfigurationFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(dir, "server.yml")
-	contents := []byte("server:\n  application_name: Read only\n")
+	contents := []byte("branding:\n  title: Read only\n")
 	if err := os.WriteFile(configPath, contents, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestLoadReadOnlyDoesNotCreateOrRepairConfigurationFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropInPath := filepath.Join(dropInDir, "20-name.yml")
-	dropInContents := []byte("server:\n  application_name: Drop in\n")
+	dropInContents := []byte("branding:\n  title: Drop in\n")
 	if err := os.WriteFile(dropInPath, dropInContents, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -91,15 +91,15 @@ func TestDisplaySettingsShowsReadOnlyOverridesAndEnvironmentOnlyValues(t *testin
 	t.Setenv("DISPLAY", ":0")
 	cfg := DefaultConfig()
 	cfg.sources = map[string]string{
-		"server.port":   "command-line flag --port",
-		"server.listen": "environment variable LISTEN",
+		"server.port":    "command-line flag --port",
+		"server.address": "environment variable LISTEN",
 	}
 	cfg.Server.Port = 8131
 	settings := cfg.DisplaySettings()
 	if got, ok := displayValueAtPath(settings, "server.port"); !ok || got.Source != "command-line flag --port" {
 		t.Fatalf("flag source = %#v, found %t", got, ok)
 	}
-	if got, ok := displayValueAtPath(settings, "server.listen"); !ok || got.Source != "environment variable LISTEN" {
+	if got, ok := displayValueAtPath(settings, "server.address"); !ok || got.Source != "environment variable LISTEN" {
 		t.Fatalf("environment source = %#v, found %t", got, ok)
 	}
 	if got, ok := displayValueAtPath(settings, "DATABASE_DIR"); !ok || got.Group != "environment" || got.Source != "environment variable DATABASE_DIR" || got.Value != "/var/lib/redxt/sqlite" {
@@ -114,12 +114,12 @@ func TestDisplaySettingsShowsReadOnlyOverridesAndEnvironmentOnlyValues(t *testin
 
 func TestDisplaySettingsMasksNestedProviderSecrets(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Auth.OIDC.Providers = []map[string]any{{
+	cfg.Auth.OIDC.Providers = []map[string]any{{
 		"name": "example", "issuer": "https://id.example.test",
 		"client_secret": "raw-oidc-secret",
 	}}
-	cfg.Server.Auth.LDAP.Providers = []map[string]any{{"name": "directory", "bind_password": "raw-ldap-secret"}}
-	cfg.Server.Auth.SAML.Providers = []map[string]any{{"name": "sso", "sp_private_key_pem": "raw-saml-private-key"}}
+	cfg.Auth.LDAP.Providers = []map[string]any{{"name": "directory", "bind_password": "raw-ldap-secret"}}
+	cfg.Auth.SAML.Providers = []map[string]any{{"name": "sso", "sp_private_key_pem": "raw-saml-private-key"}}
 	settings := cfg.DisplaySettings()
 	encoded := fmt.Sprint(settings)
 	for _, secret := range []string{"raw-oidc-secret", "raw-ldap-secret", "raw-saml-private-key"} {
@@ -128,7 +128,7 @@ func TestDisplaySettingsMasksNestedProviderSecrets(t *testing.T) {
 		}
 	}
 	for _, key := range []string{
-		"server.auth.oidc.providers", "server.auth.ldap.providers", "server.auth.saml.providers",
+		"auth.oidc.providers", "auth.ldap.providers", "auth.saml.providers",
 	} {
 		setting, ok := displayValueAtPath(settings, key)
 		if !ok {

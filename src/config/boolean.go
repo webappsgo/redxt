@@ -42,11 +42,6 @@ func IsFalsy(s string) bool {
 	return falsyValues[strings.ToLower(strings.TrimSpace(s))]
 }
 
-// IsFalsey is a compatibility alias for IsFalsy.
-func IsFalsey(s string) bool {
-	return IsFalsy(s)
-}
-
 // ParseBool resolves s against the truthy/falsey table. Empty input returns
 // defaultValue; any other unrecognized value returns an error.
 func ParseBool(s string, defaultValue bool) (bool, error) {

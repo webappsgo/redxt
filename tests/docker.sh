@@ -103,9 +103,9 @@ timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm \
     cat > \"\$TEST_DIR/config/server.yml\" <<'SERVER_CONFIG_EOF'
 tor:
   enabled: true
-  expose: true
+  publish_address: true
 i2p:
-  expose: true
+  publish_address: true
 SERVER_CONFIG_EOF
     if ! id -u "\$INTERNAL_NAME" >/dev/null 2>&1; then
         addgroup -S "\$INTERNAL_NAME"
@@ -198,7 +198,7 @@ SERVER_CONFIG_EOF
             __fail 'setup token step did not return the one-time API token'
         else
             for setup_step in \
-                'config|{\"application_name\":\"redxt test\",\"fqdn\":\"\",\"mode\":\"development\"}' \
+                'config|{\"application_name\":\"redxt test\",\"public_origin\":\"\",\"mode\":\"development\"}' \
                 'security|{\"backup_password\":\"\",\"two_factor\":false}' \
                 'services|{\"https_enabled\":false,\"enable_multi_user\":false}'; do
                 STEP=\${setup_step%%|*}

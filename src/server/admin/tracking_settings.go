@@ -41,7 +41,7 @@ func (h *Handler) saveTrackingSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	candidate := config.Tracking{
-		Type: strings.TrimSpace(r.PostFormValue("type")),
+		Type: strings.TrimSpace(r.PostFormValue("analytics.provider")),
 		ID:   strings.TrimSpace(r.PostFormValue("id")),
 		URL:  strings.TrimSpace(r.PostFormValue("url")),
 	}
@@ -75,7 +75,7 @@ func (h *Handler) testTrackingConnection(w http.ResponseWriter, r *http.Request)
 		h.renderTrackingSettings(w, r, http.StatusBadRequest, h.config.Server.Tracking, "", h.translate(w, r, "admin_tracking.form_error"))
 		return
 	}
-	candidate := config.Tracking{Type: r.PostFormValue("type"), ID: r.PostFormValue("id"), URL: strings.TrimSpace(r.PostFormValue("url"))}
+	candidate := config.Tracking{Type: r.PostFormValue("analytics.provider"), ID: r.PostFormValue("id"), URL: strings.TrimSpace(r.PostFormValue("url"))}
 	validated, err := config.ValidateTracking(candidate)
 	if err != nil {
 		h.renderTrackingSettings(w, r, http.StatusBadRequest, candidate, "", h.translate(w, r, "admin_tracking.invalid"))

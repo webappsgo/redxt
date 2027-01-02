@@ -13,9 +13,6 @@ const dismissedAnnouncementsCookie = "dismissed_announcements"
 
 func (h *Handler) activeAnnouncements(r *http.Request, now time.Time) []template.AnnouncementView {
 	configured := h.config.Web.Announcements
-	if !configured.Enabled {
-		return []template.AnnouncementView{}
-	}
 	dismissed := dismissedAnnouncementIDs(r)
 	active := make([]template.AnnouncementView, 0, len(configured.Messages))
 	for _, message := range configured.Messages {

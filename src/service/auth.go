@@ -254,9 +254,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 		if !trustedIP {
 			lockout := s.config.Server.Security.AccountLockout
 			policy := store.LockoutPolicy{
-				SoftAttempts: lockout.SoftLockAttempts, SoftWindow: lockout.SoftLockWindow.Duration(), SoftDuration: lockout.SoftLockDuration.Duration(),
-				HardAttempts: lockout.HardLockAttempts, HardWindow: lockout.HardLockWindow.Duration(), HardDuration: lockout.HardLockDuration.Duration(),
-				PermanentAttempts: lockout.PermanentLockAttempts, PermanentWindow: lockout.PermanentLockWindow.Duration(),
+				SoftAttempts: lockout.Soft.Attempts, SoftWindow: 15 * time.Minute, SoftDuration: lockout.Soft.Duration.Duration(),
+				HardAttempts: lockout.Hard.Attempts, HardWindow: time.Hour, HardDuration: lockout.Hard.Duration.Duration(),
+				PermanentAttempts: lockout.Permanent.Attempts, PermanentWindow: 24 * time.Hour,
 			}
 			event, failErr := s.store.RecordAccountLoginFailureEvent(ctx, store.AccountUser, account.ID, policy, now)
 			if failErr != nil {
@@ -347,9 +347,9 @@ func (s *Service) recordTwoFactorLoginFailure(ctx context.Context, userID int64)
 	}
 	lockout := s.config.Server.Security.AccountLockout
 	policy := store.LockoutPolicy{
-		SoftAttempts: lockout.SoftLockAttempts, SoftWindow: lockout.SoftLockWindow.Duration(), SoftDuration: lockout.SoftLockDuration.Duration(),
-		HardAttempts: lockout.HardLockAttempts, HardWindow: lockout.HardLockWindow.Duration(), HardDuration: lockout.HardLockDuration.Duration(),
-		PermanentAttempts: lockout.PermanentLockAttempts, PermanentWindow: lockout.PermanentLockWindow.Duration(),
+		SoftAttempts: lockout.Soft.Attempts, SoftWindow: 15 * time.Minute, SoftDuration: lockout.Soft.Duration.Duration(),
+		HardAttempts: lockout.Hard.Attempts, HardWindow: time.Hour, HardDuration: lockout.Hard.Duration.Duration(),
+		PermanentAttempts: lockout.Permanent.Attempts, PermanentWindow: 24 * time.Hour,
 	}
 	event, err := s.store.RecordAccountLoginFailureEvent(ctx, store.AccountUser, userID, policy, s.now())
 	if err != nil {

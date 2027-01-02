@@ -5,7 +5,7 @@ import "context"
 // ensureOrgDatasetsSchema creates organization-owned published dataset
 // metadata and records in users.db. Global datasets remain in server.db.
 func ensureOrgDatasetsSchema(ctx context.Context, db *DB) error {
-	return ensureSchema(ctx, db, "organization datasets", orgDatasetTables, nil)
+	return ensureSchema(ctx, db, "organization datasets", orgDatasetTables)
 }
 
 var orgDatasetTables = []string{

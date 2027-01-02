@@ -5,7 +5,7 @@
 {{end}}
 {{if .Data.Editable}}
 <form method="post" action="{{if .Data.Profile.ID}}/orgs/{{.Data.Slug}}/boot-profiles/{{.Data.Profile.ID}}{{else}}/orgs/{{.Data.Slug}}/boot-profiles/add{{end}}" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label for="boot-profile-name">Name</label><input id="boot-profile-name" name="name" maxlength="100" value="{{.Data.Profile.Name}}" required>
   <label for="boot-profile-asset">Published boot asset</label>
   <select id="boot-profile-asset" name="asset_id" required>

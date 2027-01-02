@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/model"
 	"github.com/webappsgo/redxt/src/service"
@@ -38,6 +39,30 @@ func TestDDNSClearValueUsesProjectBooleanValues(t *testing.T) {
 
 func TestDDNSProviderCompatibilityRoutesUseHostScopedCredential(t *testing.T) {
 	ts := newTestServer(t)
+	routeRegistry := redxtserver.NewRouteRegistry(nil, nil)
+	ts.handler.SetRouteRegistry(routeRegistry)
+	ddnsMux := ts.handler.CustomDomainDDNSHandler(nil)
+	for _, expected := range []string{
+		"GET /update", "GET /nic/update", "GET /update.php", "POST /register", "POST /update",
+	} {
+		var found bool
+		for _, route := range routeRegistry.Routes() {
+			pattern := route.Path
+			if route.Method != "" {
+				pattern = route.Method + " " + route.Path
+			}
+			if pattern == expected {
+				found = true
+				if route.Kind != "api" || route.Class != "standard" {
+					t.Errorf("DDNS route %s = kind %q class %q, want api/standard", expected, route.Kind, route.Class)
+				}
+				break
+			}
+		}
+		if !found {
+			t.Errorf("DDNS compatibility route %s is absent from the shared registry", expected)
+		}
+	}
 	ctx := context.Background()
 	owner, err := ts.svc.Register(ctx, service.RegisterInput{
 		Username: "ddnscompatuser", Email: "ddnscompatuser@example.test", Password: "Correct-Horse9-Battery",
@@ -61,11 +86,19 @@ func TestDDNSProviderCompatibilityRoutesUseHostScopedCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDDNSHost: %v", err)
 	}
+	for _, path := range []string{"/update", "/nic/update", "/update.php"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		response := httptest.NewRecorder()
+		ts.mux.ServeHTTP(response, request)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("main application route %s = %d, want 404", path, response.Code)
+		}
+	}
 
 	duckQuery := url.Values{"domains": {"node"}, "token": {created.Credential}, "ip": {"192.0.2.61"}}
 	duck := httptest.NewRequest(http.MethodGet, "/update?"+duckQuery.Encode(), nil)
 	duckResponse := httptest.NewRecorder()
-	ts.mux.ServeHTTP(duckResponse, duck)
+	ddnsMux.ServeHTTP(duckResponse, duck)
 	if duckResponse.Code != http.StatusOK || strings.TrimSpace(duckResponse.Body.String()) != "OK" {
 		t.Fatalf("DuckDNS compatibility response = %d %q", duckResponse.Code, duckResponse.Body.String())
 	}
@@ -77,7 +110,7 @@ func TestDDNSProviderCompatibilityRoutesUseHostScopedCredential(t *testing.T) {
 	dyn := httptest.NewRequest(http.MethodGet, "/nic/update?"+dynQuery.Encode(), nil)
 	dyn.SetBasicAuth("node", created.Credential)
 	dynResponse := httptest.NewRecorder()
-	ts.mux.ServeHTTP(dynResponse, dyn)
+	ddnsMux.ServeHTTP(dynResponse, dyn)
 	if dynResponse.Code != http.StatusOK || strings.TrimSpace(dynResponse.Body.String()) != "nochg 192.0.2.61" {
 		t.Fatalf("DynDNS2 compatibility response = %d %q", dynResponse.Code, dynResponse.Body.String())
 	}
@@ -85,7 +118,7 @@ func TestDDNSProviderCompatibilityRoutesUseHostScopedCredential(t *testing.T) {
 	freeQuery := url.Values{"hostname": {"node"}, "token": {created.Credential}, "address": {"192.0.2.62"}}
 	free := httptest.NewRequest(http.MethodGet, "/update.php?"+freeQuery.Encode(), nil)
 	freeResponse := httptest.NewRecorder()
-	ts.mux.ServeHTTP(freeResponse, free)
+	ddnsMux.ServeHTTP(freeResponse, free)
 	if freeResponse.Code != http.StatusOK || strings.TrimSpace(freeResponse.Body.String()) != "Updated" {
 		t.Fatalf("FreeDNS compatibility response = %d %q", freeResponse.Code, freeResponse.Body.String())
 	}

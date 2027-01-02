@@ -1,7 +1,7 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "admin_branding.page_title"}}</h1><p>{{t "admin_branding.page_description"}}</p></header>
 <form method="post" action="{{.Base}}/branding" enctype="multipart/form-data" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <fieldset><legend>{{t "admin_branding.section"}}</legend>
     <label for="branding-title">{{t "admin_branding.title"}}</label><input id="branding-title" name="title" maxlength="120" required value="{{.Data.Title}}">
     <label for="branding-tagline">{{t "admin_branding.tagline_default"}}</label><input id="branding-tagline" name="tagline" maxlength="4096" value="{{.Data.Tagline}}">
@@ -18,11 +18,11 @@
   <fieldset><legend>{{t "admin_branding.search_metadata"}}</legend>
     <label for="seo-keywords">{{t "admin_branding.keywords"}}</label><input id="seo-keywords" name="keywords" value="{{.Data.Keywords}}">
     <label for="seo-author">{{t "admin_branding.author"}}</label><input id="seo-author" name="author" value="{{.Data.Author}}">
-    <label for="seo-og-image">{{t "admin_branding.og_image"}}</label><input id="seo-og-image" name="og_image" value="{{.Data.OGImage}}">
+    <label for="seo-og-image">{{t "admin_branding.og_image"}}</label><input id="seo-og-image" name="seo.opengraph.image" value="{{.Data.OGImage}}">
     <label for="seo-og-image-file">{{t "admin_branding.upload_og_image"}}</label><input id="seo-og-image-file" name="og_image_file" type="file" accept="image/svg+xml,image/png,image/x-icon,image/webp,image/jpeg">
-    <label for="seo-twitter-handle">{{t "admin_branding.twitter_handle"}}</label><input id="seo-twitter-handle" name="twitter_handle" value="{{.Data.TwitterHandle}}">
+    <label for="seo-twitter-handle">{{t "admin_branding.twitter_handle"}}</label><input id="seo-twitter-handle" name="seo.twitter.site" value="{{.Data.TwitterHandle}}">
     <label for="seo-title-separator">{{t "admin_branding.title_separator"}}</label><input id="seo-title-separator" name="title_separator" maxlength="8" value="{{.Data.TitleSeparator}}">
-    <label for="seo-canonical">{{t "admin_branding.canonical"}}</label><input id="seo-canonical" name="canonical" type="url" value="{{.Data.Canonical}}">
+    <label for="seo-canonical">{{t "admin_branding.canonical"}}</label><input id="seo-canonical" name="seo.canonical_url" type="url" value="{{.Data.Canonical}}">
     <label for="seo-meta-tags">{{t "admin_branding.meta_tags"}}</label><textarea id="seo-meta-tags" name="meta_tags" spellcheck="false">{{.Data.MetaTags}}</textarea>
     <label><input type="checkbox" name="noindex" {{if .Data.Noindex}}checked{{end}}> {{t "admin_branding.noindex"}}</label>
   </fieldset>

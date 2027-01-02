@@ -2,7 +2,7 @@
 <header class="page-header"><h1 class="page-title">Choose a username</h1></header>
 {{if .Data.Error}}<p role="alert">{{.Data.Error}}</p>{{end}}
 <form method="post" action="{{.Base}}/server/auth/external/username">
-  <input type="hidden" name="csrf_token" value="{{.Data.CSRF}}">
+  {{csrfField .Data.CSRF}}
   <label>Username
     <input type="text" name="username" value="{{.Data.Username}}" autocomplete="username" required maxlength="39" {{if not .Data.Editable}}readonly{{end}}>
   </label>

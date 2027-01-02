@@ -9,6 +9,7 @@
   {{if .Address}}<p><a href="http://{{.Address}}"><code>{{.Address}}</code></a></p>{{end}}
 </section>
 {{end}}
+{{if .Data.CustomHTML}}<section class="section-card" aria-label="{{t "public.help.title"}}">{{.Data.CustomHTML}}</section>{{end}}
 <section class="section-card" aria-labelledby="more-help">
   <h2 id="more-help">{{t "public.help.more_help"}}</h2>
   <ul class="hub-list">

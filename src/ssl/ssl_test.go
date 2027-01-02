@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/acme"
 )
 
-// testSSLConfig returns a minimal server.ssl block, optionally with ACME
+// testSSLConfig returns a minimal ssl block, optionally with ACME
 // issuance turned on.
 func testSSLConfig(acmeEnabled bool) config.SSL {
 	cfg := config.SSL{Enabled: true, MinVersion: "TLS1.2"}

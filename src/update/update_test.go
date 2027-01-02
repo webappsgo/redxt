@@ -522,9 +522,9 @@ func TestSetBranch(t *testing.T) {
 		{name: "stable", branch: "stable", want: "stable"},
 		{name: "beta", branch: "beta", want: "beta"},
 		{name: "devel", branch: "devel", want: "devel"},
+		{name: "case insensitive", branch: "STABLE", want: "stable"},
 		{name: "daily alias", branch: "daily", want: "devel"},
 		{name: "rolling alias", branch: "rolling", want: "devel"},
-		{name: "case insensitive", branch: "STABLE", want: "stable"},
 		{name: "invalid branch", branch: "nightly", wantErr: true},
 	}
 	for _, tt := range tests {

@@ -6,7 +6,7 @@
     {{if .NotificationCenter.Enabled}}{{template "public/notification_bell" .}}{{end}}
     <span class="admin-identity">{{.AdminName}}</span>
     <form method="post" action="{{.Base}}/appearance" class="theme-form">
-      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      {{csrfField .CSRF}}
       <input type="hidden" name="return_to" value="{{.RequestPath}}">
       <label for="admin-theme">{{t "admin_preferences.theme"}}</label>
       <select id="admin-theme" name="theme">
@@ -17,7 +17,7 @@
       <button type="submit">{{t "common.save"}}</button>
     </form>
     <form method="post" action="{{.Base}}/logout">
-      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      {{csrfField .CSRF}}
       <button type="submit">{{t "auth.logout"}}</button>
     </form>
     {{end}}

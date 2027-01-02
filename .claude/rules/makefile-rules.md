@@ -8,7 +8,7 @@
 - Never tag, push, or publish as a side effect of `release`.
 
 ## CRITICAL - ALWAYS DO
-- Keep exactly `build`, `test`, `release`, `docker`, `clean`, and `help`.
+- Keep exactly `build`, `test`, `lint`, `release`, `docker`, `clean`, and `help`.
 - Make `help` the default goal.
 - Build debug artifacts with symbols and all required platforms; release artifacts are optimized and checksummed.
 - Keep Docker builds local and non-publishing.

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/webappsgo/redxt/src/security"
 	"github.com/webappsgo/redxt/src/server/middleware"
 )
 
@@ -53,7 +54,10 @@ func TestContactCompletionRendersConfiguredSuccessMessage(t *testing.T) {
 	if macCalls != 1 || captchaCalls != 1 {
 		t.Fatalf("JSON contact form issued MAC %d times and CAPTCHA %d times; want one issuance each", macCalls, captchaCalls)
 	}
-	csrfHandler := middleware.CSRF(middleware.CSRFOptions{Enabled: true})(h.SecurityWeb())
+	csrfHandler := middleware.CSRF(middleware.CSRFOptions{
+		SelfOrigin: func(*http.Request) string { return "https://example.test" },
+		Secrets:    func() []security.Secret { return middleware.CSRFSecrets(ts.serverDB, time.Now()) },
+	})(h.SecurityWeb())
 	initial := httptest.NewRecorder()
 	initialRequest := httptest.NewRequest(http.MethodGet, "/server/contact?type=privacy", nil)
 	csrfHandler.ServeHTTP(initial, initialRequest)

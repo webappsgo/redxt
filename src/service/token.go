@@ -46,6 +46,15 @@ type IssuedToken struct {
 	Secret string
 }
 
+// OrgTokenInput describes an organization-owned credential request.
+type OrgTokenInput struct {
+	Name      string
+	Scope     string
+	ExpiresIn time.Duration
+	ExpiresAt time.Time
+	Custom    bool
+}
+
 // Capabilities that are not organization permissions but are still valid
 // narrowings for a token.
 //
@@ -262,6 +271,71 @@ func (s *Service) ListOrgTokens(ctx context.Context, orgID, actorID int64) ([]mo
 	return tokens, mapStoreErr(err)
 }
 
+// IssueOrgToken creates a credential owned by an organization. Its
+// lifetime is bounded by both global and organization policy and cannot
+// be unlimited.
+func (s *Service) IssueOrgToken(ctx context.Context, orgID, actorID int64, in OrgTokenInput) (IssuedToken, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermTokensManage); err != nil {
+		return IssuedToken{}, err
+	}
+	if in.ExpiresIn < 0 || in.Custom && (in.ExpiresAt.IsZero() || in.ExpiresIn != 0) || !in.Custom && !in.ExpiresAt.IsZero() {
+		return IssuedToken{}, validationError("invalid token lifetime")
+	}
+	scope, err := security.ParseScope(in.Scope)
+	if err != nil {
+		return IssuedToken{}, validationError("unknown token scope")
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = "default"
+	}
+	capExpiry := s.config.Server.Orgs.Tokens.MaxExpiry.Duration()
+	globalMax := s.config.Server.Security.Tokens.MaxExpiry.Duration()
+	if globalMax > 0 && (capExpiry <= 0 || globalMax < capExpiry) {
+		capExpiry = globalMax
+	}
+	if capExpiry <= 0 {
+		return IssuedToken{}, validationError("organization token maximum lifetime is invalid")
+	}
+	now := s.now().UTC()
+	expires := time.Time{}
+	switch {
+	case in.Custom:
+		expires = in.ExpiresAt.UTC()
+		if !now.Before(expires) || expires.Sub(now) > capExpiry {
+			return IssuedToken{}, validationError("token lifetime exceeds the configured maximum")
+		}
+	case in.ExpiresIn > 0:
+		if in.ExpiresIn > capExpiry {
+			return IssuedToken{}, validationError("token lifetime exceeds the configured maximum")
+		}
+		expires = now.Add(in.ExpiresIn)
+	case s.config.Server.Security.Tokens.DefaultExpiry.Duration() > 0:
+		lifetime := s.config.Server.Security.Tokens.DefaultExpiry.Duration()
+		if lifetime > capExpiry {
+			lifetime = capExpiry
+		}
+		expires = now.Add(lifetime)
+	default:
+		expires = now.Add(capExpiry)
+	}
+	secret, err := security.GenerateToken(security.PrefixOrg)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	token, err := s.store.CreateToken(ctx, model.Token{
+		OwnerType: string(security.OwnerOrg), OwnerID: orgID, OrgID: orgID,
+		Name: name, Hash: security.HashToken(secret), Prefix: security.TokenPrefixDisplay(secret),
+		Last4: security.TokenLast4(secret), Scope: string(scope), Role: string(user.RoleOwner), ExpiresAt: expires,
+	})
+	if err != nil {
+		return IssuedToken{}, mapStoreErr(err)
+	}
+	s.audit(ctx, orgID, EventTokenIssued, model.ActorUser, actorID, token.ID,
+		map[string]any{"name": name, "scope": string(scope), "organization_owned": true})
+	return IssuedToken{Token: token, Secret: secret}, nil
+}
+
 // ListOrgTokensPage returns a bounded page of organization-issued tokens.
 func (s *Service) ListOrgTokensPage(ctx context.Context, orgID, actorID int64, limit, offset int) ([]model.Token, int, error) {
 	if _, err := s.require(ctx, orgID, actorID, user.PermTokensManage); err != nil {
@@ -269,6 +343,21 @@ func (s *Service) ListOrgTokensPage(ctx context.Context, orgID, actorID int64, l
 	}
 	tokens, total, err := s.store.ListTokensPage(ctx, string(security.OwnerOrg), orgID, limit, offset)
 	return tokens, total, mapStoreErr(err)
+}
+
+// OrgToken returns a token owned by the requested organization.
+func (s *Service) OrgToken(ctx context.Context, orgID, actorID, tokenID int64) (model.Token, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermTokensManage); err != nil {
+		return model.Token{}, err
+	}
+	token, err := s.store.TokenByID(ctx, tokenID)
+	if err != nil {
+		return model.Token{}, mapStoreErr(err)
+	}
+	if token.OwnerType != string(security.OwnerOrg) || token.OwnerID != orgID || token.OrgID != orgID {
+		return model.Token{}, ErrNotFound
+	}
+	return token, nil
 }
 
 // RevokeToken revokes one of the caller's own tokens.
@@ -333,6 +422,47 @@ func (s *Service) RotateToken(ctx context.Context, userID, tokenID int64) (Issue
 		s.audit(ctx, token.OrgID, EventTokenIssued, model.ActorUser, userID, tokenID,
 			map[string]any{"name": token.Name, "scope": token.Scope, "rotated": true})
 	}
+	return IssuedToken{Token: token, Secret: secret}, nil
+}
+
+// RotateOrgToken replaces an organization-owned token secret without
+// changing its scope, lifetime, or owner.
+func (s *Service) RotateOrgToken(ctx context.Context, orgID, actorID, tokenID int64) (IssuedToken, error) {
+	if _, err := s.require(ctx, orgID, actorID, user.PermTokensManage); err != nil {
+		return IssuedToken{}, err
+	}
+	token, err := s.store.TokenByID(ctx, tokenID)
+	if err != nil {
+		return IssuedToken{}, mapStoreErr(err)
+	}
+	if token.OwnerType != string(security.OwnerOrg) || token.OwnerID != orgID || token.OrgID != orgID {
+		return IssuedToken{}, ErrNotFound
+	}
+	if token.Scope == string(security.ScopeAgent) || token.ExpiresAt.IsZero() {
+		return IssuedToken{}, validationError("organization agent tokens use agent management; organization tokens must expire")
+	}
+	capExpiry := s.config.Server.Orgs.Tokens.MaxExpiry.Duration()
+	globalMax := s.config.Server.Security.Tokens.MaxExpiry.Duration()
+	if globalMax > 0 && (capExpiry <= 0 || globalMax < capExpiry) {
+		capExpiry = globalMax
+	}
+	now := s.now()
+	if !now.Before(token.ExpiresAt) || capExpiry <= 0 || token.ExpiresAt.Sub(now) > capExpiry {
+		return IssuedToken{}, validationError("organization token lifetime exceeds the configured maximum")
+	}
+	secret, err := security.GenerateToken(security.PrefixOrg)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	if err = s.store.RotateOrgToken(ctx, orgID, tokenID, security.HashToken(secret), security.TokenPrefixDisplay(secret), security.TokenLast4(secret)); err != nil {
+		return IssuedToken{}, mapStoreErr(err)
+	}
+	token.Prefix = security.TokenPrefixDisplay(secret)
+	token.Last4 = security.TokenLast4(secret)
+	token.LastUsedAt = time.Time{}
+	token.CreatedAt = s.now()
+	s.audit(ctx, orgID, EventTokenIssued, model.ActorUser, actorID, tokenID,
+		map[string]any{"name": token.Name, "scope": token.Scope, "rotated": true, "organization_owned": true})
 	return IssuedToken{Token: token, Secret: secret}, nil
 }
 

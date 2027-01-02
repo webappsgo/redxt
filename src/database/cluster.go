@@ -81,7 +81,7 @@ type Node struct {
 	CommitHash string
 	// InstallationSecretVersion is the app_secrets version this node last read.
 	InstallationSecretVersion int
-	// EncryptionKeyVersion is the server.security.encryption_key generation
+	// EncryptionKeyVersion is the security.encryption_key generation
 	// this node is using.
 	EncryptionKeyVersion int
 	// CookieSigningKeyVersion is the cookie signing key version in use.

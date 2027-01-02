@@ -358,7 +358,7 @@ func newPublicCVEUpdater(t *testing.T) *cve.Updater {
 	if err := os.WriteFile(filepath.Join(dir, "nvd.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "nvd.last_updated"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".last_updated"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	updater := &cve.Updater{Dir: dir}

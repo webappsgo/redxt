@@ -59,13 +59,12 @@ func consumeRecoveryKeyTx(ctx context.Context, tx *sql.Tx, userType string, user
 		return false, 0, nil
 	}
 	canonicalHash, valid := security.HashRecoveryKey(submitted)
-	legacyHash := security.HashToken(strings.TrimSpace(submitted))
 	if !valid && submitted == "" {
 		return false, 0, nil
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE recovery_keys SET used_at = ?
 		WHERE user_type = ? AND user_id = ? AND state = 'active' AND used_at IS NULL
-		AND key_hash IN (?, ?)`, at.UTC().Unix(), userType, userID, canonicalHash, legacyHash)
+		AND key_hash = ?`, at.UTC().Unix(), userType, userID, canonicalHash)
 	if err != nil {
 		return false, 0, err
 	}

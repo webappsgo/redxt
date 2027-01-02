@@ -38,7 +38,7 @@ func TestHelpUsesTheInvokedName(t *testing.T) {
 // every subcommand and resolves the real backup directory.
 func TestMaintenanceHelp(t *testing.T) {
 	out := MaintenanceHelp("redxt", "/var/backups/redxt/", "en")
-	for _, subcommand := range []string{"backup [file]", "backup test [file]", "restore [file]", "update [cmd]", "mode <mode>", "setup", "pgp export private | import FILE | delete", "security export TRACKING_ID [--output FILE]", "token - Show masked server.token (`adm_` plus its last 4 characters)", "scheduler list | show <id> | history <id> - Read-only scheduled task and history views", "config show - Print merged configuration with source; secrets are masked"} {
+	for _, subcommand := range []string{"backup [file]", "backup test [file]", "restore [file]", "update [cmd]", "mode <mode>", "setup", "pgp export private | import FILE | delete", "security export TRACKING_ID [--output FILE]", "token - Show masked server.operator_token (`adm_` plus its last 4 characters)", "scheduler list | show <id> | history <id> - Read-only scheduled task and history views", "config show - Print merged configuration with source; secrets are masked"} {
 		if !strings.Contains(out, subcommand) {
 			t.Fatalf("--maintenance help does not document %q: %q", subcommand, out)
 		}

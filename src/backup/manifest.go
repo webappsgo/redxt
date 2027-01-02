@@ -93,9 +93,9 @@ func collectEntries(p paths.Paths, opts CollectOptions) (entries []fileEntry, co
 	entries = append(entries, fileEntry{Name: "server.yml", Data: cfgBytes, Mode: 0o600, ModTime: fileModTime(p.ConfigFile)})
 	contents = append(contents, "server.yml")
 	connectionTLS := []string{
-		savedConfig.Server.Database.SSLCA, savedConfig.Server.Database.SSLCert, savedConfig.Server.Database.SSLKey,
-		savedConfig.Server.Cache.TLSCA, savedConfig.Server.Cache.TLSCert, savedConfig.Server.Cache.TLSKey,
-		savedConfig.Logs.Syslog.TLSCAFile, savedConfig.Logs.Syslog.TLSClientCert, savedConfig.Logs.Syslog.TLSClientKey,
+		savedConfig.DB.TLS.CA, savedConfig.DB.TLS.Cert, savedConfig.DB.TLS.Key,
+		savedConfig.DB.Cache.TLS.CA, savedConfig.DB.Cache.TLS.Cert, savedConfig.DB.Cache.TLS.Key,
+		savedConfig.Logs.Syslog.TLS.CA, savedConfig.Logs.Syslog.TLS.Cert, savedConfig.Logs.Syslog.TLS.Key,
 	}
 	seenTLS := make(map[string]struct{})
 	for _, name := range connectionTLS {
@@ -146,9 +146,6 @@ func collectEntries(p paths.Paths, opts CollectOptions) (entries []fileEntry, co
 	}
 
 	dropInDir := filepath.Join(p.Config, "server.d")
-	if _, err := os.Lstat(dropInDir); os.IsNotExist(err) {
-		dropInDir = filepath.Join(p.Config, "yaml.d")
-	}
 	for _, area := range []struct{ dir, prefix string }{
 		{dir: dropInDir, prefix: "server.d/"},
 		{dir: filepath.Join(p.Data, "assets"), prefix: "assets/"},
@@ -229,8 +226,8 @@ func collectEntries(p paths.Paths, opts CollectOptions) (entries []fileEntry, co
 		path string
 		name string
 	}{
-		{savedConfig.Server.SSL.Cert, "ssl-external/cert"},
-		{savedConfig.Server.SSL.Key, "ssl-external/key"},
+		{savedConfig.SSL.Cert, "ssl-external/cert"},
+		{savedConfig.SSL.Key, "ssl-external/key"},
 	} {
 		if external.path == "" || isWithin(p.SSL, external.path) {
 			continue
@@ -349,7 +346,7 @@ func operatorTokenFromYAML(data []byte) (string, error) {
 		return "", nil
 	}
 	if node.Kind != yaml.ScalarNode {
-		return "", fmt.Errorf("server.token must be a scalar")
+		return "", fmt.Errorf("server.operator_token must be a scalar")
 	}
 	return node.Value, nil
 }
@@ -414,8 +411,7 @@ func rewriteExternalSSLPaths(data []byte, cert, key string) ([]byte, error) {
 		return nil, fmt.Errorf("configuration root must be a mapping")
 	}
 	root := document.Content[0]
-	server := ensureYAMLMap(root, "server")
-	ssl := ensureYAMLMap(server, "ssl")
+	ssl := ensureYAMLMap(root, "ssl")
 	if cert != "" {
 		setYAMLScalar(ssl, "cert", cert)
 	}

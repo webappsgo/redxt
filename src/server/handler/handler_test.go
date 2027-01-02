@@ -49,6 +49,17 @@ func newTestServer(t *testing.T) *testServer {
 	if err = database.EnsureUsersSchema(context.Background(), db); err != nil {
 		t.Fatalf("EnsureUsersSchema: %v", err)
 	}
+	serverDB, err := database.OpenServer(config.Database{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenServer: %v", err)
+	}
+	t.Cleanup(func() { _ = serverDB.Close() })
+	if err = database.EnsureServerSchema(context.Background(), serverDB); err != nil {
+		t.Fatalf("EnsureServerSchema: %v", err)
+	}
+	if _, _, err := database.EnsureSecret(context.Background(), serverDB, security.SecretCSRF, security.GenerateSecret); err != nil {
+		t.Fatalf("EnsureSecret(CSRF): %v", err)
+	}
 
 	key, err := security.GenerateEncryptionKey()
 	if err != nil {
@@ -66,7 +77,7 @@ func newTestServer(t *testing.T) *testServer {
 	cfg.Server.Orgs.Enabled = true
 	cfg.Server.Orgs.Creation.Mode = "open"
 
-	svc, err := service.New(service.Options{Store: store.New(db), Config: cfg, Cipher: cipher, DataDir: t.TempDir()})
+	svc, err := service.New(service.Options{Store: store.New(db), ServerDB: serverDB, Config: cfg, Cipher: cipher, DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("service.New: %v", err)
 	}
@@ -118,7 +129,7 @@ func newTestServer(t *testing.T) *testServer {
 		IsPublicPath:       h.IsPublicPath,
 	})
 
-	return &testServer{handler: h, svc: svc, db: db, mux: auth(testMux), base: cfg.APIBasePath()}
+	return &testServer{handler: h, svc: svc, db: db, serverDB: serverDB, mux: auth(testMux), base: cfg.APIBasePath()}
 }
 
 // do performs one request against the mounted tree.
@@ -577,6 +588,9 @@ func TestCSRFCookieIsMintedOnAGetForm(t *testing.T) {
 	ts := newTestServer(t)
 
 	rec := ts.do(t, http.MethodGet, "/server/auth/login", nil)
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("login form Cache-Control = %q, want no-store", got)
+	}
 	var token string
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == middleware.DefaultCSRFCookie {
@@ -584,8 +598,8 @@ func TestCSRFCookieIsMintedOnAGetForm(t *testing.T) {
 			if c.HttpOnly {
 				t.Error("csrf cookie is not readable by the form client")
 			}
-			if c.SameSite != http.SameSiteStrictMode {
-				t.Error("csrf cookie is not SameSite=Strict")
+			if c.SameSite != http.SameSiteLaxMode {
+				t.Error("csrf cookie is not SameSite=Lax")
 			}
 		}
 	}
@@ -597,21 +611,46 @@ func TestCSRFCookieIsMintedOnAGetForm(t *testing.T) {
 	}
 }
 
-func TestCSRFCookieSecureFollowsServerCSRFPolicy(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		setting string
-		https   bool
-		want    bool
+func TestRenderCSRFFailureNegotiatesLocalizedResponses(t *testing.T) {
+	ts := newTestServer(t)
+	for _, tc := range []struct {
+		name        string
+		accept      string
+		contentType string
+		want        []string
 	}{
-		{name: "auto on trusted HTTPS", setting: "auto", https: true, want: true},
-		{name: "auto on HTTP", setting: "auto", https: false, want: false},
-		{name: "forced secure", setting: "true", https: false, want: true},
-		{name: "forced insecure", setting: "false", https: true, want: false},
+		{name: "html", accept: "text/html", contentType: "text/html; charset=utf-8", want: []string{"403 Forbidden", "Reload the page and submit again.", `href="/server/auth/login"`, `href="/"`}},
+		{name: "text", accept: "text/plain", contentType: "text/plain; charset=utf-8", want: []string{"CSRF token validation failed"}},
+		{name: "json", accept: "application/json", contentType: "application/json", want: []string{`"error": "CSRF_FAILED"`, "CSRF token validation failed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/server/auth/login", nil)
+			req.Header.Set("Accept", tc.accept)
+			rec := httptest.NewRecorder()
+			ts.handler.RenderCSRFFailure(rec, req)
+			if rec.Code != http.StatusForbidden || rec.Header().Get("Content-Type") != tc.contentType || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("response headers/status = %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Cache-Control"))
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(rec.Body.String(), want) {
+					t.Errorf("response missing %q: %s", want, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestCSRFCookieSecureFollowsTrustedRequestScheme(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		https bool
+		want  bool
+	}{
+		{name: "trusted HTTPS", https: true, want: true},
+		{name: "HTTP", https: false, want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ts := newTestServer(t)
-			ts.handler.config.Server.CSRF.Secure = test.setting
 			ts.handler.isHTTPS = func(*http.Request) bool { return test.https }
 			rec := ts.do(t, http.MethodGet, "/server/auth/login", nil)
 			for _, cookie := range rec.Result().Cookies() {

@@ -2,44 +2,11 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
-	"github.com/webappsgo/redxt/src/database"
 	"github.com/webappsgo/redxt/src/server/model"
 )
-
-func TestLegacyDomainAuditRowsAreCopiedWithNameSnapshot(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	owner := makeUser(t, s, "legacy-domain-owner", "legacy-domain-owner@example.test")
-	org := makeOrg(t, s, "legacy-domain-org", owner.ID)
-	domain, err := s.CreateDomain(ctx, model.Domain{
-		OrgID: org.ID, Name: "legacy.example.test", VerificationToken: "verify-token",
-	})
-	if err != nil {
-		t.Fatalf("CreateDomain: %v", err)
-	}
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO custom_domain_audit (domain_id, event, actor_type, actor_id, details)
-		 VALUES (?, ?, ?, ?, '{}')`, domain.ID, EventDomainAdded, model.ActorUser, owner.ID); err != nil {
-		t.Fatalf("insert legacy audit row: %v", err)
-	}
-	if err := database.EnsureUsersSchema(ctx, s.db); err != nil {
-		t.Fatalf("EnsureUsersSchema: %v", err)
-	}
-	var savedID sql.NullInt64
-	var name, action string
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT domain_id, domain_name, action FROM custom_domain_audit_history WHERE legacy_id = 1`,
-	).Scan(&savedID, &name, &action); err != nil {
-		t.Fatalf("read migrated audit row: %v", err)
-	}
-	if !savedID.Valid || savedID.Int64 != domain.ID || name != domain.Name || action != EventDomainAdded {
-		t.Fatalf("migrated audit = (%v, %q, %q)", savedID, name, action)
-	}
-}
 
 func TestListExpiredUnverifiedDomainsFiltersByStatusAndExpiry(t *testing.T) {
 	s := newTestStore(t)

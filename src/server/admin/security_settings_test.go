@@ -27,10 +27,10 @@ func TestSecurityAuthPageRequiresAdminAndRendersSettings(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	response = httptest.NewRecorder()
 	web.ServeHTTP(response, req)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `name="min_length"`) || !strings.Contains(response.Body.String(), `name="permanent_lock_attempts"`) || !strings.Contains(response.Body.String(), `name="session.admin.idle_timeout"`) || !strings.Contains(response.Body.String(), `name="session.user.idle_timeout"`) || !strings.Contains(response.Body.String(), `name="session.extend_on_activity" value="1" checked`) || !strings.Contains(response.Body.String(), `name="mfa.enabled"`) || !strings.Contains(response.Body.String(), `name="mfa.methods" value="totp" checked`) {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `name="security.password.min_length"`) || !strings.Contains(response.Body.String(), `name="security.account_lockout.permanent.attempts"`) || !strings.Contains(response.Body.String(), `name="session.admin.idle_timeout"`) || !strings.Contains(response.Body.String(), `name="session.user.idle_timeout"`) || !strings.Contains(response.Body.String(), `name="session.extend_on_activity" value="1" checked`) || !strings.Contains(response.Body.String(), `name="mfa.enabled"`) || !strings.Contains(response.Body.String(), `name="mfa.methods" value="totp" checked`) {
 		t.Fatalf("authorized security settings response = %d, body %s", response.Code, response.Body.String())
 	}
-	for _, name := range []string{"require_uppercase", "require_lowercase", "require_number", "require_special", "session.extend_on_activity", "mfa.enabled"} {
+	for _, name := range []string{"security.password.require_uppercase", "security.password.require_lowercase", "security.password.require_number", "security.password.require_special", "session.extend_on_activity", "mfa.enabled"} {
 		hidden := strings.Index(response.Body.String(), `type="hidden" name="`+name+`" value="0"`)
 		checkbox := strings.Index(response.Body.String(), `type="checkbox" name="`+name+`"`)
 		if hidden < 0 || checkbox < 0 || hidden > checkbox {
@@ -85,22 +85,21 @@ func TestSecurityAuthPageSavesSessionIdleTimeoutsWithoutJavaScript(t *testing.T)
 	}
 	csrf := page.Body.String()[csrfStart : csrfStart+csrfEnd]
 	form := url.Values{
-		"csrf_token":                 {csrf},
-		"min_length":                 {"8"},
-		"max_age_days":               {"0"},
-		"history_count":              {"0"},
-		"soft_lock_attempts":         {"5"},
-		"soft_lock_window":           {"15m"},
-		"soft_lock_duration":         {"15m"},
-		"hard_lock_attempts":         {"10"},
-		"hard_lock_window":           {"1h"},
-		"hard_lock_duration":         {"1h"},
-		"permanent_lock_attempts":    {"15"},
-		"permanent_lock_window":      {"24h"},
-		"session.admin.idle_timeout": {"2h"},
-		"session.user.idle_timeout":  {"3h"},
-		"mfa.enabled":                {"1"},
-		"mfa.methods":                {"passkey"},
+		"csrf_token":                                  {csrf},
+		"security.password.min_length":                {"8"},
+		"security.password.max_age":                   {"0"},
+		"security.password.history":                   {"0"},
+		"security.account_lockout.soft.attempts":      {"5"},
+		"security.account_lockout.soft.duration":      {"15m"},
+		"security.account_lockout.hard.attempts":      {"10"},
+		"security.account_lockout.hard.duration":      {"1h"},
+		"security.account_lockout.permanent.attempts": {"15"},
+		"session.admin.expiry":                        {"30d"},
+		"session.admin.idle_timeout":                  {"2h"},
+		"session.user.expiry":                         {"7d"},
+		"session.user.idle_timeout":                   {"3h"},
+		"mfa.enabled":                                 {"1"},
+		"mfa.methods":                                 {"passkey"},
 	}
 	postRequest := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/security/auth", strings.NewReader(form.Encode()))
 	postRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -137,12 +136,12 @@ func TestSecurityAuthAPIReadsPatchesAndAuditsSettings(t *testing.T) {
 		return response
 	}
 	read := request(http.MethodGet, "")
-	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"min_length": 8`) || !strings.Contains(read.Body.String(), `"soft_lock_window": "15m0s"`) || strings.Count(read.Body.String(), `"idle_timeout": "24h0m0s"`) != 2 || !strings.Contains(read.Body.String(), `"extend_on_activity": true`) {
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"min_length": 8`) || !strings.Contains(read.Body.String(), `"attempts": 5`) || !strings.Contains(read.Body.String(), `"duration": "15m0s"`) || strings.Count(read.Body.String(), `"idle_timeout": "24h0m0s"`) != 2 || !strings.Contains(read.Body.String(), `"extend_on_activity": true`) {
 		t.Fatalf("GET security auth = %d, body %s", read.Code, read.Body.String())
 	}
-	patch := `{"password":{"min_length":14,"require_uppercase":true},"account_lockout":{"soft_lock_attempts":6,"hard_lock_attempts":11,"permanent_lock_attempts":16,"soft_lock_window":"20m","soft_lock_duration":"20m"},"session":{"admin":{"idle_timeout":"2h"},"user":{"idle_timeout":"3h"},"extend_on_activity":false},"mfa":{"enabled":true,"methods":["totp","passkey"]}}`
+	patch := `{"password":{"min_length":14,"require_uppercase":true},"account_lockout":{"soft":{"attempts":6,"duration":"20m"},"hard":{"attempts":11,"duration":"1h"},"permanent":{"attempts":16}},"session":{"admin":{"expiry":"31d","idle_timeout":"2h"},"user":{"expiry":"8d","idle_timeout":"3h"},"extend_on_activity":false},"mfa":{"enabled":true,"methods":["totp","passkey"]}}`
 	updated := request(http.MethodPatch, patch)
-	if updated.Code != http.StatusOK || h.config.Server.Security.Password.MinLength != 14 || !h.config.Server.Security.Password.RequireUppercase || h.config.Server.Security.AccountLockout.SoftLockAttempts != 6 || h.config.Server.Session.Admin.IdleTimeout.Duration() != 2*time.Hour || h.config.Server.Session.User.IdleTimeout.Duration() != 3*time.Hour || h.config.Server.Session.ExtendOnActivity || !h.config.Server.Security.MFA.Enabled || strings.Join(h.config.Server.Security.MFA.Methods, ",") != "totp,passkey" || event != "security.auth.settings_updated" {
+	if updated.Code != http.StatusOK || h.config.Server.Security.Password.MinLength != 14 || !h.config.Server.Security.Password.RequireUppercase || h.config.Server.Security.AccountLockout.Soft.Attempts != 6 || h.config.Server.Session.Admin.IdleTimeout.Duration() != 2*time.Hour || h.config.Server.Session.User.IdleTimeout.Duration() != 3*time.Hour || h.config.Server.Session.ExtendOnActivity || !h.config.Server.Security.MFA.Enabled || strings.Join(h.config.Server.Security.MFA.Methods, ",") != "totp,passkey" || event != "security.auth.settings_updated" {
 		t.Fatalf("PATCH security auth = %d, password=%+v lockout=%+v audit=%q body=%s", updated.Code, h.config.Server.Security.Password, h.config.Server.Security.AccountLockout, event, updated.Body.String())
 	}
 	invalid := request(http.MethodPatch, `{"password":{"min_length":7}}`)
@@ -153,7 +152,7 @@ func TestSecurityAuthAPIReadsPatchesAndAuditsSettings(t *testing.T) {
 	if unknown.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("unknown field status = %d, body %s", unknown.Code, unknown.Body.String())
 	}
-	invalidSession := request(http.MethodPatch, `{"session":{"admin":{"idle_timeout":"31d"}}}`)
+	invalidSession := request(http.MethodPatch, `{"session":{"admin":{"idle_timeout":"32d"}}}`)
 	if invalidSession.Code != http.StatusUnprocessableEntity || h.config.Server.Session.Admin.IdleTimeout.Duration() != 2*time.Hour {
 		t.Fatalf("invalid session timeout status = %d, value=%s body=%s", invalidSession.Code, h.config.Server.Session.Admin.IdleTimeout, invalidSession.Body.String())
 	}
@@ -181,42 +180,43 @@ func TestSecuritySettingsAPIUsesItsOwnWhitelist(t *testing.T) {
 		return response
 	}
 	read := request(http.MethodGet, "")
-	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"settings"`) || !strings.Contains(read.Body.String(), `"limit"`) || !strings.Contains(read.Body.String(), `"soft_lock_duration": 900`) || !strings.Contains(read.Body.String(), `"strict"`) || !strings.Contains(read.Body.String(), `"auth_failures"`) || !strings.Contains(read.Body.String(), `"file_upload"`) {
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"settings"`) || !strings.Contains(read.Body.String(), `"limit"`) || !strings.Contains(read.Body.String(), `"duration": "15m0s"`) || !strings.Contains(read.Body.String(), `"auth_failures"`) || !strings.Contains(read.Body.String(), `"upload"`) || !strings.Contains(read.Body.String(), `"max_age": "2y"`) {
 		t.Fatalf("GET security settings = %d, body %s", read.Code, read.Body.String())
 	}
-	if strings.Contains(read.Body.String(), `"rate_limit_per_minute"`) || strings.Contains(read.Body.String(), `"nel_enabled"`) {
+	if strings.Contains(read.Body.String(), `"rate_limit_per_minute"`) || strings.Contains(read.Body.String(), `"nel_enabled"`) || strings.Contains(read.Body.String(), `"timeout"`) || strings.Contains(read.Body.String(), `"max_body_size"`) || strings.Contains(read.Body.String(), `"reports"`) {
 		t.Fatalf("browser report settings leaked into the security settings whitelist: %s", read.Body.String())
 	}
-	updated := request(http.MethodPatch, `{"limit":{"read":{"requests":240,"window":30},"strict":{"requests":15,"window":600},"auth_failures":{"requests":7,"window":1200,"prefix_requests":25,"global_requests":1100},"file_upload":{"requests":12,"window":7200}},"web":{"cors":"","csp":{"enabled":false},"hsts":{"max_age_seconds":3600}},"security":{"account_lockout":{"soft_lock_duration":1200},"ip_block":{"first_duration":7200}}}`)
-	if updated.Code != http.StatusOK || h.config.Server.RateLimit.Read.Requests != 240 || time.Duration(h.config.Server.RateLimit.Read.Window).Seconds() != 30 || h.config.Limit.Strict.Requests != 15 || h.config.Limit.Strict.Window != 600 || h.config.Limit.AuthFailures.Requests != 7 || h.config.Limit.AuthFailures.Window != 1200 || h.config.Limit.AuthFailures.PrefixRequests != 25 || h.config.Limit.AuthFailures.GlobalRequests != 1100 || h.config.Server.RateLimit.Auth.Login.Requests != 7 || h.config.Limit.FileUpload.Requests != 12 || h.config.Limit.FileUpload.Window != 7200 || h.config.Web.HSTS.MaxAge != 3600 || h.config.Web.CSP.Enabled || h.config.Web.CORS != "" || time.Duration(h.config.Server.Security.AccountLockout.SoftLockDuration).Seconds() != 1200 || time.Duration(h.config.Server.Security.IPBlock.FirstDuration).Seconds() != 7200 {
+	updated := request(http.MethodPatch, `{"limit":{"rate":{"read":{"requests":240},"write":{"requests":10},"health":{"requests":120},"token_ops":{"requests":10},"auth_failures":{"per_ip":7},"upload":{"requests":12},"per_client_max":240}},"web":{"cors":"","csp":{"mode":"off"},"hsts":{"max_age":"1h"}},"security":{"account_lockout":{"soft":{"duration":"20m"}},"ip_block":{"first_duration":7200}}}`)
+	if updated.Code != http.StatusOK || h.config.Limit.Rate.Read.Requests != 240 || h.config.Limit.Rate.AuthFailures.PerIP != 7 || h.config.Limit.Rate.Upload.Requests != 12 || h.config.Web.HSTS.MaxAge != 3600 || !h.config.Web.HSTS.Enabled || h.config.Web.CSP.Mode != "off" || h.config.Web.CORS != "" || h.config.Server.Security.AccountLockout.Soft.Duration.Duration() != 20*time.Minute || time.Duration(h.config.Server.Security.IPBlock.FirstDuration).Seconds() != 7200 {
 		t.Fatalf("PATCH security settings = %d, limit=%+v HSTS=%+v body=%s", updated.Code, h.config.Server.RateLimit.Read, h.config.Web.HSTS, updated.Body.String())
 	}
 	persisted, err := os.ReadFile(h.config.Path())
 	if err != nil {
 		t.Fatalf("read persisted settings: %v", err)
 	}
-	if !strings.Contains(string(persisted), "limit:") || !strings.Contains(string(persisted), "requests: 240") || strings.Contains(string(persisted), "rate_limit:") {
+	if !strings.Contains(string(persisted), "limit:") || !strings.Contains(string(persisted), "rate:") || !strings.Contains(string(persisted), "requests: 240") || strings.Contains(string(persisted), "rate_limit:") {
 		t.Fatalf("settings were not persisted under the canonical limit.* tree:\n%s", persisted)
 	}
 	unknown := request(http.MethodPatch, `{"limit":{"unknown":1}}`)
 	if unknown.Code != http.StatusBadRequest {
 		t.Fatalf("unknown setting status = %d, body %s", unknown.Code, unknown.Body.String())
 	}
-	invalid := request(http.MethodPatch, `{"limit":{"read":{"requests":300,"window":86401}}}`)
-	if invalid.Code != http.StatusUnprocessableEntity || h.config.Server.RateLimit.Read.Requests != 240 {
+	invalid := request(http.MethodPatch, `{"limit":{"rate":{"read":{"requests":0}}}}`)
+	if invalid.Code != http.StatusUnprocessableEntity || h.config.Limit.Rate.Read.Requests != 240 {
 		t.Fatalf("invalid setting status = %d, body %s", invalid.Code, invalid.Body.String())
 	}
 	invalidCORS := request(http.MethodPatch, `{"web":{"cors":"https://example.test/path"}}`)
 	if invalidCORS.Code != http.StatusUnprocessableEntity || h.config.Web.CORS != "" {
 		t.Fatalf("invalid CORS setting status = %d, cors=%q body=%s", invalidCORS.Code, h.config.Web.CORS, invalidCORS.Body.String())
 	}
-	invalidStrict := request(http.MethodPatch, `{"limit":{"strict":{"window":86401}}}`)
-	if invalidStrict.Code != http.StatusUnprocessableEntity || h.config.Limit.Strict.Window != 600 {
-		t.Fatalf("invalid strict window status = %d, window=%d body=%s", invalidStrict.Code, h.config.Limit.Strict.Window, invalidStrict.Body.String())
-	}
-	unsupportedReports := request(http.MethodPatch, `{"web":{"reports":{"rate_limit_per_minute":120}}}`)
+
+	unsupportedReports := request(http.MethodPatch, `{"security":{"reports":{"retention":"180d"}}}`)
 	if unsupportedReports.Code != http.StatusBadRequest {
-		t.Fatalf("browser report settings must remain outside the security settings whitelist: status=%d body=%s", unsupportedReports.Code, unsupportedReports.Body.String())
+		t.Fatalf("security report retention must remain outside the security settings whitelist: status=%d body=%s", unsupportedReports.Code, unsupportedReports.Body.String())
+	}
+	legacyHSTS := request(http.MethodPatch, `{"web":{"hsts":{"max_age_seconds":3600}}}`)
+	if legacyHSTS.Code != http.StatusBadRequest {
+		t.Fatalf("noncanonical HSTS key must be rejected: status=%d body=%s", legacyHSTS.Code, legacyHSTS.Body.String())
 	}
 }
 
@@ -229,8 +229,7 @@ func TestSecuritySettingsAPIErrorContract(t *testing.T) {
 	h.config.Server.Token = operatorToken
 	api := jsonAPIForTest(h)
 	base := h.config.APIBasePath() + h.config.AdminBasePath() + "/security/settings"
-	initialRequests := h.config.Server.RateLimit.Read.Requests
-	initialWindow := h.config.Server.RateLimit.Read.Window
+	initialRequests := h.config.Limit.Rate.Read.Requests
 	request := func(body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPatch, base, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+operatorToken)
@@ -247,8 +246,8 @@ func TestSecuritySettingsAPIErrorContract(t *testing.T) {
 		{name: "malformed JSON", body: `{"limit":`, want: http.StatusBadRequest},
 		{name: "multiple JSON values", body: `{} {}`, want: http.StatusBadRequest},
 		{name: "unknown key", body: `{"limit":{"other":1}}`, want: http.StatusBadRequest},
-		{name: "wrong value type", body: `{"limit":{"read":{"requests":"240"}}}`, want: http.StatusUnprocessableEntity},
-		{name: "out of range value", body: `{"limit":{"read":{"requests":240,"window":86401}}}`, want: http.StatusUnprocessableEntity},
+		{name: "wrong value type", body: `{"limit":{"rate":{"read":{"requests":"240"}}}}`, want: http.StatusUnprocessableEntity},
+		{name: "out of range value", body: `{"limit":{"rate":{"read":{"requests":0}}}}`, want: http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := request(tc.body)
@@ -258,8 +257,8 @@ func TestSecuritySettingsAPIErrorContract(t *testing.T) {
 			if !strings.Contains(response.Body.String(), `"error"`) {
 				t.Fatalf("PATCH response lacks the standard error envelope: %s", response.Body.String())
 			}
-			if h.config.Server.RateLimit.Read.Requests != initialRequests || h.config.Server.RateLimit.Read.Window != initialWindow {
-				t.Fatalf("failed PATCH changed rate limits: %+v", h.config.Server.RateLimit.Read)
+			if h.config.Limit.Rate.Read.Requests != initialRequests {
+				t.Fatalf("failed PATCH changed rate limits: %+v", h.config.Limit.Rate.Read)
 			}
 		})
 	}
@@ -278,9 +277,14 @@ func TestSecuritySettingsPageRendersTheDocumentedKeys(t *testing.T) {
 	response = httptest.NewRecorder()
 	h.Web().ServeHTTP(response, request)
 	body := response.Body.String()
-	for _, key := range []string{"server.admin_path", "limit.read.requests", "limit.health.window", "limit.strict.requests", "limit.strict.window", "limit.auth_failures.requests", "limit.auth_failures.window", "limit.auth_failures.prefix_requests", "limit.auth_failures.global_requests", "limit.file_upload.requests", "limit.file_upload.window", "web.cors", "web.csp.enabled", "web.hsts.max_age_seconds", "security.account_lockout.soft_lock_duration", "security.ip_block.max_duration"} {
+	for _, key := range []string{"server.admin_path", "limit.rate.read.requests", "limit.rate.write.requests", "limit.rate.health.requests", "limit.rate.token_ops.requests", "limit.rate.auth_failures.per_ip", "limit.rate.upload.requests", "limit.rate.per_client_max", "web.cors", "web.csp.mode", "web.hsts.max_age", "security.account_lockout.soft.duration", "security.ip_block.max_duration"} {
 		if response.Code != http.StatusOK || !strings.Contains(body, `name="`+key+`"`) {
 			t.Fatalf("settings page missing %q: status %d body %s", key, response.Code, body)
+		}
+	}
+	for _, key := range []string{"limit.timeout.read", "limit.timeout.write", "web.hsts.enabled", "web.hsts.max_age_seconds", "security.ip_block.escalation", "security.reports.retention"} {
+		if strings.Contains(body, `name="`+key+`"`) {
+			t.Fatalf("settings page includes key outside the PART 17 whitelist %q", key)
 		}
 	}
 	if !strings.Contains(body, `<form method="post"`) || !strings.Contains(body, `action="`+h.config.AdminBasePath()+`/security/settings"`) {
@@ -293,37 +297,33 @@ func TestSecuritySettingsPagePostsDottedFields(t *testing.T) {
 	session := createAdmin(t, svc, setupToken)
 	lock := h.config.Server.Security.AccountLockout
 	values := url.Values{
-		"server.admin_path":   {h.config.Server.AdminPath},
-		"limit.read.requests": {"240"}, "limit.read.window": {"60"},
-		"limit.write.requests": {"10"}, "limit.write.window": {"60"},
-		"limit.health.requests": {"120"}, "limit.health.window": {"60"}, "limit.global_burst": {"240"},
-		"limit.strict.requests": {"12"}, "limit.strict.window": {"600"},
-		"limit.auth_failures.requests": {"7"}, "limit.auth_failures.window": {"1200"}, "limit.auth_failures.prefix_requests": {"22"}, "limit.auth_failures.global_requests": {"900"},
-		"limit.file_upload.requests": {"15"}, "limit.file_upload.window": {"7200"},
-	"web.cors": {h.config.Web.CORS}, "web.csp.enabled": {"false"}, "web.hsts.enabled": {"false"}, "web.hsts.max_age_seconds": {"63072000"},
-		"security.account_lockout.soft_lock_attempts": {strconv.Itoa(lock.SoftLockAttempts)}, "security.account_lockout.soft_lock_window": {"900"}, "security.account_lockout.soft_lock_duration": {"900"},
-		"security.account_lockout.hard_lock_attempts": {strconv.Itoa(lock.HardLockAttempts)}, "security.account_lockout.hard_lock_window": {"3600"}, "security.account_lockout.hard_lock_duration": {"3600"},
-		"security.account_lockout.permanent_lock_attempts": {strconv.Itoa(lock.PermanentLockAttempts)}, "security.account_lockout.permanent_lock_window": {"86400"},
-		"security.ip_block.enabled": {"false"}, "security.ip_block.escalation": {"true"},
-		"security.ip_block.first_duration": {"3600"}, "security.ip_block.max_duration": {"604800"},
+		"server.admin_path":        {h.config.Server.AdminPath},
+		"limit.rate.read.requests": {"240"}, "limit.rate.write.requests": {"10"}, "limit.rate.health.requests": {"120"},
+		"limit.rate.token_ops.requests": {"10"}, "limit.rate.auth_failures.per_ip": {"7"}, "limit.rate.upload.requests": {"15"}, "limit.rate.per_client_max": {"240"},
+		"web.cors": {h.config.Web.CORS}, "web.csp.mode": {"off"}, "web.hsts.max_age": {"0"},
+		"security.account_lockout.soft.attempts": {strconv.Itoa(lock.Soft.Attempts)}, "security.account_lockout.soft.duration": {lock.Soft.Duration.String()},
+		"security.account_lockout.hard.attempts": {strconv.Itoa(lock.Hard.Attempts)}, "security.account_lockout.hard.duration": {lock.Hard.Duration.String()},
+		"security.account_lockout.permanent.attempts": {strconv.Itoa(lock.Permanent.Attempts)},
+		"security.ip_block.enabled":                   {"false"},
+		"security.ip_block.first_duration":            {"3600"}, "security.ip_block.max_duration": {"604800"},
 	}
 	request := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/security/settings", strings.NewReader(values.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	response := httptest.NewRecorder()
 	h.Web().ServeHTTP(response, request)
-	if response.Code != http.StatusSeeOther || h.config.Server.RateLimit.Read.Requests != 240 || h.config.Limit.Strict.Requests != 12 || h.config.Limit.Strict.Window != 600 || h.config.Limit.AuthFailures.Requests != 7 || h.config.Limit.AuthFailures.Window != 1200 || h.config.Limit.AuthFailures.PrefixRequests != 22 || h.config.Limit.AuthFailures.GlobalRequests != 900 || h.config.Limit.FileUpload.Requests != 15 || h.config.Limit.FileUpload.Window != 7200 || h.config.Web.CSP.Enabled || h.config.Web.HSTS.Enabled || h.config.Server.Security.IPBlock.Enabled {
-		t.Fatalf("POST settings = %d, requests=%d, CSP=%v HSTS=%v IPBlock=%v location=%q body=%s", response.Code, h.config.Server.RateLimit.Read.Requests, h.config.Web.CSP.Enabled, h.config.Web.HSTS.Enabled, h.config.Server.Security.IPBlock.Enabled, response.Header().Get("Location"), response.Body.String())
+	if response.Code != http.StatusSeeOther || h.config.Limit.Rate.Read.Requests != 240 || h.config.Limit.Rate.Upload.Requests != 15 || h.config.Web.CSP.Mode != "off" || h.config.Web.HSTS.Enabled || h.config.Web.HSTS.MaxAge != 0 || h.config.Server.Security.IPBlock.Enabled {
+		t.Fatalf("POST settings = %d, rates=%+v CSP=%s HSTS=%v IPBlock=%v location=%q body=%s", response.Code, h.config.Limit.Rate, h.config.Web.CSP.Mode, h.config.Web.HSTS.Enabled, h.config.Server.Security.IPBlock.Enabled, response.Header().Get("Location"), response.Body.String())
 	}
 	invalidValues := values.Clone()
-	invalidValues.Set("limit.read.window", "86401")
+	invalidValues.Set("limit.rate.read.requests", "0")
 	invalidRequest := httptest.NewRequest(http.MethodPost, h.config.AdminBasePath()+"/security/settings", strings.NewReader(invalidValues.Encode()))
 	invalidRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	invalidRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	invalidResponse := httptest.NewRecorder()
 	h.Web().ServeHTTP(invalidResponse, invalidRequest)
-	if invalidResponse.Code != http.StatusUnprocessableEntity || !strings.Contains(invalidResponse.Body.String(), `name="limit.read.window" aria-invalid="true" aria-describedby="limit-read-window-error"`) || !strings.Contains(invalidResponse.Body.String(), `id="limit-read-window-error" class="form-group-error" role="alert"`) {
-		t.Fatalf("invalid window form response = %d, missing field-specific error: %s", invalidResponse.Code, invalidResponse.Body.String())
+	if invalidResponse.Code != http.StatusUnprocessableEntity || !strings.Contains(invalidResponse.Body.String(), `name="limit.rate.read.requests"`) {
+		t.Fatalf("invalid rate form response = %d, missing field-specific error: %s", invalidResponse.Code, invalidResponse.Body.String())
 	}
 }
 
@@ -351,5 +351,10 @@ func TestAdminPathChangesRebuildWebAndAPIRoutes(t *testing.T) {
 	api.ServeHTTP(apiResponse, apiRequest)
 	if apiResponse.Code != http.StatusOK || !strings.Contains(apiResponse.Body.String(), `"settings"`) {
 		t.Fatalf("API route after admin path change = %d, body %s", apiResponse.Code, apiResponse.Body.String())
+	}
+	for _, route := range h.routeRegistry.Routes() {
+		if strings.HasPrefix(route.Path, h.config.APIBasePath()+"/server/administration/") {
+			t.Errorf("retired admin API route remains in registry: %s %s", route.Method, route.Path)
+		}
 	}
 }

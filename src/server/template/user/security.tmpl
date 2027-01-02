@@ -4,7 +4,7 @@
 
 <h3>{{t "auth.password"}}</h3>
 <form method="post" action="{{.Base}}/users/security/password">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.current_password"}}
     <input type="password" name="current_password" autocomplete="current-password" required>
   </label>
@@ -17,7 +17,7 @@
 <h3>{{t "public.pages.two_factor_auth"}}</h3>
 {{if .Data.TwoFactorEnabled}}
 <form method="post" action="{{.Base}}/users/security/recovery/regenerate">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.current_password"}}
     <input type="password" name="current_password" autocomplete="current-password" required>
   </label>
@@ -27,7 +27,7 @@
   <button type="submit">{{t "public.pages.recovery_keys"}}</button>
 </form>
 <form method="post" action="{{.Base}}/users/security/2fa/disable">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "auth.password"}}
     <input type="password" name="password" autocomplete="current-password" required>
   </label>
@@ -35,7 +35,7 @@
 </form>
 {{else}}
 <form method="post" action="{{.Base}}/users/security/2fa/start">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.current_password"}}
     <input type="password" name="current_password" autocomplete="current-password" required>
   </label>
@@ -45,7 +45,7 @@
 
 <h3>{{t "public.pages.passkeys"}}</h3>
 <form id="passkey-registration" method="post" action="{{.Base}}/users/security/passkeys/registration/start" data-complete="{{.Base}}/users/security/passkeys/registration/complete" data-ack="{{.Base}}/users/security/recovery-keys/ack" data-error="{{t "public.pages.passkey_error"}}" data-unsupported="{{t "public.pages.passkey_browser_unsupported"}}" data-recovery-notice="{{t "public.pages.passkey_recovery_notice"}}" data-recovery-saved="{{t "public.pages.recovery_keys_saved"}}" data-continue="{{t "public.pages.save_recovery_keys"}}">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.passkey_name"}}
     <input type="text" name="name" minlength="1" maxlength="64" required autocomplete="off">
   </label>
@@ -66,7 +66,7 @@
     <td>{{if .LastUsedAtView.Display}}<time datetime="{{.LastUsedAtView.RFC3339}}">{{.LastUsedAtView.Display}}</time>{{else}}{{t "tokens.never"}}{{end}}</td>
     <td>
       <form method="post" action="{{$.Base}}/users/security/passkeys/{{.ID}}/revoke">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <label>{{t "public.pages.current_password"}}
           <input type="password" name="current_password" autocomplete="current-password" required>
         </label>
@@ -91,7 +91,7 @@
     <td><time datetime="{{.LastActiveView.RFC3339}}">{{.LastActiveView.Display}}</time></td>
     <td>
       <form method="post" action="{{$.Base}}/users/security/sessions/{{.ID}}/revoke">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <button type="submit">{{t "tokens.revoke"}}</button>
       </form>
     </td>
@@ -110,7 +110,7 @@
     <td>{{.Role}}</td>
     <td>
       <form method="post" action="{{$.Base}}/users/tokens/{{.ID}}/revoke">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <button type="submit">{{t "tokens.revoke"}}</button>
       </form>
     </td>
@@ -118,7 +118,7 @@
   {{end}}
 </table>
 <form method="post" action="{{.Base}}/users/tokens">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "tokens.name"}}
     <input type="text" name="name" required>
   </label>

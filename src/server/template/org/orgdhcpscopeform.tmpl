@@ -1,7 +1,7 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">Add a DHCP scope</h1></header>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/dhcp/scopes/add">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>Address family
     <select name="family" required>
       <option value="ipv4" {{if eq .Data.Family "ipv4"}}selected{{end}}>IPv4</option>

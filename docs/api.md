@@ -28,8 +28,8 @@ The shared health document reports `features.tor` and `features.i2p` with
 `enabled`, `running`, `state`, `status`, and `hostname` fields; I2P also
 reports its provider. `status` is always `disabled`, `starting`, `healthy`,
 or `unavailable`, while `state` carries the operator lifecycle value.
-The hostname is empty unless the matching `server.tor.expose` or
-`server.i2p.expose` setting is enabled; disabling exposure does not change
+The hostname is empty unless the matching `tor.publish_address` or
+`i2p.publish_address` setting is enabled; disabling exposure does not change
 the overlay health status.
 `checks.dns_listener` reports whether the configured Do53 service is bound.
 Unavailable overlays degrade health without taking down the clearnet server.
@@ -43,7 +43,7 @@ standard `{"ok":true,"data":{...}}` JSON envelope and return the same discovery
 document. The `data` object contains `api.current_version`, `name`,
 `version`, public `urls`, CLI and agent version maps, and their minimum
 versions. Onion and I2P addresses appear only when the corresponding
-`server.tor.expose` or `server.i2p.expose` setting is enabled. The endpoint
+`tor.publish_address` or `i2p.publish_address` setting is enabled. The endpoint
 does not publish configuration settings or a schema. It inventories
 operator-provisioned assets from `{data_dir}/cli/` (or
 `cli.binary_download.dir`) and publishes only files whose SHA-256 matches
@@ -123,7 +123,7 @@ always redirect with `303` and no response body. API save returns
 session, CSRF, and other credential cookies are never exported or imported.
 
 MCP help is also available as HTML at `GET /server/help/mcp`. Its project
-expansion is configured at `server.pages.help.mcp` in the merged configuration.
+expansion is configured at `page.help.mcp` in the merged configuration.
 
 MCP accepts only `POST` and requires `Authorization: Bearer ...` on every
 request. It has no session state or `initialize` handshake. Each request
@@ -134,7 +134,7 @@ supplies `MCP-Protocol-Version`, `Mcp-Method`, and the matching JSON-RPC
 the request's own public origin or an explicit CORS origin; a wildcard CORS
 default does not authorize MCP origins.
 
-The privacy response is derived from the effective `server.privacy`
+The privacy response is derived from the effective `privacy`
 configuration. The `ccpa` object is present only when
 `data.sold` is true and reports the current request's `ccpa_opt_out` cookie.
 The `content.data_usage` field switches between the built-in sold and not-sold
@@ -165,7 +165,7 @@ password or contact an administrator for a permanent lock.
 
 | Method | Path | Authentication | Purpose |
 |---|---|---|---|
-| GET, PATCH | `/api/{api_version}/server/{admin_path}/url/settings` | Bearer operator or Server Admin token; PATCH requires global scope | Read or update `server.public_origin` and URL-detection settings. GET returns writable values under `settings` and reports detected domains and the inferred wildcard. Invalid fields return `422` with the setting key. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/url/settings` | Bearer operator or Server Admin token; PATCH requires global scope | Read or update only `server.public_origin`. GET also returns readonly detected domains and the inferred wildcard. Unknown or readonly fields return `400`; an invalid origin returns `422` naming the setting. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl` | Bearer operator token or stored Server Admin token | Read or update SSL/TLS and ACME settings. DNS credential values are write-only. |
 | POST | `/api/{api_version}/server/{admin_path}/ssl/renew` | Global-scope Bearer operator or Server Admin token | Force renewal of managed ACME certificates. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/ssl/dns-credentials` | Bearer Server Admin token; PATCH requires global scope and `current_password` | Read credential names and set status, or update encrypted values. PATCH returns lego-reported missing or invalid variable names in `warnings`; values are never returned. |
@@ -205,10 +205,10 @@ password or contact an administrator for a permanent lock.
 | POST | `/api/{api_version}/server/{admin_path}/network/tor/vanity/apply` | Bearer operator or Server Admin token | Activate a saved vanity candidate. |
 | POST | `/api/{api_version}/server/{admin_path}/network/tor/import` | Bearer operator or Server Admin token | Import external Tor service keys. |
 | GET, PATCH | `/api/{api_version}/server/{admin_path}/branding` | Bearer operator or Server Admin token | Read or partially update branding, SEO, and UI settings. Image fields accept an HTTPS URL, a data URI, or a filename already under `{data_dir}/assets/`; multipart upload is handled by the web form. Invalid values return `422`; unknown keys return `400`. |
-| GET, PATCH | `/api/{api_version}/server/{admin_path}/announcements` | Bearer operator or Server Admin token | Read or replace `web.announcements` (`enabled` and the full `messages` list). Invalid or duplicate IDs, unsupported types, invalid times, or an end time not after the start return `422`. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/announcements` | Bearer operator or Server Admin token | Read or replace `announcements.messages` (the full message list; an empty list shows no banners). Invalid or duplicate IDs, unsupported types, invalid times, or an end time not after the start return `422`. |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Bearer token owned by that Server Admin | Read the caller's username, account email, and OpenPGP public key; other admins are not visible. |
 | PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Non-read-only Bearer token owned by that Server Admin | Update the caller's username or set/clear its validated OpenPGP public key. Username changes use the admin reserved-name and route-collision checks. |
-| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | Non-read-only Bearer token owned by that Server Admin | Change the caller's password after verifying `current_password`; `new_password` follows `server.security.password`. Existing browser sessions are revoked, the CSRF secret rotates, and the action is audited. |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | Non-read-only Bearer token owned by that Server Admin | Change the caller's password after verifying `current_password`; `new_password` follows `security.password`. Existing browser sessions are revoked, the CSRF secret rotates, and the action is audited. |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | Bearer token owned by that Server Admin | Read the default token's prefix and mask. |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | Global-scope Bearer token owned by that Server Admin | Replace the default token and return the new `adm_` value once. |
 | GET | `/api/{api_version}/server/{admin_path}/security/tokens` | Bearer operator or stored Server Admin token | List all token metadata, including whether an active token has reached the configured rotation reminder age; secrets and hashes are never returned. |
@@ -317,7 +317,10 @@ flow.
 | DELETE | `/api/{api_version}/orgs/{slug}/invites/{invite_id}` | Organization admin or owner | Revoke an invitation. |
 | GET | `/api/{api_version}/orgs/{slug}/audit` | Organization member | Read the organization audit history. |
 | GET | `/api/{api_version}/orgs/{slug}/tokens` | Organization member | List organization token metadata. |
+| POST | `/api/{api_version}/orgs/{slug}/tokens` | Organization token manager | Create an organization token and show its secret once. |
+| GET | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | Organization token manager | Read token metadata without returning the secret. |
 | DELETE | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | Organization admin or owner | Revoke an organization token. |
+| POST | `/api/{api_version}/orgs/{slug}/tokens/{token_id}/rotate` | Organization token manager | Replace a token secret in place and return the new secret once. |
 | GET, POST | `/api/{api_version}/orgs/{slug}/zones` | Organization member for GET; admin or owner for POST | List or create DNS zones. Creation returns a pending zone and a one-time `_verify.<zone>` TXT challenge. POST may include an organization-owned `template_id` and declared `variables` map; the template's records are validated and inserted atomically with the zone. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}` | Organization member | Read a DNS zone. |
 | GET | `/api/{api_version}/orgs/{slug}/zones/{zone_id}/dnssec` | Organization member | Read DNSSEC zone settings, public signing-key metadata, and SHA-256 DS records. |
@@ -380,7 +383,30 @@ route keeps its bytes and media type for every `Accept` value, and its `.txt`
 form is `404`. Health, GraphQL, Swagger, autodiscovery, and MCP retain their
 endpoint-specific response contracts.
 
+## Scheduler management
+
+Server Admins can list scheduled tasks, inspect one task, change its schedule,
+run it immediately, and enable or disable it through the bearer API. A global
+Server Admin API token is required for scheduler operations. Task history is
+returned newest first with `page` (default `1`) and `limit` (default `50`,
+maximum `100`).
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/{api_version}/server/{admin_path}/scheduler` | List registered tasks and current execution state. |
+| GET, PATCH | `/api/{api_version}/server/{admin_path}/scheduler/{id}` | Read a task or update its `schedule` using JSON. |
+| POST | `/api/{api_version}/server/{admin_path}/scheduler/{id}/run` | Start a task immediately without waiting for completion. |
+| POST | `/api/{api_version}/server/{admin_path}/scheduler/{id}/enable` | Enable a task. |
+| POST | `/api/{api_version}/server/{admin_path}/scheduler/{id}/disable` | Disable a task. |
+| GET | `/api/{api_version}/server/{admin_path}/scheduler/{id}/history` | Read newest-first run history with `page` and `limit` pagination. |
+
 ## DNS management and dynamic updates
+
+Server Admins can read and update local dnstap export settings with
+`GET`/`PATCH /api/{api_version}/server/{admin_path}/dns/dnstap`. The response
+contains `enabled` and `socket`; PATCH accepts either or both fields. The
+socket must be a safe basename beneath `{log_dir}`. A global Server Admin API
+token is required to update the settings.
 
 Organization DNS routes are scoped to the requested organization and enforced
 against the caller's role and token capabilities. In addition to zone and
@@ -515,8 +541,17 @@ above.
 | `GET` | `/api/{api_version}/server/{admin_path}/backup/settings` | Bearer token | — | Read backup settings |
 | `PATCH` | `/api/{api_version}/server/{admin_path}/backup/settings` | Bearer token | global | Update backup settings |
 | `POST` | `/api/{api_version}/server/{admin_path}/backup/test` | Bearer token | global | Verify backup archives |
+| `GET` | `/api/{api_version}/server/{admin_path}/scheduler` | Bearer token | — | List scheduled tasks |
+| `GET` | `/api/{api_version}/server/{admin_path}/scheduler/{id}` | Bearer token | — | Get scheduled task |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/scheduler/{id}` | Bearer token | global | Update scheduled task |
+| `POST` | `/api/{api_version}/server/{admin_path}/scheduler/{id}/run` | Bearer token | global | Run scheduled task |
+| `POST` | `/api/{api_version}/server/{admin_path}/scheduler/{id}/enable` | Bearer token | global | Enable scheduled task |
+| `POST` | `/api/{api_version}/server/{admin_path}/scheduler/{id}/disable` | Bearer token | global | Disable scheduled task |
+| `GET` | `/api/{api_version}/server/{admin_path}/scheduler/{id}/history` | Bearer token | — | Get scheduled task history |
 | `GET` | `/api/{api_version}/server/{admin_path}/web` | Bearer token | — | Read web settings |
 | `PATCH` | `/api/{api_version}/server/{admin_path}/web` | Bearer token | global | Update web settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/dns/dnstap` | Bearer token | global | Update DNS dnstap settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/dns/dnstap` | Bearer token | — | Read DNS dnstap settings |
 | `GET` | `/api/{api_version}/server/{admin_path}/web/robots` | Bearer token | — | Read robots.txt settings |
 | `PATCH` | `/api/{api_version}/server/{admin_path}/web/robots` | Bearer token | global | Update robots.txt settings |
 | `GET` | `/api/{api_version}/server/{admin_path}/web/robots/preview` | Bearer token | — | Preview robots.txt |
@@ -541,6 +576,7 @@ above.
 | `GET` | `/api/{api_version}/server/{admin_path}/boot-assets/{asset_id}` | Bearer token | global | Read PXE boot asset metadata |
 | `POST` | `/api/{api_version}/server/{admin_path}/boot-assets` | Bearer token | global | Upload a PXE boot asset |
 | `GET` | `/api/{api_version}/server/{admin_path}/branding` | Bearer token | — | Read server branding settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/branding` | Bearer token | global | Update server branding settings |
 | `DELETE` | `/api/{api_version}/server/{admin_path}/dns/client-credentials/{credential_id}` | Bearer token | global | Revoke DNS client credentials |
 | `GET` | `/api/{api_version}/server/{admin_path}/dns/client-credentials` | Bearer token | global | List DNS client credential metadata |
 | `POST` | `/api/{api_version}/server/{admin_path}/dns/client-credentials` | Bearer token | global | Create DNS client credentials |
@@ -619,7 +655,8 @@ above.
 | `POST` | `/api/{api_version}/server/{admin_path}/updates/check` | Bearer token | global | Check for server updates |
 | `GET` | `/api/{api_version}/server/{admin_path}/updates` | Bearer token | — | Read server update settings |
 | `PATCH` | `/api/{api_version}/server/{admin_path}/updates` | Bearer token | global | Update server update settings |
-| `GET` | `/api/{api_version}/server/{admin_path}/url/settings` | Bearer token | — | Read URL detection settings |
+| `GET` | `/api/{api_version}/server/{admin_path}/url/settings` | Bearer token | — | Read URL settings |
+| `PATCH` | `/api/{api_version}/server/{admin_path}/url/settings` | Bearer token | global | Update URL settings |
 | `POST` | `/api/{api_version}/server/{admin_path}/users` | Bearer token | — | Create user account |
 | `GET` | `/api/{api_version}/server/{admin_path}/users` | Bearer token | global | List regular users |
 | `POST` | `/api/{api_version}/server/auth/passkey/primary/challenge` | Public | — | Start primary Server Admin passkey sign-in |
@@ -725,7 +762,10 @@ above.
 | `GET` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Read SIG(0) identity |
 | `PATCH` | `/api/{api_version}/orgs/{slug}/keys/sig0/{identity_id}` | Bearer token | — | Update SIG(0) identity |
 | `GET` | `/api/{api_version}/orgs/{slug}/tokens` | Bearer token | — | List organization tokens |
+| `POST` | `/api/{api_version}/orgs/{slug}/tokens` | Bearer token | — | Create an organization token |
+| `GET` | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | Bearer token | — | Read an organization token |
 | `DELETE` | `/api/{api_version}/orgs/{slug}/tokens/{token_id}` | Bearer token | — | Revoke an organization token |
+| `POST` | `/api/{api_version}/orgs/{slug}/tokens/{token_id}/rotate` | Bearer token | — | Rotate an organization token |
 | `POST` | `/api/{api_version}/orgs/{slug}/transfer` | Bearer token | — | Transfer ownership |
 | `POST` | `/api/{api_version}/orgs/{slug}/keys/tsig` | Bearer token | — | Create a TSIG key |
 | `DELETE` | `/api/{api_version}/orgs/{slug}/keys/tsig/{key_id}` | Bearer token | — | Revoke TSIG key |

@@ -13,7 +13,7 @@
 {{if .Data.CanCreate}}
 <h2>{{t "public.organizations.create_title"}}</h2>
 <form method="post" action="{{.Base}}/orgs">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.organizations.name"}}
     <input type="text" name="name" required>
   </label>

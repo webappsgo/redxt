@@ -30,7 +30,7 @@
           <td><span class="long-string">{{.Session.UserAgent}}</span></td>
           <td>
             <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/security/sessions/{{.Session.ID}}/revoke">
-              <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+              {{csrfField $.CSRF}}
               <button class="btn btn-danger" type="submit">{{t "tokens.revoke"}}</button>
             </form>
           </td>
@@ -43,6 +43,40 @@
   <p class="empty-state">{{t "public.pages.organization.sessions_empty"}}</p>
   {{end}}
 </section>
+{{else if .Data.TokensOnly}}
+<header class="page-header">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}">← {{t "public.pages.organization.back"}}</a></nav>
+  <h1 class="page-title">{{.Data.Org.Name}} {{t "tokens.title"}}</h1>
+</header>
+{{if .Data.CanManageTokens}}
+<section class="section-card" aria-labelledby="org-tokens-heading">
+  <h2 id="org-tokens-heading">{{t "tokens.yours"}}</h2>
+  {{if .Data.Tokens}}
+  <div class="table-wrapper"><table class="data-table">
+    <thead><tr><th scope="col">{{t "tokens.name_column"}}</th><th scope="col">{{t "tokens.prefix_column"}}</th><th scope="col">{{t "tokens.scope_column"}}</th><th scope="col">{{t "tokens.expires_column"}}</th><th scope="col">{{t "tokens.actions_column"}}</th></tr></thead>
+    <tbody>{{range .Data.Tokens}}
+      <tr>
+        <td>{{.Name}}</td><td><code class="long-string">{{.Masked}}</code></td><td>{{.Scope}}</td>
+        <td>{{if .ExpiresAt.IsZero}}—{{else}}<time datetime="{{.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.ExpiresAt.Format "2006-01-02 15:04 UTC"}}</time>{{end}}</td>
+        <td>
+          <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/tokens/{{.ID}}/rotate">{{csrfField $.CSRF}}<button type="submit">{{t "tokens.rotate"}}</button></form>
+          <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/tokens/{{.ID}}/revoke">{{csrfField $.CSRF}}<button class="btn btn-danger" type="submit">{{t "tokens.revoke"}}</button></form>
+        </td>
+      </tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p class="empty-state">{{t "tokens.empty"}}</p>{{end}}
+  <h3>{{t "tokens.create"}}</h3>
+  <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/tokens">
+    {{csrfField .CSRF}}
+    <label>{{t "tokens.name"}}<input type="text" name="name" maxlength="100" required></label>
+    <label>{{t "tokens.scope"}}<select name="scope"><option value="global">{{t "tokens.scope_global"}}</option><option value="read-write">{{t "tokens.scope_read_write"}}</option><option value="read">{{t "tokens.scope_read"}}</option></select></label>
+    <label>{{t "tokens.expiration"}}<select name="expires_in"><option value="">{{t "tokens.default_expiry"}}</option><option value="7d">{{t "tokens.seven_days"}}</option><option value="1m">{{t "tokens.one_month"}}</option><option value="6m">{{t "tokens.six_months"}}</option><option value="1y">{{t "tokens.one_year"}}</option><option value="custom">{{t "tokens.custom"}}</option></select></label>
+    <label>{{t "tokens.custom_date"}}<input type="text" name="expires_at" placeholder="2030-01-01T00:00:00Z"></label>
+    <button type="submit">{{t "tokens.create_button"}}</button>
+  </form>
+</section>
+{{end}}
 {{else}}
 <header class="page-header"><h1 class="page-title">{{.Data.Org.Name}}</h1></header>
 <p class="muted">{{t "public.pages.organization.your_role"}} {{t (printf "public.pages.organization.roles.%s" .Data.Role)}}</p>
@@ -50,7 +84,7 @@
 {{if .Data.CanSettings}}
 <h3>{{t "public.pages.organization.settings"}}</h3>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/settings">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.organization.name"}}
     <input type="text" name="name" value="{{.Data.Org.Name}}">
   </label>
@@ -74,14 +108,14 @@
 <h3>{{t "public.organizations.avatar_title"}}</h3>
 {{if .Data.Org.AvatarURL}}<img src="{{.Data.Org.AvatarURL}}" alt="{{t "public.organizations.avatar_alt"}}" width="128" height="128">{{end}}
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/avatar" enctype="multipart/form-data">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.organizations.avatar_upload_instructions"}}
     <input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/x-icon" required>
   </label>
   <button type="submit">{{t "public.organizations.avatar_upload"}}</button>
 </form>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/avatar/type">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <button type="submit" name="type" value="gravatar">{{t "public.organizations.avatar_gravatar"}}</button>
   {{if eq .Data.Org.AvatarType "upload"}}<button type="submit" name="type" value="upload">{{t "public.organizations.avatar_keep_upload"}}</button>{{end}}
 </form>
@@ -98,7 +132,7 @@
     {{if $.Data.CanManageMembers}}
     <td>
       <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.Member.UserID}}">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <select name="role">
           <option value="viewer" {{if eq .Member.Role "viewer"}}selected{{end}}>{{t "public.pages.organization.roles.viewer"}}</option>
           <option value="editor" {{if eq .Member.Role "editor"}}selected{{end}}>{{t "public.pages.organization.roles.editor"}}</option>
@@ -108,7 +142,7 @@
         <button type="submit">{{t "public.pages.organization.set_role"}}</button>
       </form>
       <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/members/{{.Member.UserID}}/remove">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <button type="submit">{{t "public.pages.organization.remove_member"}}</button>
       </form>
     </td>
@@ -130,7 +164,7 @@
     <td>{{if .ExpiresAt.Display}}<time datetime="{{.ExpiresAt.RFC3339}}">{{.ExpiresAt.Display}}</time>{{else}}—{{end}}</td>
     <td>
       <form method="post" action="{{$.Base}}/orgs/{{$.Data.Org.Slug}}/invites/{{.Invite.ID}}/revoke">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <button type="submit">{{t "public.pages.organization.revoke_invite"}}</button>
       </form>
     </td>
@@ -138,7 +172,7 @@
   {{end}}
 </table>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/invites">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.email"}}
     <input type="email" name="email">
   </label>
@@ -156,6 +190,8 @@
 </form>
 {{end}}
 
+{{if .Data.CanManageTokens}}<p><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}/tokens">{{t "tokens.title"}}</a></p>{{end}}
+
 <h3>{{t "public.pages.organization.dns_zones"}}</h3>
 {{if .Data.CanManageZones}}<p><a href="{{.Base}}/orgs/{{.Data.Org.Slug}}/zone-migrations/live-preview">{{t "public.pages.zone.migration.title"}}</a></p>{{end}}
 <table>
@@ -169,7 +205,7 @@
 </table>
 {{if .Data.CanManageZones}}
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/zones">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.zone.name"}} <input type="text" name="name" required></label>
   <label>{{t "public.pages.zone.kind"}}
     <select name="kind">
@@ -228,7 +264,7 @@
 </table>
 {{if .Data.CanSettings}}
 <form method="post" action="{{.Base}}/orgs/{{.Data.Org.Slug}}/domains">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.domain.domain"}}
     <input type="text" name="domain" required>
   </label>

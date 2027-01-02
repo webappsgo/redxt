@@ -483,9 +483,9 @@ func (s *Service) Login(ctx context.Context, username, password, ip, agent strin
 	if err != nil || !ok {
 		if !trustedIP {
 			policy := serverstore.LockoutPolicy{
-				SoftAttempts: s.lockout.SoftLockAttempts, SoftWindow: s.lockout.SoftLockWindow.Duration(), SoftDuration: s.lockout.SoftLockDuration.Duration(),
-				HardAttempts: s.lockout.HardLockAttempts, HardWindow: s.lockout.HardLockWindow.Duration(), HardDuration: s.lockout.HardLockDuration.Duration(),
-				PermanentAttempts: s.lockout.PermanentLockAttempts, PermanentWindow: s.lockout.PermanentLockWindow.Duration(),
+				SoftAttempts: s.lockout.Soft.Attempts, SoftWindow: 15 * time.Minute, SoftDuration: s.lockout.Soft.Duration.Duration(),
+				HardAttempts: s.lockout.Hard.Attempts, HardWindow: time.Hour, HardDuration: s.lockout.Hard.Duration.Duration(),
+				PermanentAttempts: s.lockout.Permanent.Attempts, PermanentWindow: 24 * time.Hour,
 			}
 			event, failureErr := serverstore.New(s.store.db).RecordAccountLoginFailureEvent(ctx, serverstore.AccountAdmin, found.ID, policy, time.Now().UTC())
 			if failureErr != nil {
@@ -505,6 +505,11 @@ func (s *Service) Login(ctx context.Context, username, password, ip, agent strin
 			}
 		}
 		return "", Admin{}, ErrInvalidCredentials
+	}
+	if needs, rehashErr := security.NeedsRehash(found.PasswordHash, security.DefaultParams()); rehashErr == nil && needs {
+		if newHash, hashErr := security.HashPassword(password); hashErr == nil {
+			_ = s.store.RehashAdminPassword(ctx, found.ID, found.PasswordHash, newHash)
+		}
 	}
 	if s.password.MaxAgeDays > 0 && (found.PasswordChangedAt.IsZero() || !time.Now().UTC().Before(found.PasswordChangedAt.AddDate(0, 0, s.password.MaxAgeDays))) {
 		if err := s.store.RequirePasswordChange(ctx, found.ID); err != nil {

@@ -317,7 +317,7 @@ func New() (*Set, error) {
 		patterns = append(patterns, pagePath)
 		tpl, err := template.New("base").
 			Funcs(i18n.FuncMap(i18n.DefaultLanguage)).
-			Funcs(template.FuncMap{"asset": assetURL, "operatorHTML": func(string) template.HTML { return "" }, "hasOperatorContent": func(string) bool { return false }}).
+			Funcs(template.FuncMap{"asset": assetURL, "csrfField": csrfField, "operatorHTML": func(string) template.HTML { return "" }, "hasOperatorContent": func(string) bool { return false }}).
 			ParseFS(templateFiles, patterns...)
 		if err != nil {
 			return nil, fmt.Errorf("parse page template %q: %w", name, err)
@@ -354,6 +354,7 @@ func (s *Set) Has(name string) bool {
 // fails halfway cannot leave a half-rendered page on the wire with a 200
 // already committed to it.
 func (s *Set) Render(w http.ResponseWriter, status int, name string, data Page) error {
+	w.Header().Set("Cache-Control", "no-store")
 	started := time.Now()
 	if data.BuildStamp == "" {
 		data.BuildStamp = version.AssetStamp()
@@ -382,6 +383,11 @@ func (s *Set) Render(w http.ResponseWriter, status int, name string, data Page) 
 	w.WriteHeader(status)
 	_, err = w.Write(buf.bytes)
 	return err
+}
+
+// csrfField renders the one canonical first field for every frontend POST form.
+func csrfField(value string) template.HTML {
+	return template.HTML(`<input type="hidden" name="csrf_token" value="` + template.HTMLEscapeString(value) + `">`)
 }
 
 func assetURL(path string) string {

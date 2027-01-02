@@ -35,7 +35,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_ORG=$(awk '$1 == "project_org:" { print $2; exit }' IDEA.md)
+          INTERNAL_NAME=$(awk '$1 == "internal_name:" { print $2; exit }' IDEA.md)
+          if [ -z "$PROJECT_ORG" ] || [ -z "$INTERNAL_NAME" ]; then
+            echo "Project identity is incomplete in IDEA.md" >&2
+            exit 1
+          fi
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - run: go mod download
@@ -56,15 +62,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_ORG=$(awk '$1 == "project_org:" { print $2; exit }' IDEA.md)
+          INTERNAL_NAME=$(awk '$1 == "internal_name:" { print $2; exit }' IDEA.md)
+          if [ -z "$PROJECT_ORG" ] || [ -z "$INTERNAL_NAME" ]; then
+            echo "Project identity is incomplete in IDEA.md" >&2
+            exit 1
+          fi
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - name: Run tests with coverage
         id: coverage
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_ORG=$(awk '$1 == "project_org:" { print $2; exit }' IDEA.md)
+          INTERNAL_NAME=$(awk '$1 == "internal_name:" { print $2; exit }' IDEA.md)
+          if [ -z "$PROJECT_ORG" ] || [ -z "$INTERNAL_NAME" ]; then
+            echo "Project identity is incomplete in IDEA.md" >&2
+            exit 1
+          fi
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
           mkdir -p "$PROJECT_TMP_DIR/runs"
-          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/redxt-XXXXXX")
+          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")
           echo "covdir=$COVDIR" >> "$GITHUB_OUTPUT"
           echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
@@ -102,14 +120,20 @@ jobs:
           fetch-depth: 0
       - name: Select scan range
         id: scope
+        env:
+          CONTEXT_EVENT_AFTER: ${{ github.event.after }}
+          CONTEXT_EVENT_BEFORE: ${{ github.event.before }}
+          CONTEXT_EVENT_NAME: ${{ github.event_name }}
+          CONTEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CONTEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          if [ "$CONTEXT_EVENT_NAME" = "pull_request" ]; then
+            echo "base=${CONTEXT_PR_BASE_SHA}" >> "$GITHUB_OUTPUT"
+            echo "head=${CONTEXT_PR_HEAD_SHA}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
-            echo "head=${{ github.event.after }}" >> "$GITHUB_OUTPUT"
+          elif [ "$CONTEXT_EVENT_NAME" = "push" ] && [ "$CONTEXT_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            echo "base=${CONTEXT_EVENT_BEFORE}" >> "$GITHUB_OUTPUT"
+            echo "head=${CONTEXT_EVENT_AFTER}" >> "$GITHUB_OUTPUT"
             echo "results=verified,unknown" >> "$GITHUB_OUTPUT"
           else
             echo "base=" >> "$GITHUB_OUTPUT"
@@ -191,7 +215,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Configure canonical Go caches
         run: |
-          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/redxt"
+          PROJECT_ORG=$(awk '$1 == "project_org:" { print $2; exit }' IDEA.md)
+          INTERNAL_NAME=$(awk '$1 == "internal_name:" { print $2; exit }' IDEA.md)
+          if [ -z "$PROJECT_ORG" ] || [ -z "$INTERNAL_NAME" ]; then
+            echo "Project identity is incomplete in IDEA.md" >&2
+            exit 1
+          fi
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
           printf 'GOMODCACHE=%s\nGOCACHE=%s\n' "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
       - run: govulncheck ./...
@@ -203,11 +233,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Build image for scanning
         if: hashFiles('docker/Dockerfile') != ''
-        run: docker build -f docker/Dockerfile -t redxt:ci-scan .
+        run: docker build -f docker/Dockerfile -t local/${GITHUB_REPOSITORY#*/}:ci-scan .
       - name: Scan image
         if: hashFiles('docker/Dockerfile') != ''
         run: |
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image \
-            --exit-code 1 --severity CRITICAL,HIGH redxt:ci-scan
+            --exit-code 1 --severity CRITICAL,HIGH local/${GITHUB_REPOSITORY#*/}:ci-scan

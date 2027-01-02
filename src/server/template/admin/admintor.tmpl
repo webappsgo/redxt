@@ -25,7 +25,7 @@
     <summary>{{t "admin_tor.regenerate"}}</summary>
     <p>{{t "admin_tor.regenerate_warning"}}</p>
     <form method="post" action="{{.Base}}/network/tor/regenerate" class="admin-inline-form">
-      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      {{csrfField .CSRF}}
       <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_tor.confirm_regenerate"}}</label>
       <button type="submit">{{t "admin_tor.regenerate_confirm"}}</button>
     </form>
@@ -46,12 +46,12 @@
       <dt>{{t "admin_tor.vanity_elapsed"}}</dt><dd>{{.Data.VanityElapsed}}</dd>
     </dl>
     <form method="post" action="{{.Base}}/network/tor/vanity/cancel" class="admin-inline-form">
-      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      {{csrfField .CSRF}}
       <button type="submit">{{t "admin_tor.vanity_cancel"}}</button>
     </form>
     {{else if eq .Data.Vanity.State "idle"}}
     <form method="post" action="{{.Base}}/network/tor/vanity" class="admin-form">
-      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      {{csrfField .CSRF}}
       <label>{{t "admin_tor.vanity_prefix"}}<input type="text" name="prefix" minlength="1" maxlength="6" pattern="[a-z2-7]{1,6}" autocapitalize="none" spellcheck="false" required></label>
       <label>{{t "admin_tor.vanity_workers"}}<input type="number" name="workers" min="1" max="{{.Data.MaxWorkers}}" value="{{.Data.DefaultWorkers}}" required></label>
       <p class="admin-muted">{{t "admin_tor.vanity_prefix_help"}}</p>
@@ -64,7 +64,7 @@
       {{range .Data.Vanity.Candidates}}
       <li><code class="onion-address long-string">{{.}}</code>
         <form method="post" action="{{$.Base}}/network/tor/vanity/apply" class="admin-inline-form">
-          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+          {{csrfField $.CSRF}}
           <input type="hidden" name="address" value="{{.}}">
           <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_tor.vanity_confirm_apply"}}</label>
           <button type="submit">{{t "admin_tor.vanity_apply"}}</button>
@@ -83,7 +83,7 @@
   <h2 id="tor-import-title">{{t "admin_tor.import_title"}}</h2>
   <p>{{t "admin_tor.import_help"}}</p>
   <form method="post" action="{{.Base}}/network/tor/import" class="admin-form" enctype="multipart/form-data">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin_tor.keys_file"}}<input type="file" name="keys" accept=".zip,application/zip,application/octet-stream" required></label>
     <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_tor.confirm_import"}}</label>
     <button type="submit" {{if not .Data.ManagerAvailable}}disabled{{end}}>{{t "admin_tor.import_action"}}</button>
@@ -93,10 +93,10 @@
 <section class="admin-panel" aria-labelledby="tor-config-title">
   <h2 id="tor-config-title">{{t "admin_tor.configuration"}}</h2>
   <form method="post" action="{{.Base}}/network/tor" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <fieldset><legend>{{t "admin_tor.outbound_network"}}</legend>
-      <label>{{t "admin_tor.use_network"}}<select name="use_network"><option value="false" {{if not .Data.UseNetwork}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.UseNetwork}}selected{{end}}>{{t "common.yes"}}</option></select></label>
-      <label>{{t "admin_tor.allow_user_preference"}}<select name="allow_user_preference"><option value="false" {{if not .Data.AllowUserPreference}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.AllowUserPreference}}selected{{end}}>{{t "common.yes"}}</option></select></label>
+      <label>{{t "admin_tor.use_network"}}<select name="tor.outbound"><option value="false" {{if not .Data.UseNetwork}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.UseNetwork}}selected{{end}}>{{t "common.yes"}}</option></select></label>
+      <label>{{t "admin_tor.allow_user_preference"}}<select name="tor.allow_user_outbound"><option value="false" {{if not .Data.AllowUserPreference}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.AllowUserPreference}}selected{{end}}>{{t "common.yes"}}</option></select></label>
     </fieldset>
     <fieldset><legend>{{t "admin_tor.hidden_service"}}</legend>
       <label>{{t "admin_tor.enabled"}}<select name="enabled"><option value="false" {{if not .Data.Enabled}}selected{{end}}>{{t "common.no"}}</option><option value="true" {{if .Data.Enabled}}selected{{end}}>{{t "common.yes"}}</option></select></label>

@@ -53,12 +53,6 @@ func readDirectorySettings(configDir string) directorySettings {
 	settings := directorySettings{}
 	files := []string{filepath.Join(configDir, "server.yml")}
 	dropInDir := filepath.Join(configDir, "server.d")
-	if _, err := os.Lstat(dropInDir); os.IsNotExist(err) {
-		legacyDir := filepath.Join(configDir, "yaml.d")
-		if info, legacyErr := os.Lstat(legacyDir); legacyErr == nil && info.IsDir() {
-			dropInDir = legacyDir
-		}
-	}
 	if info, err := os.Lstat(dropInDir); err == nil && info.IsDir() {
 		if entries, readErr := os.ReadDir(dropInDir); readErr == nil {
 			for _, entry := range entries {

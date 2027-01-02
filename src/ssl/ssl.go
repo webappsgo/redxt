@@ -51,10 +51,10 @@ var (
 	ErrHostMismatch = errors.New("ssl: certificate does not match host")
 	// ErrExpired means the leaf certificate's NotAfter is in the past.
 	ErrExpired = errors.New("ssl: certificate expired")
-	// ErrInvalidMinVersion means server.ssl.min_version is neither TLS1.2
+	// ErrInvalidMinVersion means ssl.min_version is neither TLS1.2
 	// nor TLS1.3.
 	ErrInvalidMinVersion = errors.New("ssl: min_version must be TLS1.2 or TLS1.3")
-	// ErrInvalidChallenge means server.ssl.letsencrypt.challenge is not one
+	// ErrInvalidChallenge means ssl.letsencrypt.challenge is not one
 	// of http-01, tls-alpn-01 or dns-01.
 	ErrInvalidChallenge = errors.New("ssl: challenge must be http-01, tls-alpn-01 or dns-01")
 	// ErrChallengeUnavailable means the CA did not offer the configured
@@ -66,7 +66,7 @@ var (
 	// certificate, so ACME issuance is impossible for it.
 	ErrHostNotEligible = errors.New("ssl: host is not eligible for a public certificate")
 	// ErrACMEDisabled means issuance was requested while
-	// server.ssl.letsencrypt.enabled is false.
+	// ssl.letsencrypt.enabled is false.
 	ErrACMEDisabled = errors.New("ssl: let's encrypt is disabled")
 	// ErrEmptyChain means the CA returned no certificate for a finalized
 	// order.
@@ -108,7 +108,7 @@ func ParseChallenge(name string) (ChallengeType, error) {
 	return "", fmt.Errorf("%w: %q", ErrInvalidChallenge, name)
 }
 
-// ParseMinVersion maps server.ssl.min_version onto a crypto/tls version
+// ParseMinVersion maps ssl.min_version onto a crypto/tls version
 // constant. An empty value selects TLS 1.2.
 func ParseMinVersion(name string) (uint16, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
@@ -219,7 +219,7 @@ func (m *Manager) Load() (*Certificate, error) {
 }
 
 // LoadAt is Load evaluated against an explicit instant. An explicit
-// server.ssl.cert and server.ssl.key pair overrides the lookup order; the
+// ssl.cert and ssl.key pair overrides the lookup order; the
 // same validation rules still apply to it. Calling LoadAt again swaps the
 // served certificate without restarting the listener.
 func (m *Manager) LoadAt(now time.Time) (*Certificate, error) {

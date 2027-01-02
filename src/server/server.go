@@ -27,6 +27,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/paths"
+	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/ssl"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
@@ -74,6 +75,8 @@ type Options struct {
 	// Middleware wraps the router. It is the composed chain from
 	// src/server/middleware; a nil value serves the router unwrapped.
 	Middleware func(http.Handler) http.Handler
+	// TransferLimiter shares transfer caps across every mounted route group.
+	TransferLimiter *middleware.TransferLimiter
 	// TLS supplies certificates. A nil value disables the HTTPS
 	// listener regardless of the configured ports.
 	TLS TLSProvider
@@ -197,7 +200,6 @@ func New(o Options) (*Server, error) {
 		handler = http3AltSvcHandler(handler, port, o.URLVars, o.OverlayAddresses)
 	}
 
-	limits := o.Config.Limit
 	s := &Server{
 		cfg:           o.Config,
 		log:           o.Log,
@@ -212,10 +214,8 @@ func New(o Options) (*Server, error) {
 		return &http.Server{
 			Handler:           handler,
 			ConnState:         s.trackConnection,
-			ReadTimeout:       time.Duration(limits.ReadTimeout),
-			ReadHeaderTimeout: time.Duration(limits.ReadTimeout),
-			WriteTimeout:      time.Duration(limits.WriteTimeout),
-			IdleTimeout:       time.Duration(limits.IdleTimeout),
+			ReadHeaderTimeout: config.DefaultReadHeaderTimeout,
+			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    http.DefaultMaxHeaderBytes,
 		}
 	}
@@ -420,11 +420,10 @@ func (s *Server) ReloadTimeouts() error {
 	if s.httpBroker == nil && s.httpsBroker == nil && !hasExtra {
 		return nil
 	}
-	limits := s.cfg.Limit
 	if s.httpBroker != nil {
 		old := s.http
 		generation := s.httpBroker.swap()
-		next := s.httpServer(limits)
+		next := s.httpServer()
 		s.http = next
 		s.serveGeneration(next, generation, false)
 		if err := old.Shutdown(context.Background()); err != nil {
@@ -434,7 +433,7 @@ func (s *Server) ReloadTimeouts() error {
 	if s.httpsBroker != nil {
 		old := s.https
 		generation := s.httpsBroker.swap()
-		next := s.httpServer(limits)
+		next := s.httpServer()
 		next.TLSConfig = s.tls.TLSConfig()
 		s.https = next
 		s.serveGeneration(next, generation, true)
@@ -448,7 +447,7 @@ func (s *Server) ReloadTimeouts() error {
 	for _, current := range extra {
 		old := current.server
 		generation := current.broker.swap()
-		next := s.httpServer(limits)
+		next := s.httpServer()
 		current.server = next
 		s.serveGeneration(next, generation, false)
 		if err := old.Shutdown(context.Background()); err != nil {
@@ -458,14 +457,12 @@ func (s *Server) ReloadTimeouts() error {
 	return nil
 }
 
-func (s *Server) httpServer(limits config.LimitSettings) *http.Server {
+func (s *Server) httpServer() *http.Server {
 	return &http.Server{
 		Handler:           s.handler,
 		ConnState:         s.trackConnection,
-		ReadTimeout:       time.Duration(limits.ReadTimeout),
-		ReadHeaderTimeout: time.Duration(limits.ReadTimeout),
-		WriteTimeout:      time.Duration(limits.WriteTimeout),
-		IdleTimeout:       time.Duration(limits.IdleTimeout),
+		ReadHeaderTimeout: config.DefaultReadHeaderTimeout,
+		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    http.DefaultMaxHeaderBytes,
 	}
 }
@@ -499,7 +496,7 @@ func (s *Server) serveGeneration(srv *http.Server, ln net.Listener, tlsEnabled b
 func (s *Server) ServeExtra(ln net.Listener, label string) {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	srv := s.httpServer(s.cfg.Limit)
+	srv := s.httpServer()
 	broker, generation := newSwappableListener(ln, s.reportServeError)
 
 	s.mu.Lock()

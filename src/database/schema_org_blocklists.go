@@ -5,9 +5,8 @@ import "context"
 // EnsureOrgBlocklistsSchema creates the organization-owned feed registry in
 // users.db. The feed body is managed by the DNS filtering subsystem; this
 // table keeps its tenant ownership and public status metadata together.
-func EnsureOrgBlocklistsSchema(ctx context.Context, db *DB) error {
-	return ensureSchema(ctx, db, "organization blocklists", []string{
-		`CREATE TABLE IF NOT EXISTS org_blocklists (
+var orgBlocklistTables = []string{
+	`CREATE TABLE IF NOT EXISTS org_blocklists (
 			id            INTEGER PRIMARY KEY,
 			org_id        INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 			url           TEXT NOT NULL,
@@ -21,6 +20,9 @@ func EnsureOrgBlocklistsSchema(ctx context.Context, db *DB) error {
 			updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_org_blocklists_org ON org_blocklists(org_id, id)`,
-	}, nil)
+	`CREATE INDEX IF NOT EXISTS idx_org_blocklists_org ON org_blocklists(org_id, id)`,
+}
+
+func EnsureOrgBlocklistsSchema(ctx context.Context, db *DB) error {
+	return ensureSchema(ctx, db, "organization blocklists", orgBlocklistTables)
 }

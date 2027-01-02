@@ -20,7 +20,7 @@ import (
 )
 
 // checkForUpdate is the scheduler handler for PART 19's update_check
-// task. It honors server.update.defer_days, so the scheduled check only
+// task. It honors update.defer_days, so the scheduled check only
 // sees a release once it has aged past the operator's soak window. Automatic
 // installation stages the verified binary and requests a supervised restart
 // only when this process started elevated on Unix.

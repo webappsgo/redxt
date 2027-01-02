@@ -37,6 +37,11 @@ func (c *Config) DisplaySettings() []DisplaySetting {
 	}
 	var result []DisplaySetting
 	flattenDisplay(values, "", "", c, &result)
+	configSource := c.Source("config.dir")
+	if configSource == "" {
+		configSource = "default"
+	}
+	result = append(result, DisplaySetting{Key: "config.dir", Value: c.ConfigPath.Dir, Source: displaySource(configSource, c), Group: "configuration"})
 	appendEnvironmentDisplay(c, &result)
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].Group != result[j].Group {
@@ -123,9 +128,9 @@ func displaySource(source string, cfg *Config) string {
 }
 
 var displayEnvironmentKeys = map[string]string{
-	"PORT": "server.port", "LISTEN": "server.listen", "MODE": "server.mode",
-	"REDXT_OUTPUT_COLOR": "server.output.color", "REDXT_OUTPUT_EMOJI": "server.output.emoji",
-	"DATA_DIR": "data.dir", "LOG_DIR": "log.dir", "CACHE_DIR": "cache.dir", "BACKUP_DIR": "backup.dir",
+	"PORT": "server.port", "LISTEN": "server.address", "MODE": "server.mode",
+	"REDXT_OUTPUT_COLOR": "terminal.color", "REDXT_OUTPUT_EMOJI": "terminal.emoji",
+	"DATA_DIR": "data.dir", "LOG_DIR": "logging.dir", "CACHE_DIR": "cache.dir", "BACKUP_DIR": "backup.dir",
 	"CONFIG_DIR": "config.dir",
 }
 

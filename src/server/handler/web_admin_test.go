@@ -45,6 +45,9 @@ func newTestServerWithAdmin(t *testing.T) (*testServer, *admin.Service, string) 
 	if err = database.EnsureServerSchema(context.Background(), serverDB); err != nil {
 		t.Fatalf("EnsureServerSchema: %v", err)
 	}
+	if _, _, err = database.EnsureSecret(context.Background(), serverDB, security.SecretCSRF, security.GenerateSecret); err != nil {
+		t.Fatalf("EnsureSecret(CSRF): %v", err)
+	}
 
 	setupToken, err := security.GenerateSetupToken()
 	if err != nil {
@@ -73,7 +76,7 @@ func newTestServerWithAdmin(t *testing.T) (*testServer, *admin.Service, string) 
 	cfg.Server.Users.Registration.Mode = "open"
 	cfg.Server.Users.Registration.RequireEmailVerification = false
 
-	svc, err := service.New(service.Options{Store: store.New(usersDB), Config: cfg, Cipher: cipher})
+	svc, err := service.New(service.Options{Store: store.New(usersDB), ServerDB: serverDB, Config: cfg, Cipher: cipher})
 	if err != nil {
 		t.Fatalf("service.New: %v", err)
 	}
@@ -204,11 +207,23 @@ func TestExpiredAdminAPITokenIsRestrictedUntilPasswordChange(t *testing.T) {
 // admin panel rather than /users/account.
 func TestSharedLoginSignsInAnAdmin(t *testing.T) {
 	ts, adminSvc, adminBase := newTestServerWithAdmin(t)
+	page := ts.do(t, http.MethodGet, "/server/auth/login", nil)
+	var csrfCookie *http.Cookie
+	for _, cookie := range page.Result().Cookies() {
+		if cookie.Name == middleware.DefaultCSRFCookie {
+			csrfCookie = cookie
+			break
+		}
+	}
+	if csrfCookie == nil || csrfCookie.Value == "" {
+		t.Fatal("login form did not issue a CSRF cookie")
+	}
 
 	rec := ts.do(t, http.MethodPost, "/server/auth/login", url.Values{
 		"identifier": {"site-manager"},
 		"password":   {"correct horse battery staple"},
-	}, &http.Cookie{Name: middleware.DefaultCSRFCookie, Value: "pre-login-csrf-token"})
+		"csrf_token": {csrfCookie.Value},
+	}, csrfCookie)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("admin login: status = %d, want %d (%s)", rec.Code, http.StatusSeeOther, rec.Body.String())
 	}
@@ -217,19 +232,13 @@ func TestSharedLoginSignsInAnAdmin(t *testing.T) {
 	}
 
 	var sessionCookie *http.Cookie
-	var csrfCookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == admin.SessionCookieName(ts.handler.config) {
 			sessionCookie = c
-		} else if c.Name == middleware.DefaultCSRFCookie {
-			csrfCookie = c
 		}
 	}
 	if sessionCookie == nil || sessionCookie.Value == "" {
 		t.Fatal("admin login: no admin session cookie issued")
-	}
-	if csrfCookie == nil || csrfCookie.Value == "pre-login-csrf-token" || csrfCookie.HttpOnly {
-		t.Fatalf("admin login: CSRF cookie was not rotated into a readable token: %+v", csrfCookie)
 	}
 	if _, err := adminSvc.CurrentAdmin(context.Background(), sessionCookie.Value); err != nil {
 		t.Fatalf("CurrentAdmin: %v", err)

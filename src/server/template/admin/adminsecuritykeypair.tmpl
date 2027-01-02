@@ -11,16 +11,16 @@
   <p>{{t "admin_security.expires"}}: <time datetime="{{.Data.ExpiresAtRFC3339}}">{{.Data.ExpiresAtDisplay}}</time></p>
   <p><a href="{{.Base}}/security/keypair/public">{{t "admin_security.download_public_key"}}</a></p>
   <form method="post" action="{{.Base}}/security/keypair/rotate" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <h3>{{t "admin_security.rotate_keypair"}}</h3>
     <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
     <label>{{t "admin_security.rotate_confirmation"}} <input name="confirm" autocomplete="off" required></label>
     <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
     <button type="submit">{{t "admin_security.rotate_keypair"}}</button>
   </form>
-  <form method="post" action="{{.Base}}/security/keypair/publish"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_security.republish_keyservers"}}</button></form>
+  <form method="post" action="{{.Base}}/security/keypair/publish">{{csrfField .CSRF}}<button type="submit">{{t "admin_security.republish_keyservers"}}</button></form>
   <form method="post" action="{{.Base}}/security/keypair/export" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <h3>{{t "admin_security.export_private_key"}}</h3>
     <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
     <label>{{t "admin_security.export_confirmation"}} <input name="confirm" autocomplete="off" required></label>
@@ -32,7 +32,7 @@
   <h2>{{t "admin_security.delete_keypair"}}</h2>
   <p>{{t "admin_security.delete_keypair_warning"}}</p>
   <form method="post" action="{{.Base}}/security/keypair/delete" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
     <label>{{t "admin_security.delete_confirmation"}} <input name="confirm" autocomplete="off" required></label>
     <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
@@ -41,12 +41,12 @@
 </section>
 {{else}}
 <p>{{t "admin_security.no_keypair"}}</p>
-<form method="post" action="{{.Base}}/security/keypair/generate"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_security.generate_keypair"}}</button></form>
+<form method="post" action="{{.Base}}/security/keypair/generate">{{csrfField .CSRF}}<button type="submit">{{t "admin_security.generate_keypair"}}</button></form>
 {{end}}
 <section class="admin-card">
   <h2>{{t "admin_security.rotate_installation_secret"}}</h2>
   <form method="post" action="{{.Base}}/security/keypair/installation-secret/rotate" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
     <label>{{t "admin_security.rotate_secret_confirmation"}} <input name="confirm" autocomplete="off" required></label>
     <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>
@@ -57,7 +57,7 @@
   <h2>{{t "admin_security.import_private_key"}}</h2>
   <p>{{t "admin_security.import_key_help"}}</p>
   <form method="post" enctype="multipart/form-data" action="{{.Base}}/security/keypair/import" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin_security.private_key_file"}} <input type="file" name="private_key" accept=".asc,application/pgp-keys" required></label>
     <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
     <label>{{t "admin_security.import_confirmation"}} <input name="confirm" autocomplete="off" required></label>

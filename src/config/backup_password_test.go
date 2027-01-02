@@ -12,9 +12,9 @@ func TestRemoveBackupPasswordSecret(t *testing.T) {
 	configDir := t.TempDir()
 	cfg := DefaultConfig()
 	cfg.SetPath(filepath.Join(configDir, "server.yml"))
-	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
-	cfg.Server.Security.EncryptionKeyVersion = 1
-	cfg.Server.Backup.Encryption.Password = "scheduled-backup-secret"
+	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	cfg.Security.EncryptionKeyVersion = 1
+	cfg.BackupPath.Encryption.Password = "scheduled-backup-secret"
 	if err := cfg.Save(); err != nil {
 		t.Fatalf("save encrypted backup password: %v", err)
 	}
@@ -26,7 +26,7 @@ func TestRemoveBackupPasswordSecret(t *testing.T) {
 	if strings.Contains(string(stored), "scheduled-backup-secret") {
 		t.Fatal("secrets file contains the plaintext backup password")
 	}
-	cfg.Server.Backup.Encryption.Password = ""
+	cfg.BackupPath.Encryption.Password = ""
 	if err := cfg.Save(); err != nil {
 		t.Fatalf("save empty backup password: %v", err)
 	}
@@ -44,8 +44,8 @@ func TestRemoveBackupPasswordSecret(t *testing.T) {
 
 func TestSetRestoredBackupPasswordEncryptsSecret(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
-	serverYAML := []byte("server:\n  security:\n    encryption_key_version: 1\n")
-	secretsYAML := []byte("server:\n  token: operator-token\n  security:\n    encryption_key: " + key + "\n")
+	serverYAML := []byte("security:\n  encryption_key_version: 1\n")
+	secretsYAML := []byte("server:\n  operator_token: operator-token\nsecurity:\n  encryption_key: " + key + "\n")
 	encoded, err := SetRestoredBackupPassword(serverYAML, secretsYAML, "new-scheduled-secret")
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestSetRestoredBackupPasswordEncryptsSecret(t *testing.T) {
 	if strings.Contains(string(encoded), "new-scheduled-secret") {
 		t.Fatal("restored secrets contain the scheduled-backup password in plaintext")
 	}
-	if !strings.Contains(string(encoded), "encryption_password: enc:v1:") || !strings.Contains(string(encoded), "token: operator-token") {
+	if !strings.Contains(string(encoded), "password: enc:v1:") || !strings.Contains(string(encoded), "operator_token: operator-token") {
 		t.Fatalf("restored secrets are missing the encrypted password or preserved token: %s", encoded)
 	}
 }

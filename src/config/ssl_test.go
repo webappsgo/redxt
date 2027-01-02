@@ -1,7 +1,6 @@
 package config
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -297,39 +296,6 @@ func TestValidateWeb(t *testing.T) {
 			c.Web = tt.in
 			c.validateWeb(def)
 			tt.check(t, c.Web, c.warnings)
-		})
-	}
-}
-
-func TestValidateCSRF(t *testing.T) {
-	defaults := DefaultConfig().Server.CSRF
-	tests := []struct {
-		name string
-		in   CSRF
-		want CSRF
-		warn int
-	}{
-		{name: "defaults", in: defaults, want: defaults},
-		{name: "empty exemptions use defaults", in: CSRF{Enabled: true, Secure: "auto"}, want: defaults},
-		{
-			name: "invalid exemptions and secure mode are rejected",
-			in:   CSRF{Enabled: true, Secure: "sometimes", ExemptPaths: []string{"/hook/", "webhook", " "}},
-			want: CSRF{Enabled: true, Secure: "auto", ExemptPaths: []string{"/hook/"}},
-			warn: 2,
-		},
-		{name: "explicit false secure mode is preserved", in: CSRF{Enabled: true, Secure: " FALSE ", ExemptPaths: []string{}}, want: CSRF{Enabled: true, Secure: "false", ExemptPaths: []string{}}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := &Config{}
-			c.Server.CSRF = tt.in
-			c.validateCSRF(DefaultConfig())
-			if !reflect.DeepEqual(c.Server.CSRF, tt.want) {
-				t.Fatalf("CSRF = %+v, want %+v", c.Server.CSRF, tt.want)
-			}
-			if len(c.warnings) != tt.warn {
-				t.Fatalf("warnings = %v, want %d", c.warnings, tt.warn)
-			}
 		})
 	}
 }

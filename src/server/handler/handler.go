@@ -25,6 +25,7 @@ import (
 	"github.com/webappsgo/redxt/src/cve"
 	"github.com/webappsgo/redxt/src/mode"
 	"github.com/webappsgo/redxt/src/paths"
+	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/notificationws"
@@ -57,6 +58,8 @@ type Options struct {
 	// trusted-proxy rules. Nil falls back to the transport peer, which is
 	// the correct answer for a server that is not behind a proxy.
 	ClientIP func(*http.Request) string
+	// TransferLimiter shares per-client upload, download, and stream caps.
+	TransferLimiter *middleware.TransferLimiter
 	// AdminService backs the PART 17 admin sign-in check the shared
 	// /server/auth/login form also performs. Nil disables admin sign-in
 	// on this surface, leaving the rest of the web surface working.
@@ -98,6 +101,7 @@ type Handler struct {
 	publicStore           *store.Store
 	svc                   *service.Service
 	config                *config.Config
+	transferLimiter       *middleware.TransferLimiter
 	templates             *template.Set
 	clientIP              func(*http.Request) string
 	admin                 *admin.Service
@@ -121,6 +125,7 @@ type Handler struct {
 	mcpRegistry           *swagger.Registry
 	mcpAdminAPI           http.Handler
 	mcpServerAPIs         map[string]http.Handler
+	routeRegistry         *redxtserver.RouteRegistry
 	notificationWS        *notificationws.Manager
 	tokenViewsMu          sync.Mutex
 	tokenViews            map[int64]tokenViewSecret
@@ -136,6 +141,13 @@ type Handler struct {
 	samlClients           map[string]samlClientCache
 	ldapClientsMu         sync.RWMutex
 	ldapClients           map[string]ldapClientCache
+}
+
+// SetRouteRegistry attaches the process-wide HTTP route inventory.
+func (h *Handler) SetRouteRegistry(registry *redxtserver.RouteRegistry) {
+	if h != nil {
+		h.routeRegistry = registry
+	}
 }
 
 // SetMCPDispatchMiddleware installs the server middleware chain used when
@@ -176,16 +188,15 @@ func New(opts Options) (*Handler, error) {
 			HTTPSServing: opts.Config.HTTPSPort() > 0, HTTPSPort: opts.Config.HTTPSPort(),
 			BaseURL: opts.Config.Server.BaseURL, TrustedProxies: opts.Config.Server.TrustedProxies,
 			OnionAddress: opts.Config.Server.Tor.OnionAddress,
-			Learning: urlvars.LearningOptions{
-				Enabled: urlvars.Bool(opts.Config.Server.URLDetection.Learning), MinSamples: opts.Config.Server.URLDetection.MinSamples,
-				SampleWindow: opts.Config.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(opts.Config.Server.URLDetection.LogChanges),
-				LiveReload: urlvars.Bool(opts.Config.Server.URLDetection.LiveReload),
-			},
-			Mode: mode.Mode(opts.Config.Server.Mode), ProjectName: paths.ProjectName(),
+			Mode:         mode.Mode(opts.Config.Server.Mode), ProjectName: paths.ProjectName(),
 			SkipPublicIPDetection: opts.ResolveOrigin != nil,
 		})
 	}
 
+	transferLimiter := opts.TransferLimiter
+	if transferLimiter == nil {
+		transferLimiter = middleware.NewTransferLimiter()
+	}
 	handler := &Handler{
 		brandingCacheDir:  opts.CacheDir,
 		brandingDataDir:   opts.DataDir,
@@ -193,6 +204,8 @@ func New(opts Options) (*Handler, error) {
 		cve:               opts.CVE,
 		svc:               opts.Service,
 		config:            opts.Config,
+		routeRegistry:     redxtserver.NewRouteRegistry(nil, nil),
+		transferLimiter:   transferLimiter,
 		templates:         opts.Templates,
 		clientIP:          resolve,
 		admin:             opts.AdminService,

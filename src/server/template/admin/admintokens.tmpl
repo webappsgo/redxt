@@ -37,11 +37,11 @@
         <td>{{if .Revoked}}<span>{{t "tokens.revoked"}}</span>{{else if .Expired}}<span>{{t "tokens.expired"}}</span>{{else if .RotationDue}}<span>{{t "tokens.rotation_due"}}</span>{{else}}<span>{{t "tokens.active"}}</span>{{end}}</td>
         <td>{{if and (not .Revoked) (not .Expired)}}
           <form method="post" action="{{$.Base}}/security/tokens/{{.ID}}/revoke" class="admin-inline-form">
-            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            {{csrfField $.CSRF}}
             <button type="submit">{{t "tokens.revoke"}}</button>
           </form>
           <form method="post" action="{{$.Base}}/security/tokens/{{.ID}}/rotate" class="admin-inline-form">
-            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            {{csrfField $.CSRF}}
             <button type="submit">Rotate</button>
           </form>
         {{end}}</td>

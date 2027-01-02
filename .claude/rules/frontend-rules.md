@@ -34,9 +34,9 @@
 |------|----------------|
 | /server/about | IDEA.md → name, tagline, description, features, links |
 | /server/help | IDEA.md → real endpoints, real curl examples, real FAQ |
-| /server/privacy | Built-in privacy text (project data), extended by `server.branding.content.privacy`; `server.privacy.*` holds the behavior switches (consent, `data.sold`) AND deployment facts the page shows (`data.sharing`, `retention`, `cookies`, `third_party`); the other sections are built-in text |
+| /server/privacy | Built-in privacy text (project data), extended by `branding.content.privacy`; `privacy.*` holds the behavior switches (consent, `data.sold`) AND deployment facts the page shows (`data.sharing`, `retention`, `cookies`, `third_party`); the other sections are built-in text |
 | /server/terms | Config → customizable, default template |
-| /server/contact | Config → `server.contact.general.*` + `server.pages.contact.*` settings |
+| /server/contact | Config → `contact.general.*` + `page.contact.*` settings |
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

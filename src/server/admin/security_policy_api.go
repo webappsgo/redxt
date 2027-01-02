@@ -53,7 +53,7 @@ func (h *Handler) apiSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		policy := strings.TrimSpace(*update.Policy)
 		if len(policy) > 65536 || !utf8.ValidString(policy) || strings.ContainsRune(policy, '\x00') {
-			_ = apierror.SendError(w, &apierror.Error{Code: apierror.CodeValidationFailed, Message: "web.security.policy is invalid", HTTPStatusCode: http.StatusUnprocessableEntity})
+			_ = apierror.SendError(w, &apierror.Error{Code: apierror.CodeValidationFailed, Message: "web.security_txt.policy is invalid", HTTPStatusCode: http.StatusUnprocessableEntity})
 			return
 		}
 		previous := h.config.Web.Security.Policy
@@ -106,5 +106,5 @@ func (h *Handler) auditSecurityPolicyUpdate(ctx context.Context, auth apiTokenAu
 			actor = admin.Username
 		}
 	}
-	h.auditAPI(ctx, "config.updated", actor, map[string]any{"variables": []string{"web.security.policy"}, "bytes": size}, true)
+	h.auditAPI(ctx, "config.updated", actor, map[string]any{"variables": []string{"web.security_txt.policy"}, "bytes": size}, true)
 }

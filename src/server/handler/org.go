@@ -3,8 +3,11 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/webappsgo/redxt/src/apierror"
+	"github.com/webappsgo/redxt/src/common/i18n"
 	"github.com/webappsgo/redxt/src/service"
 	"github.com/webappsgo/redxt/src/user"
 )
@@ -443,6 +446,228 @@ func (h *Handler) apiListOrgTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = apierror.SendOKWithPagination(w, tokenViews(tokens), listPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit})
+}
+
+// apiGetOrgToken returns one organization-owned token without its secret.
+func (h *Handler) apiGetOrgToken(w http.ResponseWriter, r *http.Request) {
+	c, access, ok := h.orgScope(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, "token_id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	token, err := h.svc.OrgToken(r.Context(), access.Org.ID, c.UserID, id)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	sendOK(w, newTokenView(token))
+}
+
+// apiCreateOrgToken creates an organization-owned credential and returns
+// its plaintext once.
+func (h *Handler) apiCreateOrgToken(w http.ResponseWriter, r *http.Request) {
+	c, access, ok := h.orgScope(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name      string `json:"name"`
+		Scope     string `json:"scope"`
+		ExpiresIn string `json:"expires_in"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if _, err := bind(r, &body); err != nil {
+		badRequest(w)
+		return
+	}
+	in, err := parseOrgTokenInput(body.Name, body.Scope, body.ExpiresIn, body.ExpiresAt)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	issued, err := h.svc.IssueOrgToken(r.Context(), access.Org.ID, c.UserID, in)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	sendOK(w, map[string]any{
+		"id": issued.Token.ID, "name": issued.Token.Name, "prefix": issued.Token.Prefix,
+		"scope": issued.Token.Scope, "created_at": issued.Token.CreatedAt,
+		"expires_at": issued.Token.ExpiresAt, "status": "active", "token": issued.Secret,
+	})
+}
+
+// webOrgTokensPage lists organization-owned tokens and offers the create
+// form to credential managers.
+func (h *Handler) webOrgTokensPage(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiListOrgTokens(w, r)
+		return
+	}
+	c, access, ok := h.webOrg(w, r)
+	if !ok {
+		return
+	}
+	if !access.Can(user.PermTokensManage) {
+		h.orgError(w, r, access, service.ErrForbidden)
+		return
+	}
+	data, err := h.orgPageData(w, r, c, access)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	data.TokensOnly = true
+	h.render(w, r, http.StatusOK, "org", access.Org.Name+" tokens", data)
+}
+
+// webCreateOrgToken creates an organization token and displays its
+// plaintext only in the immediate response page.
+func (h *Handler) webCreateOrgToken(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiCreateOrgToken(w, r)
+		return
+	}
+	c, access, ok := h.webOrg(w, r)
+	if !ok {
+		return
+	}
+	if err := parseForm(r); err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	in, err := parseOrgTokenInput(formValue(r, "name"), formValue(r, "scope"), formValue(r, "expires_in"), formValue(r, "expires_at"))
+	if err == nil {
+		var issued service.IssuedToken
+		issued, err = h.svc.IssueOrgToken(r.Context(), access.Org.ID, c.UserID, in)
+		if err == nil {
+			w.Header().Set("Cache-Control", "no-store")
+			h.render(w, r, http.StatusCreated, "secret", i18n.Translate(h.requestLanguage(w, r), "tokens.created_title"), secretData{
+				Secret: issued.Secret, ExtraTitle: i18n.Translate(h.requestLanguage(w, r), "tokens.one_time"),
+				LinkURL: "/orgs/" + access.Org.Slug + "/tokens", LinkText: i18n.Translate(h.requestLanguage(w, r), "tokens.title"),
+			})
+			return
+		}
+	}
+	h.renderErr(w, r, "message", "Organization token", messageData{
+		LinkURL: "/orgs/" + access.Org.Slug + "/tokens", LinkText: i18n.Translate(h.requestLanguage(w, r), "tokens.title"),
+	}, err)
+}
+
+// webRotateOrgToken rotates one organization-owned token and displays
+// the replacement secret only once.
+func (h *Handler) webRotateOrgToken(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRotateOrgToken(w, r)
+		return
+	}
+	c, access, ok := h.webOrg(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, "token_id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	issued, err := h.svc.RotateOrgToken(r.Context(), access.Org.ID, c.UserID, id)
+	if err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.render(w, r, http.StatusOK, "secret", i18n.Translate(h.requestLanguage(w, r), "tokens.created_title"), secretData{
+		Secret: issued.Secret, LinkURL: "/orgs/" + access.Org.Slug + "/tokens", LinkText: "Back to organization tokens",
+	})
+}
+
+// webRevokeOrgToken revokes one organization-owned token.
+func (h *Handler) webRevokeOrgToken(w http.ResponseWriter, r *http.Request) {
+	if wantsFrontendJSON(r) {
+		h.apiRevokeOrgToken(w, r)
+		return
+	}
+	c, access, ok := h.webOrg(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, "token_id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	if err := h.svc.RevokeOrgToken(r.Context(), access.Org.ID, c.UserID, id); err != nil {
+		h.orgError(w, r, access, err)
+		return
+	}
+	redirect(w, r, "/orgs/"+access.Org.Slug+"/tokens")
+}
+
+func parseOrgTokenInput(name, scope, expiresIn, expiresAt string) (service.OrgTokenInput, error) {
+	in := service.OrgTokenInput{Name: strings.TrimSpace(name), Scope: strings.TrimSpace(scope)}
+	expiresIn = strings.TrimSpace(expiresIn)
+	expiresAt = strings.TrimSpace(expiresAt)
+	if expiresIn == "custom" {
+		if expiresAt == "" {
+			return in, service.ErrValidation
+		}
+		parsed, err := time.Parse(time.RFC3339, expiresAt)
+		if err != nil || parsed.IsZero() {
+			return in, service.ErrValidation
+		}
+		_, offset := parsed.Zone()
+		if offset != 0 {
+			return in, service.ErrValidation
+		}
+		in.ExpiresAt = parsed.UTC()
+		in.Custom = true
+		return in, nil
+	}
+	if expiresAt != "" {
+		return in, service.ErrValidation
+	}
+	switch expiresIn {
+	case "":
+	case "7d":
+		in.ExpiresIn = 7 * 24 * time.Hour
+	case "1m":
+		in.ExpiresIn = 30 * 24 * time.Hour
+	case "6m":
+		in.ExpiresIn = 180 * 24 * time.Hour
+	case "1y":
+		in.ExpiresIn = 365 * 24 * time.Hour
+	default:
+		return in, service.ErrValidation
+	}
+	return in, nil
+}
+
+// apiRotateOrgToken replaces an organization's token secret and returns
+// the new value once.
+func (h *Handler) apiRotateOrgToken(w http.ResponseWriter, r *http.Request) {
+	c, access, ok := h.orgScope(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r, "token_id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	issued, err := h.svc.RotateOrgToken(r.Context(), access.Org.ID, c.UserID, id)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	sendOK(w, map[string]any{"token": newTokenView(issued.Token), "secret": issued.Secret})
 }
 
 // apiRevokeOrgToken revokes a token issued inside an organization.

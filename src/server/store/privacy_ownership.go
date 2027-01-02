@@ -30,7 +30,6 @@ var privacyOwnershipRegistry = []privacyOwnerEntry{
 	{table: "user_sessions", column: "user_id", parentTable: "users", parentKey: "id"},
 	{table: "password_resets", column: "user_id", parentTable: "users", parentKey: "id"},
 	{table: "email_verifications", column: "user_id", parentTable: "users", parentKey: "id", filter: "user_type", filterValue: "user"},
-	{table: "email_verifications_legacy_v1", column: "user_id", parentTable: "users", parentKey: "id"},
 	{table: "totp_secrets", column: "user_id", parentTable: "users", parentKey: "id", filter: "user_type", filterValue: "user"},
 	{table: "passkeys", column: "user_id", parentTable: "users", parentKey: "id"},
 	{table: "passkey_challenges", column: "user_id", parentTable: "users", parentKey: "id"},
@@ -47,7 +46,6 @@ var privacyOwnershipRegistry = []privacyOwnerEntry{
 	{table: "zone_grants", column: "user_id", parentTable: "users", parentKey: "id", export: true},
 	{table: "ddns_hostnames", column: "user_id", parentTable: "users", parentKey: "id", export: true},
 	{table: "tokens", column: "owner_id", parentTable: "users", parentKey: "id", filter: "owner_type", filterValue: "user"},
-	{table: "api_tokens", column: "owner_id", parentTable: "users", parentKey: "id", filter: "owner_type", filterValue: "user"},
 	{table: "agents", column: "owner_id", parentTable: "users", parentKey: "id", filter: "scope", filterValue: "user", database: "server.db", cleanup: "delete_user_agents"},
 }
 

@@ -297,6 +297,9 @@ func (h *Handler) mcpTools(info middleware.AuthInfo) []mcpTool {
 	routes := h.mcpRoutes()
 	tools := make([]mcpTool, 0, len(routes))
 	for _, route := range routes {
+		if route.op.MountedWhen != "" && !h.ExternalAuthProviderCondition(route.op.MountedWhen) {
+			continue
+		}
 		if !mcpOperationAllowed(route.op, info) {
 			continue
 		}
@@ -309,15 +312,20 @@ func (h *Handler) mcpTools(info middleware.AuthInfo) []mcpTool {
 }
 
 func (h *Handler) mcpRoutes() []apiRoute {
-	routes := apiRoutes()
 	if h.mcpRegistry == nil {
-		return routes
+		return apiRoutes()
 	}
-	seen := make(map[string]struct{}, len(routes))
-	for _, route := range routes {
-		seen[route.op.ID] = struct{}{}
+	owned := make(map[string]apiRoute)
+	for _, route := range apiRoutes() {
+		owned[route.op.ID] = route
 	}
+	routes := make([]apiRoute, 0, len(h.mcpRegistry.Operations()))
 	for _, operation := range h.mcpRegistry.Operations() {
+		if route, exists := owned[operation.ID]; exists {
+			route.op = operation
+			routes = append(routes, route)
+			continue
+		}
 		var target http.Handler
 		switch {
 		case operation.Tag == "admin":
@@ -328,15 +336,11 @@ func (h *Handler) mcpRoutes() []apiRoute {
 		if target == nil {
 			continue
 		}
-		if _, exists := seen[operation.ID]; exists {
-			continue
-		}
 		op := operation
 		routes = append(routes, apiRoute{
 			op:     op,
 			direct: target,
 		})
-		seen[op.ID] = struct{}{}
 	}
 	return routes
 }

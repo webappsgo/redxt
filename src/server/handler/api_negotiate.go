@@ -9,10 +9,11 @@ import (
 	"strings"
 
 	"github.com/webappsgo/redxt/src/common/httputil"
+	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/swagger"
 )
 
-func (h *Handler) negotiateAPI(next http.Handler) http.Handler {
+func (h *Handler) negotiateAPI(registry *redxtserver.RouteRegistry, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		format := httputil.NegotiateAPI(r)
 		request := r
@@ -21,7 +22,7 @@ func (h *Handler) negotiateAPI(next http.Handler) http.Handler {
 		if textSuffix {
 			path = strings.TrimSuffix(path, httputil.TextExtension)
 		}
-		operation, found := h.apiOperation(r.Method, path)
+		operation, found := apiOperation(registry, r.Method, path)
 		if textSuffix && found && operation.Binary != "" {
 			w.Header().Set("Content-Type", httputil.FormatText.ContentType())
 			w.WriteHeader(http.StatusNotFound)
@@ -60,10 +61,10 @@ func (h *Handler) negotiateAPI(next http.Handler) http.Handler {
 	})
 }
 
-func (h *Handler) apiOperation(method, path string) (swagger.Operation, bool) {
-	for _, route := range apiRoutes() {
-		if route.op.Method == method && apiPathMatches(route.op.FullPath(h.apiBase()), path) {
-			return route.op, true
+func apiOperation(registry *redxtserver.RouteRegistry, method, path string) (swagger.Operation, bool) {
+	for _, route := range registry.Routes() {
+		if route.Operation != nil && route.Method == method && apiPathMatches(route.Path, path) {
+			return *route.Operation, true
 		}
 	}
 	return swagger.Operation{}, false

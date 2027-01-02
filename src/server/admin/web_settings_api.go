@@ -123,7 +123,7 @@ func (h *Handler) apiWebSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		previousCORS := h.config.Web.CORS
 		previousHeaders := h.config.Web.Headers
-		previousRoot := h.config.Server.Healthz.Root
+		previousRoot := h.config.Healthz.RootAlias
 		if request.Web != nil {
 			if request.Web.CORS != nil {
 				h.config.Web.CORS = strings.TrimSpace(*request.Web.CORS)
@@ -144,12 +144,12 @@ func (h *Handler) apiWebSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if request.Healthz != nil && request.Healthz.Root != nil {
-			h.config.Server.Healthz.Root.Enabled = *request.Healthz.Root.Enabled
+			h.config.Healthz.RootAlias = *request.Healthz.Root.Enabled
 		}
 		if err := h.config.Save(); err != nil {
 			h.config.Web.CORS = previousCORS
 			h.config.Web.Headers = previousHeaders
-			h.config.Server.Healthz.Root = previousRoot
+			h.config.Healthz.RootAlias = previousRoot
 			_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 			return
 		}
@@ -168,7 +168,7 @@ func (h *Handler) webAdminSettingsAPIView(r *http.Request) webAdminSettingsView 
 	view.Web.Headers.ClearSiteDataOnAccountDelete = h.config.Web.Headers.ClearSiteDataOnAccountDelete
 	view.Web.Headers.ClearSiteDataOnConsentWithdrawal = h.config.Web.Headers.ClearSiteDataOnConsentWithdrawal
 	view.Web.Headers.ClearSiteDataExecutionContexts = h.config.Web.Headers.ClearSiteDataExecutionContexts
-	view.Healthz.Root.Enabled = h.config.Server.Healthz.Root.Enabled
+	view.Healthz.Root.Enabled = h.config.Healthz.RootAlias
 	view.WellKnown = h.webWellKnownEntries(r)
 	return view
 }
@@ -263,7 +263,7 @@ func (h *Handler) apiWebSecurity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reportURL := h.config.Web.Security.ReportURL
-		securityEmail := h.config.Server.Contact.Security.Email
+		securityEmail := h.config.Contact.Security.Email
 		expires := h.config.Web.Security.Expires
 		keyservers := append([]string(nil), h.config.Web.Security.Keyservers...)
 		if len(request.Contact) != 0 {
@@ -304,7 +304,7 @@ func (h *Handler) apiWebSecurity(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err := json.Unmarshal(request.Keyservers, &keyservers); err != nil || !validWebKeyservers(keyservers) {
-				_ = apierror.SendError(w, &apierror.Error{Code: apierror.CodeValidationFailed, Message: "web.security.keyservers is invalid", HTTPStatusCode: http.StatusUnprocessableEntity})
+				_ = apierror.SendError(w, &apierror.Error{Code: apierror.CodeValidationFailed, Message: "web.security_txt.keyservers is invalid", HTTPStatusCode: http.StatusUnprocessableEntity})
 				return
 			}
 			for i := range keyservers {
@@ -312,22 +312,22 @@ func (h *Handler) apiWebSecurity(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		previousReportURL := h.config.Web.Security.ReportURL
-		previousEmail := h.config.Server.Contact.Security.Email
+		previousEmail := h.config.Contact.Security.Email
 		previousExpires := h.config.Web.Security.Expires
 		previousKeyservers := append([]string(nil), h.config.Web.Security.Keyservers...)
 		h.config.Web.Security.ReportURL = reportURL
-		h.config.Server.Contact.Security.Email = securityEmail
+		h.config.Contact.Security.Email = securityEmail
 		h.config.Web.Security.Expires = expires
 		h.config.Web.Security.Keyservers = keyservers
 		if err := h.config.Save(); err != nil {
 			h.config.Web.Security.ReportURL = previousReportURL
-			h.config.Server.Contact.Security.Email = previousEmail
+			h.config.Contact.Security.Email = previousEmail
 			h.config.Web.Security.Expires = previousExpires
 			h.config.Web.Security.Keyservers = previousKeyservers
 			_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 			return
 		}
-		h.auditAPI(r.Context(), "config.updated", auth.actor, map[string]any{"variables": []string{"web.security.report_url", "web.security.expires", "web.security.keyservers", "contact.security.email"}}, true)
+		h.auditAPI(r.Context(), "config.updated", auth.actor, map[string]any{"variables": []string{"web.security_txt.report_url", "web.security_txt.expires", "web.security_txt.keyservers", "contact.security.email"}}, true)
 		_ = apierror.SendOK(w, h.webSecurityAPIView(r))
 	default:
 		w.Header().Set("Allow", "GET, HEAD, PATCH")
@@ -400,7 +400,7 @@ func (h *Handler) webSecurityAPIView(r *http.Request) webSecurityView {
 			}
 		}
 	}
-	if value := strings.TrimSpace(h.config.Server.Contact.Security.Email); value != "" {
+	if value := strings.TrimSpace(h.config.Contact.Security.Email); value != "" {
 		contacts = append(contacts, "mailto:"+value)
 	}
 	expires := strings.TrimSpace(h.config.Web.Security.Expires)

@@ -17,7 +17,6 @@ import (
 )
 
 type announcementFormData struct {
-	Enabled  bool
 	Messages []announcementAdminItem
 	ErrorKey string
 }
@@ -29,9 +28,6 @@ type announcementAdminItem struct {
 
 func (h *Handler) activeAnnouncementViews(r *http.Request, now time.Time) []template.AnnouncementView {
 	settings := h.config.Web.Announcements
-	if !settings.Enabled {
-		return []template.AnnouncementView{}
-	}
 	dismissed := make(map[string]struct{})
 	if cookie, err := r.Cookie("dismissed_announcements"); err == nil && len(cookie.Value) <= 4096 {
 		for _, encoded := range strings.Split(cookie.Value, ",") {
@@ -64,7 +60,7 @@ func (h *Handler) announcementsPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data := announcementFormData{Enabled: h.config.Web.Announcements.Enabled, Messages: make([]announcementAdminItem, 0, len(h.config.Web.Announcements.Messages))}
+	data := announcementFormData{Messages: make([]announcementAdminItem, 0, len(h.config.Web.Announcements.Messages))}
 	for _, message := range h.config.Web.Announcements.Messages {
 		data.Messages = append(data.Messages, announcementAdminItem{ID: message.ID, Type: message.Type, Title: message.Title, Message: message.Message, Start: announcementDateInput(message.Start), End: announcementDateInput(message.End), Dismissible: message.Dismissible})
 	}
@@ -90,7 +86,7 @@ func (h *Handler) saveAnnouncementsPage(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, h.translate(w, r, "admin_announcements.errors.invalid_form"), http.StatusBadRequest)
 		return
 	}
-	data := announcementFormData{Enabled: r.PostFormValue("enabled") == "on"}
+	data := announcementFormData{}
 	ids, types := r.PostForm["id"], r.PostForm["type"]
 	titles, messages := r.PostForm["title"], r.PostForm["message"]
 	starts, ends := r.PostForm["start"], r.PostForm["end"]
@@ -138,21 +134,23 @@ func (h *Handler) saveAnnouncementsPage(w http.ResponseWriter, r *http.Request) 
 		end, _ := parseAnnouncementDate(item.End)
 		announcements = append(announcements, config.Announcement{ID: item.ID, Type: item.Type, Title: item.Title, Message: item.Message, Start: start, End: end, Dismissible: item.Dismissible})
 	}
-	if err := config.ValidateAnnouncements(config.SiteAnnouncements{Enabled: data.Enabled, Messages: announcements}); err != nil {
+	if err := config.ValidateAnnouncements(config.SiteAnnouncements{Messages: announcements}); err != nil {
 		data.ErrorKey = "admin_announcements.errors.invalid_configuration"
 		h.renderAnnouncementError(w, r, data)
 		return
 	}
-	previous := h.config.Web.Announcements
-	h.config.Web.Announcements = config.SiteAnnouncements{Enabled: data.Enabled, Messages: announcements}
+	previous := h.config.Announcements
+	h.config.Announcements = config.SiteAnnouncements{Messages: announcements}
+	h.config.Web.Announcements = h.config.Announcements
 	if err := h.config.Save(); err != nil {
+		h.config.Announcements = previous
 		h.config.Web.Announcements = previous
 		http.Error(w, h.translate(w, r, "admin_announcements.errors.save_failed"), http.StatusInternalServerError)
 		return
 	}
 	if h.audit != nil {
 		admin, _ := h.currentAdmin(r)
-		h.audit("config.updated", admin.Username, map[string]any{"section": "web.announcements"}, true)
+		h.audit("config.updated", admin.Username, map[string]any{"section": "announcements"}, true)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/announcements?saved=1")
 }
@@ -188,9 +186,7 @@ func parseAnnouncementDate(value string) (string, error) {
 }
 
 type apiAnnouncementsRequest struct {
-	Web *struct {
-		Announcements *config.SiteAnnouncements `json:"announcements"`
-	} `json:"web"`
+	Announcements *config.SiteAnnouncements `json:"announcements"`
 }
 
 func (h *Handler) apiAnnouncements(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +195,7 @@ func (h *Handler) apiAnnouncements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		_ = apierror.SendOK(w, map[string]any{"web": map[string]any{"announcements": h.config.Web.Announcements}})
+		_ = apierror.SendOK(w, map[string]any{"announcements": h.config.Announcements})
 		return
 	}
 	if r.Method != http.MethodPatch {
@@ -218,7 +214,7 @@ func (h *Handler) apiAnnouncements(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAdminAPIBody))
 	decoder.DisallowUnknownFields()
 	var request apiAnnouncementsRequest
-	if err = decoder.Decode(&request); err != nil || request.Web == nil || request.Web.Announcements == nil {
+	if err = decoder.Decode(&request); err != nil || request.Announcements == nil {
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
@@ -226,20 +222,22 @@ func (h *Handler) apiAnnouncements(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
-	if err = config.ValidateAnnouncements(*request.Web.Announcements); err != nil {
+	if err = config.ValidateAnnouncements(*request.Announcements); err != nil {
 		_ = apierror.SendError(w, &apierror.Error{Code: apierror.CodeValidationFailed, Message: h.translate(w, r, "admin_announcements.errors.invalid_configuration"), HTTPStatusCode: http.StatusUnprocessableEntity})
 		return
 	}
-	previous := h.config.Web.Announcements
-	h.config.Web.Announcements = *request.Web.Announcements
-	if h.config.Web.Announcements.Messages == nil {
-		h.config.Web.Announcements.Messages = []config.Announcement{}
+	previous := h.config.Announcements
+	h.config.Announcements = *request.Announcements
+	if h.config.Announcements.Messages == nil {
+		h.config.Announcements.Messages = []config.Announcement{}
 	}
+	h.config.Web.Announcements = h.config.Announcements
 	if err = h.config.Save(); err != nil {
+		h.config.Announcements = previous
 		h.config.Web.Announcements = previous
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
-	h.auditAPI(r.Context(), "config.updated", auth.actor, map[string]any{"section": "web.announcements"}, true)
-	_ = apierror.SendOK(w, map[string]any{"web": map[string]any{"announcements": h.config.Web.Announcements}})
+	h.auditAPI(r.Context(), "config.updated", auth.actor, map[string]any{"section": "announcements"}, true)
+	_ = apierror.SendOK(w, map[string]any{"announcements": h.config.Announcements})
 }

@@ -28,18 +28,18 @@ type externalAuthField struct {
 }
 
 type externalAuthProviderPage struct {
-	Kind      string
-	KindLabel string
-	Title     string
-	Base      string
-	CSRF      string
-	New       bool
-	Provider  string
-	Enabled   bool
-	Providers []map[string]any
-	Fields    []externalAuthField
-	Error     string
-	Saved     bool
+	Kind       string
+	KindLabel  string
+	Title      string
+	Base       string
+	CSRF       string
+	New        bool
+	Provider   string
+	Enabled    bool
+	Providers  []map[string]any
+	Fields     []externalAuthField
+	Error      string
+	Saved      bool
 	TestResult string
 }
 
@@ -88,11 +88,11 @@ func externalAuthKindLabel(kind string) (string, bool) {
 func externalAuthFamily(cfg *config.Config, kind string) (*config.AuthProviderFamily, bool) {
 	switch kind {
 	case "oidc":
-		return &cfg.Server.Auth.OIDC, true
+		return &cfg.Auth.OIDC, true
 	case "ldap":
-		return &cfg.Server.Auth.LDAP, true
+		return &cfg.Auth.LDAP, true
 	case "saml":
-		return &cfg.Server.Auth.SAML, true
+		return &cfg.Auth.SAML, true
 	default:
 		return nil, false
 	}
@@ -298,7 +298,7 @@ func (h *Handler) testLDAPProviderPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("provider")
-	family := &h.config.Server.Auth.LDAP
+	family := &h.config.Auth.LDAP
 	index := externalAuthProviderIndex(family.Providers, name)
 	if index < 0 {
 		h.route(w, r)
@@ -840,7 +840,7 @@ func (h *Handler) apiTestLDAPProvider(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeForbidden)
 		return
 	}
-	family := &h.config.Server.Auth.LDAP
+	family := &h.config.Auth.LDAP
 	name := r.PathValue("provider")
 	index := externalAuthProviderIndex(family.Providers, name)
 	if index < 0 {

@@ -61,10 +61,6 @@ func (s *Store) CreateNotification(ctx context.Context, ownerType string, n mode
 	if err != nil || !validNotification(n) || retentionDays < 1 || retentionDays > 3650 {
 		return model.Notification{}, errors.New("store: invalid notification")
 	}
-	publicIDs, err := notificationHasPublicIDs(ctx, s.db, owner.table)
-	if err != nil {
-		return model.Notification{}, err
-	}
 	n.ID = "notif_" + logging.NewULID()
 	n.CreatedAt = now()
 	cutoff := n.CreatedAt.Add(-time.Duration(retentionDays) * 24 * time.Hour)
@@ -72,11 +68,6 @@ func (s *Store) CreateNotification(ctx context.Context, ownerType string, n mode
 	insert := fmt.Sprintf(`INSERT INTO %s (id, %s, level, title, body, link, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, owner.table, owner.column)
 	insertArgs := []any{n.ID, n.OwnerID, n.Level, n.Title, n.Body, n.Link, database.FormatTime(n.CreatedAt)}
-	if publicIDs {
-		insert = fmt.Sprintf(`INSERT INTO %s (public_id, %s, level, title, body, link, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, owner.table, owner.column)
-		insertArgs = []any{n.ID, n.OwnerID, n.Level, n.Title, n.Body, n.Link, database.FormatTime(n.CreatedAt)}
-	}
 	prune := fmt.Sprintf(`DELETE FROM %s WHERE %s = ? AND id NOT IN
 		(SELECT id FROM %s WHERE %s = ? ORDER BY created_at DESC, id DESC LIMIT ?)`, owner.table, owner.column, owner.table, owner.column)
 	err = database.WithTransaction(ctx, s.db, func(tx *sql.Tx) error {
@@ -107,10 +98,6 @@ func (s *Store) ListNotificationsPage(ctx context.Context, ownerType string, own
 	if err != nil || ownerID <= 0 || limit < 1 || offset < 0 {
 		return nil, 0, errors.New("store: invalid notification owner or page")
 	}
-	publicIDs, err := notificationHasPublicIDs(ctx, s.db, owner.table)
-	if err != nil {
-		return nil, 0, err
-	}
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s = ?", owner.table, owner.column)
 	if unreadOnly {
 		countQuery += " AND read_at IS NULL"
@@ -119,12 +106,8 @@ func (s *Store) ListNotificationsPage(ctx context.Context, ownerType string, own
 	if err := database.QueryRowContext(ctx, s.db, database.TimeoutSimple, func(row *sql.Row) error { return row.Scan(&total) }, countQuery, ownerID); err != nil {
 		return nil, 0, err
 	}
-	idColumn := "id"
-	if publicIDs {
-		idColumn = "public_id"
-	}
-	query := fmt.Sprintf(`SELECT %s, %s, level, title, body, link, read_at, created_at
-		FROM %s WHERE %s = ?`, idColumn, owner.column, owner.table, owner.column)
+	query := fmt.Sprintf(`SELECT id, %s, level, title, body, link, read_at, created_at
+		FROM %s WHERE %s = ?`, owner.column, owner.table, owner.column)
 	if unreadOnly {
 		query += " AND read_at IS NULL"
 	}
@@ -168,15 +151,7 @@ func (s *Store) MarkNotificationRead(ctx context.Context, ownerType string, owne
 	if err != nil || ownerID <= 0 || !validNotificationID(id) {
 		return errors.New("store: invalid notification")
 	}
-	publicIDs, err := notificationHasPublicIDs(ctx, s.db, owner.table)
-	if err != nil {
-		return err
-	}
-	idColumn := "id"
-	if publicIDs {
-		idColumn = "public_id"
-	}
-	query := fmt.Sprintf("UPDATE %s SET read_at = ? WHERE %s = ? AND %s = ? AND read_at IS NULL", owner.table, idColumn, owner.column)
+	query := fmt.Sprintf("UPDATE %s SET read_at = ? WHERE id = ? AND %s = ? AND read_at IS NULL", owner.table, owner.column)
 	result, err := database.ExecContext(ctx, s.db, database.TimeoutWrite, query, database.FormatTime(now()), id, ownerID)
 	if err != nil {
 		return err
@@ -197,18 +172,6 @@ func validNotificationID(id string) bool {
 	}
 	_, err := logging.ParseULIDTime(strings.TrimPrefix(id, "notif_"))
 	return err == nil
-}
-
-func notificationHasPublicIDs(ctx context.Context, db *database.DB, table string) (bool, error) {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf("SELECT public_id FROM %s WHERE 1 = 0", table))
-	if err != nil {
-		message := strings.ToLower(err.Error())
-		if strings.Contains(message, "no such column") || strings.Contains(message, "unknown column") || strings.Contains(message, "does not exist") {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, rows.Close()
 }
 
 // MarkAllNotificationsRead acknowledges every unread notification for ownerID.

@@ -44,14 +44,14 @@ func TestAnnouncementsAPIReadsReplacesAndValidatesConfiguration(t *testing.T) {
 		api.ServeHTTP(response, req)
 		return response
 	}
-	valid := `{"web":{"announcements":{"enabled":true,"messages":[{"id":"maintenance","type":"warning","title":"Maintenance","message":"Scheduled work","start":"2026-01-10T02:00:00Z","end":"2026-01-10T04:00:00Z","dismissible":true}]}}}`
+	valid := `{"announcements":{"messages":[{"id":"maintenance","type":"warning","title":"Maintenance","message":"Scheduled work","start":"2026-01-10T02:00:00Z","end":"2026-01-10T04:00:00Z","dismissible":true}]}}`
 	if response := call(http.MethodPatch, valid); response.Code != http.StatusOK {
 		t.Fatalf("PATCH announcements = %d: %s", response.Code, response.Body.String())
 	}
 	if auditCalls != 1 {
 		t.Fatalf("audit calls = %d, want one", auditCalls)
 	}
-	if !h.config.Web.Announcements.Enabled || len(h.config.Web.Announcements.Messages) != 1 || h.config.Web.Announcements.Messages[0].ID != "maintenance" {
+	if len(h.config.Web.Announcements.Messages) != 1 || h.config.Web.Announcements.Messages[0].ID != "maintenance" {
 		t.Fatalf("announcement config = %+v", h.config.Web.Announcements)
 	}
 	if _, err := os.Stat(h.config.Path()); err != nil {
@@ -81,7 +81,7 @@ func TestAnnouncementsAdminFormRendersAndSaves(t *testing.T) {
 	get.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	page := httptest.NewRecorder()
 	mux.ServeHTTP(page, get)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Ankündigungen aktivieren") || !strings.Contains(page.Body.String(), "datetime-local") || !strings.Contains(page.Body.String(), `data-announcement-id="existing"`) || strings.Contains(page.Body.String(), "Publish messages across the public site") {
+	if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "Ankündigungen aktivieren") || !strings.Contains(page.Body.String(), "datetime-local") || !strings.Contains(page.Body.String(), `data-announcement-id="existing"`) || strings.Contains(page.Body.String(), "Publish messages across the public site") {
 		t.Fatalf("GET announcements admin page = %d: %s", page.Code, page.Body.String())
 	}
 	form := url.Values{"enabled": {"on"}, "id": {"site-maintenance"}, "type": {"info"}, "title": {"Maintenance"}, "message": {"Planned work"}, "start": {"2026-01-10T02:00"}, "end": {"2026-01-10T04:00"}, "dismissible_0": {"on"}}

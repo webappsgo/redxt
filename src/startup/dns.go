@@ -43,6 +43,9 @@ func (s *Server) startDNS() error {
 	rootHints := dns.NewRootHintsManager()
 
 	authoritative := dns.NewAuthoritative(s.UsersDB)
+	if err := s.configureDNSDnstap(authoritative, s.Config.DNS.Dnstap); err != nil {
+		return fmt.Errorf("startup: configure DNS dnstap: %w", err)
+	}
 	queryLogStore := store.New(s.UsersDB)
 	queryLogRetention := time.Duration(s.Config.DNS.QueryLogRetentionDays) * 24 * time.Hour
 	authoritative.SetQueryAuditHandler(func(ctx context.Context, event dns.QueryAuditEvent) {
@@ -516,6 +519,9 @@ func (s *Server) stopDNS() error {
 			errs = append(errs, fmt.Errorf("stopping DNS listeners: %w", err))
 		}
 		s.DNS = nil
+	}
+	if err := s.stopDNSDnstap(); err != nil {
+		errs = append(errs, fmt.Errorf("stopping DNS dnstap exporter: %w", err))
 	}
 	return errors.Join(errs...)
 }

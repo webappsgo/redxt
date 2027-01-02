@@ -7,16 +7,16 @@ import (
 )
 
 func applyImportedDNSCredentials(cfg *config.Config, imported config.DNSCredentialFile, source string) []string {
-	credentials := cfg.Server.SSL.LetsEncrypt.DNSCredentials
+	credentials := cfg.SSL.LetsEncrypt.DNS.Credentials
 	if credentials == nil {
 		credentials = make(map[string]string)
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials = credentials
+		cfg.SSL.LetsEncrypt.DNS.Credentials = credentials
 	}
 	updated := make([]string, 0, 4)
 	set := func(key, value string) {
 		if value != "" && credentials[key] != value {
 			credentials[key] = value
-			updated = append(updated, "server.ssl.letsencrypt.dns_credentials."+key)
+			updated = append(updated, "ssl.letsencrypt.dns.credentials."+key)
 		}
 	}
 	set("DNSUPDATE_TSIG_KEY", imported.Name)

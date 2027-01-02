@@ -15,12 +15,10 @@ var DatabaseDrivers = []string{
 	"postgres",
 	"mysql",
 	"mssql",
-	"mongodb",
 }
 
-// DatabaseDriverAliases maps every accepted alternate spelling of a
-// driver onto its canonical name, per the AI.md PART 5 DATABASE_DRIVER
-// table.
+// DatabaseDriverAliases maps the spellings accepted by AI.md PART 5 to
+// their canonical driver names.
 var DatabaseDriverAliases = map[string]string{
 	"sqlite2":    "sqlite",
 	"sqlite3":    "sqlite",
@@ -28,11 +26,10 @@ var DatabaseDriverAliases = map[string]string{
 	"pgsql":      "postgres",
 	"postgresql": "postgres",
 	"mariadb":    "mysql",
-	"mongo":      "mongodb",
 }
 
 // DatabaseSSLModes lists the accepted database TLS modes.
-var DatabaseSSLModes = []string{"disable", "require", "verify-full"}
+var DatabaseSSLModes = []string{"disable", "prefer", "require", "verify-ca", "verify-full"}
 
 // CacheTypes lists the accepted cache backends.
 var CacheTypes = []string{"none", "memory", "valkey", "redis"}

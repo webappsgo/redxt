@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,19 +20,40 @@ func unmarshalConfigYAML(data []byte, cfg *Config, defaults Config, source strin
 		return nil
 	}
 	var warnings []string
+	unknownRemoved := false
 	if document.Content[0].Kind != yaml.MappingNode {
 		warnings = append(warnings, fmt.Sprintf("invalid root value in %s at line %d key <root>; ignored", source, document.Content[0].Line))
 	} else {
-		applyConfigNode(document.Content[0], reflect.ValueOf(cfg).Elem(), reflect.ValueOf(defaults), "", source, &warnings)
+		applyConfigNode(document.Content[0], reflect.ValueOf(cfg).Elem(), reflect.ValueOf(defaults), "", source, &warnings, &unknownRemoved)
+		if cfg.SSL.Port == 0 && cfg.Server.SSL.Port > 0 {
+			cfg.SSL.Port = cfg.Server.SSL.Port
+		}
+		if unknownRemoved {
+			if server, _, ok := mappingValue(document.Content[0], "server"); ok {
+				if scheduler, _, ok := mappingValue(server, "scheduler"); ok {
+					pruneDefaultSchedulerTasks(scheduler)
+				}
+			}
+		}
 		registerConfigSources(cfg, document.Content[0], source, warnings)
 	}
 	for _, warning := range warnings {
 		cfg.warnf("%s", warning)
 	}
+	cfg.syncConfigRootsToServer()
+	cfg.syncDatabaseFromCanonical()
+	cfg.syncTerminalToServer()
+	if unknownRemoved && !cfg.readOnlyLoad {
+		if encoded, err := yaml.Marshal(&document); err == nil {
+			if writePrivateAtomic(source+".bak", data, ".config-backup-*") == nil {
+				_ = writePrivateAtomic(source, encoded, ".config-unknown-*")
+			}
+		}
+	}
 	return nil
 }
 
-func applyConfigNode(node *yaml.Node, value, defaults reflect.Value, prefix, source string, warnings *[]string) {
+func applyConfigNode(node *yaml.Node, value, defaults reflect.Value, prefix, source string, warnings *[]string, removed ...*bool) {
 	if node.Kind == yaml.AliasNode && node.Alias != nil {
 		node = node.Alias
 	}
@@ -64,17 +86,26 @@ func applyConfigNode(node *yaml.Node, value, defaults reflect.Value, prefix, sou
 		}
 		defaults = defaults.Elem()
 	}
+	if prefix == "db.cluster" && value.Type() == reflect.TypeOf(DBClusterSettings{}) && node.Kind == yaml.MappingNode {
+		incoming := make(DBClusterSettings, 0)
+		if err := node.Decode(&incoming); err != nil {
+			*warnings = append(*warnings, fmt.Sprintf("invalid value in %s at line %d key %s; using the next lower value: %v", source, node.Line, prefix, err))
+			return
+		}
+		value.Set(reflect.ValueOf(mergeDatabaseClusterSettings(value.Interface().(DBClusterSettings), incoming, node)))
+		return
+	}
 	if isNamedProviderPath(prefix) && value.Kind() == reflect.Slice && node.Kind == yaml.SequenceNode {
 		applyNamedProviderList(node, value, defaults, prefix, source, warnings)
 		return
 	}
 
 	if value.Kind() == reflect.Struct && node.Kind == yaml.MappingNode && !hasYAMLUnmarshaler(value.Type()) {
-		applyStructMapping(node, value, defaults, prefix, source, warnings)
+		applyStructMapping(node, value, defaults, prefix, source, warnings, removed...)
 		return
 	}
 	if value.Kind() == reflect.Map && node.Kind == yaml.MappingNode {
-		applyMapMapping(node, value, defaults, prefix, source, warnings)
+		applyMapMapping(node, value, defaults, prefix, source, warnings, removed...)
 		return
 	}
 	if node.Tag == "!!null" {
@@ -111,7 +142,7 @@ func applyConfigNode(node *yaml.Node, value, defaults reflect.Value, prefix, sou
 }
 
 func isNamedProviderPath(path string) bool {
-	return path == "server.auth.ldap.providers" || path == "server.auth.oidc.providers" || path == "server.auth.saml.providers"
+	return path == "auth.ldap.providers" || path == "auth.oidc.providers" || path == "auth.saml.providers"
 }
 
 func applyNamedProviderList(node *yaml.Node, value, defaults reflect.Value, path, source string, warnings *[]string) {
@@ -187,7 +218,7 @@ func mergeProviderMaps(current, later map[string]any) map[string]any {
 	return merged
 }
 
-func applyStructMapping(node *yaml.Node, value, defaults reflect.Value, prefix, source string, warnings *[]string) {
+func applyStructMapping(node *yaml.Node, value, defaults reflect.Value, prefix, source string, warnings *[]string, removed ...*bool) {
 	seen := make(map[string]int)
 	warned := make(map[string]bool)
 	for i := 0; i+1 < len(node.Content); i += 2 {
@@ -204,16 +235,123 @@ func applyStructMapping(node *yaml.Node, value, defaults reflect.Value, prefix, 
 			continue
 		}
 		seen[key] = i + 1
+		if prefix == "server" && key == "port" && valueNode.Kind == yaml.ScalarNode && valueNode.Tag == "!!str" && strings.ContainsAny(valueNode.Value, ",:") {
+			if applyDualPortValue(value, defaults, valueNode, source, warnings) {
+				continue
+			}
+		}
 		field, defaultField, ok := configField(value, defaults, key)
 		if !ok {
-			*warnings = append(*warnings, fmt.Sprintf("unknown key in %s at line %d key %s; ignored", source, keyNode.Line, path))
+			if field, defaultField, found := inlineMapField(value, defaults); found {
+				entry := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{keyNode, valueNode}}
+				entryRemoved := false
+				applyMapMapping(entry, field, defaultField, prefix, source, warnings, &entryRemoved)
+				if entryRemoved {
+					if len(removed) > 0 && removed[0] != nil {
+						*removed[0] = true
+					}
+					node.Content = append(node.Content[:i], node.Content[i+2:]...)
+					i -= 2
+				}
+				continue
+			}
+			node.Content = append(node.Content[:i], node.Content[i+2:]...)
+			if len(removed) > 0 && removed[0] != nil {
+				*removed[0] = true
+			}
+			i -= 2
 			continue
 		}
-		applyConfigNode(valueNode, field, defaultField, path, source, warnings)
+		applyConfigNode(valueNode, field, defaultField, path, source, warnings, removed...)
 	}
 }
 
-func applyMapMapping(node *yaml.Node, value, defaults reflect.Value, prefix, source string, warnings *[]string) {
+func inlineMapField(value, defaults reflect.Value) (reflect.Value, reflect.Value, bool) {
+	for value.IsValid() && value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return reflect.Value{}, reflect.Value{}, false
+		}
+		value = value.Elem()
+	}
+	for defaults.IsValid() && defaults.Kind() == reflect.Pointer {
+		if defaults.IsNil() {
+			break
+		}
+		defaults = defaults.Elem()
+	}
+	if !value.IsValid() || value.Kind() != reflect.Struct {
+		return reflect.Value{}, reflect.Value{}, false
+	}
+	for index := 0; index < value.NumField(); index++ {
+		fieldType := value.Type().Field(index)
+		if fieldType.PkgPath != "" || !strings.Contains(strings.Join(strings.Split(fieldType.Tag.Get("yaml"), ",")[1:], ","), "inline") {
+			continue
+		}
+		field := value.Field(index)
+		var defaultField reflect.Value
+		if defaults.IsValid() && defaults.Kind() == reflect.Struct && index < defaults.NumField() {
+			defaultField = defaults.Field(index)
+		}
+		for field.IsValid() && field.Kind() == reflect.Pointer {
+			if field.IsNil() {
+				break
+			}
+			field = field.Elem()
+		}
+		if field.IsValid() && field.Kind() == reflect.Map {
+			return field, defaultField, field.CanSet()
+		}
+		if field.IsValid() && field.Kind() == reflect.Struct {
+			if inlineField, inlineDefaults, ok := inlineMapField(field, defaultField); ok {
+				return inlineField, inlineDefaults, ok
+			}
+		}
+	}
+	return reflect.Value{}, reflect.Value{}, false
+}
+
+func applyDualPortValue(server, defaults reflect.Value, node *yaml.Node, source string, warnings *[]string) bool {
+	raw := strings.TrimSpace(node.Value)
+	separator := ","
+	if strings.Contains(raw, ":") {
+		separator = ":"
+	}
+	parts := strings.Split(raw, separator)
+	if len(parts) != 2 {
+		return false
+	}
+	parsePort := func(value string, allowZero bool) (int, bool) {
+		value = strings.TrimSpace(value)
+		if strings.EqualFold(value, "none") || value == "0" {
+			return 0, allowZero
+		}
+		port, err := strconv.Atoi(value)
+		return port, err == nil && port >= 1 && port <= 65535
+	}
+	httpPort, httpOK := parsePort(parts[0], true)
+	httpsPort, httpsOK := parsePort(parts[1], false)
+	if !httpOK || !httpsOK {
+		*warnings = append(*warnings, fmt.Sprintf("invalid server.port %q, using the configured default", raw))
+		return true
+	}
+	port, _, ok := configField(server, defaults, "port")
+	if !ok {
+		return false
+	}
+	port.SetInt(int64(httpPort))
+	ssl := server.FieldByName("SSL")
+	if !ssl.IsValid() || !ssl.CanSet() || ssl.Kind() != reflect.Struct {
+		return false
+	}
+	sslPort := ssl.FieldByName("Port")
+	if !sslPort.IsValid() || !sslPort.CanSet() || sslPort.Kind() != reflect.Int {
+		return false
+	}
+	sslPort.SetInt(int64(httpsPort))
+	return true
+}
+
+func applyMapMapping(node *yaml.Node, value, defaults reflect.Value, prefix, source string, warnings *[]string, removed ...*bool) {
 	if value.IsNil() {
 		value.Set(reflect.MakeMap(value.Type()))
 	}
@@ -223,6 +361,14 @@ func applyMapMapping(node *yaml.Node, value, defaults reflect.Value, prefix, sou
 		keyNode, valueNode := node.Content[i], node.Content[i+1]
 		keyText := keyNode.Value
 		path := joinConfigPath(prefix, keyText)
+		if prefix == "scheduler" && !isSchedulerConfigurableTask(keyText) {
+			node.Content = append(node.Content[:i], node.Content[i+2:]...)
+			if len(removed) > 0 && removed[0] != nil {
+				*removed[0] = true
+			}
+			i -= 2
+			continue
+		}
 		key := decodeMapKey(keyNode, value.Type().Key())
 		if !key.IsValid() {
 			*warnings = append(*warnings, fmt.Sprintf("invalid map key in %s at line %d key %s; ignored", source, keyNode.Line, path))
@@ -257,8 +403,27 @@ func applyMapMapping(node *yaml.Node, value, defaults reflect.Value, prefix, sou
 		if defaults.IsValid() && defaults.Kind() == reflect.Map {
 			defaultItem = defaults.MapIndex(key)
 		}
-		applyConfigNode(valueNode, item, defaultItem, path, source, warnings)
+		itemRemoved := false
+		applyConfigNode(valueNode, item, defaultItem, path, source, warnings, &itemRemoved)
+		if itemRemoved && len(removed) > 0 && removed[0] != nil {
+			*removed[0] = true
+		}
+		if itemRemoved && reflect.DeepEqual(item.Interface(), reflect.Zero(item.Type()).Interface()) {
+			node.Content = append(node.Content[:i], node.Content[i+2:]...)
+			i -= 2
+			continue
+		}
 		value.SetMapIndex(key, item)
+	}
+}
+
+func isSchedulerConfigurableTask(name string) bool {
+	switch name {
+	case "geoip_update", "blocklist_update", "cve_update", "update_check",
+		"public_ip_refresh", "backup_daily", "backup_hourly":
+		return true
+	default:
+		return false
 	}
 }
 

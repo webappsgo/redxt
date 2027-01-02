@@ -10,6 +10,8 @@ import (
 	"github.com/webappsgo/redxt/src/apierror"
 	"github.com/webappsgo/redxt/src/avatar"
 	"github.com/webappsgo/redxt/src/common/httputil"
+	"github.com/webappsgo/redxt/src/config"
+	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/model"
@@ -30,17 +32,42 @@ import (
 // the path keeps one routing table for the whole server instead of a
 // private one per feature.
 func (h *Handler) API() http.Handler {
-	return h.withPrivacySignal(h.negotiateAPI(h.apiMux()))
+	registry := h.apiMux()
+	return h.withPrivacySignal(h.negotiateAPI(registry, registry))
 }
 
-func (h *Handler) apiMux() *http.ServeMux {
+func (h *Handler) transferHandler(class string, next http.Handler) http.Handler {
+	limiter := h.transferLimiter
+	if limiter == nil {
+		limiter = middleware.NewTransferLimiter()
+	}
+	return limiter.Wrap(class, func() int {
+		return config.DefaultTransfersPerClient
+	}, h.clientIP, next)
+}
+
+func (h *Handler) routeHandler(class string, next http.Handler) http.Handler {
+	withTransferLimit := h.transferHandler(class, next)
+	wrapped := middleware.RequestTimeout(class, func() middleware.RequestTimeoutPolicy {
+		if h.config == nil {
+			return middleware.RequestTimeoutPolicy{}
+		}
+		limits := h.config.Limit
+		return middleware.RequestTimeoutPolicy{
+			Read: limits.Timeout.Read.Duration(), Write: limits.Timeout.Write.Duration(), Stall: config.DefaultTransferStallTimeout, MaxBodySize: int64(limits.MaxBodySize),
+		}
+	}, withTransferLimit)
+	return redxtserver.WithRouteClass(class, wrapped)
+}
+
+func (h *Handler) apiMux() *redxtserver.RouteRegistry {
 	base := h.apiBase()
-	mux := http.NewServeMux()
+	mux := h.routeRegistry.Fork(http.NewServeMux(), h.ExternalAuthProviderCondition, "api")
 
 	for _, rt := range apiRoutes() {
 		endpoint := rt.handler(h)
 		operation := rt.op
-		mux.HandleFunc(operation.Method+" "+operation.FullPath(base), func(w http.ResponseWriter, r *http.Request) {
+		dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if info, ok := middleware.AuthFromContext(r.Context()); ok && info.SessionID == "" && info.TokenOwnerType != "" {
 				if info.TokenOwnerType == "user" {
 					r = r.WithContext(service.WithTokenRole(r.Context(), info.TokenRole))
@@ -53,13 +80,33 @@ func (h *Handler) apiMux() *http.ServeMux {
 			}
 			endpoint.ServeHTTP(w, r)
 		})
+		wrapped := h.routeHandler(operation.Class, dispatch)
+		registeredOperation := operation
+		if err := mux.Add(redxtserver.Route{
+			Method: operation.Method, Kind: routeKind(operation), Path: operation.FullPath(base),
+			OperationID: operation.ID, Summary: operation.Summary, Listed: !operation.Internal && operation.Tag != "admin" && operation.Tag != "administration",
+			Internal: operation.Internal, MountedWhen: operation.MountedWhen, Class: operation.Class,
+			Operation: &registeredOperation,
+			Handler:   redxtserver.WithRouteClass(operation.Class, wrapped),
+		}); err != nil {
+			panic(err)
+		}
 	}
 
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+	if err := mux.Add(redxtserver.Route{Kind: "internal", Internal: true, Path: "/", Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeNotFound)
-	})
+	})}); err != nil {
+		panic(err)
+	}
 
 	return mux
+}
+
+func routeKind(operation swagger.Operation) string {
+	if operation.Internal {
+		return "internal"
+	}
+	return "api"
 }
 
 func tokenScopeAllows(operation swagger.Operation, info middleware.AuthInfo) bool {

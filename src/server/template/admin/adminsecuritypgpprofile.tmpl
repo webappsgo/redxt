@@ -1,5 +1,5 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "admin_profile.pgp_title"}}</h1></header>
 <p>{{t "admin_profile.pgp_description"}}</p>
-<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/pgp" class="admin-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label for="admin-security-pgp">{{t "admin_profile.pgp_ascii_key"}}</label><textarea id="admin-security-pgp" name="pgp_public_key" rows="16" maxlength="16384" autocomplete="off">{{.Data.PublicKey}}</textarea><button type="submit">{{t "admin_profile.pgp_save"}}</button></form>
+<form method="post" action="{{.Base}}/{{.AdminName}}/profile/security/pgp" class="admin-form">{{csrfField .CSRF}}<label for="admin-security-pgp">{{t "admin_profile.pgp_ascii_key"}}</label><textarea id="admin-security-pgp" name="pgp_public_key" rows="16" maxlength="16384" autocomplete="off">{{.Data.PublicKey}}</textarea><button type="submit">{{t "admin_profile.pgp_save"}}</button></form>
 {{end}}

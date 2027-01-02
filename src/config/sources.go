@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -80,15 +81,18 @@ func (c *Config) validateConfigChangesWritable() error {
 var yamlMarshalerType = reflect.TypeOf((*yaml.Marshaler)(nil)).Elem()
 
 func cloneConfigSnapshot(cfg *Config) (*Config, error) {
-	data, err := yaml.Marshal(serverConfigWithoutSecrets(cfg))
+	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return nil, err
 	}
 	clone := DefaultConfig()
+	clone.snapshot = nil
 	clone.ConfigPath = cfg.ConfigPath
 	if err := yaml.Unmarshal(data, clone); err != nil {
 		return nil, err
 	}
+	clone.syncConfigRootsToServer()
+	clone.syncDatabaseFromCanonical()
 	return clone, nil
 }
 
@@ -119,6 +123,11 @@ func registerSourceNode(cfg *Config, node *yaml.Node, value reflect.Value, prefi
 		cfg.sources[prefix] = source
 		return
 	}
+	if prefix == "db.cluster" && value.Type() == reflect.TypeOf(DBClusterSettings{}) && node.Kind == yaml.MappingNode {
+		cfg.sources[prefix] = source
+		registerDatabaseClusterSources(cfg, node, source)
+		return
+	}
 	if value.Kind() == reflect.Struct && node.Kind == yaml.MappingNode && !hasYAMLUnmarshaler(value.Type()) {
 		for index := 0; index+1 < len(node.Content); index += 2 {
 			key := node.Content[index].Value
@@ -140,6 +149,41 @@ func registerSourceNode(cfg *Config, node *yaml.Node, value reflect.Value, prefi
 	decoded := reflect.New(value.Type())
 	if node.Decode(decoded.Interface()) == nil {
 		cfg.sources[prefix] = source
+	}
+}
+
+func registerDatabaseClusterSources(cfg *Config, node *yaml.Node, source string) {
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key, memberNode := node.Content[index].Value, node.Content[index+1]
+		memberPath := []string{"db", "cluster"}
+		if _, err := strconv.Atoi(key); err == nil {
+			if memberNode.Kind != yaml.MappingNode {
+				continue
+			}
+			for memberIndex := 0; memberIndex+1 < len(memberNode.Content); memberIndex += 2 {
+				typeKey, values := memberNode.Content[memberIndex].Value, memberNode.Content[memberIndex+1]
+				registerDatabaseClusterMemberSources(cfg, append(memberPath, key, typeKey), values, source)
+			}
+			continue
+		}
+		registerDatabaseClusterMemberSources(cfg, append(memberPath, key), memberNode, source)
+	}
+}
+
+func registerDatabaseClusterMemberSources(cfg *Config, memberPath []string, node *yaml.Node, source string) {
+	if node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key, value := node.Content[index].Value, node.Content[index+1]
+		path := append(append([]string(nil), memberPath...), key)
+		if key == "tls" && value.Kind == yaml.MappingNode {
+			for tlsIndex := 0; tlsIndex+1 < len(value.Content); tlsIndex += 2 {
+				cfg.sources[strings.Join(append(path, value.Content[tlsIndex].Value), ".")] = source
+			}
+			continue
+		}
+		cfg.sources[strings.Join(path, ".")] = source
 	}
 }
 
@@ -197,6 +241,32 @@ func configValueChanges(before, after reflect.Value, prefix string, changes *[]c
 		}
 		after = after.Elem()
 	}
+	if before.IsValid() && after.IsValid() && before.Type() == after.Type() &&
+		before.Kind() == reflect.Map && prefix == "scheduler" {
+		keys := make(map[reflect.Value]struct{}, before.Len()+after.Len())
+		for _, key := range before.MapKeys() {
+			keys[key] = struct{}{}
+		}
+		for _, key := range after.MapKeys() {
+			keys[key] = struct{}{}
+		}
+		ordered := make([]reflect.Value, 0, len(keys))
+		for key := range keys {
+			ordered = append(ordered, key)
+		}
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].String() < ordered[j].String() })
+		for _, key := range ordered {
+			oldValue, newValue := before.MapIndex(key), after.MapIndex(key)
+			if !oldValue.IsValid() || !newValue.IsValid() {
+				if !reflect.DeepEqual(valueInterface(oldValue), valueInterface(newValue)) {
+					*changes = append(*changes, configValueChange{path: joinConfigPath(prefix, key.String()), value: newValue})
+				}
+				continue
+			}
+			configValueChanges(oldValue, newValue, joinConfigPath(prefix, key.String()), changes)
+		}
+		return
+	}
 	if !before.IsValid() || !after.IsValid() || before.Type() != after.Type() {
 		if !reflect.DeepEqual(valueInterface(before), valueInterface(after)) {
 			*changes = append(*changes, configValueChange{path: prefix, value: after})
@@ -212,6 +282,10 @@ func configValueChanges(before, after reflect.Value, prefix string, changes *[]c
 			}
 			parts := strings.Split(fieldType.Tag.Get("yaml"), ",")
 			name := parts[0]
+			if len(parts) > 1 && strings.Contains(parts[1], "inline") {
+				configValueChanges(before.Field(index), after.Field(index), prefix, changes)
+				continue
+			}
 			if name == "-" {
 				continue
 			}
@@ -247,7 +321,6 @@ func cloneConfigForLayer(cfg *Config) *Config {
 		clone.sources[path] = source
 	}
 	clone.warnings = append([]string(nil), cfg.warnings...)
-	clone.dropInPaths = append([]string(nil), cfg.dropInPaths...)
 	return &clone
 }
 
@@ -313,6 +386,7 @@ func validateConfigLayer(cfg, lower *Config, source string, data []byte, shadowe
 	warningStart := len(cfg.warnings)
 	before := cloneConfigForLayer(cfg)
 	cfg.Validate()
+	cfg.syncCanonicalFromDatabase()
 	var changes []configValueChange
 	configValueChanges(reflect.ValueOf(before).Elem(), reflect.ValueOf(cfg).Elem(), "", &changes)
 	invalidPaths := make([]string, 0, len(changes))
@@ -369,10 +443,10 @@ func startupConfigShadows(settings *StartupSettings) map[string]struct{} {
 	shadowed := make(map[string]struct{})
 	if settings != nil {
 		for path, source := range map[string]string{
-			"server.port":     settings.PortSource,
-			"server.ssl.port": settings.SSLPortSource,
-			"server.listen":   settings.ListenSource,
-			"server.mode":     settings.ModeSource,
+			"server.port":    settings.PortSource,
+			"ssl.port":       settings.SSLPortSource,
+			"server.address": settings.ListenSource,
+			"server.mode":    settings.ModeSource,
 		} {
 			if readOnlyConfigSource(source) {
 				shadowed[path] = struct{}{}
@@ -381,12 +455,12 @@ func startupConfigShadows(settings *StartupSettings) map[string]struct{} {
 	}
 	if value := strings.TrimSpace(os.Getenv("REDXT_OUTPUT_COLOR")); value != "" {
 		if _, err := ParseBool(value, false); err == nil || strings.EqualFold(value, "auto") {
-			shadowed["server.output.color"] = struct{}{}
+			shadowed["terminal.color"] = struct{}{}
 		}
 	}
 	if value, exists := os.LookupEnv("REDXT_OUTPUT_EMOJI"); exists {
 		if _, err := ParseBool(value, false); err == nil {
-			shadowed["server.output.emoji"] = struct{}{}
+			shadowed["terminal.emoji"] = struct{}{}
 		}
 	}
 	return shadowed
@@ -539,6 +613,9 @@ func (c *Config) saveConfigChanges() error {
 	}
 	var changes []configValueChange
 	configValueChanges(reflect.ValueOf(before).Elem(), reflect.ValueOf(current).Elem(), "", &changes)
+	if !c.firstRun && c.Source("server.spec_version") == "" {
+		changes = append(changes, configValueChange{path: "server.spec_version", value: reflect.ValueOf(c.Server.SpecVersion)})
+	}
 	if err := c.saveClusterConfigChanges(before); err != nil {
 		return err
 	}
@@ -555,7 +632,12 @@ func (c *Config) saveConfigChanges() error {
 		} else if len(groups[c.path]) == 0 {
 			groups[c.path] = []configValueChange{{path: "server.port", value: reflect.ValueOf(c.Server.Port)}}
 		}
-		return c.writeConfigChanges(groups)
+		groups[c.path] = append(groups[c.path], configValueChange{path: "server.spec_version", value: reflect.ValueOf(InstallSpecVersion())})
+		if err := c.writeConfigChanges(groups); err != nil {
+			return err
+		}
+		c.SetSource("server.spec_version", c.path)
+		return nil
 	}
 	groups := make(map[string][]configValueChange)
 	for _, change := range changes {
@@ -580,10 +662,8 @@ func (c *Config) saveConfigChanges() error {
 	if err := c.writeConfigChanges(groups); err != nil {
 		return err
 	}
-	for _, path := range append([]string{c.path}, c.dropInPaths...) {
-		if _, err := migrateDropInSecrets(path); err != nil {
-			return fmt.Errorf("config: move credentials from %s: %w", path, err)
-		}
+	if c.Source("server.spec_version") == "" {
+		c.SetSource("server.spec_version", c.path)
 	}
 	if c.restartDeferral {
 		if _, err := c.PreserveRestartRequired(before); err != nil {
@@ -595,16 +675,13 @@ func (c *Config) saveConfigChanges() error {
 
 func firstRunConfigValue(path string) bool {
 	switch path {
-	case "server.port", "server.application_name", "server.application_tagline", "server.fqdn", "server.mode",
-		"server.ssl.enabled", "server.users.enabled",
-		"server.branding.title", "server.branding.tagline",
-		"server.database.driver", "server.database.url", "server.cache.url",
-		"server.cache.type", "server.cache.host", "server.cache.port",
-		"server.cache.db", "server.cache.username",
-		"server.i2p.enabled", "server.notifications.email.smtp.host",
-		"server.notifications.email.smtp.port", "server.notifications.email.smtp.username",
-		"server.notifications.email.smtp.tls", "server.notifications.email.from.name",
-		"server.notifications.email.from.email":
+	case "server.port", "server.mode", "server.spec_version", "ssl.enabled",
+		"branding.title", "branding.tagline",
+		"db.driver", "db.url", "db.cluster", "db.cache.url",
+		"db.cache.type", "db.cache.host", "db.cache.port",
+		"db.cache.db", "db.cache.user", "i2p.enabled",
+		"notify.email.smtp.host", "notify.email.smtp.port", "notify.email.smtp.user",
+		"notify.email.smtp.tls.mode", "notify.email.from.name", "notify.email.from.address":
 		return true
 	default:
 		return false
@@ -616,6 +693,9 @@ func isSecretConfigPath(path string) bool {
 		if strings.Join(secret.source, ".") == path || strings.Join(secret.target, ".") == path {
 			return true
 		}
+	}
+	if strings.HasPrefix(path, "db.cluster.") && (strings.HasSuffix(path, ".password") || strings.HasSuffix(path, ".token") || strings.HasSuffix(path, ".url")) {
+		return true
 	}
 	return strings.HasSuffix(path, ".client_secret") || strings.HasSuffix(path, ".bind_password") || strings.HasSuffix(path, ".sp_private_key_pem")
 }
@@ -643,6 +723,13 @@ func (c *Config) writeConfigChanges(groups map[string][]configValueChange) error
 				if !ok {
 					return fmt.Errorf("config: cannot locate setting %s", change.path)
 				}
+			}
+			if change.path == "db.url" && value.Kind() == reflect.String && strings.TrimSpace(value.String()) == "" {
+				removeYAMLPath(root, strings.Split(change.path, "."))
+				continue
+			}
+			if change.path == "db.cluster" {
+				value = reflect.ValueOf(publicDatabaseCluster(c.DB.Cluster))
 			}
 			encoded, err := yaml.Marshal(value.Interface())
 			if err != nil {

@@ -97,13 +97,14 @@ func newRedisClient(cfg Config) (redis.UniversalClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Cluster {
+	if cfg.Cluster || len(cfg.ClusterNodes) > 0 {
 		return redis.NewClusterClient(clusterOptions), nil
 	}
 	return redis.NewClient(options), nil
 }
 
 func redisOptions(cfg Config) (*redis.Options, *redis.ClusterOptions, error) {
+	clusterMode := cfg.Cluster || len(cfg.ClusterNodes) > 0
 	network := "tcp"
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	username, password, db := cfg.Username, cfg.Password, cfg.DB
@@ -118,7 +119,7 @@ func redisOptions(cfg Config) (*redis.Options, *redis.ClusterOptions, error) {
 		}
 		switch strings.ToLower(parsed.Scheme) {
 		case "unix":
-			if cfg.Cluster {
+			if clusterMode {
 				return nil, nil, fmt.Errorf("cache: Unix socket URLs do not support cluster mode")
 			}
 			if parsed.Host != "" || !filepath.IsAbs(parsed.Path) {
@@ -187,7 +188,7 @@ func redisOptions(cfg Config) (*redis.Options, *redis.ClusterOptions, error) {
 		if err != nil || parsed.Scheme != "unix" || parsed.Host != "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
 			return nil, nil, fmt.Errorf("cache: Unix socket host must contain an absolute socket path")
 		}
-		if cfg.Cluster {
+		if clusterMode {
 			return nil, nil, fmt.Errorf("cache: Unix socket hosts do not support cluster mode")
 		}
 		network, addr, tlsEnabled = "unix", parsed.Path, false
@@ -222,7 +223,7 @@ func redisOptions(cfg Config) (*redis.Options, *redis.ClusterOptions, error) {
 		WriteTimeout: timeout,
 		TLSConfig:    tlsConfig,
 	}
-	if cfg.Cluster {
+	if clusterMode {
 		clusterAddrs = append(clusterAddrs, cfg.ClusterNodes...)
 		if len(clusterAddrs) == 0 {
 			clusterAddrs = []string{addr}

@@ -23,6 +23,14 @@ bringing down the clearnet server. `GET /api/autodiscover` publishes client
 and binary discovery metadata, not secrets or configuration values. See the
 [API reference](api.md#health-and-discovery) for negotiated formats.
 
+## HTTP access-policy notifications
+
+Explicit HTTP access policies, including configured blocklists and GeoIP
+restrictions, can reject requests with `403`. When that happens, the security
+webhook receives a summary-only `policy_hit` event. It contains no client
+address, request URL or path, or DNS query name. DNS queries are logged and
+audited through the DNS query-log path and never trigger policy-hit webhooks.
+
 ## Security reporting
 
 Browser CSP, NEL, deprecation, intervention, crash, and frontend error reports
@@ -52,16 +60,16 @@ Server Admins manage reports under `/server/{admin_path}/security/reports`. Open
 
 The keypair page at `/server/{admin_path}/security/keypair` supports generation, rotation, keyserver republishing, public-key download, private-key import, and decrypted private-key export. Import and private-key export require administrator password confirmation. A private-key export also requires a reason and is limited to one download per admin per hour; the audit record contains the admin, client IP, and reason. Rotation re-encrypts retained PGP report bodies transactionally and retains the prior encrypted private key for 30 days. Imported keys must match the configured identity unless the admin explicitly confirms the mismatch.
 
-The project OpenPGP keypair at `/server/{admin_path}/security/keypair` encrypts retained vulnerability reports and the full report email sent to the configured `contact.security.email` address. When the project key is unavailable, the server uses AES-256-GCM with `server.security.encryption_key` and labels the encrypted message as a fallback. If the security contact is explicitly empty, the admin contact receives a summary with the tracking ID and export instructions; it never receives the report body. The researcher acknowledgment is separate and is encrypted to the researcher's submitted key when one was supplied.
+The project OpenPGP keypair at `/server/{admin_path}/security/keypair` encrypts retained vulnerability reports and the full report email sent to the configured `contact.security.email` address. When the project key is unavailable, the server uses AES-256-GCM with `security.encryption_key` and labels the encrypted message as a fallback. If the security contact is explicitly empty, the admin contact receives a summary with the tracking ID and export instructions; it never receives the report body. The researcher acknowledgment is separate and is encrypted to the researcher's submitted key when one was supplied.
 
-Closed reports are removed by the daily `security_cleanup` scheduler task after `server.security.reports.retention_days`; open reports are retained. A retired OpenPGP private key is removed 30 days after rotation. `keyserver_retry` retries transient publication failures every 15 minutes, using `security/keyservers.state` so success and retry state survive restarts. CAPTCHA challenges expire after ten minutes and are removed by `token_cleanup`.
+Closed reports are removed by the daily `security_cleanup` scheduler task after `security.reports.retention`; open reports are retained. A retired OpenPGP private key is removed 30 days after rotation. `keyserver_retry` retries transient publication failures every 15 minutes, using `security/keyservers.state` so success and retry state survive restarts. CAPTCHA challenges expire after ten minutes and are removed by `token_cleanup`.
 
 Backups include `security/pgp.pub.asc`, `security/pgp.priv.asc.enc`, and `security/keyservers.state` whenever present. Restore writes the private key and state with owner-only permissions, then publishes the restored public key only where the restored keyserver state does not already record successful publication.
 
 The GitHub private vulnerability reporting URL is the primary channel for
 source-code vulnerabilities. A deployment's security-report form is included
 when enabled. The optional security email is a secondary contact and is read
-from the live `server.contact.security.email` configuration; the admin email
+from the live `contact.security.email` configuration; the admin email
 is never published. Security form links use a deterministic HMAC identifier
 that rotates every 48 hours and accepts the preceding window during transition.
 

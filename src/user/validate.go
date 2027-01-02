@@ -206,7 +206,7 @@ func EmailDomainAllowed(email string, allowed, blocked []string) bool {
 }
 
 // PasswordPolicy is the configured password strength rule set from
-// server.users.auth in PART 34.
+// user.auth in PART 34.
 type PasswordPolicy struct {
 	// MinLength is the shortest accepted password.
 	MinLength int

@@ -1,5 +1,5 @@
 {{define "partial/head"}}<!DOCTYPE html>
-<html lang="{{.Language}}" dir="{{.Direction}}"{{if .Theme}} data-theme="{{.Theme}}"{{end}}>
+<html lang="{{.Language}}" dir="{{.Direction}}"{{if .Theme}} class="theme-{{.Theme}}" data-theme="{{.Theme}}"{{else}} class="theme-auto"{{end}}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">

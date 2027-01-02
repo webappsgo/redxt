@@ -1,7 +1,7 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "admin_privacy.title"}}</h1><p>{{t "admin_privacy.description"}}</p></header>
 <form method="post" action="{{.Base}}/privacy" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <section class="admin-panel"><h2>{{t "admin_privacy.data_policies"}}</h2>
     <label><input type="checkbox" name="data_sold" {{if .Data.Privacy.Data.Sold}}checked{{end}}> {{t "admin_privacy.data_sold"}}</label>
     {{if .Data.Privacy.Data.Sold}}<p class="admin-error" role="alert">{{t "admin_privacy.ccpa_warning"}}</p>{{end}}
@@ -13,7 +13,7 @@
     <label><input type="checkbox" name="consent_show_preferences" {{if .Data.Privacy.Consent.ShowPreferences}}checked{{end}}> {{t "admin_privacy.consent_show_preferences"}}</label>
     <label>{{t "admin_privacy.preferences_description"}}<textarea name="consent_preferences_text" rows="2">{{.Data.Privacy.Consent.PreferencesText}}</textarea></label>
     <label>{{t "admin_privacy.message_unsold"}}<textarea name="consent_message" rows="4" required>{{.Data.Privacy.Consent.Message}}</textarea></label>
-    <label>{{t "admin_privacy.message_sold"}}<textarea name="consent_message_sold" rows="4" {{if not .Data.Privacy.Data.Sold}}disabled{{end}}>{{.Data.Privacy.Consent.MessageIfSold}}</textarea></label>
+    <label>{{t "admin_privacy.message_sold"}} <small>privacy.consent.message_sold</small><textarea name="privacy.consent.message_sold" rows="4" {{if not .Data.Privacy.Data.Sold}}disabled{{end}}>{{.Data.Privacy.Consent.MessageIfSold}}</textarea></label>
     <label>{{t "admin_privacy.policy_text"}}<input name="policy_text" maxlength="80" value="{{.Data.Privacy.Consent.PolicyText}}"></label>
     <label>{{t "admin_privacy.policy_url"}}<input name="policy_url" value="{{.Data.Privacy.Consent.PolicyURL}}"></label>
     <label>{{t "admin_privacy.policy_version"}}<input name="policy_version" maxlength="32" value="{{.Data.Privacy.Consent.PolicyVersion}}"></label>

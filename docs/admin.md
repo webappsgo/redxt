@@ -1,5 +1,14 @@
 # Admin Panel
 
+## DNS dnstap export
+
+Server Admins can enable local dnstap export and choose its socket basename
+from **Server settings**. The server connects to the configured socket under
+`{log_dir}`; the consumer must be available to the redxt service account.
+Changes apply to the running DNS service without restarting its listeners.
+Export is disabled by default and includes full query names, records, and
+client/server addresses when enabled.
+
 ## Access
 
 The admin panel is isolated under `/server/{admin_path}` — the path
@@ -30,7 +39,7 @@ backup-password and optional TOTP enrollment, optional services, and setup
 completion. TOTP recovery keys are disclosed once and must be acknowledged
 before setup can finish. Setup completion activates the admin and API token.
 The server also creates the
-operator API token (`server.token`) and prints that credential once. The
+operator API token (`server.operator_token`) and prints that credential once. The
 operator token is stored in `secrets.yml`, never in `server.yml` or the
 database. Completing the wizard creates the **Primary Admin** account, which
 cannot be deleted.
@@ -57,8 +66,8 @@ section links to its canonical page when one is registered. A personal admin
 page uses the administrator name as plain text between Dashboard and the page.
 
 The current admin panel provides the dashboard, server settings at
-`/server/{admin_path}/settings`, URL detection settings at
-`/server/{admin_path}/url`, application name and tagline settings, and
+`/server/{admin_path}/settings`, URL detection status and public origin at
+`/server/{admin_path}/url`, application name and tagline settings at
 editable SSL/TLS and ACME settings at
 `/server/{admin_path}/ssl`, Tor hidden-service controls at
 `/server/{admin_path}/network/tor`, I2P eepsite status and settings at
@@ -75,7 +84,7 @@ Privacy, Terms, and footer branding. Each editor supports save, sanitized
 preview, and reset to built-in content; footer content accepts strictly
 sanitized HTML. The Pages → Help editor at
 `/server/{admin_path}/pages/help` updates the public MCP project guide stored
-in `server.pages.help.mcp`; the save updates the file that supplies the key.
+in `page.help.mcp`; the save updates the file that supplies the key.
 The Bearer API provides
 page GET/PATCH operations, reset, and sanitizer preview; CAPTCHA secrets are
 omitted from every response. See [the API reference](api.md) for methods and
@@ -91,100 +100,89 @@ rendered previews. Unknown well-known paths return `404` without a directory
 listing.
 ### Route directory
 
-All entries are `GET` routes. HTML pages require a Server Admin session, except the first-run Setup Wizard, which uses its one-time setup token. Download routes return attachments. Rows for optional features appear only when those features are enabled. Route placeholders expand according to the owning feature contract.
+These are the mounted GET pages and read-only endpoints. HTML pages require a Server Admin session, except the first-run Setup Wizard, which uses its one-time setup token. Download routes return attachments. User and domain pages are mounted when Regular Users are enabled. The Tor and I2P pages remain mounted when their providers are unavailable and show the provider status. Route placeholders expand according to the owning feature contract.
 
 | Route | Page or download |
 |---|---|
 | `/server/{admin_path}` | Dashboard |
+| `/server/{admin_path}/` | Dashboard (trailing-slash alias) |
 | `/server/{admin_path}/setup` | Setup Wizard |
 | `/server/{admin_path}/settings` | Server Settings |
 | `/server/{admin_path}/branding` | Branding |
-| `/server/{admin_path}/billing` | Billing |
-| `/server/{admin_path}/network` | Network |
-| `/server/{admin_path}/privacy` | Privacy |
-| `/server/{admin_path}/security` | Security |
-| `/server/{admin_path}/security/settings` | Security Settings |
-| `/server/{admin_path}/users` | Users |
-| `/server/{admin_path}/ssl` | SSL/TLS |
+| `/server/{admin_path}/announcements` | Announcements |
 | `/server/{admin_path}/url` | URL Detection |
 | `/server/{admin_path}/web` | Web settings index |
 | `/server/{admin_path}/web/robots` | Robots policy |
 | `/server/{admin_path}/web/security` | Security.txt settings |
 | `/server/{admin_path}/web/well-known` | Well-known public files |
+| `/server/{admin_path}/privacy` | Privacy |
+| `/server/{admin_path}/users` | Users |
+| `/server/{admin_path}/ssl` | SSL/TLS |
+| `/server/{admin_path}/domains` | Custom domains |
+| `/server/{admin_path}/domains/{domain}` | Custom domain detail |
+| `/server/{admin_path}/boot-assets` | Boot assets |
+| `/server/{admin_path}/boot-assets/add` | Add boot asset |
+| `/server/{admin_path}/tftp/access` | TFTP access policy |
+| `/server/{admin_path}/dns/forwarding` | DNS forwarding |
+| `/server/{admin_path}/dns/client-credentials` | DNS client credentials |
 | `/server/{admin_path}/scheduler` | Scheduler |
 | `/server/{admin_path}/email` | Email |
+| `/server/{admin_path}/email/templates` | Email templates |
+| `/server/{admin_path}/email/templates/{name}` | Edit email template |
 | `/server/{admin_path}/logs` | Logs |
-| `/server/{admin_path}/database` | Database |
-| `/server/{admin_path}/security/auth` | Authentication |
-| `/server/{admin_path}/security/tokens` | API Tokens |
-| `/server/{admin_path}/security/ratelimit` | Rate Limiting |
-| `/server/{admin_path}/security/firewall` | Firewall |
-| `/server/{admin_path}/security/allowlist` | Allowlist |
+| `/server/{admin_path}/logs/audit` | Audit log |
+| `/server/{admin_path}/logs/settings` | Log settings |
+| `/server/{admin_path}/logs/security/fail2ban` | Fail2ban rules |
+| `/server/{admin_path}/logs/{type}` | Log view |
+| `/server/{admin_path}/logs/{type}/download` | Log file download |
+| `/server/{admin_path}/logs/{type}/export` | Log export download |
+| `/server/{admin_path}/logs/security/fail2ban/download` | Fail2ban file download |
+| `/server/{admin_path}/network/blocklists` | Blocklists |
+| `/server/{admin_path}/network/geoip` | GeoIP |
 | `/server/{admin_path}/network/tor` | Tor |
 | `/server/{admin_path}/network/i2p` | I2P |
-| `/server/{admin_path}/network/geoip` | GeoIP |
-| `/server/{admin_path}/network/blocklists` | Blocklists |
-| `/server/{admin_path}/moderation/users` | Users |
-| `/server/{admin_path}/moderation/orgs` | Organizations |
-| `/server/{admin_path}/moderation/orgs/{slug}` | Organization Detail |
-| `/server/{admin_path}/moderation/orgs/new` | New Organization |
-| `/server/{admin_path}/moderation/orgs/invites` | Creation Codes |
-| `/server/{admin_path}/users/invites` | Invites |
-| `/server/{admin_path}/backup` | Backup |
-| `/server/{admin_path}/maintenance` | Maintenance |
-| `/server/{admin_path}/updates` | Updates |
-| `/server/{admin_path}/info` | Server Info |
-| `/server/{admin_path}/metrics` | Metrics |
-| `/server/{admin_path}/nodes` | Nodes |
-| `/server/{admin_path}/nodes/add` | Add Node |
-| `/server/{admin_path}/pages` | Content Pages Index |
-| `/server/{admin_path}/pages/{page}` | Content Pages |
-| `/server/{admin_path}/security/reports` | Security Reports |
-| `/server/{admin_path}/security/encryption` | Encryption Key |
-| `/server/{admin_path}/security/keypair` | Security Keypair |
-| `/server/{admin_path}/security/thanks` | Acknowledgments |
-| `/server/{admin_path}/security/policy` | Disclosure Policy |
-| `/server/{admin_path}/security/blocked-ips` | Blocked IPs |
-| `/server/{admin_path}/security/locked-accounts` | Locked Accounts |
-| `/server/{admin_path}/logs/audit` | Audit Log |
-| `/server/{admin_path}/compliance` | Compliance |
-| `/server/{admin_path}/tracking` | Tracking |
-| `/server/{admin_path}/announcements` | Announcements |
-| `/server/{admin_path}/footer` | Footer |
-| `/server/{admin_path}/notifications` | Notifications |
-| `/server/{admin_path}/admins` | Administrators |
-| `/server/{admin_path}/security/auth/{kind}` | Identity Providers |
-| `/server/{admin_path}/nodes/settings` | Node Settings |
-| `/server/{admin_path}/nodes/remove` | Leave Cluster |
-| `/server/{admin_path}/{admin_username}/profile` | Admin Profile |
-| `/server/{admin_path}/{admin_username}/preferences` | Admin Preferences |
-| `/server/{admin_path}/{admin_username}/notifications` | Admin Notifications |
+| `/server/{admin_path}/nodes` | Cluster nodes |
+| `/server/{admin_path}/nodes/settings` | Cluster node settings |
+| `/server/{admin_path}/nodes/{node}` | Cluster node detail |
 | `/server/{admin_path}/agents` | Agents |
-| `/server/{admin_path}/logs/settings` | Log Settings |
-| `/server/{admin_path}/logs/security/fail2ban` | Fail2ban Rules |
-| `/server/{admin_path}/logs/{type}` | Log View |
-| `/server/{admin_path}/security/reports/{tracking_id}` | Report Detail |
-| `/server/{admin_path}/{admin_username}/profile/security` | Admin Profile Security |
-| `/server/{admin_path}/nodes/{node}` | Node Detail |
-| `/server/{admin_path}/security/auth/{kind}/new` | New Provider |
-| `/server/{admin_path}/security/auth/{kind}/{provider}` | Edit Provider |
-| `/server/{admin_path}/security/blocked-ips/{ip}` | Block Details |
-| `/server/{admin_path}/compliance/breaches` | Breaches |
-| `/server/{admin_path}/compliance/breaches/{breach_id}` | Breach Detail |
-| `/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | Breach Investigation |
-| `/server/{admin_path}/email/templates` | Email Templates |
-| `/server/{admin_path}/email/templates/{name}` | Edit Email Template |
-| `/server/{admin_path}/{admin_username}/profile/security/totp/setup` | TOTP Setup |
-| `/server/{admin_path}/{admin_username}/profile/security/passkey/setup` | Passkey Setup |
-| `/server/{admin_path}/moderation/users/{id}` | User Detail |
-| `/server/{admin_path}/users/roles` | Roles |
-| `/server/{admin_path}/users/roles/{id}` | Edit Role |
-| `/server/{admin_path}/logs/{type}/download` | Log File (download) |
-| `/server/{admin_path}/logs/{type}/export` | Log Export (download) |
-| `/server/{admin_path}/logs/security/fail2ban/download` | Fail2ban File (download) |
-| `/server/{admin_path}/security/blocked-ips/export` | Blocked IPs Export (download) |
-| `/server/{admin_path}/compliance/breaches/{breach_id}/report` | Authority Report (download) |
-| `/server/{admin_path}/compliance/report/{report_id}` | Compliance Report (download) |
+| `/server/{admin_path}/agents/add` | Add agent |
+| `/server/{admin_path}/agents/{agent_name}` | Agent detail |
+| `/server/{admin_path}/pages` | Content pages index |
+| `/server/{admin_path}/pages/help` | Help page editor |
+| `/server/{admin_path}/info` | Server information |
+| `/server/{admin_path}/backup` | Backup management |
+| `/server/{admin_path}/backup/download` | Backup download |
+| `/server/{admin_path}/security/allowlist` | Allowlist |
+| `/server/{admin_path}/security/firewall` | Firewall overview |
+| `/server/{admin_path}/security/blocked-ips` | Blocked IPs |
+| `/server/{admin_path}/security/blocked-ips/{ip}` | Block details |
+| `/server/{admin_path}/security/blocked-ips/export` | Blocked IP export download |
+| `/server/{admin_path}/security/locked-accounts` | Locked accounts |
+| `/server/{admin_path}/security/auth` | Authentication |
+| `/server/{admin_path}/security/auth/{kind}` | Identity provider list |
+| `/server/{admin_path}/security/auth/{kind}/new` | Add identity provider |
+| `/server/{admin_path}/security/auth/{kind}/{provider}` | Edit identity provider |
+| `/server/{admin_path}/security/settings` | Security settings |
+| `/server/{admin_path}/security/report-settings` | Browser report settings |
+| `/server/{admin_path}/security/tokens` | API tokens |
+| `/server/{admin_path}/security/reports` | Security reports |
+| `/server/{admin_path}/security/reports/{tracking_id}` | Security report detail |
+| `/server/{admin_path}/security/policy` | Disclosure policy |
+| `/server/{admin_path}/security/thanks` | Acknowledgments |
+| `/server/{admin_path}/security/keypair` | Security keypair |
+| `/server/{admin_path}/security/keypair/public` | Public key download |
+| `/server/{admin_path}/security/encryption` | Encryption key |
+| `/server/{admin_path}/tracking` | Tracking |
+| `/server/{admin_path}/updates` | Update settings |
+| `/server/{admin_path}/{admin_username}/profile` | Admin profile |
+| `/server/{admin_path}/{admin_username}/preferences` | Admin preferences |
+| `/server/{admin_path}/{admin_username}/notifications` | Admin notifications |
+| `/server/{admin_path}/{admin_username}/notifications/preferences` | Admin notification preferences |
+| `/server/{admin_path}/{admin_username}/notifications/clear` | Confirm notification clearing |
+| `/server/{admin_path}/{admin_username}/notifications/ws` | Admin notification stream |
+| `/server/{admin_path}/{admin_username}/profile/security` | Admin profile security |
+| `/server/{admin_path}/{admin_username}/profile/security/passkey.js` | Passkey registration script |
+| `/server/{admin_path}/{admin_username}/profile/security/pgp` | Admin PGP profile |
 
 The IP blocks page at `/server/{admin_path}/security/blocked-ips` links to
 per-address or CIDR details at
@@ -214,14 +212,14 @@ regeneration requires the page's explicit confirmation because the old
 destination stops working. The page and its forms work without JavaScript. I2P provider status is separate from the
 clearnet listener; an unavailable I2P provider does not stop the server.
 
-The URL Detection page at `/server/{admin_path}/url` edits the domain-learning
-toggles, minimum sample count, and sample window. It also shows detected domains
-and the inferred wildcard as read-only values. The `server.public_origin` field
-sets a fixed origin for links built outside a request, such as account
-activation links; when empty, the first valid `DOMAIN` host supplies the host.
-The page's form and `PATCH /api/{api_version}/server/{admin_path}/url/settings`
-apply changes without a restart. See [the configuration reference](configuration.md#url-detection)
-for defaults and validation.
+The URL Detection page at `/server/{admin_path}/url` shows detected domains
+and the inferred wildcard as read-only values. Its only editable setting is
+`server.public_origin`, the fixed origin for links built outside a request,
+such as account activation links. When empty, the first valid `DOMAIN` host
+supplies the host. The page form and
+`PATCH /api/{api_version}/server/{admin_path}/url/settings` apply changes
+without a restart. See [the configuration reference](configuration.md#url-detection)
+for validation.
 
 Network policy pages include GeoIP at `/server/{admin_path}/network/geoip` and
 blocklist management at `/server/{admin_path}/network/blocklists`. GeoIP
@@ -234,11 +232,9 @@ updates and an IP check. Settings control enforcement, automatic updates,
 reject-or-drop behavior, and blocked-request logging. The [API reference](api.md)
 lists the source-management and update routes.
 
-Security controls are split across the Security Settings page at
-`/server/{admin_path}/security/settings` and Rate Limiting at
-`/server/{admin_path}/security/ratelimit`. The first edits the configured
-security policy, account lockout, IP-blocking, CORS, CSP, and HSTS settings; the
-second edits request budgets by class. The Firewall page at
+The Security Settings page at `/server/{admin_path}/security/settings` edits
+request budgets by class, account lockout, IP blocking, CORS, CSP, and HSTS.
+The Firewall page at
 `/server/{admin_path}/security/firewall` is a read-only overview that links to
 Blocked IPs, Allowlist, and Locked Accounts. Allowlist at
 `/server/{admin_path}/security/allowlist` manages trusted IPs and CIDRs, which
@@ -263,7 +259,7 @@ I2P requests never load the providers.
 
 The own-profile page at `/server/{admin_path}/{admin_username}/profile` supports
 routine password changes. The current password is required, and the new password
-must satisfy `server.security.password`. A successful change revokes existing
+must satisfy `security.password`. A successful change revokes existing
 browser sessions, rotates the CSRF secret with a one-hour grace period, records
 `admin.password_changed`, and returns the browser to the shared sign-in page.
 
@@ -316,8 +312,7 @@ Task timeout is configured in the merged server configuration, defaults to
 `1h`, and bounds the complete run including retries. A cluster lock remains
 held for twice that timeout, with a 10-minute minimum lease.
 
-The Updates page is available at `/server/{admin_path}/updates`; the singular
-`/update` route is an alias. It stores the release channel, scheduled install
+The Updates page is available at `/server/{admin_path}/updates`. It stores the release channel, scheduled install
 choice, defer window, and minimum CLI and agent versions. Server Admins can
 check for the latest channel release or explicitly confirm the verified
 install flow, which validates the release checksum before replacing the
@@ -418,7 +413,7 @@ The Tor page at `/server/{admin_path}/network/tor` shows provider status and
 the onion address, and supports configuration, validation, restart, address
 regeneration, vanity-address generation, and key import. The admin page remains
 available when Tor is not installed or public address exposure is disabled.
-Public pages expose the address only when `tor.expose` is enabled. The API
+Public pages expose the address only when `tor.publish_address` is enabled. The API
 routes and methods are listed in [the API reference](api.md).
 
 ## DHCP and PXE
@@ -499,7 +494,7 @@ The inventory returns metadata only; rotation preserves the token's current
 scope and expiry, invalidates its prior secret, and returns the replacement
 once with `Cache-Control: no-store`.
 
-The disclosure policy is stored at `web.security.policy`. The admin page at
+The disclosure policy is stored at `web.security_txt.policy`. The admin page at
 `/server/{admin_path}/security/policy` supports Save and Reset to default; the
 reset action is a CSRF-protected `POST` to
 `/server/{admin_path}/security/policy/reset`. The bearer API at

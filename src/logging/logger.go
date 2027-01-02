@@ -61,7 +61,7 @@ var ConsoleMu sync.Mutex
 // Options carries the process-level settings the configuration tree
 // does not hold.
 type Options struct {
-	// Mode supplies the effective application mode when log.level is empty.
+	// Mode supplies the effective application mode when logging.level is empty.
 	Mode string
 	// ConfigDir contains the private ssl directory for syslog TLS material.
 	ConfigDir string
@@ -211,7 +211,9 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 	}
 
 	var err error
-	if l.access, err = open(cfg.Access.LogFile, cfg.Compress, logFileMode); err != nil {
+	accessFile := cfg.Access.LogFile
+	accessFile.Format, accessFile.Custom = cfg.Access.Format, cfg.Access.Custom
+	if l.access, err = open(accessFile, cfg.Compress, logFileMode); err != nil {
 		return fail(err)
 	}
 	if l.server, err = open(cfg.Server, cfg.Compress, logFileMode); err != nil {
@@ -233,7 +235,9 @@ func New(cfg config.Logs, dir string, opts Options) (*Logger, error) {
 	if l.audit, err = open(cfg.Audit.LogFile, auditCompress, auditMode); err != nil {
 		return fail(err)
 	}
-	if l.security, err = open(cfg.Security, cfg.Compress, logFileMode); err != nil {
+	securityFile := cfg.Security.LogFile
+	securityFile.Format = cfg.Security.Format
+	if l.security, err = open(securityFile, cfg.Compress, logFileMode); err != nil {
 		return fail(err)
 	}
 	if cfg.Debug.Enabled {

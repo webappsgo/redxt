@@ -263,6 +263,8 @@ type Operation struct {
 	Internal bool
 	// MountedWhen names the runtime condition under which the route is exposed.
 	MountedWhen string
+	// Class selects the request timeout and transfer policy; empty means standard.
+	Class string
 	// GraphQLExcluded omits a public operation with a response shape that cannot
 	// be described by the registered GraphQL object types. MCP remains available.
 	GraphQLExcluded bool
@@ -390,9 +392,10 @@ var httpMethods = map[string]bool{
 // for concurrent use so that route packages can register during their
 // own initialisation while a handler reads.
 type Registry struct {
-	mu    sync.RWMutex
-	ops   map[string]Operation
-	types map[string]ObjectType
+	mu              sync.RWMutex
+	ops             map[string]Operation
+	types           map[string]ObjectType
+	operationSource func() []Operation
 }
 
 // NewRegistry returns an empty registry.
@@ -438,6 +441,17 @@ func (r *Registry) Register(op Operation) error {
 	}
 	r.ops[op.ID] = op
 	return nil
+}
+
+// SetOperationSource makes the HTTP route inventory authoritative for the
+// operations returned by this registry while retaining its schema types.
+func (r *Registry) SetOperationSource(source func() []Operation) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.operationSource = source
+	r.mu.Unlock()
 }
 
 // GraphQLName returns the effective field name for an operation in this
@@ -495,11 +509,18 @@ func (r *Registry) MustRegisterType(t ObjectType) {
 // byte-for-byte reproducible across runs.
 func (r *Registry) Operations() []Operation {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	source := r.operationSource
+	if source != nil {
+		r.mu.RUnlock()
+		out := source()
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		return out
+	}
 	out := make([]Operation, 0, len(r.ops))
 	for _, op := range r.ops {
 		out = append(out, op)
 	}
+	r.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
@@ -625,6 +646,9 @@ func validateOperation(op Operation) error {
 	}
 	if !op.Auth.Valid() {
 		return fmt.Errorf("swagger: operation %q has invalid auth %q", op.ID, op.Auth)
+	}
+	if op.Class != "" && op.Class != "standard" && op.Class != "upload" && op.Class != "download" && op.Class != "stream" && op.Class != "job" {
+		return fmt.Errorf("swagger: operation %q has invalid request class %q", op.ID, op.Class)
 	}
 	if op.Summary == "" {
 		return fmt.Errorf("swagger: operation %q needs a summary", op.ID)
@@ -1494,18 +1518,18 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		ObjectType{Name: "AdminSecurityPolicyInput", Description: "Replacement disclosure policy Markdown.", Input: true, Fields: []Field{
 			{Name: "policy", Kind: KindString, Required: true, Description: "Markdown source, at most 65,536 bytes."},
 		}},
-		ObjectType{Name: "AdminSecurityBucket", Description: "A request limit and its window in seconds.", Fields: []Field{
-			{Name: "requests", Kind: KindInt, Required: true}, {Name: "window", Kind: KindInt, Required: true},
+		ObjectType{Name: "AdminSecurityRequestCount", Description: "A request-count limit with its fixed window defined by the server policy.", Fields: []Field{{Name: "requests", Kind: KindInt, Required: true}}},
+		ObjectType{Name: "AdminSecurityAuthFailures", Description: "Failed authentication limit per client IP.", Fields: []Field{{Name: "per_ip", Kind: KindInt, Required: true}}},
+		ObjectType{Name: "AdminSecurityRate", Description: "The configurable request counts under limit.rate.*.", Fields: []Field{
+			{Name: "read", Kind: KindObject, Ref: "AdminSecurityRequestCount", Required: true}, {Name: "write", Kind: KindObject, Ref: "AdminSecurityRequestCount", Required: true},
+			{Name: "health", Kind: KindObject, Ref: "AdminSecurityRequestCount", Required: true}, {Name: "token_ops", Kind: KindObject, Ref: "AdminSecurityRequestCount", Required: true},
+			{Name: "auth_failures", Kind: KindObject, Ref: "AdminSecurityAuthFailures", Required: true}, {Name: "upload", Kind: KindObject, Ref: "AdminSecurityRequestCount", Required: true},
+			{Name: "per_client_max", Kind: KindInt, Required: true},
 		}},
-		ObjectType{Name: "AdminSecurityAuthFailures", Description: "Failed authentication limits by client IP, token prefix, and server.", Fields: []Field{
-			{Name: "requests", Kind: KindInt, Required: true}, {Name: "window", Kind: KindInt, Required: true},
-			{Name: "prefix_requests", Kind: KindInt, Required: true}, {Name: "global_requests", Kind: KindInt, Required: true},
-		}},
-		ObjectType{Name: "AdminSecurityLimitSettings", Description: "All six canonical limit.* request classes.", Fields: []Field{
-			{Name: "read", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true}, {Name: "write", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true},
-			{Name: "health", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true}, {Name: "strict", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true},
-			{Name: "auth_failures", Kind: KindObject, Ref: "AdminSecurityAuthFailures", Required: true}, {Name: "file_upload", Kind: KindObject, Ref: "AdminSecurityBucket", Required: true},
-			{Name: "global_burst", Kind: KindInt, Required: true},
+		ObjectType{Name: "AdminSecurityTimeout", Description: "Ordinary HTTP read and write timeouts.", Fields: []Field{{Name: "read", Kind: KindString, Required: true}, {Name: "write", Kind: KindString, Required: true}}},
+		ObjectType{Name: "AdminSecurityLimitSettings", Description: "The canonical limit.rate, limit.timeout, and request-size settings.", Fields: []Field{
+			{Name: "rate", Kind: KindObject, Ref: "AdminSecurityRate", Required: true}, {Name: "timeout", Kind: KindObject, Ref: "AdminSecurityTimeout", Required: true},
+			{Name: "max_body_size", Kind: KindString, Required: true}, {Name: "max_active_requests", Kind: KindInt, Required: true},
 		}},
 		ObjectType{Name: "AdminSecuritySettings", Description: "Security settings with the exact server, limit, web, lockout, and IP block keys in AI.md.", Fields: []Field{
 			{Name: "server", Kind: KindObject, Ref: "AdminSecurityServerSettings", Required: true}, {Name: "limit", Kind: KindObject, Ref: "AdminSecurityLimitSettings", Required: true},
@@ -1534,20 +1558,23 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			{Name: "group_sample", Kind: KindString, List: true, Required: true},
 		}},
 		ObjectType{Name: "AdminSecurityServerSettings", Description: "Server security settings.", Fields: []Field{{Name: "admin_path", Kind: KindString, Required: true}}},
-		ObjectType{Name: "AdminSecurityWebSettings", Description: "CORS, CSP, and HSTS settings.", Fields: []Field{
-			{Name: "cors", Kind: KindString, Required: true}, {Name: "csp", Kind: KindObject, Ref: "AdminSecurityToggle", Required: true},
+		ObjectType{Name: "AdminSecurityWebSettings", Description: "CORS, CSP mode, and HSTS settings.", Fields: []Field{
+			{Name: "cors", Kind: KindString, Required: true}, {Name: "csp", Kind: KindObject, Ref: "AdminSecurityCSP", Required: true},
 			{Name: "hsts", Kind: KindObject, Ref: "AdminSecurityHSTS", Required: true},
 		}},
-		ObjectType{Name: "AdminSecurityToggle", Description: "An enabled flag.", Fields: []Field{{Name: "enabled", Kind: KindBool, Required: true}}},
+		ObjectType{Name: "AdminSecurityCSP", Description: "CSP enforcement mode: enforce, report-only, or off.", Fields: []Field{{Name: "mode", Kind: KindString, Required: true}}},
 		ObjectType{Name: "AdminSecurityHSTS", Description: "HSTS settings.", Fields: []Field{{Name: "enabled", Kind: KindBool, Required: true}, {Name: "max_age_seconds", Kind: KindInt, Required: true}}},
-		ObjectType{Name: "AdminSecurityPolicySettings", Description: "Account lockout and IP blocking settings.", Fields: []Field{
+		ObjectType{Name: "AdminSecurityPolicySettings", Description: "Account lockout, IP blocking, and report retention settings.", Fields: []Field{
 			{Name: "account_lockout", Kind: KindObject, Ref: "AdminSecurityLockout", Required: true}, {Name: "ip_block", Kind: KindObject, Ref: "AdminSecurityIPBlock", Required: true},
+			{Name: "reports", Kind: KindObject, Ref: "AdminSecurityReports", Required: true},
 		}},
-		ObjectType{Name: "AdminSecurityLockout", Description: "Account lockout thresholds and durations in seconds.", Fields: []Field{
-			{Name: "soft_lock_attempts", Kind: KindInt, Required: true}, {Name: "soft_lock_window", Kind: KindInt, Required: true}, {Name: "soft_lock_duration", Kind: KindInt, Required: true},
-			{Name: "hard_lock_attempts", Kind: KindInt, Required: true}, {Name: "hard_lock_window", Kind: KindInt, Required: true}, {Name: "hard_lock_duration", Kind: KindInt, Required: true},
-			{Name: "permanent_lock_attempts", Kind: KindInt, Required: true}, {Name: "permanent_lock_window", Kind: KindInt, Required: true},
+		ObjectType{Name: "AdminSecurityLockout", Description: "Nested account lockout attempts and durations.", Fields: []Field{
+			{Name: "soft", Kind: KindObject, Ref: "AdminSecurityLockoutTier", Required: true}, {Name: "hard", Kind: KindObject, Ref: "AdminSecurityLockoutTier", Required: true},
+			{Name: "permanent", Kind: KindObject, Ref: "AdminSecurityPermanentLockout", Required: true},
 		}},
+		ObjectType{Name: "AdminSecurityLockoutTier", Description: "Attempts and duration for a soft or hard account lockout.", Fields: []Field{{Name: "attempts", Kind: KindInt, Required: true}, {Name: "duration", Kind: KindString, Required: true}}},
+		ObjectType{Name: "AdminSecurityPermanentLockout", Description: "Attempts before an account is permanently locked.", Fields: []Field{{Name: "attempts", Kind: KindInt, Required: true}}},
+		ObjectType{Name: "AdminSecurityReports", Description: "How long closed security reports are retained.", Fields: []Field{{Name: "retention", Kind: KindString, Required: true}}},
 		ObjectType{Name: "AdminSecurityIPBlock", Description: "IP block policy and durations in seconds.", Fields: []Field{
 			{Name: "enabled", Kind: KindBool, Required: true}, {Name: "escalation", Kind: KindBool, Required: true},
 			{Name: "first_duration", Kind: KindInt, Required: true}, {Name: "max_duration", Kind: KindInt, Required: true},
@@ -1557,25 +1584,29 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			{Name: "web", Kind: KindObject, Ref: "AdminSecurityWebPatch"}, {Name: "security", Kind: KindObject, Ref: "AdminSecurityPolicyPatch"},
 		}},
 		ObjectType{Name: "AdminSecurityServerPatch", Description: "Optional server settings.", Input: true, Fields: []Field{{Name: "admin_path", Kind: KindString}}},
-		ObjectType{Name: "AdminSecurityBucketPatch", Description: "Optional request limit fields.", Input: true, Fields: []Field{{Name: "requests", Kind: KindInt}, {Name: "window", Kind: KindInt}}},
-		ObjectType{Name: "AdminSecurityAuthFailuresPatch", Description: "Optional authentication limit fields.", Input: true, Fields: []Field{
-			{Name: "requests", Kind: KindInt}, {Name: "window", Kind: KindInt}, {Name: "prefix_requests", Kind: KindInt}, {Name: "global_requests", Kind: KindInt},
+		ObjectType{Name: "AdminSecurityRequestCountPatch", Description: "Optional request count.", Input: true, Fields: []Field{{Name: "requests", Kind: KindInt}}},
+		ObjectType{Name: "AdminSecurityAuthFailuresPatch", Description: "Optional failed-login budget per client IP.", Input: true, Fields: []Field{{Name: "per_ip", Kind: KindInt}}},
+		ObjectType{Name: "AdminSecurityRatePatch", Description: "Partial updates for canonical limit.rate.* fields.", Input: true, Fields: []Field{
+			{Name: "read", Kind: KindObject, Ref: "AdminSecurityRequestCountPatch"}, {Name: "write", Kind: KindObject, Ref: "AdminSecurityRequestCountPatch"},
+			{Name: "health", Kind: KindObject, Ref: "AdminSecurityRequestCountPatch"}, {Name: "token_ops", Kind: KindObject, Ref: "AdminSecurityRequestCountPatch"},
+			{Name: "auth_failures", Kind: KindObject, Ref: "AdminSecurityAuthFailuresPatch"}, {Name: "upload", Kind: KindObject, Ref: "AdminSecurityRequestCountPatch"}, {Name: "per_client_max", Kind: KindInt},
 		}},
-		ObjectType{Name: "AdminSecurityLimitPatch", Description: "Partial updates for the six rate-limit classes.", Input: true, Fields: []Field{
-			{Name: "read", Kind: KindObject, Ref: "AdminSecurityBucketPatch"}, {Name: "write", Kind: KindObject, Ref: "AdminSecurityBucketPatch"},
-			{Name: "health", Kind: KindObject, Ref: "AdminSecurityBucketPatch"}, {Name: "strict", Kind: KindObject, Ref: "AdminSecurityBucketPatch"},
-			{Name: "auth_failures", Kind: KindObject, Ref: "AdminSecurityAuthFailuresPatch"}, {Name: "file_upload", Kind: KindObject, Ref: "AdminSecurityBucketPatch"}, {Name: "global_burst", Kind: KindInt},
+		ObjectType{Name: "AdminSecurityTimeoutPatch", Description: "Optional ordinary HTTP read and write timeouts.", Input: true, Fields: []Field{{Name: "read", Kind: KindString}, {Name: "write", Kind: KindString}}},
+		ObjectType{Name: "AdminSecurityLimitPatch", Description: "Partial updates for canonical limit.rate and limit.timeout settings.", Input: true, Fields: []Field{
+			{Name: "rate", Kind: KindObject, Ref: "AdminSecurityRatePatch"}, {Name: "timeout", Kind: KindObject, Ref: "AdminSecurityTimeoutPatch"},
 		}},
 		ObjectType{Name: "AdminSecurityTogglePatch", Description: "Optional enabled flag.", Input: true, Fields: []Field{{Name: "enabled", Kind: KindBool}}},
 		ObjectType{Name: "AdminSecurityHSTSPatch", Description: "Optional HSTS settings.", Input: true, Fields: []Field{{Name: "enabled", Kind: KindBool}, {Name: "max_age_seconds", Kind: KindInt}}},
-		ObjectType{Name: "AdminSecurityWebPatch", Description: "Optional web security settings.", Input: true, Fields: []Field{{Name: "cors", Kind: KindString}, {Name: "csp", Kind: KindObject, Ref: "AdminSecurityTogglePatch"}, {Name: "hsts", Kind: KindObject, Ref: "AdminSecurityHSTSPatch"}}},
-		ObjectType{Name: "AdminSecurityLockoutPatch", Description: "Optional account lockout settings.", Input: true, Fields: []Field{
-			{Name: "soft_lock_attempts", Kind: KindInt}, {Name: "soft_lock_window", Kind: KindInt}, {Name: "soft_lock_duration", Kind: KindInt},
-			{Name: "hard_lock_attempts", Kind: KindInt}, {Name: "hard_lock_window", Kind: KindInt}, {Name: "hard_lock_duration", Kind: KindInt},
-			{Name: "permanent_lock_attempts", Kind: KindInt}, {Name: "permanent_lock_window", Kind: KindInt},
+		ObjectType{Name: "AdminSecurityCSPPatch", Description: "Optional CSP mode.", Input: true, Fields: []Field{{Name: "mode", Kind: KindString}}},
+		ObjectType{Name: "AdminSecurityWebPatch", Description: "Optional web security settings.", Input: true, Fields: []Field{{Name: "cors", Kind: KindString}, {Name: "csp", Kind: KindObject, Ref: "AdminSecurityCSPPatch"}, {Name: "hsts", Kind: KindObject, Ref: "AdminSecurityHSTSPatch"}}},
+		ObjectType{Name: "AdminSecurityLockoutTierPatch", Description: "Optional soft or hard lockout fields.", Input: true, Fields: []Field{{Name: "attempts", Kind: KindInt}, {Name: "duration", Kind: KindString}}},
+		ObjectType{Name: "AdminSecurityPermanentLockoutPatch", Description: "Optional permanent lockout threshold.", Input: true, Fields: []Field{{Name: "attempts", Kind: KindInt}}},
+		ObjectType{Name: "AdminSecurityLockoutPatch", Description: "Optional nested account lockout settings.", Input: true, Fields: []Field{
+			{Name: "soft", Kind: KindObject, Ref: "AdminSecurityLockoutTierPatch"}, {Name: "hard", Kind: KindObject, Ref: "AdminSecurityLockoutTierPatch"}, {Name: "permanent", Kind: KindObject, Ref: "AdminSecurityPermanentLockoutPatch"},
 		}},
 		ObjectType{Name: "AdminSecurityIPBlockPatch", Description: "Optional IP block settings.", Input: true, Fields: []Field{{Name: "enabled", Kind: KindBool}, {Name: "escalation", Kind: KindBool}, {Name: "first_duration", Kind: KindInt}, {Name: "max_duration", Kind: KindInt}}},
-		ObjectType{Name: "AdminSecurityPolicyPatch", Description: "Optional account lockout and IP block settings.", Input: true, Fields: []Field{{Name: "account_lockout", Kind: KindObject, Ref: "AdminSecurityLockoutPatch"}, {Name: "ip_block", Kind: KindObject, Ref: "AdminSecurityIPBlockPatch"}}},
+		ObjectType{Name: "AdminSecurityReportsPatch", Description: "Optional closed security report retention.", Input: true, Fields: []Field{{Name: "retention", Kind: KindString}}},
+		ObjectType{Name: "AdminSecurityPolicyPatch", Description: "Optional account lockout, IP block, and report retention settings.", Input: true, Fields: []Field{{Name: "account_lockout", Kind: KindObject, Ref: "AdminSecurityLockoutPatch"}, {Name: "ip_block", Kind: KindObject, Ref: "AdminSecurityIPBlockPatch"}, {Name: "reports", Kind: KindObject, Ref: "AdminSecurityReportsPatch"}}},
 		ObjectType{Name: "AdminUpdateSettings", Description: "Configured server update channel, install policy, deferral, and CLI/agent minimum versions.", Fields: []Field{
 			{Name: "branch", Kind: KindString, Required: true, Description: "Configured update channel."},
 			{Name: "auto_install", Kind: KindBool, Required: true, Description: "Whether eligible server updates install automatically."},
@@ -1791,20 +1822,21 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			{Name: "seo", Kind: KindJSON, Required: true, Description: "SEO configuration object."},
 			{Name: "web", Kind: KindJSON, Required: true, Description: "Web UI configuration object."},
 		}},
-		ObjectType{Name: "AdminURLDetectionSettings", Description: "URL detection configuration values.", Fields: []Field{
-			{Name: "learning", Kind: KindBool, Required: true}, {Name: "min_samples", Kind: KindInt, Required: true},
-			{Name: "sample_window", Kind: KindString, Required: true}, {Name: "log_changes", Kind: KindBool, Required: true},
-			{Name: "live_reload", Kind: KindBool, Required: true},
+		ObjectType{Name: "AdminBrandingPatch", Description: "Partial public branding and SEO update. Unknown fields are rejected.", Input: true, Fields: []Field{
+			{Name: "branding", Kind: KindJSON, Description: "Partial title, tagline, description, favicon, logo, theme, and accent values."},
+			{Name: "seo", Kind: KindJSON, Description: "Partial SEO metadata and social preview values."},
 		}},
-		ObjectType{Name: "AdminURLSettingsServer", Description: "Public origin and URL detection settings.", Fields: []Field{
+		ObjectType{Name: "AdminURLSettingsServer", Description: "URL settings. Only public_origin is writable.", Fields: []Field{
 			{Name: "public_origin", Kind: KindString, Required: true},
-			{Name: "url_detection", Kind: KindObject, Ref: "AdminURLDetectionSettings", Required: true},
+		}},
+		ObjectType{Name: "AdminURLSettingsPatchInput", Description: "URL settings update. Only public_origin is writable.", Input: true, Fields: []Field{
+			{Name: "server", Kind: KindObject, Ref: "AdminURLSettingsServer", Required: true},
 		}},
 		ObjectType{Name: "AdminURLSettingsEnvelope", Description: "Settings portion of the URL settings response.", Fields: []Field{{Name: "server", Kind: KindObject, Ref: "AdminURLSettingsServer", Required: true}}},
-		ObjectType{Name: "AdminURLSettings", Description: "URL detection settings and currently inferred public origins.", Fields: []Field{
+		ObjectType{Name: "AdminURLSettings", Description: "Public origin and readonly inferred public origins.", Fields: []Field{
 			{Name: "settings", Kind: KindObject, Ref: "AdminURLSettingsEnvelope", Required: true},
-			{Name: "detected_domains", Kind: KindString, List: true, Required: true},
-			{Name: "inferred_wildcard", Kind: KindString, Required: true},
+			{Name: "detected_domains", Kind: KindString, List: true, Required: true, Description: "Readonly domains detected from DOMAIN and trusted proxy requests."},
+			{Name: "inferred_wildcard", Kind: KindString, Required: true, Description: "Readonly wildcard inferred from detected domains."},
 		}},
 	)
 	includeRegularUsers := len(regularUsers) > 0 && regularUsers[0]
@@ -1850,6 +1882,11 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		ObjectType{Name: "AdminRobotsPatch", Description: "Partial robots.txt allow and deny path lists.", Input: true, Fields: []Field{{Name: "allow", Kind: KindString, List: true}, {Name: "deny", Kind: KindString, List: true}}},
 		ObjectType{Name: "AdminWebSecurityPatch", Description: "Partial security.txt publication inputs.", Input: true, Fields: []Field{{Name: "contact", Kind: KindString, List: true}, {Name: "expires", Kind: KindString}, {Name: "keyservers", Kind: KindString, List: true}}},
 		ObjectType{Name: "AdminWebPatch", Description: "Partial web settings update using canonical nested config keys.", Input: true, Fields: []Field{{Name: "web", Kind: KindJSON}, {Name: "healthz", Kind: KindJSON}}},
+		ObjectType{Name: "AdminDNSDnstapSettings", Description: "Opt-in local dnstap export settings.", Fields: []Field{{Name: "enabled", Kind: KindBool, Required: true}, {Name: "socket", Kind: KindString, Required: true}}},
+		ObjectType{Name: "AdminDNSDnstapPatch", Description: "Partial dnstap settings update.", Input: true, Fields: []Field{{Name: "enabled", Kind: KindBool}, {Name: "socket", Kind: KindString}}},
+		ObjectType{Name: "AdminSchedulerTask", Description: "One scheduled task and its current execution state.", Fields: []Field{{Name: "id", Kind: KindString, Required: true}, {Name: "name", Kind: KindString, Required: true}, {Name: "description", Kind: KindString, Required: true}, {Name: "schedule", Kind: KindString, Required: true}, {Name: "enabled", Kind: KindBool, Required: true}, {Name: "running", Kind: KindBool, Required: true}, {Name: "last_run_at", Kind: KindTime, Nullable: true}, {Name: "last_status", Kind: KindString, Required: true}, {Name: "next_run_at", Kind: KindTime, Nullable: true}}},
+		ObjectType{Name: "AdminSchedulerRun", Description: "One scheduled task execution record.", Fields: []Field{{Name: "task_name", Kind: KindString, Required: true}, {Name: "node_id", Kind: KindString, Required: true}, {Name: "status", Kind: KindString, Required: true}, {Name: "message", Kind: KindString, Required: true}, {Name: "duration_ms", Kind: KindInt, Required: true}, {Name: "started_at", Kind: KindTime, Required: true}, {Name: "finished_at", Kind: KindTime, Nullable: true}}},
+		ObjectType{Name: "AdminSchedulerPatch", Description: "Update one task schedule.", Input: true, Fields: []Field{{Name: "schedule", Kind: KindString, Required: true}}},
 	)
 	for _, t := range types {
 		if err := r.RegisterType(t); err != nil {
@@ -1858,6 +1895,15 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 	}
 
 	ops := []Operation{
+		{ID: "admin.scheduler.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/scheduler", Summary: "List scheduled tasks", Description: "Lists registered scheduler tasks and their current state.", Tag: "admin", Auth: AuthBearer, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminSchedulerTask", ResponseList: true},
+		{ID: "admin.scheduler.get", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/scheduler/{id}", Summary: "Get scheduled task", Description: "Returns one registered task and its current state.", Tag: "admin", Auth: AuthBearer, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminSchedulerTask"},
+		{ID: "admin.scheduler.patch", Method: "PATCH", Scope: ScopeAPI, Path: "/server/{admin_path}/scheduler/{id}", Summary: "Update scheduled task", Description: "Updates one task schedule.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminSchedulerPatch", ResponseKind: KindObject, ResponseType: "AdminSchedulerTask"},
+		{ID: "admin.scheduler.run", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/scheduler/{id}/run", Summary: "Run scheduled task", Description: "Starts one task immediately and returns without waiting for completion.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminSchedulerTask"},
+		{ID: "admin.scheduler.enable", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/scheduler/{id}/enable", Summary: "Enable scheduled task", Description: "Enables one task.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminSchedulerTask"},
+		{ID: "admin.scheduler.disable", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/scheduler/{id}/disable", Summary: "Disable scheduled task", Description: "Disables one task.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminSchedulerTask"},
+		{ID: "admin.scheduler.history", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/scheduler/{id}/history", Summary: "Get scheduled task history", Description: "Returns newest-first execution history with page and limit pagination.", Tag: "admin", Auth: AuthBearer, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}, {Name: "page", In: ParamQuery, Kind: KindInt, Description: "One-based page number; defaults to 1."}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 100; defaults to 50."}}, ResponseKind: KindObject, ResponseType: "AdminSchedulerRun", ResponseList: true, Paginated: true},
+		{ID: "admin.dns.dnstap.get", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/dns/dnstap", Summary: "Read DNS dnstap settings", Description: "Returns the opt-in local DNS dnstap exporter state and socket basename.", Tag: "admin", Auth: AuthBearer, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminDNSDnstapSettings"},
+		{ID: "admin.dns.dnstap.patch", Method: "PATCH", Scope: ScopeAPI, Path: "/server/{admin_path}/dns/dnstap", Summary: "Update DNS dnstap settings", Description: "Updates the opt-in local DNS dnstap exporter and safely applies it without restarting DNS listeners.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminDNSDnstapPatch", ResponseKind: KindObject, ResponseType: "AdminDNSDnstapSettings"},
 		{ID: "admin.web.read", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/web", Summary: "Read web settings", Description: "Returns CORS, Clear-Site-Data and root health settings with read-only well-known status.", Tag: "admin", Auth: AuthBearer, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminWebSettings"},
 		{ID: "admin.web.patch", Method: "PATCH", Scope: ScopeAPI, Path: "/server/{admin_path}/web", Summary: "Update web settings", Description: "Updates one or more web CORS, Clear-Site-Data or root health settings.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminWebPatch", ResponseKind: KindObject, ResponseType: "AdminWebSettings"},
 		{ID: "admin.web.robots.read", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/web/robots", Summary: "Read robots.txt settings", Description: "Returns crawler allow and deny paths.", Tag: "admin", Auth: AuthBearer, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, ResponseKind: KindObject, ResponseType: "AdminRobotsSettings"},
@@ -1877,7 +1923,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		},
 		{
 			ID: "admin.boot_assets.upload", Method: "POST", Scope: ScopeAPI,
-			Path: "/server/{admin_path}/boot-assets", Summary: "Upload a PXE boot asset",
+			Class: "upload",
+			Path:  "/server/{admin_path}/boot-assets", Summary: "Upload a PXE boot asset",
 			Description: "Stores a bounded multipart file, optionally verifying its SHA-256 digest.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", SuccessStatus: http.StatusCreated,
 			Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminBootAssetUploadInput", RequestContentType: "multipart/form-data",
 			ResponseKind: KindObject, ResponseType: "AdminBootAsset",
@@ -1891,7 +1938,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		},
 		{
 			ID: "admin.boot_assets.content", Method: "GET", Scope: ScopeAPI,
-			Path: "/server/{admin_path}/boot-assets/{asset_id}/content", Summary: "Download a published PXE asset for cluster replication",
+			Class: "download",
+			Path:  "/server/{admin_path}/boot-assets/{asset_id}/content", Summary: "Download a published PXE asset for cluster replication",
 			Description: "Streams one published, verified asset to an authenticated Server Admin without exposing its storage key.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global",
 			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "asset_id", In: ParamPath, Kind: KindInt, Required: true}},
 			ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream",
@@ -2177,7 +2225,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		},
 		{
 			ID: "admin.security.blocked_ips.export", Method: "GET", Scope: ScopeAPI,
-			Path: "/server/{admin_path}/security/blocked-ips/export", Summary: "Export blocked IP records",
+			Class: "download",
+			Path:  "/server/{admin_path}/security/blocked-ips/export", Summary: "Export blocked IP records",
 			Description: "Downloads CSV by default or JSON when format=json, with Content-Disposition attachment.", Tag: "admin", Auth: AuthBearer,
 			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "format", In: ParamQuery, Kind: KindString, Description: "csv (default) or json."}},
 			ResponseKind: KindString, ResponseContentType: "text/csv", Binary: "text/csv",
@@ -2369,7 +2418,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		},
 		{
 			ID: "admin.backups.download", Method: "GET", Scope: ScopeAPI,
-			Path: "/server/{admin_path}/backup/{id}/download", Summary: "Download a backup archive",
+			Class: "download",
+			Path:  "/server/{admin_path}/backup/{id}/download", Summary: "Download a backup archive",
 			Description: "Downloads the selected archive as an attachment; binary downloads are not MCP tools.",
 			Tag:         "admin", Auth: AuthBearer,
 			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "id", In: ParamPath, Kind: KindString, Required: true}},
@@ -2378,7 +2428,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		},
 		{
 			ID: "admin.backups.restore", Method: "POST", Scope: ScopeAPI,
-			Path: "/server/{admin_path}/backup/restore", Summary: "Restore a backup archive",
+			Class: "job",
+			Path:  "/server/{admin_path}/backup/restore", Summary: "Restore a backup archive",
 			Description: "Requires confirm=RESTORE. Encrypted archives require both the archive password and a separate new scheduled-backup password; neither is returned or logged. Validates before changing live files and accepts an asynchronous restore with restart.",
 			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
 			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
@@ -2430,7 +2481,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 		},
 		{
 			ID: "admin.network.geoip.update", Method: "POST", Scope: ScopeAPI,
-			Path: "/server/{admin_path}/network/geoip/update", Summary: "Refresh GeoIP databases",
+			Class: "job",
+			Path:  "/server/{admin_path}/network/geoip/update", Summary: "Refresh GeoIP databases",
 			Description: "Runs the geoip_update task once and returns 202 Accepted with no response body.",
 			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
 			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
@@ -2531,12 +2583,31 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			ResponseKind: KindObject, ResponseType: "AdminBrandingResponse",
 		},
 		{
+			ID: "admin.branding.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/branding", Summary: "Update server branding settings",
+			Description: "Partially updates public branding, SEO, and UI settings. Secret values are not accepted.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:      []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType: "AdminBrandingPatch", ResponseKind: KindObject, ResponseType: "AdminBrandingResponse",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity},
+		},
+		{
 			ID: "admin.url.settings.get", Method: "GET", Scope: ScopeAPI,
-			Path: "/server/{admin_path}/url/settings", Summary: "Read URL detection settings",
-			Description: "Returns public-origin and URL-detection settings plus learned public domains and inferred wildcard.",
+			Path: "/server/{admin_path}/url/settings", Summary: "Read URL settings",
+			Description: "Returns the public origin and readonly detected domains and inferred wildcard.",
 			Tag:         "admin", Auth: AuthBearer,
 			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
 			ResponseKind: KindObject, ResponseType: "AdminURLSettings",
+		},
+		{
+			ID: "admin.url.settings.patch", Method: "PATCH", Scope: ScopeAPI,
+			Path: "/server/{admin_path}/url/settings", Summary: "Update URL settings",
+			Description: "Updates server.public_origin. Detected domains and the inferred wildcard are readonly.",
+			Tag:         "admin", Auth: AuthBearer, RequiredTokenScope: "global",
+			Params:       []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}},
+			RequestType:  "AdminURLSettingsPatchInput",
+			ResponseKind: KindObject, ResponseType: "AdminURLSettings",
+			ErrorStatuses: []int{http.StatusBadRequest, http.StatusUnprocessableEntity},
 		},
 		{
 			ID:           "server.healthz",
@@ -2566,6 +2637,7 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			ID:                  "server.cliBinary",
 			Method:              "GET",
 			Scope:               ScopeAPI,
+			Class:               "download",
 			Path:                "/cli/binaries/{filename}",
 			Summary:             "Download a verified CLI binary",
 			Description:         "Streams the operator-provisioned CLI release binary after verifying its SHA-256 checksum. Public by default; requires a bearer token when cli.binary_download.require_auth is enabled.",
@@ -2580,6 +2652,7 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 			ID:                  "server.agentBinary",
 			Method:              "GET",
 			Scope:               ScopeAPI,
+			Class:               "download",
 			Path:                "/agent/binaries/{filename}",
 			Summary:             "Download a verified agent binary",
 			Description:         "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires an agent-scoped bearer token.",
@@ -2831,7 +2904,7 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 	}
 	if includeRegularUsers {
 		ops = append(ops,
-			Operation{ID: "users.agents.binary", Method: "GET", Scope: ScopeAPI, Path: "/users/agents/agent/binaries/{filename}", Summary: "Download a verified user agent binary", Description: "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires a user-owned agent-scoped bearer token.", Tag: "users", Auth: AuthBearer, Params: []Param{{Name: "filename", In: ParamPath, Kind: KindString, Required: true, Description: "Supported project agent binary filename for one operating system and architecture."}}, ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream"},
+			Operation{ID: "users.agents.binary", Method: "GET", Scope: ScopeAPI, Path: "/users/agents/agent/binaries/{filename}", Summary: "Download a verified user agent binary", Description: "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires a user-owned agent-scoped bearer token.", Tag: "users", Auth: AuthBearer, Class: "download", Params: []Param{{Name: "filename", In: ParamPath, Kind: KindString, Required: true, Description: "Supported project agent binary filename for one operating system and architecture."}}, ResponseKind: KindString, ResponseContentType: "application/octet-stream", Binary: "application/octet-stream"},
 			Operation{ID: "admin.users.list", Method: "GET", Scope: ScopeAPI, Path: "/server/{admin_path}/users", Summary: "List regular users", Description: "Lists regular-user accounts without exposing unmasked email addresses.", Tag: "admin", Auth: AuthBearer, RequiredTokenScope: "global", Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}, {Name: "page", In: ParamQuery, Kind: KindInt, Description: "One-based page number; defaults to 1."}, {Name: "limit", In: ParamQuery, Kind: KindInt, Description: "Page size from 1 to 250; defaults to 250."}}, ResponseKind: KindObject, ResponseType: "AdminUserListItem", ResponseList: true, Paginated: true},
 			Operation{ID: "admin.users.create", Method: "POST", Scope: ScopeAPI, Path: "/server/{admin_path}/users", Summary: "Create user account", Description: "Creates a passwordless account and sends or discloses a one-time activation link.", Tag: "admin", Auth: AuthBearer, SuccessStatus: http.StatusCreated, Params: []Param{{Name: "admin_path", In: ParamPath, Kind: KindString, Required: true}}, RequestType: "AdminCreateUserInput", ResponseKind: KindObject, ResponseType: "AdminCreatedUser"},
 		)
@@ -2849,7 +2922,8 @@ func RegisterServerOperations(r *Registry, regularUsers ...bool) error {
 	if includeOrganizations {
 		ops = append(ops, Operation{
 			ID: "org.agents.binary", Method: "GET", Scope: ScopeAPI,
-			Path: "/orgs/{slug}/agents/agent/binaries/{filename}", Summary: "Download a verified organization agent binary",
+			Class: "download",
+			Path:  "/orgs/{slug}/agents/agent/binaries/{filename}", Summary: "Download a verified organization agent binary",
 			Description: "Streams the operator-provisioned agent release binary after verifying its SHA-256 checksum. Requires an agent-scoped bearer token owned by the organization in the route.",
 			Tag:         "orgs", Auth: AuthBearer, RequiredTokenScope: "agent",
 			Params: []Param{

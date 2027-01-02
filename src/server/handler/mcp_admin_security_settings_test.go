@@ -46,15 +46,29 @@ func TestAdminSecuritySettingsShareOpenAPIMCPContract(t *testing.T) {
 	patch, _ := registry.Operation("admin.security.settings.patch")
 	input := ts.handler.mcpInputSchema(patch)["properties"].(map[string]any)
 	limit := input["limit"].(map[string]any)["properties"].(map[string]any)
-	for _, key := range []string{"read", "write", "health", "strict", "auth_failures", "file_upload", "global_burst"} {
+	for _, key := range []string{"rate", "timeout"} {
 		if _, ok := limit[key]; !ok {
 			t.Errorf("security settings MCP input omits limit.%s", key)
 		}
 	}
-	authFailures := limit["auth_failures"].(map[string]any)["properties"].(map[string]any)
-	for _, key := range []string{"requests", "window", "prefix_requests", "global_requests"} {
-		if _, ok := authFailures[key]; !ok {
-			t.Errorf("security settings MCP input omits limit.auth_failures.%s", key)
+	rate := limit["rate"].(map[string]any)["properties"].(map[string]any)
+	for _, key := range []string{"read", "write", "health", "token_ops", "auth_failures", "upload", "per_client_max"} {
+		if _, ok := rate[key]; !ok {
+			t.Errorf("security settings MCP input omits limit.rate.%s", key)
+		}
+	}
+	authFailures := rate["auth_failures"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := authFailures["per_ip"]; !ok {
+		t.Error("security settings MCP input omits limit.rate.auth_failures.per_ip")
+	}
+	security := input["security"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := security["reports"]; !ok {
+		t.Error("security settings MCP input omits security.reports")
+	}
+	timeout := limit["timeout"].(map[string]any)["properties"].(map[string]any)
+	for _, key := range []string{"read", "write"} {
+		if _, ok := timeout[key]; !ok {
+			t.Errorf("security settings MCP input omits limit.timeout.%s", key)
 		}
 	}
 }

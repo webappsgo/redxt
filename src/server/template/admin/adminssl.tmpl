@@ -14,7 +14,7 @@
   <button type="submit">{{t "admin_ssl.show_provider_fields"}}</button>
 </form>
 <form method="post" action="{{.Base}}/ssl" class="admin-form" enctype="multipart/form-data">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="dns_provider" value="{{.Data.DNSProvider}}">
   <label class="admin-check"><input type="checkbox" name="enabled" value="1" {{if .Data.Enabled}}checked{{end}}> {{t "admin_ssl.enabled"}}</label>
   <p>{{t "admin_ssl.https_port"}}: {{if .Data.HTTPSPort}}{{.Data.HTTPSPort}}{{else}}{{t "admin_ssl.not_configured"}}{{end}}</p>
@@ -55,7 +55,7 @@
   <button type="submit">{{t "admin_panel.save_settings"}}</button>
 </form>
 <form method="post" action="{{.Base}}/ssl/dns-credentials" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   {{range .Data.DNSCredentialInputs}}
   <label>{{.}}
     <input type="password" name="credential_{{.}}" autocomplete="new-password">

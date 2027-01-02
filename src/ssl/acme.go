@@ -25,7 +25,7 @@ import (
 )
 
 // StagingDirectoryURL is the Let's Encrypt staging ACME directory, used when
-// server.ssl.letsencrypt.staging is true. Its certificates are untrusted by
+// ssl.letsencrypt.staging is true. Its certificates are untrusted by
 // browsers but are not subject to production rate limits.
 const StagingDirectoryURL = "https://acme-staging-v02.api.letsencrypt.org/directory"
 

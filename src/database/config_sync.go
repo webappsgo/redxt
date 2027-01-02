@@ -28,31 +28,36 @@ type ClusterConfigSnapshot struct {
 }
 
 func ensureClusterConfigSchema(ctx context.Context, db *DB) error {
-	if db == nil || db.IsSQLite() || db.Driver() != DriverPostgres {
+	if db == nil || db.IsSQLite() || (db.Driver() != DriverPostgres && db.Driver() != DriverMySQL && db.Driver() != DriverMSSQL) {
 		return nil
 	}
-	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
-		for _, statement := range []string{
-			`CREATE TABLE IF NOT EXISTS srv_config (
+	if err := ensureSchema(ctx, db, "cluster config", []string{
+		`CREATE TABLE IF NOT EXISTS srv_config (
 				key VARCHAR(255) PRIMARY KEY,
 				value TEXT NOT NULL,
 				revision BIGINT NOT NULL DEFAULT 1,
 				updated_by VARCHAR(255) NOT NULL DEFAULT 'admin',
 				updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)`,
-			`CREATE TABLE IF NOT EXISTS srv_config_meta (
+		`CREATE TABLE IF NOT EXISTS srv_config_meta (
 				id INTEGER PRIMARY KEY CHECK (id = 1),
 				version BIGINT NOT NULL DEFAULT 0,
 				updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)`,
-			`INSERT INTO srv_config_meta (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING`,
-		} {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("database: create cluster config schema: %w", err)
-			}
-		}
-		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	seed := `INSERT INTO srv_config_meta (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING`
+	switch db.Driver() {
+	case DriverMySQL:
+		seed = `INSERT INTO srv_config_meta (id, version) VALUES (1, 0) ON DUPLICATE KEY UPDATE id = id`
+	case DriverMSSQL:
+		seed = `IF NOT EXISTS (SELECT 1 FROM dbo.srv_config_meta WHERE id = 1) INSERT INTO dbo.srv_config_meta (id, version) VALUES (1, 0)`
+	}
+	if _, err := db.ExecContext(ctx, seed); err != nil {
+		return fmt.Errorf("database: initialize cluster config schema: %w", err)
+	}
+	return nil
 }
 
 // ReadClusterConfig returns the current shared settings and global change version.

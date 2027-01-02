@@ -118,9 +118,9 @@ func SeedRemoteFromSQLite(ctx context.Context, target *DB, serverPath, usersPath
 			return ErrRemoteRestoreTargetNotEmpty
 		}
 		for _, group := range []struct {
-			db     *sql.DB
-			items  []string
-			prefix string
+			db           *sql.DB
+			items        []string
+			prefix       string
 			sourceTables map[string]struct{}
 		}{{server, serverTables, "srv", serverSourceTables}, {users, usersTables, "usr", usersSourceTables}} {
 			for _, statement := range group.items {
@@ -167,6 +167,27 @@ func SeedRemoteFromSQLite(ctx context.Context, target *DB, serverPath, usersPath
 		}
 		return nil
 	})
+}
+
+func advancePostgresSequence(ctx context.Context, tx *sql.Tx, table, quotedTable string) error {
+	var sequence sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT pg_get_serial_sequence($1, 'id')`, table).Scan(&sequence); err != nil {
+		return fmt.Errorf("database: inspect sequence for %q: %w", table, err)
+	}
+	if !sequence.Valid {
+		return nil
+	}
+	var maximum sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM `+quotedTable).Scan(&maximum); err != nil {
+		return fmt.Errorf("database: read maximum ID for %q: %w", table, err)
+	}
+	if !maximum.Valid {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT setval($1::regclass, $2, true)`, sequence.String, maximum.Int64); err != nil {
+		return fmt.Errorf("database: advance sequence for %q: %w", table, err)
+	}
+	return nil
 }
 
 func sqliteTableNames(ctx context.Context, db *sql.DB) (map[string]struct{}, error) {
@@ -371,7 +392,9 @@ func copyTableRows(ctx context.Context, source *sql.DB, tx *sql.Tx, sourceTable,
 			if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT `+quoteTable(target, targetTable)+` ON`); err != nil {
 				return fmt.Errorf("database: enable identity restore for %s: %w", targetTable, err)
 			}
-			defer func() { _, _ = tx.ExecContext(context.Background(), `SET IDENTITY_INSERT `+quoteTable(target, targetTable)+` OFF`) }()
+			defer func() {
+				_, _ = tx.ExecContext(context.Background(), `SET IDENTITY_INSERT `+quoteTable(target, targetTable)+` OFF`)
+			}()
 		}
 	}
 	for rows.Next() {

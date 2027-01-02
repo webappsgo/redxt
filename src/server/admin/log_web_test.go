@@ -19,7 +19,7 @@ func TestLogSettingsAndFail2banPagesUseSessionForms(t *testing.T) {
 	get.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	page := httptest.NewRecorder()
 	web.ServeHTTP(page, get)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `action="`+base+`/logs/settings"`) || !strings.Contains(page.Body.String(), `action="`+base+`/logs/test-format"`) || !strings.Contains(page.Body.String(), `value="fail2ban"`) || !strings.Contains(page.Body.String(), `name="log.protocol.dns.queries.file"`) || !strings.Contains(page.Body.String(), `name="service_id" value="dns"`) {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `action="`+base+`/logs/settings"`) || !strings.Contains(page.Body.String(), `action="`+base+`/logs/test-format"`) || !strings.Contains(page.Body.String(), `value="fail2ban"`) || !strings.Contains(page.Body.String(), `name="logging.protocol.dns.queries.file"`) || !strings.Contains(page.Body.String(), `name="logging.protocol.dns.queries.format"`) || !strings.Contains(page.Body.String(), `name="logging.syslog.tls.verify"`) || !strings.Contains(page.Body.String(), `name="service_id" value="dns"`) {
 		t.Fatalf("GET log settings = %d body=%s", page.Code, page.Body.String())
 	}
 	csrf := csrfFromPage(t, page.Body.String())
@@ -41,7 +41,7 @@ func TestLogSettingsAndFail2banPagesUseSessionForms(t *testing.T) {
 	if protocolTest.Code != http.StatusOK || !strings.Contains(protocolTest.Body.String(), `&#34;stream&#34;:&#34;queries&#34;`) {
 		t.Fatalf("POST protocol format test = %d body=%s", protocolTest.Code, protocolTest.Body.String())
 	}
-	saved := post("/logs/settings", url.Values{"log.access.type": {"json"}, "log.access.custom": {"{remote_ip}"}, "log.compress": {"1"}, "log.protocol.dns.queries.file": {"queries-ui.log"}, "log.protocol.dns.queries.type": {"text"}, "log.syslog.enabled": {"0"}, "log.syslog.address": {""}, "log.syslog.transport": {"udp"}, "log.syslog.app_name": {"redxt"}, "log.syslog.facility": {"user"}, "log.syslog.forward_debug": {"0"}, "log.syslog.tls_verify_peer": {"1"}, "log.syslog.tls_ca_file": {""}, "log.syslog.tls_client_cert_file": {""}, "log.syslog.tls_client_key_file": {""}})
+	saved := post("/logs/settings", url.Values{"logging.access_log.format": {"json"}, "logging.access_log.pattern": {"{remote_ip}"}, "logging.compress": {"1"}, "logging.protocol.dns.queries.file": {"queries-ui.log"}, "logging.protocol.dns.queries.format": {"text"}, "logging.syslog.address": {""}, "logging.syslog.transport": {"udp"}, "logging.syslog.facility": {"user"}, "logging.syslog.debug": {"0"}, "logging.syslog.tls.verify": {"1"}, "logging.syslog.tls.ca": {""}, "logging.syslog.tls.cert": {""}, "logging.syslog.tls.key": {""}})
 	if saved.Code != http.StatusSeeOther || saved.Header().Get("Location") != base+"/logs/settings?result=saved" || h.config.Logs.Access.Format != "json" || !h.config.Logs.Compress {
 		t.Fatalf("POST log settings = %d location=%q config=%+v body=%s", saved.Code, saved.Header().Get("Location"), h.config.Logs, saved.Body.String())
 	}

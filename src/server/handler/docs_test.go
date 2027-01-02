@@ -136,6 +136,38 @@ func TestEveryDocumentedRouteIsServed(t *testing.T) {
 	}
 }
 
+func TestEveryAPIRouteClassIsPreservedByTheSharedOperationRegistry(t *testing.T) {
+	reg := documented(t)
+	seen := make(map[string]bool, len(apiRoutes()))
+
+	for _, route := range apiRoutes() {
+		operation := route.op
+		class := operation.Class
+		if class == "" {
+			class = "standard"
+		}
+		switch class {
+		case "standard", "upload", "download", "stream", "job":
+		default:
+			t.Errorf("route %s %s has unsupported request class %q", operation.Method, operation.Path, operation.Class)
+		}
+		key := operation.Method + " " + operation.FullPath("/api/v1")
+		if seen[key] {
+			t.Errorf("route %s is declared more than once", key)
+		}
+		seen[key] = true
+
+		registered, ok := reg.Operation(operation.ID)
+		if !ok {
+			t.Errorf("route %s is missing from the shared operation registry", key)
+			continue
+		}
+		if registered.Method != operation.Method || registered.FullPath("/api/v1") != operation.FullPath("/api/v1") || registered.Class != operation.Class {
+			t.Errorf("route %s registry declaration changed its method, path, or class: got %s %s class %q", key, registered.Method, registered.FullPath("/api/v1"), registered.Class)
+		}
+	}
+}
+
 func TestAPIReferenceListsEveryRegisteredOperation(t *testing.T) {
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {

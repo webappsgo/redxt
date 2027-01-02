@@ -92,6 +92,22 @@ func Resolve() Paths {
 	return p
 }
 
+// Defaults returns platform paths before environment or command-line overrides.
+func Defaults() Paths {
+	switch {
+	case IsApplicationContainer():
+		return dockerPaths()
+	case runtime.GOOS == "windows":
+		return windowsPaths(StartedSystemMode())
+	case runtime.GOOS == "darwin":
+		return darwinPaths(IsPrivileged())
+	case isBSD():
+		return bsdPaths(IsPrivileged())
+	default:
+		return linuxPaths(IsPrivileged())
+	}
+}
+
 func isBSD() bool {
 	switch runtime.GOOS {
 	case "freebsd", "openbsd", "netbsd":

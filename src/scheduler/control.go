@@ -195,6 +195,49 @@ func (s *Scheduler) History(ctx context.Context, name string, limit int) ([]RunR
 	return history, rows.Err()
 }
 
+// HistoryPage returns one bounded page of newest-first runs for a registered task.
+func (s *Scheduler) HistoryPage(ctx context.Context, name string, offset, limit int) ([]RunRecord, error) {
+	if offset < 0 {
+		return nil, errors.New("scheduler: invalid history offset")
+	}
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	s.mu.Lock()
+	_, registered := s.entries[name]
+	s.mu.Unlock()
+	if !registered {
+		return nil, ErrTaskNotFound
+	}
+	rows, cancel, err := database.QueryContext(ctx, s.db, database.TimeoutComplex, `
+		SELECT task_name, node_id, status, message, duration_ms, started_at, finished_at
+		FROM scheduler_history WHERE task_name = ? ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, name, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer func() { _ = rows.Close() }()
+	var history []RunRecord
+	for rows.Next() {
+		var record RunRecord
+		var duration int64
+		var finished sql.NullTime
+		if err := rows.Scan(&record.TaskName, &record.NodeID, &record.Status, &record.Message, &duration, &record.StartedAt, &finished); err != nil {
+			return nil, err
+		}
+		record.Duration = time.Duration(duration) * time.Millisecond
+		if finished.Valid {
+			value := finished.Time
+			record.FinishedAt = &value
+		}
+		history = append(history, record)
+	}
+	return history, rows.Err()
+}
+
 // Update changes a registered task's schedule and enabled state in the
 // database and the live scheduler as one serialized operation.
 func (s *Scheduler) Update(ctx context.Context, name, expression string, enabled bool) error {

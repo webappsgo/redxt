@@ -43,7 +43,6 @@ func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, 
 	}
 	for _, statement := range []string{
 		`DELETE FROM tokens WHERE owner_type = 'org' AND owner_id IN (SELECT id FROM organizations WHERE owner_id = ? AND personal = 1)`,
-		`DELETE FROM api_tokens WHERE owner_type = 'org' AND owner_id IN (SELECT id FROM organizations WHERE owner_id = ? AND personal = 1)`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, request.UserID); err != nil {
 			return err
@@ -67,7 +66,6 @@ func (s *Store) CompletePrivacyDeletion(ctx context.Context, id, worker string, 
 	}
 	for _, statement := range []string{
 		`DELETE FROM tokens WHERE owner_type = 'user' AND owner_id = ?`,
-		`DELETE FROM api_tokens WHERE owner_type = 'user' AND owner_id = ?`,
 		`DELETE FROM webauthn_challenges WHERE user_type = 'user' AND user_id = ?`,
 		`DELETE FROM reauth_proofs WHERE user_id = ?`,
 		`DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ?`,

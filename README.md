@@ -93,6 +93,17 @@ The server reads `{config_dir}/server.yml` and supported drop-ins under
 See the [configuration reference](docs/configuration.md) for settings,
 environment variables, database options, and listener configuration.
 
+This project enables a destructive application reset when the recorded
+version is below the reset cutoff. It removes application database tables and
+cache keys, then clears app-owned config, data, database, cache, log, and backup
+contents. Configured database directories outside the application-owned
+paths remain in place after the application's tables are dropped. Database
+and cache connection settings, `{config_dir}/ssl/`, config and data `tor/` and
+`i2p/` directories, and the audit log are kept. Remote database tables
+unrelated to this application remain. There is no backup to restore
+afterward; reconfigure the application after the reset. See the
+[reset details](docs/configuration.md#reconfiguration).
+
 ## API
 
 The versioned REST API is rooted at `/api/v1/`. Public health and discovery

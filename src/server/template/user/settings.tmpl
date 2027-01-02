@@ -2,7 +2,7 @@
 <header class="page-header"><h1 class="page-title">{{t "nav.settings"}}</h1></header>
 <p><a href="{{.Base}}/users/settings/notifications">{{t "notifications.preferences_title"}}</a></p>
 <form method="post" action="{{.Base}}/users/settings">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <h3>{{t "public.pages.privacy"}}</h3>
   <label><input type="checkbox" name="show_email" value="1" {{if .Data.ShowEmail}}checked{{end}}> {{t "public.pages.show_email"}}</label>
   <label><input type="checkbox" name="show_activity" value="1" {{if .Data.ShowActivity}}checked{{end}}> {{t "public.pages.show_activity"}}</label>

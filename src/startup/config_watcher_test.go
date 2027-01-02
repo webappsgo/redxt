@@ -72,56 +72,6 @@ func TestConfigFilesFingerprintTracksWatchedPaths(t *testing.T) {
 	}
 }
 
-func TestConfigFilesFingerprintTracksLegacyDropInsOnlyAsFallback(t *testing.T) {
-	configDir := t.TempDir()
-	p := paths.Paths{
-		Config:     configDir,
-		ConfigFile: filepath.Join(configDir, "server.yml"),
-		Data:       filepath.Join(configDir, "data"),
-	}
-	if err := os.WriteFile(p.ConfigFile, []byte("server: {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := configFilesFingerprint(p)
-	if err != nil {
-		t.Fatalf("initial fingerprint: %v", err)
-	}
-	legacyDir := filepath.Join(configDir, "yaml.d")
-	if err := os.Mkdir(legacyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyFile := filepath.Join(legacyDir, "branding.yml")
-	if err := os.WriteFile(legacyFile, []byte("server: {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fallback, err := configFilesFingerprint(p)
-	if err != nil || fallback == initial {
-		t.Fatalf("legacy fallback fingerprint = %x, err=%v; want change", fallback, err)
-	}
-	if err := os.WriteFile(legacyFile, []byte("server:\n  branding:\n    title: updated\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	updated, err := configFilesFingerprint(p)
-	if err != nil || updated == fallback {
-		t.Fatalf("legacy update fingerprint = %x, err=%v; want change", updated, err)
-	}
-	serverDir := filepath.Join(configDir, "server.d")
-	if err := os.Mkdir(serverDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	withServerDir, err := configFilesFingerprint(p)
-	if err != nil || withServerDir == updated {
-		t.Fatalf("server.d selection fingerprint = %x, err=%v; want change", withServerDir, err)
-	}
-	if err := os.WriteFile(legacyFile, []byte("server:\n  branding:\n    title: ignored\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ignoredLegacy, err := configFilesFingerprint(p)
-	if err != nil || ignoredLegacy != withServerDir {
-		t.Fatalf("ignored yaml.d fingerprint = %x, err=%v; want unchanged %x", ignoredLegacy, err, withServerDir)
-	}
-}
-
 func TestReloadConfigFilesKeepsLastGoodConfigOnParseError(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
@@ -130,7 +80,7 @@ func TestReloadConfigFilesKeepsLastGoodConfigOnParseError(t *testing.T) {
 		t.Fatal(err)
 	}
 	configFile := filepath.Join(configDir, "server.yml")
-	if err := os.WriteFile(configFile, []byte("server:\n  branding:\n    title: watcher-value\n  public_origin: http://localhost\n"), 0o600); err != nil {
+	if err := os.WriteFile(configFile, []byte("branding:\n  title: watcher-value\nserver:\n  public_origin: http://localhost\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{

@@ -1,7 +1,7 @@
 {{define "content"}}
 <header class="page-header"><h1 class="page-title">{{t "nav.profile"}}</h1></header>
 <form method="post" action="{{.Base}}/users">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.display_name"}}
     <input type="text" name="display_name" value="{{.Data.User.DisplayName}}">
   </label>
@@ -30,14 +30,14 @@
   <h2 id="avatar-heading">Avatar</h2>
   {{if .Data.User.AvatarURL}}<img src="{{.Data.User.AvatarURL}}" alt="Current avatar" width="128" height="128">{{end}}
   <form method="post" action="{{.Base}}/users/avatar" enctype="multipart/form-data">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>Upload a PNG, JPEG, GIF, BMP, WebP, or ICO image (maximum 2 MB)
       <input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/x-icon" required>
     </label>
     <button type="submit">Upload avatar</button>
   </form>
   <form method="post" action="{{.Base}}/users/avatar/type">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <button type="submit" name="type" value="gravatar">Use Gravatar</button>
     {{if eq .Data.User.AvatarType "upload"}}<button type="submit" name="type" value="upload">Keep uploaded avatar</button>{{end}}
   </form>

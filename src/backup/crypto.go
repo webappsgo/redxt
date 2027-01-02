@@ -89,7 +89,7 @@ func decryptArchive(sealed []byte, password string) ([]byte, error) {
 		return nil, ErrInvalidPassword
 	}
 	if !modern {
-		return decryptLegacyArchive(sealed, password)
+		return nil, ErrInvalidPassword
 	}
 	if len(sealed) < header.PayloadAt {
 		return nil, ErrInvalidPassword
@@ -107,26 +107,6 @@ func decryptArchive(sealed []byte, password string) ([]byte, error) {
 		return nil, ErrInvalidPassword
 	}
 	plain, err := gcm.Open(nil, header.Nonce, sealed[header.PayloadAt:], header.AAD)
-	if err != nil {
-		return nil, ErrInvalidPassword
-	}
-	return plain, nil
-}
-
-func decryptLegacyArchive(sealed []byte, password string) ([]byte, error) {
-	if len(sealed) < saltLength {
-		return nil, ErrInvalidPassword
-	}
-	salt := sealed[:saltLength]
-	gcm, err := gcmFor(password, salt)
-	if err != nil {
-		return nil, err
-	}
-	if len(sealed[saltLength:]) < gcm.NonceSize() {
-		return nil, ErrInvalidPassword
-	}
-	nonce := sealed[saltLength : saltLength+gcm.NonceSize()]
-	plain, err := gcm.Open(nil, nonce, sealed[saltLength+gcm.NonceSize():], nil)
 	if err != nil {
 		return nil, ErrInvalidPassword
 	}
@@ -190,17 +170,4 @@ func keyIDMatches(password string, header encryptionHeader) bool {
 
 func deriveKey(password string, salt []byte, params security.Argon2Params) []byte {
 	return argon2.IDKey([]byte(password), salt, params.Time, params.Memory, params.Threads, params.KeyLength)
-}
-
-func gcmFor(password string, salt []byte) (cipher.AEAD, error) {
-	params := security.DefaultParams()
-	block, err := aes.NewCipher(deriveKey(password, salt, params))
-	if err != nil {
-		return nil, fmt.Errorf("backup: build aes cipher: %w", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("backup: build gcm: %w", err)
-	}
-	return gcm, nil
 }

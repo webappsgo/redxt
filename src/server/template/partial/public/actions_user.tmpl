@@ -10,13 +10,13 @@
       <a class="dropdown-item" href="{{.Base}}/users/tokens">{{t "tokens.nav"}}</a>
       <a class="dropdown-item" href="{{.Base}}/server/preferences">{{t "public.pages.preferences"}}</a>
       {{if ne .RequestPath "/server/preferences"}}<form class="theme-toggle-form" method="post" action="{{.Base}}/server/preferences">
-        <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+        {{csrfField .CSRF}}
         <input type="hidden" name="theme" value="{{.NextTheme}}">
         <button class="dropdown-item theme-button" type="submit">{{t "public.pages.switch_theme"}}: {{if eq .Theme "dark"}}{{t "theme.dark"}}{{else if eq .Theme "light"}}{{t "theme.light"}}{{else}}{{t "theme.auto"}}{{end}}</button>
       </form>{{end}}
       <hr class="dropdown-divider">
       <a class="dropdown-item" href="{{.Base}}/server/help">{{t "public.help.title"}}</a>
-      <form method="post" action="{{.Base}}/server/auth/logout"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="dropdown-item" type="submit">{{t "auth.logout"}}</button></form>
+      <form method="post" action="{{.Base}}/server/auth/logout">{{csrfField .CSRF}}<button class="dropdown-item" type="submit">{{t "auth.logout"}}</button></form>
     </div>
   </details>
 </div>{{end}}

@@ -100,6 +100,7 @@ Each zone and listener can use its own role and policy settings.
 
 #### ISC BIND compatibility & migration
 
+- **Live migration network access**: `dns.migration.allow_private_targets` defaults to `false`. When enabled, live AXFR migration may reach RFC 1918 IPv4 and IPv6 unique-local addresses; loopback, link-local, multicast, unspecified, carrier-grade NAT, and cloud metadata destinations remain refused.
 - **Zone files**: full RFC 1035 master-file syntax — `$ORIGIN`, `$TTL`, `$INCLUDE`, `$GENERATE`, multi-line parentheses, multi-string TXT, comments preserved on round-trip, wildcards, RFC 3597 generic syntax. Import and export.
 - **Root hints** (RFC 8109 priming): recursive service starts with a usable root-hints set and refreshes it monthly. A failed refresh leaves the last usable set available.
 - **named.conf and zone files**: support BIND keys, ACLs, options, logging categories, controls, and zone declarations, with a migration report for anything unmappable. Operators may keep these files synchronized with managed settings and zone data; conflicting concurrent changes are shown for review instead of silently overwritten.
@@ -211,7 +212,7 @@ In both `redxt-cli` and the web UI: dig/doggo-inspired query tool, deliberately 
 
 #### Observability
 
-- **Query logging**: full audit (client, transport, question, answer, rcode, latency, policy hit) with retention policies and org-scoped visibility; the server defaults to 30 days, configurable as `dns.query_log_retention_days` from 1 to 3650 days; per-category channels mirroring BIND's model (queries, xfer-in/out, update, notify, security, dnssec, resolver) with rotation; **dnstap export** for SIEM pipelines.
+- **Query logging**: full audit (client, transport, question, answer, rcode, latency, policy hit) with retention policies and org-scoped visibility; the server defaults to 30 days, configurable as `dns.query_log_retention_days` from 1 to 3650 days; per-category channels mirroring BIND's model (queries, xfer-in/out, update, notify, security, dnssec, resolver) with rotation; opt-in dnstap export for SIEM pipelines over a local Unix socket, disabled by default and limited to the DNS queries handled by each node.
 - **Metrics**: Prometheus — qps, rcodes, latency histograms, cache hit ratio, per-forwarder health, per-list block counts, cluster/agent state.
 - **Dashboard**: Dracula-themed analytics — top clients/domains/blocked, transport mix, DNSSEC outcomes, upstream performance, agent fleet health.
 - **Notifications**: multi-channel (email, Slack, Discord, Telegram, webhook, ...) for security events, transfer failures, cert/RRSIG/domain expiry, cluster/agent membership changes, blocklist failures, tunneling alerts.

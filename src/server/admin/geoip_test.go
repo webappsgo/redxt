@@ -62,7 +62,7 @@ func TestAdminGeoIPAPIPatchesPolicyAndRejectsInvalidFields(t *testing.T) {
 }
 
 func TestGeoIPPolicyFormParsing(t *testing.T) {
-	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("deny_countries=cn%2C+us&allow_countries=GB&unknown_behavior=allow&tor_behavior=block&content_restrictions=%7B%7D&presets=de%3A+DE%2C+AT"))
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("deny_countries=cn%2C+us&allow_countries=GB&geoip.unknown=allow&geoip.tor=block&content_restrictions=%7B%7D&presets=de%3A+DE%2C+AT"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if err := request.ParseForm(); err != nil {
 		t.Fatal(err)

@@ -6,7 +6,7 @@
 <section class="section-card admin-notification-preferences" aria-labelledby="admin-notification-preferences-title">
   <h2 id="admin-notification-preferences-title">{{t "notifications.preferences_title"}}</h2>
   <form method="post" action="{{.Base}}/{{.AdminName}}/notifications/preferences">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <div class="table-wrapper admin-notification-preferences-table">
       <table class="data-table">
         <thead>

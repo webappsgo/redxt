@@ -9,8 +9,8 @@
       <tr>
         <th scope="row"><a href="{{$.Base}}/scheduler?task={{urlquery .Name}}">{{.Name}}</a>{{if .Description}}<br><span class="admin-muted">{{.Description}}</span>{{end}}</th>
         <td><form method="post" action="{{$.Base}}/scheduler/{{.Name}}" class="admin-form admin-scheduler-form">
-          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-          <label>{{t "admin_scheduler.custom_schedule"}}<input name="schedule" value="{{.Schedule}}" list="scheduler-presets-{{.Name}}" maxlength="100" required></label>
+          {{csrfField $.CSRF}}
+          <label>{{t "admin_scheduler.custom_schedule"}} <small>scheduler.{{.Name}}.schedule</small><input name="scheduler.{{.Name}}.schedule" value="{{.Schedule}}" list="scheduler-presets-{{.Name}}" maxlength="100" required></label>
           <datalist id="scheduler-presets-{{.Name}}"><option value="@hourly"><option value="@daily"><option value="@weekly"><option value="@monthly"></datalist>
           <button type="submit">{{t "admin_scheduler.save"}}</button>
           </form>
@@ -19,8 +19,8 @@
         <td>{{if .HasLastRun}}<time datetime="{{.LastRunRFC3339}}">{{.LastRunDisplay}}</time>{{else}}{{t "admin_scheduler.never"}}{{end}}</td>
         <td>{{if .LastStatus}}{{.LastStatusDisplay}}{{else}}{{t "admin_scheduler.never"}}{{end}}</td>
         <td>{{if .HasNextRun}}<time datetime="{{.NextRunRFC3339}}">{{.NextRunDisplay}}</time>{{else}}{{t "admin_scheduler.not_scheduled"}}{{end}}</td>
-        <td><form method="post" action="{{$.Base}}/scheduler/{{.Name}}/run" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">{{t "admin_scheduler.run_now"}}</button></form>
-          {{if .Enabled}}<form method="post" action="{{$.Base}}/scheduler/{{.Name}}/disable" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">{{t "admin_scheduler.disable_task"}}</button></form>{{else}}<form method="post" action="{{$.Base}}/scheduler/{{.Name}}/enable" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">{{t "admin_scheduler.enable_task"}}</button></form>{{end}}
+        <td><form method="post" action="{{$.Base}}/scheduler/{{.Name}}/run" class="admin-inline-form">{{csrfField $.CSRF}}<button type="submit">{{t "admin_scheduler.run_now"}}</button></form>
+          {{if .Enabled}}<form method="post" action="{{$.Base}}/scheduler/{{.Name}}/disable" class="admin-inline-form">{{csrfField $.CSRF}}<button type="submit">{{t "admin_scheduler.disable_task"}}</button></form>{{else}}<form method="post" action="{{$.Base}}/scheduler/{{.Name}}/enable" class="admin-inline-form">{{csrfField $.CSRF}}<button type="submit">{{t "admin_scheduler.enable_task"}}</button></form>{{end}}
         </td>
       </tr>
     {{end}}</tbody>

@@ -2,7 +2,6 @@ package formguard
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,19 +67,39 @@ func TestMiddlewareReplaysIdenticalConcurrentPost(t *testing.T) {
 	}
 }
 
-func TestMiddlewareAppliesConfiguredBodyLimitToNonFormRequests(t *testing.T) {
-	var tooLargeSeen bool
+func TestMiddlewareLeavesNonFormBodyLimitsToRoute(t *testing.T) {
+	var got string
 	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, err := io.ReadAll(r.Body)
-		var limitErr *http.MaxBytesError
-		tooLargeSeen = errors.As(err, &limitErr)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		got = string(body)
 		w.WriteHeader(http.StatusNoContent)
 	}), nil, nil, 4)
 	request := httptest.NewRequest(http.MethodPost, "/api/action", strings.NewReader(`{"value":123}`))
 	request.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(httptest.NewRecorder(), request)
-	if !tooLargeSeen {
-		t.Fatal("downstream handler read the oversized JSON body without a request limit")
+	if got != `{"value":123}` {
+		t.Fatalf("non-form body = %q, want the full JSON body", got)
+	}
+}
+
+func TestMiddlewareLeavesMultipartBodyLimitsToRoute(t *testing.T) {
+	var got string
+	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		got = string(body)
+		w.WriteHeader(http.StatusNoContent)
+	}), nil, nil, 4)
+	request := httptest.NewRequest(http.MethodPost, "/upload", strings.NewReader("file-content"))
+	request.Header.Set("Content-Type", "multipart/form-data; boundary=boundary")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if got != "file-content" {
+		t.Fatalf("multipart body = %q, want the complete route-owned body", got)
 	}
 }
 
@@ -105,6 +124,32 @@ func TestMiddlewareRejectsOversizedFormBodyBeforeHandler(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("oversized body reached handler %d times", calls)
+	}
+}
+
+func TestMiddlewareReadsReloadedFormBodyLimit(t *testing.T) {
+	limit := int64(4)
+	calls := 0
+	handler := MiddlewareWithBodyLimit(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusNoContent)
+	}), nil, nil, func() int64 { return limit })
+	post := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader("name=value"))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if response := post(); response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("initial form response = %d, want 413", response.Code)
+	}
+	limit = 64
+	if response := post(); response.Code != http.StatusNoContent {
+		t.Fatalf("reloaded form response = %d, want 204", response.Code)
+	}
+	if calls != 1 {
+		t.Fatalf("form handler calls = %d, want 1", calls)
 	}
 }
 

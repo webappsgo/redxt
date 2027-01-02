@@ -1106,9 +1106,9 @@ func (s *Service) recordAdminFactorFailure(ctx context.Context, adminID int64) e
 		return nil
 	}
 	policy := serverstore.LockoutPolicy{
-		SoftAttempts: s.lockout.SoftLockAttempts, SoftWindow: s.lockout.SoftLockWindow.Duration(), SoftDuration: s.lockout.SoftLockDuration.Duration(),
-		HardAttempts: s.lockout.HardLockAttempts, HardWindow: s.lockout.HardLockWindow.Duration(), HardDuration: s.lockout.HardLockDuration.Duration(),
-		PermanentAttempts: s.lockout.PermanentLockAttempts, PermanentWindow: s.lockout.PermanentLockWindow.Duration(),
+		SoftAttempts: s.lockout.Soft.Attempts, SoftWindow: 15 * time.Minute, SoftDuration: s.lockout.Soft.Duration.Duration(),
+		HardAttempts: s.lockout.Hard.Attempts, HardWindow: time.Hour, HardDuration: s.lockout.Hard.Duration.Duration(),
+		PermanentAttempts: s.lockout.Permanent.Attempts, PermanentWindow: 24 * time.Hour,
 	}
 	event, err := serverstore.New(s.store.db).RecordAccountLoginFailureEvent(ctx, serverstore.AccountAdmin, adminID, policy, time.Now().UTC())
 	if err != nil {

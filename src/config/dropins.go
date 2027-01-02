@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 )
 
@@ -84,83 +83,29 @@ func loadAreaDropIns(cfg *Config, configDir string, shadowed ...map[string]struc
 			cfg.warnf("ignoring config drop-in %s: %v", path, err)
 			continue
 		}
-		original := append([]byte(nil), data...)
-		var conflicts []legacyAliasConflict
-		if migrated, runtime, changed, found, migrationErr := migrateLegacyConfigYAMLForLoad(data); migrationErr == nil {
-			data = runtime
-			conflicts = found
-			if changed {
-				if !cfg.readOnlyLoad {
-					cfg.persistLegacyKeyMigration(resolved, original, migrated)
-				}
-			}
-		}
-		overlayChanged := false
-		for _, migrateOverlay := range []func([]byte) ([]byte, bool, error){migrateLegacyTorYAML, migrateLegacyI2PYAML} {
-			migrated, changed, migrationErr := migrateOverlay(data)
-			if migrationErr != nil {
-				cfg.warnf("ignoring config drop-in %s: overlay migration failed: %v", path, migrationErr)
-				data = nil
-				break
-			}
-			data = migrated
-			overlayChanged = overlayChanged || changed
-		}
-		if data == nil {
-			continue
-		}
-		if overlayChanged && !cfg.readOnlyLoad {
-			cfg.persistLegacyKeyMigration(resolved, original, data)
-		}
 		lowerLayer := cloneConfigForLayer(cfg)
 		candidate := *cfg
 		if err := unmarshalConfigYAML(data, &candidate, *lowerLayer, resolved); err != nil {
 			cfg.warnf("ignoring unparseable config drop-in %s: %v", path, err)
 			continue
 		}
-		defaults := DefaultConfig()
-		for _, conflict := range conflicts {
-			resetConfigPath(reflect.ValueOf(&candidate).Elem(), reflect.ValueOf(defaults).Elem(), conflict.Target)
-		}
-		candidate.recordLegacyAliasConflicts(resolved, conflicts)
 		validateConfigLayer(&candidate, lowerLayer, resolved, data, layerShadows)
-		if yamlContainsMigratableSecret(data) {
-			candidate.dropInPaths = append(candidate.dropInPaths, resolved)
-		}
+		candidate.dropInPaths = append(candidate.dropInPaths, resolved)
 		*cfg = candidate
 	}
 }
 
-func resolveDropInDirectory(cfg *Config, configDir string, readOnly ...bool) (string, error) {
-	noWrites := len(readOnly) > 0 && readOnly[0]
+func resolveDropInDirectory(_ *Config, configDir string, _ ...bool) (string, error) {
 	serverDir := filepath.Join(configDir, "server.d")
-	legacyDir := filepath.Join(configDir, "yaml.d")
-	_, serverErr := os.Lstat(serverDir)
-	_, legacyErr := os.Lstat(legacyDir)
-	serverExists := serverErr == nil
-	legacyExists := legacyErr == nil
-	if serverErr != nil && !os.IsNotExist(serverErr) {
-		return "", serverErr
-	}
-	if legacyErr != nil && !os.IsNotExist(legacyErr) {
-		return "", legacyErr
-	}
-	if serverExists {
-		if legacyExists {
-			cfg.warnf("ignoring legacy config directory %s because %s exists", legacyDir, serverDir)
-		}
-		return serverDir, nil
-	}
-	if !legacyExists {
+	info, err := os.Lstat(serverDir)
+	if os.IsNotExist(err) {
 		return "", nil
 	}
-	if noWrites {
-		return legacyDir, nil
+	if err != nil {
+		return "", err
 	}
-	if err := os.Rename(legacyDir, serverDir); err == nil {
+	if !info.IsDir() {
 		return serverDir, nil
-	} else {
-		cfg.warnf("cannot rename legacy config directory %s to %s; reading it as server.d: %v", legacyDir, serverDir, err)
-		return legacyDir, nil
 	}
+	return serverDir, nil
 }

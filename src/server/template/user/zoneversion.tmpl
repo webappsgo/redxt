@@ -12,7 +12,7 @@
 <pre class="code-block"><code>{{.Data.Version.Content}}</code></pre>
 {{if .Data.CanRestore}}
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/history/{{.Data.Version.ID}}/restore">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label><input type="checkbox" name="confirm" value="restore" required> {{t "public.pages.zone.restore_confirm"}}</label>
   <button type="submit">{{t "public.pages.zone.restore"}}</button>
 </form>

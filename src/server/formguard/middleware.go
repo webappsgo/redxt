@@ -33,20 +33,30 @@ type result struct {
 // Middleware waits for identical POSTs and returns the first request's
 // response, without running the action more than once.
 func Middleware(next http.Handler, sessionCookies []string, clientIP func(*http.Request) string, configuredBodyLimit ...int64) http.Handler {
+	limit := int64(defaultMaxBodyBytes)
+	if len(configuredBodyLimit) > 0 && configuredBodyLimit[0] > 0 {
+		limit = configuredBodyLimit[0]
+	}
+	return MiddlewareWithBodyLimit(next, sessionCookies, clientIP, func() int64 { return limit })
+}
+
+// MiddlewareWithBodyLimit reads the current request-size cap for each form
+// request so a live configuration reload applies without rebuilding the chain.
+func MiddlewareWithBodyLimit(next http.Handler, sessionCookies []string, clientIP func(*http.Request) string, configuredBodyLimit func() int64) http.Handler {
 	var mu sync.Mutex
 	inFlight := make(map[string]*result)
-	maxBodyBytes := int64(defaultMaxBodyBytes)
-	if len(configuredBodyLimit) > 0 && configuredBodyLimit[0] > 0 {
-		maxBodyBytes = configuredBodyLimit[0]
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-		}
-		if r.Method != http.MethodPost || r.Body == nil || !isFormContentType(r.Header.Get("Content-Type")) {
+		if r.Method != http.MethodPost || r.Body == nil || !isURLFormContentType(r.Header.Get("Content-Type")) {
 			next.ServeHTTP(w, r)
 			return
 		}
+		maxBodyBytes := int64(defaultMaxBodyBytes)
+		if configuredBodyLimit != nil {
+			if configured := configuredBodyLimit(); configured > 0 {
+				maxBodyBytes = configured
+			}
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		if r.ContentLength > maxBodyBytes {
 			_ = apierror.SendErrorCode(w, apierror.CodePayloadTooLarge)
 			return
@@ -104,12 +114,12 @@ func Middleware(next http.Handler, sessionCookies []string, clientIP func(*http.
 	})
 }
 
-func isFormContentType(value string) bool {
+func isURLFormContentType(value string) bool {
 	mediaType, _, err := mime.ParseMediaType(value)
 	if err != nil {
 		return false
 	}
-	return mediaType == "application/x-www-form-urlencoded" || mediaType == "multipart/form-data"
+	return mediaType == "application/x-www-form-urlencoded"
 }
 
 func requestKey(r *http.Request, cookieNames []string, clientIP func(*http.Request) string, body []byte) string {

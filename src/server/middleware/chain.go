@@ -99,6 +99,7 @@ type Options struct {
 	Logging            LoggingOptions
 	ClientIP           func(*http.Request) string
 	RequestBodyLimit   int64
+	CurrentBodyLimit   func() int64
 	ActiveRequestLimit func() int
 }
 
@@ -123,8 +124,10 @@ func New(opts Options) Middleware {
 		ActiveRequestLimit(opts.ActiveRequestLimit),
 		CORS(opts.CORS),
 		func(next http.Handler) http.Handler {
-			cookies := append([]string(nil), opts.CSRF.SessionCookieNames...)
-			cookies = append(cookies, opts.Auth.SessionCookieNames...)
+			cookies := append([]string(nil), opts.Auth.SessionCookieNames...)
+			if opts.CurrentBodyLimit != nil {
+				return formguard.MiddlewareWithBodyLimit(next, cookies, opts.ClientIP, opts.CurrentBodyLimit)
+			}
 			return formguard.Middleware(next, cookies, opts.ClientIP, opts.RequestBodyLimit)
 		},
 		CSRF(opts.CSRF),
@@ -190,14 +193,25 @@ func DefaultOptions(cfg *config.Config, res *urlvars.Resolver, allowlist ...*All
 			IsTrustedProxy: TrustedProxyFunc(res),
 		},
 		CSRF: CSRFOptions{
-			Enabled:          cfg.Server.CSRF.Enabled,
 			InitialSetupPath: cfg.AdminBasePath() + "/setup",
-			ExemptPaths:      cfg.Server.CSRF.ExemptPaths,
-			SessionCookieNames: []string{
-				cfg.Server.Session.Admin.CookieName,
-				cfg.Server.Session.User.CookieName,
+			CrossSiteCallbackPaths: []string{
+				"/server/auth/oidc/",
+				"/server/auth/saml/",
 			},
-			SessionSameSiteStrict: isSameSiteStrict(cfg.Server.Session.SameSite),
+			SelfOrigin: func(req *http.Request) string {
+				if res == nil {
+					return ""
+				}
+				proto, host, port := res.URLVars(req)
+				if host == "" {
+					return ""
+				}
+				origin := string(proto) + "://" + host
+				if port != "" {
+					origin += ":" + port
+				}
+				return origin
+			},
 		},
 		Allowlist: AllowlistOptions{Enabled: true, ClientIP: clientIP, Contains: allowlistMatcher},
 		LoginAttempts: LoginAttemptOptions{
@@ -215,8 +229,8 @@ func DefaultOptions(cfg *config.Config, res *urlvars.Resolver, allowlist ...*All
 		RateLimit: RateLimitOptions{
 			Config:             cfg.Server.RateLimit,
 			ClientIP:           clientIP,
-			StrictLimit:        cfg.Limit.Strict,
-			CurrentStrictLimit: func() config.LimitBucket { return cfg.Limit.Strict },
+			StrictLimit:        cfg.TokenOpsLimit(),
+			CurrentStrictLimit: cfg.TokenOpsLimit,
 			IsStrictRequest: func(req *http.Request) bool {
 				return StrictActionRequest(req, cfg.APIBasePath(), cfg.AdminBasePath())
 			},
@@ -228,7 +242,7 @@ func DefaultOptions(cfg *config.Config, res *urlvars.Resolver, allowlist ...*All
 			},
 		},
 		FileUploadLimit: FileUploadRateLimitOptions{
-			CurrentLimit: func() config.LimitBucket { return cfg.Limit.FileUpload },
+			CurrentLimit: cfg.UploadLimit,
 			ClientIP:     clientIP,
 		},
 		GeoIP: GeoIPOptions{ClientIP: clientIP},
@@ -238,6 +252,7 @@ func DefaultOptions(cfg *config.Config, res *urlvars.Resolver, allowlist ...*All
 		},
 		ClientIP:           clientIP,
 		RequestBodyLimit:   cfg.Server.Limits.MaxBodySize.Bytes(),
+		CurrentBodyLimit:   func() int64 { return cfg.Server.Limits.MaxBodySize.Bytes() },
 		ActiveRequestLimit: cfg.ActiveRequestLimit,
 	}
 }
@@ -262,13 +277,6 @@ func TrustedProxyFunc(res *urlvars.Resolver) func(remoteAddr string) bool {
 		return func(string) bool { return false }
 	}
 	return res.IsTrustedProxy
-}
-
-// isSameSiteStrict reports whether the configured session cookie
-// SameSite attribute is Strict, which is the condition PART 16 lets a
-// same-origin request use to bypass the CSRF token check.
-func isSameSiteStrict(value string) bool {
-	return equalFold(value, "strict")
 }
 
 // withValue attaches v to the request's context under key and returns

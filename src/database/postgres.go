@@ -23,9 +23,6 @@ var (
 	postgresIntegerType       = regexp.MustCompile(`(?i)\bINTEGER\b`)
 	postgresBlobType          = regexp.MustCompile(`(?i)\bBLOB\b`)
 	postgresEpochDefault      = regexp.MustCompile(`(?i)strftime\(\s*'%s'\s*,\s*'now'\s*\)`)
-	postgresAdminPasskeyUUID  = regexp.MustCompile(`(?i)lower\(printf\('%08x-0000-4000-8000-%012x',\s*admin_id,\s*id\)\)`)
-	postgresAddColumn         = regexp.MustCompile(`(?i)^(\s*ALTER\s+TABLE\s+[^\s]+\s+ADD\s+COLUMN)(\s+)`)
-	postgresAddColumnGuarded  = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+[^\s]+\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\b`)
 	postgresInsertTable       = regexp.MustCompile(`(?i)^\s*INSERT\s+INTO\s+([a-z_][a-z0-9_]*)\b`)
 )
 
@@ -255,10 +252,6 @@ func postgresSchemaStatement(statement string) string {
 	statement = postgresIntegerType.ReplaceAllString(statement, "BIGINT")
 	statement = postgresBlobType.ReplaceAllString(statement, "BYTEA")
 	statement = postgresEpochDefault.ReplaceAllString(statement, "extract(epoch from now())::bigint")
-	statement = postgresAdminPasskeyUUID.ReplaceAllString(statement, "lower(lpad(to_hex(admin_id), 8, '0') || '-0000-4000-8000-' || lpad(to_hex(id), 12, '0'))")
-	if postgresAddColumn.MatchString(statement) && !postgresAddColumnGuarded.MatchString(statement) {
-		statement = postgresAddColumn.ReplaceAllString(statement, `${1} IF NOT EXISTS${2}`)
-	}
 	return statement
 }
 

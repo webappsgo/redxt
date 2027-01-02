@@ -8,6 +8,12 @@ The product plan in IDEA.md explicitly selects these optional capabilities; impl
 - PART 35: Organizations (requires PART 34)
 - PART 36: Custom Domains
 
+## App reset
+
+app_reset: true
+set_by: specification
+reset_cutoff: 202701011437
+
 ## Zone history contract
 
 ## Restore reauthentication state
@@ -34,6 +40,13 @@ The product plan in IDEA.md explicitly selects these optional capabilities; impl
 
 ## BIND migration network access
 
-- `dns.migration.allow_private_targets` is an operator setting and defaults to `false`. When false, live BIND migration AXFR may connect only to validated public unicast destinations. When true, RFC 1918 IPv4 and IPv6 unique-local targets are permitted so an operator can migrate an internal named server. Loopback, link-local, multicast, unspecified, carrier-grade NAT, and cloud metadata destinations remain refused.
+- Live BIND migration AXFR follows the IDEA.md project setting `dns.migration.allow_private_targets`: only validated public unicast destinations are allowed by default; RFC 1918 IPv4 and IPv6 unique-local targets are also permitted when the setting is enabled. Loopback, link-local, multicast, unspecified, carrier-grade NAT, and cloud metadata destinations remain refused.
 - Resolve a migration hostname once, validate every returned address against the selected policy, reject mixed public/private answer sets, and connect directly to one of those validated addresses. Do not resolve the hostname again while connecting.
 - The migration preview route requires organization `zones:manage` permission. TSIG credentials are request-only, never stored or returned, and never included in logs or errors. Transfers use TCP with bounded time, record count, and response size.
+
+## DNS dnstap export
+
+- `dns.dnstap.enabled` defaults to `false`; `dns.dnstap.socket` defaults to `dnstap.sock` and is a safe basename beneath `{log_dir}`. The Server Admin settings page and authenticated GET/PATCH API expose both settings. PATCH validates the complete candidate before saving and applies the exporter without restarting DNS listeners.
+- When enabled, the server connects as a Frame Streams client to `{log_dir}/{dns.dnstap.socket}` and emits standard `protobuf:dnstap.Dnstap` frames. Each completed client query/response is one `CLIENT_RESPONSE` message containing packed DNS request and response messages, timestamps, transport, and client/server socket addresses. Do53 UDP/TCP, DoT, DoQ, and DoH are included; DoQ omits `socket_protocol` because the dnstap protocol enum has no DoQ value. DNS UPDATE and zone transfer operations are excluded.
+- The exporter is node-local. Each cluster node sends only exchanges it handled; events are not replayed, mirrored, or forwarded by another node. A bounded queue prevents a slow or unavailable consumer from delaying DNS responses. Saturation, encoding failures, or write failures drop the affected event, increment the drop counter, and log a sanitized DNS error. The socket consumer must be available to the redxt service account.
+- Export contains full DNS question names, records, and client/server addresses. It is disabled by default; operators enable it only when the local socket consumer and its downstream SIEM have appropriate access and retention controls. The exporter is a DNS protocol stream, never an HTTP webhook.

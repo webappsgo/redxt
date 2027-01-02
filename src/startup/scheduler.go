@@ -51,6 +51,14 @@ func (s *Server) startScheduler(ctx context.Context) error {
 	health.RefreshRegistered()
 
 	tasks := s.Config.Server.Scheduler.Tasks
+	for name, task := range tasks {
+		deadline, err := scheduler.TaskDeadline(task.Schedule, tz)
+		if err != nil {
+			return fmt.Errorf("derive scheduler deadline for %s: %w", name, err)
+		}
+		task.Timeout = config.Duration(deadline)
+		tasks[name] = task
+	}
 	if s.TFTP != nil {
 		if def, ok := tasks["tftp_agent_policy_refresh"]; ok {
 			if err := sched.Register(configuredTask("tftp_agent_policy_refresh", def, s.refreshTFTPPolicy)); err != nil {
@@ -295,13 +303,16 @@ func (s *Server) reloadSchedulerConfiguration(ctx context.Context, previous, nex
 	updates := make([]scheduler.TaskSettings, 0)
 	for name, settings := range next.Tasks {
 		old, exists := previous.Tasks[name]
-		if exists && old.Schedule == settings.Schedule && old.Enabled == settings.Enabled &&
-			old.RetryOnFail == settings.RetryOnFail && old.RetryDelay == settings.RetryDelay && old.Timeout == settings.Timeout {
+		if exists && old.Schedule == settings.Schedule && old.Enabled == settings.Enabled {
 			continue
+		}
+		deadline, err := scheduler.TaskDeadline(settings.Schedule, timezone)
+		if err != nil {
+			return fmt.Errorf("derive scheduler deadline for %s: %w", name, err)
 		}
 		updates = append(updates, scheduler.TaskSettings{
 			Name: name, Schedule: settings.Schedule, Enabled: settings.Enabled,
-			RetryOnFail: settings.RetryOnFail, RetryDelay: settings.RetryDelay.Duration(), Timeout: settings.Timeout.Duration(),
+			RetryOnFail: settings.RetryOnFail, RetryDelay: settings.RetryDelay.Duration(), Timeout: deadline,
 		})
 	}
 	if err := s.scheduler.Reconfigure(ctx, timezone, next.CatchUpWindow.Duration(), updates); err != nil {
@@ -536,11 +547,11 @@ func (s *Server) cleanupSecurityReports(ctx context.Context) error {
 	if s.URLVars != nil {
 		s.refreshTrustedProxyScheme(ctx)
 	}
-	retention := s.Config.Server.Security.Reports.RetentionDays
+	retention := s.Config.Server.Security.Reports.Retention.Duration()
 	if retention <= 0 {
 		return fmt.Errorf("security report retention must be positive")
 	}
-	cutoff := time.Now().UTC().AddDate(0, 0, -retention)
+	cutoff := time.Now().UTC().Add(-retention)
 	_, err := database.ExecContext(ctx, s.ServerDB, database.TimeoutWrite,
 		`DELETE FROM security_reports WHERE closed_at IS NOT NULL AND closed_at < ?`, database.FormatTime(cutoff))
 	if err != nil {

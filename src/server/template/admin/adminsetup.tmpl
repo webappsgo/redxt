@@ -5,7 +5,7 @@
 {{if .Data.Reauth}}
 <p>{{t "admin_panel.restore_reauth_lead"}}</p>
 <form method="post" action="{{.Base}}/setup" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="restore_reauth" value="1">
   <label>{{t "admin_panel.setup_token"}}
     <input type="text" name="token" autocomplete="one-time-code" required>
@@ -44,19 +44,20 @@
   </div>
 </section>
 <form method="post" action="{{.Base}}/setup/config" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
   <label class="admin-check"><input type="checkbox" name="token_ack" value="1" required> {{t "admin_panel.setup_token_ack"}}</label>
   <label for="setup-app-name">{{t "admin_panel.setup_app_name"}}
     <input id="setup-app-name" type="text" name="application_name" value="{{.Data.AppName}}" maxlength="120" required>
   </label>
-  <label for="setup-fqdn">{{t "admin_panel.setup_fqdn"}}
-    <input id="setup-fqdn" type="text" name="fqdn" value="{{.Data.FQDN}}" autocomplete="url" spellcheck="false">
+  <label for="setup-public-origin">{{t "admin_panel.setup_public_origin"}}
+    <input id="setup-public-origin" type="url" name="public_origin" value="{{.Data.PublicOrigin}}" autocomplete="url" spellcheck="false">
   </label>
   <label for="setup-mode">{{t "admin_panel.setup_mode"}}
     <select id="setup-mode" name="mode" required>
       <option value="production"{{if eq .Data.Mode "production"}} selected{{end}}>{{t "admin_panel.setup_mode_production"}}</option>
       <option value="development"{{if eq .Data.Mode "development"}} selected{{end}}>{{t "admin_panel.setup_mode_development"}}</option>
+      <option value="debug"{{if eq .Data.Mode "debug"}} selected{{end}}>{{t "admin_panel.setup_mode_debug"}}</option>
     </select>
   </label>
   <label for="setup-primary-forwarder">{{t "admin_panel.setup_forwarder_primary"}}
@@ -87,7 +88,7 @@
   <h2>{{t "admin_panel.setup_api_token_title"}}</h2>
   <p>{{t "admin_panel.setup_api_token_generate_note"}}</p>
   <form method="post" action="{{.Base}}/setup/token" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
     <button type="submit">{{t "admin_panel.setup_generate_token"}}</button>
   </form>
@@ -96,7 +97,7 @@
 {{else if eq .Data.Step "account"}}
 <p>{{t "admin_panel.setup_lead"}}</p>
 <form method="post" action="{{.Base}}/setup/account" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
   <p>{{t "admin_panel.setup_generated_password_note"}}</p>
   <label for="setup-username">{{t "admin_panel.username"}}
@@ -115,18 +116,19 @@
 </form>
 {{else if eq .Data.Step "config"}}
 <form method="post" action="{{.Base}}/setup/config" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
   <label for="setup-app-name">{{t "admin_panel.setup_app_name"}}
     <input id="setup-app-name" type="text" name="application_name" value="{{.Data.AppName}}" maxlength="120" required>
   </label>
-  <label for="setup-fqdn">{{t "admin_panel.setup_fqdn"}}
-    <input id="setup-fqdn" type="text" name="fqdn" value="{{.Data.FQDN}}" spellcheck="false">
+  <label for="setup-public-origin">{{t "admin_panel.setup_public_origin"}}
+    <input id="setup-public-origin" type="url" name="public_origin" value="{{.Data.PublicOrigin}}" spellcheck="false">
   </label>
   <label for="setup-mode">{{t "admin_panel.setup_mode"}}
     <select id="setup-mode" name="mode" required>
       <option value="production"{{if eq .Data.Mode "production"}} selected{{end}}>{{t "admin_panel.setup_mode_production"}}</option>
       <option value="development"{{if eq .Data.Mode "development"}} selected{{end}}>{{t "admin_panel.setup_mode_development"}}</option>
+      <option value="debug"{{if eq .Data.Mode "debug"}} selected{{end}}>{{t "admin_panel.setup_mode_debug"}}</option>
     </select>
   </label>
   <label for="setup-primary-forwarder">{{t "admin_panel.setup_forwarder_primary"}}
@@ -155,7 +157,7 @@
 {{else if eq .Data.Step "security"}}
 <p>{{t "admin_panel.setup_security_lead"}}</p>
 <form method="post" action="{{.Base}}/setup/security" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
   <label for="setup-backup-password">{{t "admin_panel.setup_backup_password"}}
     <input id="setup-backup-password" type="password" name="backup_password" autocomplete="new-password">
@@ -176,7 +178,7 @@
   <h2>{{t "admin_panel.setup_totp_title"}}</h2>
   <p>{{t "admin_panel.setup_totp_lead"}}</p>
   <form method="post" action="{{.Base}}/setup/totp/setup" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
     <button type="submit">{{t "admin_panel.setup_totp_start"}}</button>
   </form>
@@ -191,7 +193,7 @@
   <div class="admin-code-block"><code class="long-string">{{.Data.TOTPURI}}</code></div>
 </section>
 <form method="post" action="{{.Base}}/setup/totp/verify" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
   <label for="setup-totp-code">{{t "admin_panel.setup_totp_code"}}
     <input id="setup-totp-code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>
@@ -207,7 +209,7 @@
   </ul>
 </section>
 <form method="post" action="{{.Base}}/setup/totp/recovery-keys/ack" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
   <input type="hidden" name="acknowledgement_id" value="{{.Data.AcknowledgementID}}">
   <label class="admin-check"><input type="checkbox" name="recovery_acknowledged" value="1" required> {{t "admin_panel.setup_recovery_ack"}}</label>
@@ -216,7 +218,7 @@
 {{else if eq .Data.Step "services"}}
 <p>{{t "admin_panel.setup_services_lead"}}</p>
 <form method="post" action="{{.Base}}/setup/services" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
   <label class="admin-check"><input type="checkbox" name="https_enabled" value="1"{{if .Data.HTTPSEnabled}} checked{{end}}> {{t "admin_panel.setup_https"}}</label>
   <p class="admin-muted">{{t "admin_panel.setup_https_note"}}</p>
@@ -228,7 +230,7 @@
   <h2>{{t "admin_panel.setup_complete_title"}}</h2>
   <p>{{t "admin_panel.setup_complete_lead"}}</p>
   <form method="post" action="{{.Base}}/setup/complete" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <input type="hidden" name="setup_token" value="{{.Data.SetupToken}}">
     <button type="submit">{{t "admin_panel.setup_finish"}}</button>
   </form>

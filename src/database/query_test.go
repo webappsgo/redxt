@@ -26,7 +26,7 @@ func TestTimeoutBudgets(t *testing.T) {
 		{name: "complex", got: TimeoutComplex, want: 15 * time.Second},
 		{name: "write", got: TimeoutWrite, want: 10 * time.Second},
 		{name: "bulk", got: TimeoutBulk, want: 60 * time.Second},
-		{name: "migration", got: TimeoutMigration, want: 5 * time.Minute},
+		{name: "schema", got: TimeoutSchema, want: 5 * time.Minute},
 		{name: "report", got: TimeoutReport, want: 2 * time.Minute},
 		{name: "transaction", got: TimeoutTransaction, want: 30 * time.Second},
 	}

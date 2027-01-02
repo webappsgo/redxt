@@ -3,7 +3,7 @@
 {{if .Data.LDAPProvider}}
 <p>{{.Data.LDAPDisplayName}}</p>
 <form method="post" action="{{.Base}}/server/auth/ldap/{{.Data.LDAPProvider}}">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "auth.username"}}
     <input type="text" name="username" autocomplete="username" required>
   </label>
@@ -19,7 +19,7 @@
 {{end}}
 {{else}}
 <form method="post" action="{{.Base}}/server/auth/login">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "auth.username"}}
     <input type="text" name="identifier" autocomplete="username" required>
   </label>
@@ -32,7 +32,7 @@
 <p><a href="{{$.Base}}{{.Path}}">{{.DisplayName}}</a></p>
 {{end}}
 <form id="primary-passkey-login" method="post" action="{{.Base}}/server/auth/passkey/primary/challenge" data-verify="{{.Base}}/server/auth/passkey/primary/verify" data-error="{{t "auth.login_error"}}" data-unsupported="{{t "auth.passkey_unsupported"}}">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <button type="submit">{{t "auth.passkey_signin"}}</button>
   <div id="primary-passkey-login-result" aria-live="polite"></div>
 </form>

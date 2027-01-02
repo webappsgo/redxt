@@ -21,8 +21,8 @@ const (
 	TimeoutWrite = 10 * time.Second
 	// TimeoutBulk bounds a bulk import or export over a large data set.
 	TimeoutBulk = 60 * time.Second
-	// TimeoutMigration bounds a schema run.
-	TimeoutMigration = 5 * time.Minute
+	// TimeoutSchema bounds creation of the current schema.
+	TimeoutSchema = 5 * time.Minute
 	// TimeoutReport bounds an aggregation or analytics query.
 	TimeoutReport = 2 * time.Minute
 	// TimeoutTransaction bounds a WithTransaction unit of work.

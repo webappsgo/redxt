@@ -14,6 +14,63 @@ import (
 // they are expanded here before handing off to time.ParseDuration.
 type Duration time.Duration
 
+// RetentionDuration parses a retention interval where bare numbers mean days.
+type RetentionDuration time.Duration
+
+// Duration returns the underlying retention interval.
+func (d RetentionDuration) Duration() time.Duration {
+	return time.Duration(d)
+}
+
+// String renders the retention interval in the concise documented form.
+func (d RetentionDuration) String() string {
+	value, _ := d.MarshalYAML()
+	return value.(string)
+}
+
+// UnmarshalYAML accepts the retention interval forms documented in PART 5.
+func (d *RetentionDuration) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw any
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	switch value := raw.(type) {
+	case int:
+		*d = RetentionDuration(time.Duration(value) * 24 * time.Hour)
+		return nil
+	case int64:
+		*d = RetentionDuration(time.Duration(value) * 24 * time.Hour)
+		return nil
+	case float64:
+		*d = RetentionDuration(time.Duration(value * float64(24*time.Hour)))
+		return nil
+	case string:
+		trimmed := strings.TrimSpace(value)
+		if days, err := strconv.ParseFloat(trimmed, 64); err == nil {
+			*d = RetentionDuration(time.Duration(days * float64(24*time.Hour)))
+			return nil
+		}
+		parsed, err := ParseDuration(trimmed)
+		if err != nil {
+			return err
+		}
+		*d = RetentionDuration(parsed)
+		return nil
+	default:
+		return fmt.Errorf("config: cannot parse %v as a retention duration", raw)
+	}
+}
+
+// MarshalYAML keeps whole-day retention values in the concise documented form.
+func (d RetentionDuration) MarshalYAML() (any, error) {
+	const day = 24 * time.Hour
+	value := time.Duration(d)
+	if value%day == 0 {
+		return fmt.Sprintf("%dd", value/day), nil
+	}
+	return value.String(), nil
+}
+
 // ClusterPruneDuration parses the cluster-specific duration syntax where a bare number means hours.
 type ClusterPruneDuration time.Duration
 

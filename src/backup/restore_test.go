@@ -10,7 +10,7 @@ import (
 	"github.com/webappsgo/redxt/src/security"
 )
 
-func TestManifestSQLiteSourceAndLegacyDetection(t *testing.T) {
+func TestManifestSQLiteSource(t *testing.T) {
 	tests := []struct {
 		name     string
 		manifest Manifest
@@ -18,8 +18,7 @@ func TestManifestSQLiteSourceAndLegacyDetection(t *testing.T) {
 	}{
 		{name: "explicit sqlite", manifest: Manifest{SourceDriver: "sqlite"}, want: true},
 		{name: "explicit remote wins over contents", manifest: Manifest{SourceDriver: "postgres", Contents: []string{"server.db", "users.db"}}},
-		{name: "legacy sqlite pair", manifest: Manifest{Contents: []string{"server.db", "users.db"}}, want: true},
-		{name: "legacy incomplete pair", manifest: Manifest{Contents: []string{"server.db"}}},
+		{name: "unspecified source", manifest: Manifest{Contents: []string{"server.db", "users.db"}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

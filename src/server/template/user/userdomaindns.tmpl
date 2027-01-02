@@ -6,7 +6,7 @@
 <dl><dt>{{t "domain_pages.record_name"}}</dt><dd>{{.Data.DNS.Verification.Name}}</dd><dt>{{t "domain_pages.record_type"}}</dt><dd>{{.Data.DNS.Verification.Type}}</dd><dt>{{t "domain_pages.record_value"}}</dt><dd>{{.Data.DNS.Verification.Value}}</dd></dl>
 {{if ne .Data.Domain.VerificationStatus "verified"}}
 <form method="post" action="{{.Base}}/users/domains/{{.Data.Domain.Domain}}/verify">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <button type="submit">{{t "domain_pages.check_dns"}}</button>
 </form>
 {{end}}

@@ -630,7 +630,7 @@ func TestBackupIncludesReferencedTLSAndRelocatesExternalCertificate(t *testing.T
 			t.Fatalf("write external TLS fixture: %v", err)
 		}
 	}
-	configYAML := "server:\n  ssl:\n    cert: " + externalCert + "\n    key: " + externalKey + "\n  database:\n    ssl_ca: db-ca.pem\n  cache:\n    tls_cert: cache.crt\n    tls_key: cache.key\nlog:\n  syslog:\n    enabled: true\n    transport: tls\n    address: logs.example.test\n    tls_ca_file: syslog-ca.pem\n    tls_client_cert_file: syslog.crt\n    tls_client_key_file: syslog.key\n"
+	configYAML := "ssl:\n  cert: " + externalCert + "\n  key: " + externalKey + "\ndb:\n  tls:\n    ca: db-ca.pem\n  cache:\n    tls:\n      cert: cache.crt\n      key: cache.key\nlogging:\n  syslog:\n    transport: tls\n    address: logs.example.test\n    tls:\n      ca: syslog-ca.pem\n      cert: syslog.crt\n      key: syslog.key\n"
 	if err := os.WriteFile(p.ConfigFile, []byte(configYAML), 0o600); err != nil {
 		t.Fatalf("write TLS config: %v", err)
 	}
@@ -676,13 +676,13 @@ func TestBackupIncludesReferencedTLSAndRelocatesExternalCertificate(t *testing.T
 	if err := yaml.Unmarshal(mustReadFile(t, restorePaths.ConfigFile), &restored); err != nil {
 		t.Fatalf("parse restored config: %v", err)
 	}
-	if restored.Server.SSL.Cert != filepath.Join(restorePaths.SSL, "redxt-external-cert.pem") || restored.Server.SSL.Key != filepath.Join(restorePaths.SSL, "redxt-external-key.pem") {
-		t.Fatalf("restored external TLS paths = (%q, %q)", restored.Server.SSL.Cert, restored.Server.SSL.Key)
+	if restored.SSL.Cert != filepath.Join(restorePaths.SSL, "redxt-external-cert.pem") || restored.SSL.Key != filepath.Join(restorePaths.SSL, "redxt-external-key.pem") {
+		t.Fatalf("restored external TLS paths = (%q, %q)", restored.SSL.Cert, restored.SSL.Key)
 	}
-	if got := string(mustReadFile(t, restored.Server.SSL.Key)); got != "external key" {
+	if got := string(mustReadFile(t, restored.SSL.Key)); got != "external key" {
 		t.Fatalf("restored external key = %q", got)
 	}
-	if mode := mustFileMode(t, restored.Server.SSL.Key); mode != 0o600 {
+	if mode := mustFileMode(t, restored.SSL.Key); mode != 0o600 {
 		t.Fatalf("restored external key mode = %04o, want 0600", mode)
 	}
 	for name, want := range map[string]string{"syslog-ca.pem": "syslog ca", "syslog.crt": "syslog certificate", "syslog.key": "syslog key"} {

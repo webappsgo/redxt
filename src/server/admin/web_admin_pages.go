@@ -72,15 +72,15 @@ func (h *Handler) saveWebAdminSettingsPage(w http.ResponseWriter, r *http.Reques
 		h.renderWebAdminError(w, r, "adminwebindex", "admin_web.title", h.webAdminData(r), http.StatusUnprocessableEntity, "admin_web.invalid_settings")
 		return
 	}
-	previousCORS, previousHeaders, previousRoot := h.config.Web.CORS, h.config.Web.Headers, h.config.Server.Healthz.Root
+	previousCORS, previousHeaders, previousRoot := h.config.Web.CORS, h.config.Web.Headers, h.config.Healthz.RootAlias
 	h.config.Web.CORS = cors
 	h.config.Web.Headers.ClearSiteDataOnLogout = logout
 	h.config.Web.Headers.ClearSiteDataOnAccountDelete = deleteAccount
 	h.config.Web.Headers.ClearSiteDataOnConsentWithdrawal = consent
 	h.config.Web.Headers.ClearSiteDataExecutionContexts = contexts
-	h.config.Server.Healthz.Root.Enabled = rootHealth
+	h.config.Healthz.RootAlias = rootHealth
 	if err := h.config.Save(); err != nil {
-		h.config.Web.CORS, h.config.Web.Headers, h.config.Server.Healthz.Root = previousCORS, previousHeaders, previousRoot
+		h.config.Web.CORS, h.config.Web.Headers, h.config.Healthz.RootAlias = previousCORS, previousHeaders, previousRoot
 		h.renderWebAdminError(w, r, "adminwebindex", "admin_web.title", h.webAdminData(r), http.StatusInternalServerError, "admin_web.save_error")
 		return
 	}
@@ -159,17 +159,17 @@ func (h *Handler) saveWebAdminSecurityPage(w http.ResponseWriter, r *http.Reques
 		h.renderWebAdminError(w, r, "adminwebsecurity", "admin_web.security_title", h.webAdminData(r), http.StatusUnprocessableEntity, "admin_web.invalid_security_settings")
 		return
 	}
-	oldReport, oldEmail, oldKeyservers, oldExpires := h.config.Web.Security.ReportURL, h.config.Server.Contact.Security.Email, h.config.Web.Security.Keyservers, h.config.Web.Security.Expires
-	h.config.Web.Security.ReportURL, h.config.Server.Contact.Security.Email = reportURL, email
+	oldReport, oldEmail, oldKeyservers, oldExpires := h.config.Web.Security.ReportURL, h.config.Contact.Security.Email, h.config.Web.Security.Keyservers, h.config.Web.Security.Expires
+	h.config.Web.Security.ReportURL, h.config.Contact.Security.Email = reportURL, email
 	h.config.Web.Security.Keyservers, h.config.Web.Security.Expires = keyservers, expires
 	if err := h.config.Save(); err != nil {
-		h.config.Web.Security.ReportURL, h.config.Server.Contact.Security.Email = oldReport, oldEmail
+		h.config.Web.Security.ReportURL, h.config.Contact.Security.Email = oldReport, oldEmail
 		h.config.Web.Security.Keyservers, h.config.Web.Security.Expires = oldKeyservers, oldExpires
 		h.renderWebAdminError(w, r, "adminwebsecurity", "admin_web.security_title", h.webAdminData(r), http.StatusInternalServerError, "admin_web.save_error")
 		return
 	}
 	if h.audit != nil {
-		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{"web.security.report_url", "contact.security.email", "web.security.keyservers", "web.security.expires"}}, true)
+		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{"web.security_txt.report_url", "contact.security.email", "web.security_txt.keyservers", "web.security_txt.expires"}}, true)
 	}
 	h.redirectWebAdmin(w, r, "/web/security")
 }
@@ -212,11 +212,11 @@ func (h *Handler) webAdminData(r *http.Request) webAdminPageData {
 		ClearSiteDataDelete:   h.config.Web.Headers.ClearSiteDataOnAccountDelete,
 		ClearSiteDataConsent:  h.config.Web.Headers.ClearSiteDataOnConsentWithdrawal,
 		ClearSiteDataContexts: h.config.Web.Headers.ClearSiteDataExecutionContexts,
-		RootHealthEnabled:     h.config.Server.Healthz.Root.Enabled,
+		RootHealthEnabled:     h.config.Healthz.RootAlias,
 		RobotsAllow:           append([]string(nil), h.config.Web.Robots.Allow...),
 		RobotsDeny:            append([]string(nil), h.config.Web.Robots.Deny...),
 		ReportURL:             h.config.Web.Security.ReportURL,
-		Email:                 h.config.Server.Contact.Security.Email,
+		Email:                 h.config.Contact.Security.Email,
 		Keyservers:            append([]string(nil), h.config.Web.Security.Keyservers...),
 		Expires:               webSecurityExpiryDate(h.config.Web.Security.Expires),
 	}

@@ -11,61 +11,61 @@ import (
 
 func TestSharedValuesIncludesSharedLeavesAndExcludesNodeLocalSecrets(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Branding.Title = "Example"
+	cfg.Branding.Title = "Example"
 	cfg.Server.Port = 8123
-	cfg.Server.Database.Host = "db.internal"
-	cfg.Server.Database.Password = "not-shared"
-	cfg.Server.Security.EncryptionKey = "not-shared-either"
-	cfg.Server.Cluster.PruneAfter = ClusterPruneDuration(24 * 60 * 60 * 1e9)
-	cfg.Server.Cluster.Enabled = true
-	cfg.Server.Cluster.NodeID = "node-1"
-	cfg.Server.Cluster.DisplayName = "Primary"
-	cfg.Server.Cluster.PublicURL = "https://primary.example.test"
-	cfg.Server.SEO.Keywords = []string{"one", "two"}
-	cfg.Server.SEO.MetaTags = map[string]string{"application-name": "Example"}
+	cfg.DB.Database.Host = "db.internal"
+	cfg.DB.Database.Password = "not-shared"
+	cfg.Security.EncryptionKey = "not-shared-either"
+	cfg.Cluster.PruneAfter = ClusterPruneDuration(24 * 60 * 60 * 1e9)
+	cfg.Cluster.Enabled = true
+	cfg.Cluster.NodeID = "node-1"
+	cfg.Cluster.DisplayName = "Primary"
+	cfg.Cluster.PublicURL = "https://primary.example.test"
+	cfg.SEO.Keywords = []string{"one", "two"}
+	cfg.SEO.MetaTags = map[string]string{"application-name": "Example"}
 
 	values, err := cfg.SharedValues()
 	if err != nil {
 		t.Fatalf("SharedValues: %v", err)
 	}
-	if values["server.branding.title"] != `"Example"` {
-		t.Errorf("branding title JSON = %q", values["server.branding.title"])
+	if values["branding.title"] != `"Example"` {
+		t.Errorf("branding title JSON = %q", values["branding.title"])
 	}
-	if values["server.cluster.prune_after"] != `"24h0m0s"` {
-		t.Errorf("cluster prune duration JSON = %q", values["server.cluster.prune_after"])
+	if values["cluster.prune_after"] != `"24h0m0s"` {
+		t.Errorf("cluster prune duration JSON = %q", values["cluster.prune_after"])
 	}
-	if values["server.seo.keywords"] != `["one","two"]` {
-		t.Errorf("keyword list was not kept as one JSON leaf: %q", values["server.seo.keywords"])
+	if values["seo.keywords"] != `["one","two"]` {
+		t.Errorf("keyword list was not kept as one JSON leaf: %q", values["seo.keywords"])
 	}
 	var meta map[string]string
-	if err := json.Unmarshal([]byte(values["server.seo.meta_tags"]), &meta); err != nil || meta["application-name"] != "Example" {
-		t.Errorf("meta_tags JSON = %q, err %v", values["server.seo.meta_tags"], err)
+	if err := json.Unmarshal([]byte(values["seo.meta_tags"]), &meta); err != nil || meta["application-name"] != "Example" {
+		t.Errorf("meta_tags JSON = %q, err %v", values["seo.meta_tags"], err)
 	}
 	for _, key := range []string{
-		"server.port", "server.database.host", "server.database.password", "server.security.encryption_key",
-		"server.cluster.enabled", "server.cluster.node_id", "server.cluster.display_name", "server.cluster.public_url",
+		"server.port", "db.host", "db.password", "security.encryption_key",
+		"cluster.enabled", "cluster.node_id", "cluster.display_name", "cluster.public_url",
 	} {
 		if _, ok := values[key]; ok {
 			t.Errorf("node-local or secret key %q was included", key)
 		}
 	}
 	for _, path := range []string{
-		"server.database.host", "server.cache.type", "server.ssl.lets_encrypt.enabled",
-		"server.trusted_proxies.items", "server.cluster.node_id", "server.cluster.display_name",
-		"server.cluster.public_url", "server.cluster.enabled", "server.cluster.future_identity",
+		"db.host", "db.cache.type", "ssl.letsencrypt.enabled",
+		"proxy.trusted", "cluster.node_id", "cluster.display_name",
+		"cluster.public_url", "cluster.enabled", "cluster.future_identity",
 	} {
 		if isSharedConfigPath(path) {
 			t.Errorf("node-local descendant %q was classified as shared", path)
 		}
 	}
-	if !isSharedConfigPath("server.cluster.prune_after") {
-		t.Error("server.cluster.prune_after was classified as node-local")
+	if !isSharedConfigPath("cluster.prune_after") {
+		t.Error("cluster.prune_after was classified as node-local")
 	}
 }
 
 func TestSaveWritesSharedSettingsThroughRevisionCheckedClusterWriter(t *testing.T) {
 	p := testPaths(t)
-	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  branding:\n    title: Before\n"), 0o600); err != nil {
+	if err := os.WriteFile(p.ConfigFile, []byte("branding:\n    title: Before\n"), 0o600); err != nil {
 		t.Fatalf("write source config: %v", err)
 	}
 	cfg, err := Load(p)
@@ -73,12 +73,12 @@ func TestSaveWritesSharedSettingsThroughRevisionCheckedClusterWriter(t *testing.
 		t.Fatalf("Load: %v", err)
 	}
 	cfg.SetClusterConfigWriter(func(key, value, actor string, revision int64) (int64, error) {
-		if key != "server.branding.title" || value != `"After"` || actor != "admin" || revision != 4 {
+		if key != "branding.title" || value != `"After"` || actor != "admin" || revision != 4 {
 			t.Fatalf("cluster write = (%q, %q, %q, %d)", key, value, actor, revision)
 		}
 		return revision + 1, nil
-	}, map[string]int64{"server.branding.title": 4})
-	cfg.Server.Branding.Title = "After"
+	}, map[string]int64{"branding.title": 4})
+	cfg.Branding.Title = "After"
 	if err := cfg.Save(); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestSaveWritesSharedSettingsThroughRevisionCheckedClusterWriter(t *testing.
 
 func TestSaveReturnsClusterRevisionConflictsWithoutWritingLocalFile(t *testing.T) {
 	p := testPaths(t)
-	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  branding:\n    title: Before\n"), 0o600); err != nil {
+	if err := os.WriteFile(p.ConfigFile, []byte("branding:\n    title: Before\n"), 0o600); err != nil {
 		t.Fatalf("write source config: %v", err)
 	}
 	cfg, err := Load(p)
@@ -103,8 +103,8 @@ func TestSaveReturnsClusterRevisionConflictsWithoutWritingLocalFile(t *testing.T
 	conflict := errors.New("stale revision")
 	cfg.SetClusterConfigWriter(func(string, string, string, int64) (int64, error) {
 		return 0, conflict
-	}, map[string]int64{"server.branding.title": 1})
-	cfg.Server.Branding.Title = "After"
+	}, map[string]int64{"branding.title": 1})
+	cfg.Branding.Title = "After"
 	if err := cfg.Save(); !errors.Is(err, conflict) {
 		t.Fatalf("Save error = %v, want conflict", err)
 	}
@@ -145,36 +145,18 @@ func TestPreserveRestartRequiredKeepsRunningListenerSettings(t *testing.T) {
 
 func TestRestartRequiredSettingMatchesSmartConfigReloadCatalogue(t *testing.T) {
 	for _, path := range []string{
-		"server.port", "server.address", "server.daemonize", "server.pidfile",
-		"server.database.driver", "server.ssl.enabled", "config.dir", "data.dir",
-		"cache.dir", "log.dir", "backup.dir",
+		"server.port", "server.address", "server.daemonize", "server.pid_file",
+		"db.driver", "db.cache.type", "ssl.enabled", "data.dir",
+		"cache.dir", "logging.dir", "backup.dir",
 	} {
 		if !restartRequiredSetting(path) {
 			t.Errorf("restartRequiredSetting(%q) = false, want true", path)
 		}
 	}
-	for _, path := range []string{"server.branding.title", "server.ssl.letsencrypt.enabled", "server.cache.type"} {
+	for _, path := range []string{"branding.title", "ssl.letsencrypt.enabled"} {
 		if restartRequiredSetting(path) {
 			t.Errorf("restartRequiredSetting(%q) = true, want false", path)
 		}
-	}
-}
-
-func TestPreserveRestartRequiredKeepsRunningConfigDirectory(t *testing.T) {
-	active := DefaultConfig()
-	active.ConfigPath.Dir = "/etc/redxt"
-	candidate := DefaultConfig()
-	candidate.ConfigPath.Dir = "/tmp/redxt-config"
-
-	reasons, err := candidate.PreserveRestartRequired(active)
-	if err != nil {
-		t.Fatalf("PreserveRestartRequired: %v", err)
-	}
-	if candidate.ConfigPath.Dir != active.ConfigPath.Dir {
-		t.Fatalf("active config directory = %q, want %q", candidate.ConfigPath.Dir, active.ConfigPath.Dir)
-	}
-	if len(reasons) != 1 || reasons[0] != "config.dir" {
-		t.Fatalf("restart reasons = %v, want [config.dir]", reasons)
 	}
 }
 
@@ -194,7 +176,7 @@ func TestPreserveRestartRequiredKeepsRunningApplicationDirectories(t *testing.T)
 	if err != nil {
 		t.Fatalf("PreserveRestartRequired: %v", err)
 	}
-	want := []string{"backup.dir", "cache.dir", "data.dir", "log.dir"}
+	want := []string{"backup.dir", "cache.dir", "data.dir", "logging.dir"}
 	if !reflect.DeepEqual(reasons, want) {
 		t.Fatalf("restart reasons = %v, want %v", reasons, want)
 	}
@@ -213,7 +195,7 @@ func TestSharedValuesExcludesApplicationDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SharedValues: %v", err)
 	}
-	for _, key := range []string{"data.dir", "cache.dir", "log.dir", "backup.dir"} {
+	for _, key := range []string{"data.dir", "cache.dir", "logging.dir", "backup.dir"} {
 		if _, ok := values[key]; ok {
 			t.Errorf("node-local setting %s was shared", key)
 		}

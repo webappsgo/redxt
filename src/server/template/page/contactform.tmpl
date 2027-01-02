@@ -8,7 +8,7 @@
   <section class="section-card" aria-labelledby="contact-form-details">
     <h2 id="contact-form-details">{{t "common.details"}}</h2>
   <form method="post" action="{{.Base}}/server/contact">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <input type="hidden" name="type" value="{{.Data.Form.Type}}"><input type="hidden" name="form_token" value="{{.Data.Form.FormToken}}"><input type="hidden" name="step" value="submit">
     <label>{{t "public.security.name"}} <span>{{t "public.security.required"}}</span><input name="name" maxlength="100" required value="{{.Data.Form.Name}}"></label>
     <label>{{t "public.security.email"}} <span>{{t "public.security.required"}}</span><input name="email" type="email" maxlength="254" required value="{{.Data.Form.Email}}"></label>

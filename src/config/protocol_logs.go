@@ -35,7 +35,7 @@ func DefaultProtocolLogs() map[string]map[string]ProtocolLogFile {
 		defaults[serviceID] = make(map[string]ProtocolLogFile, len(streams))
 		for logID, file := range streams {
 			file.Rotate = "weekly,50MB"
-			file.Keep = "none"
+			file.Keep = "0"
 			defaults[serviceID][logID] = file
 		}
 	}

@@ -18,7 +18,7 @@ decrypted only in memory when a scheduled backup runs.
 
 The archive includes `server.yml`, local `server.db` and `users.db` files,
 `app_secrets.json`, `secrets.yml`, `server.d/`, `assets/`, and configured
-template and theme files when present. The copy of `server.token` is blanked.
+template and theme files when present. The copy of `server.operator_token` is blanked.
 SQLite database files are snapshotted with `VACUUM INTO`; with a remote SQL
 driver, the remote database is left to its provider and `app_secrets.json` is
 exported from the live server database. Every manifest records the normalized
@@ -26,7 +26,7 @@ exported from the live server database. Every manifest records the normalized
 back up. Referenced database and cache TLS files
 are always included. Manually configured certificate and key files outside
 the SSL directory are stored under `ssl-external/`; restore moves them into
-the target SSL directory and rewrites `server.ssl.cert` and `server.ssl.key`.
+the target SSL directory and rewrites `ssl.cert` and `ssl.key`.
 The SSL directory's unrelated files are included only with `--include-ssl`.
 
 ## Scheduled backups
@@ -64,7 +64,7 @@ without `source_driver` are treated as SQLite only when both database files
 are listed in `contents`. App secrets follow an independent rule: the archive
 replaces them only when the remote `app_secrets` table has no rows.
 
-Archive verification and restore enforce `server.restore` limits before and
+Archive verification and restore enforce `restore` limits before and
 during extraction. Defaults are a 1 GiB archive, 4 GiB expanded content,
 10,000 files, 512 MiB per file, and a 100:1 expansion ratio. Incremental
 restores apply the expanded-size, file-count, total-archive, and ratio limits
@@ -84,7 +84,7 @@ settings intact, and cannot be reused.
 
 ## Retention
 
-The policy lives at `server.backup.retention` in the merged configuration and
+The policy lives at `backup.retention` in the merged configuration and
 can be set in `server.yml` or a `server.d/` drop-in:
 
 ```yaml

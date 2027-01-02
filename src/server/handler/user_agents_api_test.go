@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
@@ -42,7 +43,10 @@ func TestUserAgentAPIUsesAccountAndAgentScopes(t *testing.T) {
 	}
 	ts.handler.config.Server.Agents.SigningKey = signingKey
 
-	web := middleware.CSRF(middleware.CSRFOptions{Enabled: true})(ts.mux)
+	web := middleware.CSRF(middleware.CSRFOptions{
+		SelfOrigin: func(*http.Request) string { return "https://example.test" },
+		Secrets:    func() []security.Secret { return middleware.CSRFSecrets(ts.serverDB, time.Now()) },
+	})(ts.mux)
 	pageRequest := httptest.NewRequest(http.MethodGet, "/users/agents", nil)
 	pageRequest.AddCookie(ownerSession)
 	pageResponse := httptest.NewRecorder()

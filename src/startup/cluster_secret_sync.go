@@ -83,8 +83,8 @@ func (s *Server) publishClusterSecretValues(values map[string]string) error {
 	if len(changedKeys) == 0 {
 		return nil
 	}
-	oldSigningKey, oldSigningKeyPresent := current["server.agents.signing_key"]
-	newSigningKey, newSigningKeyPresent := values["server.agents.signing_key"]
+	oldSigningKey, oldSigningKeyPresent := current["agent.signing_key"]
+	newSigningKey, newSigningKeyPresent := values["agent.signing_key"]
 	if oldSigningKeyPresent != newSigningKeyPresent || oldSigningKey != newSigningKey {
 		if oldSigningKeyPresent && (!s.agentSigningKeyGenerated || !newSigningKeyPresent || newSigningKey == "") {
 			return fmt.Errorf("startup: agent signing key changes require the operator signing-key action")
@@ -182,7 +182,7 @@ func (s *Server) applyClusterSecretSnapshot(snapshot database.ClusterSecretsSnap
 	}
 	s.Config.ReplaceFrom(loaded)
 	if s.URLVars != nil {
-		s.URLVars.SetURLSettings(s.Config.Server.PublicOrigin, s.Config.Server.URLDetection)
+		s.URLVars.SetPublicOrigin(s.Config.Server.PublicOrigin)
 	}
 	changed := make([]string, 0)
 	for key, value := range values {

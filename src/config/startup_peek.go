@@ -18,7 +18,7 @@ type AuditPermissions struct {
 	Filename string
 }
 
-// PeekAuditPermissions reads only log.audit.group and filename.
+// PeekAuditPermissions reads only logging.audit_log.group and file.
 // Later files in the normal ordered config view override earlier files.
 func PeekAuditPermissions(p paths.Paths) AuditPermissions {
 	permissions := AuditPermissions{Filename: DefaultConfig().Logs.Audit.Filename}
@@ -31,15 +31,11 @@ func PeekAuditPermissions(p paths.Paths) AuditPermissions {
 		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
 			continue
 		}
-		server, _, ok := mappingValue(document.Content[0], "server")
-		if !ok || server.Kind != yaml.MappingNode {
-			continue
-		}
-		logs, _, ok := mappingValue(server, "logs")
+		logs, _, ok := mappingValue(document.Content[0], "logging")
 		if !ok || logs.Kind != yaml.MappingNode {
 			continue
 		}
-		audit, _, ok := mappingValue(logs, "audit")
+		audit, _, ok := mappingValue(logs, "audit_log")
 		if !ok || audit.Kind != yaml.MappingNode {
 			continue
 		}
@@ -47,7 +43,7 @@ func PeekAuditPermissions(p paths.Paths) AuditPermissions {
 			value := strings.TrimSpace(node.Value)
 			permissions.Group = value
 		}
-		if node, _, ok := mappingValue(audit, "filename"); ok && node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
+		if node, _, ok := mappingValue(audit, "file"); ok && node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
 			if validAuditFilename(node.Value) {
 				permissions.Filename = node.Value
 			}
@@ -182,13 +178,13 @@ func (s StartupSettings) Apply(cfg *Config) {
 		cfg.Server.SSL.Port = s.HTTPSPort
 	}
 	if s.ListenSource != "" {
-		cfg.SetSource("server.listen", s.ListenSource)
+		cfg.SetSource("server.address", s.ListenSource)
 	}
 	if s.PortSource != "" {
 		cfg.SetSource("server.port", s.PortSource)
 	}
 	if s.SSLPortSource != "" {
-		cfg.SetSource("server.ssl.port", s.SSLPortSource)
+		cfg.SetSource("ssl.port", s.SSLPortSource)
 	}
 	if readOnlyConfigSource(s.ModeSource) {
 		cfg.Server.Mode = s.Mode

@@ -12,7 +12,7 @@
       <h2>{{t "notifications.title"}}</h2>
       {{if gt .NotificationCenter.UnreadCount 0}}
       <form method="post" action="{{.NotificationCenter.ReadAllURL}}">
-        <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+        {{csrfField .NotificationCenter.CSRF}}
         <button class="mark-all-read" type="submit">{{t "notifications.mark_all_read"}}</button>
       </form>
       {{end}}
@@ -31,7 +31,7 @@
           </div>
           {{if and (not .Read) .MarkReadURL}}
           <form method="post" action="{{.MarkReadURL}}" class="notification-read-form">
-            <input type="hidden" name="csrf_token" value="{{$.NotificationCenter.CSRF}}">
+            {{csrfField $.NotificationCenter.CSRF}}
             <button type="submit" class="notification-mark-read" aria-label="{{t "notifications.mark_read"}}">{{t "notifications.mark_read"}}</button>
           </form>
           {{end}}

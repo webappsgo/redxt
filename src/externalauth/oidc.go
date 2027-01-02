@@ -28,13 +28,13 @@ type OIDCIdentity struct {
 
 // OIDCClient performs the Authorization Code flow with PKCE and verified ID tokens.
 type OIDCClient struct {
-	config    oauth2.Config
-	verifier  *oidc.IDTokenVerifier
-	clientID  string
-	issuer    string
+	config             oauth2.Config
+	verifier           *oidc.IDTokenVerifier
+	clientID           string
+	issuer             string
 	endSessionEndpoint string
-	claimMap  map[string]string
-	clockSkew time.Duration
+	claimMap           map[string]string
+	clockSkew          time.Duration
 }
 
 var oidcDiscoveryCache = struct {

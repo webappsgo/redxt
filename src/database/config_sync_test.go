@@ -28,18 +28,18 @@ func TestClusterConfigRevisionWritesAndSnapshot(t *testing.T) {
 	if initial.Version != 0 || len(initial.Entries) != 0 {
 		t.Fatalf("initial snapshot = %+v, want empty version 0", initial)
 	}
-	revision, err := WriteClusterConfig(ctx, db, "server.branding.title", `"Example"`, "admin", 0)
+	revision, err := WriteClusterConfig(ctx, db, "branding.title", `"Example"`, "admin", 0)
 	if err != nil || revision != 1 {
 		t.Fatalf("insert revision=%d err=%v, want revision 1", revision, err)
 	}
-	if _, err := WriteClusterConfig(ctx, db, "server.branding.title", `"Stale"`, "node:test", 0); !errors.Is(err, ErrConfigRevisionConflict) {
+	if _, err := WriteClusterConfig(ctx, db, "branding.title", `"Stale"`, "node:test", 0); !errors.Is(err, ErrConfigRevisionConflict) {
 		t.Fatalf("stale insert error=%v, want conflict", err)
 	}
-	revision, err = WriteClusterConfig(ctx, db, "server.branding.title", `"Updated"`, "admin", 1)
+	revision, err = WriteClusterConfig(ctx, db, "branding.title", `"Updated"`, "admin", 1)
 	if err != nil || revision != 2 {
 		t.Fatalf("update revision=%d err=%v, want revision 2", revision, err)
 	}
-	if _, err := WriteClusterConfig(ctx, db, "server.branding.tagline", `not-json`, "admin", 0); err == nil {
+	if _, err := WriteClusterConfig(ctx, db, "branding.tagline", `not-json`, "admin", 0); err == nil {
 		t.Fatal("invalid JSON config value was accepted")
 	}
 	final, err := ReadClusterConfig(ctx, db)

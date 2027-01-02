@@ -27,24 +27,26 @@ type apiBrandingPatch struct {
 		Description *json.RawMessage `json:"description"`
 		Favicon     *string          `json:"favicon"`
 		Logo        *string          `json:"logo"`
+		Theme       *string          `json:"theme"`
+		Accent      *string          `json:"accent"`
 	} `json:"branding"`
 	SEO *struct {
 		Keywords       *[]string          `json:"keywords"`
 		Author         *string            `json:"author"`
-		OGImage        *string            `json:"og_image"`
-		TwitterHandle  *string            `json:"twitter_handle"`
 		TitleSeparator *string            `json:"title_separator"`
 		MetaTags       *map[string]string `json:"meta_tags"`
-		Canonical      *string            `json:"canonical"`
+		Canonical      *string            `json:"canonical_url"`
 		Noindex        *bool              `json:"noindex"`
 		OpenGraph      *struct {
 			Enabled  *bool   `json:"enabled"`
+			Image    *string `json:"image"`
 			Type     *string `json:"type"`
 			SiteName *string `json:"site_name"`
 		} `json:"opengraph"`
 		Twitter *struct {
 			Enabled *bool   `json:"enabled"`
 			Card    *string `json:"card"`
+			Site    *string `json:"site"`
 			Creator *string `json:"creator"`
 		} `json:"twitter"`
 		Verification *struct {
@@ -57,12 +59,6 @@ type apiBrandingPatch struct {
 			Custom    *[]config.MetaTag `json:"custom"`
 		} `json:"verification"`
 	} `json:"seo"`
-	Web *struct {
-		UI *struct {
-			Theme  *string `json:"theme"`
-			Accent *string `json:"accent"`
-		} `json:"ui"`
-	} `json:"web"`
 }
 
 func (h *Handler) apiBranding(w http.ResponseWriter, r *http.Request) {
@@ -98,17 +94,19 @@ func (h *Handler) apiBranding(w http.ResponseWriter, r *http.Request) {
 		_ = apierror.SendErrorCode(w, apierror.CodeBadRequest)
 		return
 	}
-	if patch.Branding == nil && patch.SEO == nil && patch.Web == nil {
+	if patch.Branding == nil && patch.SEO == nil {
 		sendBrandingValidationError(w)
 		return
 	}
 	if !validateBrandingPatch(w, h.dataDir, &patch) {
 		return
 	}
-	oldBranding, oldSEO, oldUI := h.config.Server.Branding, h.config.Server.SEO, h.config.Web.UI
+	oldBranding, oldSEO := h.config.Branding, h.config.SEO
 	applyBrandingPatch(h.config, patch)
 	if err := h.config.Save(); err != nil {
-		h.config.Server.Branding, h.config.Server.SEO, h.config.Web.UI = oldBranding, oldSEO, oldUI
+		h.config.Branding, h.config.SEO = oldBranding, oldSEO
+		h.config.Server.Branding, h.config.Server.SEO = oldBranding, oldSEO
+		h.config.Web.UI = config.WebUI{Theme: oldBranding.Theme, Accent: oldBranding.Accent}
 		_ = apierror.SendErrorCode(w, apierror.CodeServerError)
 		return
 	}
@@ -119,12 +117,11 @@ func (h *Handler) apiBranding(w http.ResponseWriter, r *http.Request) {
 func brandingAPIView(cfg *config.Config) map[string]any {
 	return map[string]any{
 		"branding": map[string]any{
-			"title": cfg.Server.Branding.Title, "tagline": localizedTextValue(cfg.Server.Branding.Tagline),
-			"description": localizedTextValue(cfg.Server.Branding.Description), "favicon": cfg.Server.Branding.Favicon,
-			"logo": cfg.Server.Branding.Logo,
+			"title": cfg.Branding.Title, "tagline": localizedTextValue(cfg.Branding.Tagline),
+			"description": localizedTextValue(cfg.Branding.Description), "favicon": cfg.Branding.Favicon,
+			"logo": cfg.Server.Branding.Logo, "theme": cfg.Branding.Theme, "accent": cfg.Branding.Accent,
 		},
-		"seo": cfg.Server.SEO,
-		"web": map[string]any{"ui": cfg.Web.UI},
+		"seo": cfg.SEO,
 	}
 }
 
@@ -158,10 +155,16 @@ func validateBrandingPatch(w http.ResponseWriter, dataDir string, patch *apiBran
 				return false
 			}
 		}
+		if b.Theme != nil && *b.Theme != "dark" && *b.Theme != "light" && *b.Theme != "auto" {
+			return invalid()
+		}
+		if b.Accent != nil && *b.Accent != "" && !validAccent(*b.Accent) {
+			return invalid()
+		}
 	}
 	if patch.SEO != nil {
 		s := patch.SEO
-		if s.OGImage != nil && !validateBrandingImageValue(dataDir, *s.OGImage, w) {
+		if s.OpenGraph != nil && s.OpenGraph.Image != nil && !validateBrandingImageValue(dataDir, *s.OpenGraph.Image, w) {
 			return false
 		}
 		if s.Canonical != nil && *s.Canonical != "" {
@@ -187,14 +190,6 @@ func validateBrandingPatch(w http.ResponseWriter, dataDir string, patch *apiBran
 			return invalid()
 		}
 		if s.Twitter != nil && s.Twitter.Card != nil && *s.Twitter.Card != "summary" && *s.Twitter.Card != "summary_large_image" {
-			return invalid()
-		}
-	}
-	if patch.Web != nil && patch.Web.UI != nil {
-		if patch.Web.UI.Theme != nil && *patch.Web.UI.Theme != "dark" && *patch.Web.UI.Theme != "light" && *patch.Web.UI.Theme != "auto" {
-			return invalid()
-		}
-		if patch.Web.UI.Accent != nil && *patch.Web.UI.Accent != "" && !validAccent(*patch.Web.UI.Accent) {
 			return invalid()
 		}
 	}
@@ -364,34 +359,36 @@ func validHexChar(char rune) bool {
 func applyBrandingPatch(cfg *config.Config, patch apiBrandingPatch) {
 	if b := patch.Branding; b != nil {
 		if b.Title != nil {
-			cfg.Server.Branding.Title = strings.TrimSpace(*b.Title)
+			cfg.Branding.Title = strings.TrimSpace(*b.Title)
 		}
 		if b.Tagline != nil {
-			cfg.Server.Branding.Tagline, _ = decodeLocalizedText(*b.Tagline)
+			cfg.Branding.Tagline, _ = decodeLocalizedText(*b.Tagline)
 		}
 		if b.Description != nil {
-			cfg.Server.Branding.Description, _ = decodeLocalizedText(*b.Description)
+			cfg.Branding.Description, _ = decodeLocalizedText(*b.Description)
 		}
 		if b.Favicon != nil {
-			cfg.Server.Branding.Favicon = *b.Favicon
+			cfg.Branding.Favicon = *b.Favicon
 		}
 		if b.Logo != nil {
-			cfg.Server.Branding.Logo = *b.Logo
+			cfg.Branding.Logo = *b.Logo
+		}
+		if b.Theme != nil {
+			cfg.Branding.Theme = *b.Theme
+			cfg.Branding.Theme = *b.Theme
+		}
+		if b.Accent != nil {
+			cfg.Branding.Accent = *b.Accent
+			cfg.Branding.Accent = *b.Accent
 		}
 	}
 	if s := patch.SEO; s != nil {
-		seo := &cfg.Server.SEO
+		seo := &cfg.SEO
 		if s.Keywords != nil {
 			seo.Keywords = *s.Keywords
 		}
 		if s.Author != nil {
 			seo.Author = *s.Author
-		}
-		if s.OGImage != nil {
-			seo.OGImage = *s.OGImage
-		}
-		if s.TwitterHandle != nil {
-			seo.TwitterHandle = *s.TwitterHandle
 		}
 		if s.TitleSeparator != nil {
 			seo.TitleSeparator = *s.TitleSeparator
@@ -409,6 +406,9 @@ func applyBrandingPatch(cfg *config.Config, patch apiBrandingPatch) {
 			if s.OpenGraph.Enabled != nil {
 				seo.OpenGraph.Enabled = *s.OpenGraph.Enabled
 			}
+			if s.OpenGraph.Image != nil {
+				seo.OpenGraph.Image = *s.OpenGraph.Image
+			}
 			if s.OpenGraph.Type != nil {
 				seo.OpenGraph.Type = *s.OpenGraph.Type
 			}
@@ -422,6 +422,9 @@ func applyBrandingPatch(cfg *config.Config, patch apiBrandingPatch) {
 			}
 			if s.Twitter.Card != nil {
 				seo.Twitter.Card = *s.Twitter.Card
+			}
+			if s.Twitter.Site != nil {
+				seo.Twitter.Site = *s.Twitter.Site
 			}
 			if s.Twitter.Creator != nil {
 				seo.Twitter.Creator = *s.Twitter.Creator
@@ -451,14 +454,6 @@ func applyBrandingPatch(cfg *config.Config, patch apiBrandingPatch) {
 			}
 		}
 	}
-	if patch.Web != nil && patch.Web.UI != nil {
-		if patch.Web.UI.Theme != nil {
-			cfg.Web.UI.Theme = *patch.Web.UI.Theme
-		}
-		if patch.Web.UI.Accent != nil {
-			cfg.Web.UI.Accent = *patch.Web.UI.Accent
-		}
-	}
 }
 
 func brandingPatchSections(patch apiBrandingPatch) []string {
@@ -468,9 +463,6 @@ func brandingPatchSections(patch apiBrandingPatch) []string {
 	}
 	if patch.SEO != nil {
 		sections = append(sections, "seo")
-	}
-	if patch.Web != nil {
-		sections = append(sections, "web")
 	}
 	return sections
 }

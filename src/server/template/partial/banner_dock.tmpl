@@ -4,7 +4,7 @@
   <div class="cookie-banner-content">
     <span class="cookie-message">{{if eq .PrivacySignal "sec_gpc"}}{{t "public.privacy.gpc_notice"}}{{else if eq .PrivacySignal "dnt"}}{{t "public.privacy.dnt_notice"}}{{else}}{{.ConsentMessage}}{{end}}{{if .ConsentPolicyURL}} <a class="policy-link" href="{{.ConsentPolicyURL}}">{{if .ConsentPolicyText}}{{.ConsentPolicyText}}{{else}}{{t "public.pages.privacy"}}{{end}}</a>{{end}}{{if .ShowConsentPreferences}} · <a class="policy-link" href="{{.Base}}/server/privacy#cookie-preferences" data-js-cookie-preferences>{{if .ConsentPreferencesText}}{{.ConsentPreferencesText}}{{else}}{{t "public.pages.preferences"}}{{end}}</a>{{end}}</span>
     <div class="cookie-buttons"><form method="post" action="{{.Base}}/server/consent" data-consent-enhance>
-      {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
+      {{if not .Admin}}{{csrfField .CSRF}}{{end}}
       <button class="btn btn-secondary btn-sm" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="decline"{{end}}>{{if .ConsentDeclineText}}{{.ConsentDeclineText}}{{else}}{{t "public.privacy.decline_optional"}}{{end}}</button>
       {{if not .GlobalPrivacyControl}}<button class="btn btn-primary btn-sm" {{if .Admin}}type="button" disabled{{else}}type="submit" name="choice" value="accept"{{end}}>{{if .ConsentAcceptText}}{{.ConsentAcceptText}}{{else}}{{t "public.privacy.accept_optional"}}{{end}}</button>{{end}}
     </form></div>
@@ -14,7 +14,7 @@
   <form method="dialog" class="modal-close"><button class="btn btn-ghost btn-sm" type="submit" aria-label="{{t "common.close"}}">{{t "common.close"}}</button></form>
   <h2 id="cookie-preferences-title">{{if .ConsentPreferencesText}}{{.ConsentPreferencesText}}{{else}}{{t "public.pages.preferences"}}{{end}}</h2>
   <form method="post" action="{{.Base}}/server/consent" data-consent-enhance>
-    {{if not .Admin}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
+    {{if not .Admin}}{{csrfField .CSRF}}{{end}}
     <input type="hidden" name="choice" value="save">
     {{if .ConsentPreferencesEnabled}}<label><input type="checkbox" name="consent_preferences" {{if .ConsentPreferences}}checked{{end}} {{if .Admin}}disabled{{end}}> {{t "public.pages.preferences_cookies"}}</label>{{end}}
     {{if .ConsentAnalyticsEnabled}}<label><input type="checkbox" name="consent_analytics" {{if .ConsentAnalytics}}checked{{end}} {{if .Admin}}disabled{{end}}> {{t "public.pages.analytics_cookies"}}</label>{{end}}

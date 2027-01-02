@@ -2,7 +2,7 @@
 <header class="page-header"><h1 class="page-title">{{t "admin_preferences.title"}}</h1></header>
 <p class="admin-muted">{{t "admin_preferences.lead"}}</p>
 <form method="post" action="{{.Base}}/{{.AdminName}}/preferences" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label for="admin-preference-theme">{{t "admin_preferences.theme"}}</label>
   <select id="admin-preference-theme" name="theme">
     <option value="dark" {{if eq .Data.Theme "dark"}}selected{{end}}>{{t "theme.dark"}}</option>

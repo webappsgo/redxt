@@ -9,7 +9,7 @@
   <h2 id="agent-signing-key-title">{{t "admin_agents.signing_key_title"}}</h2>
   <p>{{t "admin_agents.signing_key_description"}}</p>
   <form id="agent-signing-key-rotate" method="post" action="{{.Base}}/agents/signing-key/rotate" data-admin-passkey-reauth="{{.Data.PasskeyReauth}}" data-challenge="{{.Base}}/{{.AdminName}}/profile/security/passkey/reauth/challenge" data-passkey-unsupported="{{t "admin_profile.mfa.passkey_unsupported"}}" data-verification-failed="{{t "admin_profile.mfa.verification_failed"}}" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <input type="hidden" name="challenge_id">
     <input type="hidden" name="credential">
     <h3>{{t "admin_agents.signing_key_rotate_title"}}</h3>
@@ -25,7 +25,7 @@
   <h2 id="agent-signing-key-revoke-title">{{t "admin_agents.signing_key_revoke_title"}}</h2>
   <p>{{t "admin_agents.signing_key_revoke_description"}}</p>
   <form id="agent-signing-key-revoke" method="post" action="{{.Base}}/agents/signing-key/revoke" data-admin-passkey-reauth="{{.Data.PasskeyReauth}}" data-challenge="{{.Base}}/{{.AdminName}}/profile/security/passkey/reauth/challenge" data-passkey-unsupported="{{t "admin_profile.mfa.passkey_unsupported"}}" data-verification-failed="{{t "admin_profile.mfa.verification_failed"}}" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <input type="hidden" name="challenge_id">
     <input type="hidden" name="credential">
     <label for="agent-signing-key-revoke-kid">{{t "admin_agents.signing_key_kid"}}</label>

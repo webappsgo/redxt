@@ -43,7 +43,7 @@ type Cache interface {
 	Close() error
 }
 
-// Config holds the cache settings from PART 12's server.cache YAML block.
+// Config holds the cache settings from PART 12's db.cache YAML block.
 type Config struct {
 	Type          string
 	URL           string

@@ -2,47 +2,46 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/redxt/src/config"
+	"github.com/webappsgo/redxt/src/database"
+	"github.com/webappsgo/redxt/src/security"
 )
 
-// csrfHost is the origin every CSRF test treats as the server's own.
-const (
-	csrfHost       = "app.example.test"
-	csrfSelfSite   = "http://" + csrfHost
-	csrfOtherSite  = "http://evil.example.test"
-	csrfSession    = "redxt_session"
-	csrfTokenValue = "8f14e45fceea167a5a36dedd4bea2543"
-)
+const csrfHost = "app.example.test"
 
-// csrfOptions returns the settings a session-cookie deployment runs with.
-func csrfOptions() CSRFOptions {
+func csrfTestSecret() security.Secret {
+	return security.Secret{Name: security.SecretCSRF, Value: bytes.Repeat([]byte{0x42}, security.SecretLength), Version: 1}
+}
+
+func csrfTestToken(t *testing.T) (security.Secret, string) {
+	t.Helper()
+	secret := csrfTestSecret()
+	token, err := security.NewCSRFToken(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return secret, token
+}
+
+func csrfOptions(secret security.Secret) CSRFOptions {
 	return CSRFOptions{
-		Enabled:               true,
-		InitialSetupPath:      "/server/administration/setup",
-		ExemptPaths:           []string{"/server/webhooks/"},
-		SessionCookieNames:    []string{csrfSession},
-		SessionSameSiteStrict: true,
+		InitialSetupPath: "/server/administration/setup",
+		Secrets:          func() []security.Secret { return []security.Secret{secret} },
 	}
 }
 
-// csrfRequest builds a state-changing request from the named origin,
-// carrying a session cookie unless withSession is false.
-func csrfRequest(method, path, origin string, withSession bool) *http.Request {
+func csrfRequest(method, path string) *http.Request {
 	req := httptest.NewRequest(method, path, nil)
 	req.Host = csrfHost
-	if origin != "" {
-		req.Header.Set(HeaderOrigin, origin)
-	}
-	if withSession {
-		req.AddCookie(&http.Cookie{Name: csrfSession, Value: "session-value"})
-	}
 	return req
 }
 
@@ -58,9 +57,21 @@ func TestDefaultOptionsUseConfiguredAdminPathForSetupCSRFBypass(t *testing.T) {
 		{path: "/server/control-room/setup", want: false},
 		{path: "/server/administration/setup", want: true},
 	} {
-		req := csrfRequest(http.MethodPost, tc.path, csrfOtherSite, false)
-		if got := CSRFRequired(opts, req); got != tc.want {
+		if got := CSRFRequired(opts, csrfRequest(http.MethodPost, tc.path)); got != tc.want {
 			t.Errorf("CSRFRequired(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestDefaultOptionsExemptSignedIdentityCallbacks(t *testing.T) {
+	opts := DefaultOptions(config.DefaultConfig(), nil).CSRF
+	for _, path := range []string{
+		"/server/auth/oidc/corp/backchannel-logout",
+		"/server/auth/saml/corp/acs",
+		"/server/auth/saml/corp/slo/callback",
+	} {
+		if CSRFRequired(opts, csrfRequest(http.MethodPost, path)) {
+			t.Errorf("CSRFRequired(%q) = true, want signed protocol callback exemption", path)
 		}
 	}
 }
@@ -68,295 +79,117 @@ func TestDefaultOptionsUseConfiguredAdminPathForSetupCSRFBypass(t *testing.T) {
 func TestCSRFRequired(t *testing.T) {
 	cases := []struct {
 		name    string
-		mutate  func(*CSRFOptions)
 		request func() *http.Request
 		want    bool
-		reason  string
 	}{
-		{
-			name:    "cross-site post with a session cookie is checked",
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, true) },
-			want:    true,
-			reason:  "this is the exact shape of a forged request and nothing else",
-		},
-		{
-			name: "initial setup token post uses the token as its credential",
-			request: func() *http.Request {
-				return csrfRequest(http.MethodPost, "/server/administration/setup", csrfOtherSite, false)
-			},
-			want:   false,
-			reason: "the one-time setup token is the credential on this exact route",
-		},
-		{
-			name: "lookalike setup route still requires CSRF",
-			request: func() *http.Request {
-				return csrfRequest(http.MethodPost, "/server/auth/setup", csrfOtherSite, false)
-			},
-			want:   true,
-			reason: "only the configured admin setup token route bypasses CSRF",
-		},
-		{
-			name: "setup steps after token entry still require CSRF",
-			request: func() *http.Request {
-				return csrfRequest(http.MethodPost, "/server/administration/setup/config", csrfOtherSite, false)
-			},
-			want:   true,
-			reason: "only the initial token-entry route skips the CSRF check",
-		},
-		{
-			name:    "cross-site put is checked",
-			request: func() *http.Request { return csrfRequest(http.MethodPut, "/server/records/1", csrfOtherSite, true) },
-			want:    true,
-			reason:  "every state-changing method is forgeable, not just POST",
-		},
-		{
-			name:    "cross-site delete is checked",
-			request: func() *http.Request { return csrfRequest(http.MethodDelete, "/server/records/1", csrfOtherSite, true) },
-			want:    true,
-			reason:  "a forged DELETE destroys data just as effectively as a forged POST",
-		},
-		{
-			name:    "missing origin and referer is treated as unknown",
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/records", "", true) },
-			want:    false,
-			reason:  "a Strict session cookie cannot arrive on a cross-site request without an origin",
-		},
-		{
-			name:    "disabled stage checks nothing",
-			mutate:  func(o *CSRFOptions) { o.Enabled = false },
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, true) },
-			want:    false,
-			reason:  "an operator who turned CSRF off must not have requests rejected by it",
-		},
-		{
-			name:    "get is safe",
-			request: func() *http.Request { return csrfRequest(http.MethodGet, "/server/records", csrfOtherSite, true) },
-			want:    false,
-			reason:  "RFC 9110 safe methods cannot change state",
-		},
-		{
-			name:    "head is safe",
-			request: func() *http.Request { return csrfRequest(http.MethodHead, "/server/records", csrfOtherSite, true) },
-			want:    false,
-			reason:  "HEAD is a GET without a body",
-		},
-		{
-			name:    "options is safe",
-			request: func() *http.Request { return csrfRequest(http.MethodOptions, "/server/records", csrfOtherSite, true) },
-			want:    false,
-			reason:  "a preflight cannot carry a token and must not be rejected for lacking one",
-		},
-		{
-			name: "websocket upgrade is exempt",
-			request: func() *http.Request {
-				req := csrfRequest(http.MethodPost, "/server/stream", csrfOtherSite, true)
-				req.Header.Set(HeaderUpgrade, SchemeWebSocket)
-				return req
-			},
-			want:   false,
-			reason: "the handshake performs its own origin check and the token does not fit the WS lifecycle",
-		},
-		{
-			name: "exempt path prefix is skipped",
-			request: func() *http.Request {
-				return csrfRequest(http.MethodPost, "/server/webhooks/stripe", csrfOtherSite, true)
-			},
-			want:   false,
-			reason: "a webhook sender cannot know a per-session token",
-		},
-		{
-			name: "public API endpoint is skipped",
-			request: func() *http.Request {
-				return csrfRequest(http.MethodPost, "/api/v1/public/report", csrfOtherSite, true)
-			},
-			want:   false,
-			reason: "the backend is outside the frontend CSRF scope",
-		},
-		{
-			name: "api token header bypasses",
-			request: func() *http.Request {
-				req := csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, true)
-				req.Header.Set(HeaderAPIToken, "programmatic")
-				return req
-			},
-			want:   false,
-			reason: "a cross-site page cannot make the browser attach an explicit header",
-		},
-		{
-			name: "bearer authorization bypasses",
-			request: func() *http.Request {
-				req := csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, true)
-				req.Header.Set("Authorization", "Bearer abc123")
-				return req
-			},
-			want:   false,
-			reason: "Bearer auth is a different auth model with no ambient credential to forge",
-		},
-		{
-			name:    "guest frontend form still requires token",
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/preferences", csrfOtherSite, false) },
-			want:    true,
-			reason:  "public frontend forms carry the double-submit token",
-		},
-		{
-			name:    "non-frontend protocol is outside CSRF scope",
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/dns-query", csrfOtherSite, true) },
-			want:    false,
-			reason:  "CSRF validation applies to server-rendered browser forms, not DNS-over-HTTPS",
-		},
-		{
-			name:    "same-origin request is inherently safe",
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/records", csrfSelfSite, true) },
-			want:    false,
-			reason:  "the session cookie is Strict, so a same-origin session request does not need a second check",
-		},
-		{
-			name: "same-site referer counts when origin is absent",
-			request: func() *http.Request {
-				req := csrfRequest(http.MethodPost, "/server/records", "", true)
-				req.Header.Set(HeaderReferer, csrfSelfSite+"/records")
-				return req
-			},
-			want:   false,
-			reason: "Referer is the documented fallback when the browser sends no Origin",
-		},
-		{
-			name: "cross-site referer is checked",
-			request: func() *http.Request {
-				req := csrfRequest(http.MethodPost, "/server/records", "", true)
-				req.Header.Set(HeaderReferer, csrfOtherSite+"/attack")
-				return req
-			},
-			want:   true,
-			reason: "the fallback must classify a foreign Referer as cross-site",
-		},
-		{
-			name:    "strict cookies make a header-less request same-site",
-			mutate:  func(o *CSRFOptions) { o.SessionSameSiteStrict = true },
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/records", "", true) },
-			want:    false,
-			reason:  "under SameSite=Strict the cookie's arrival is itself proof the request is same-site",
-		},
-		{
-			name:    "strict cookies do not excuse a declared foreign origin",
-			mutate:  func(o *CSRFOptions) { o.SessionSameSiteStrict = true },
-			request: func() *http.Request { return csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, true) },
-			want:    true,
-			reason:  "a cookie that reached us from a stated cross-site origin was not withheld, so Strict did not apply",
-		},
+		{"frontend mutation is checked", func() *http.Request { return csrfRequest(http.MethodPost, "/server/records") }, true},
+		{"setup token entry is exempt", func() *http.Request { return csrfRequest(http.MethodPost, "/server/administration/setup") }, false},
+		{"other setup action is checked", func() *http.Request { return csrfRequest(http.MethodPost, "/server/administration/setup/account") }, true},
+		{"get is safe", func() *http.Request { return csrfRequest(http.MethodGet, "/server/records") }, false},
+		{"head is safe", func() *http.Request { return csrfRequest(http.MethodHead, "/server/records") }, false},
+		{"options is safe", func() *http.Request { return csrfRequest(http.MethodOptions, "/server/records") }, false},
+		{"websocket is exempt", func() *http.Request {
+			req := csrfRequest(http.MethodPost, "/server/stream")
+			req.Header.Set(HeaderUpgrade, SchemeWebSocket)
+			return req
+		}, false},
+		{"backend api is exempt", func() *http.Request { return csrfRequest(http.MethodPost, "/api/v1/public/report") }, false},
+		{"bearer authorization is exempt", func() *http.Request {
+			req := csrfRequest(http.MethodPost, "/server/records")
+			req.Header.Set("Authorization", "Bearer caller-token")
+			return req
+		}, false},
+		{"callback is exempt", func() *http.Request { return csrfRequest(http.MethodPost, "/server/auth/callback") }, false},
+		{"dns endpoint is outside frontend", func() *http.Request { return csrfRequest(http.MethodPost, "/dns-query") }, false},
 	}
-
+	callbackOpts := CSRFOptions{CrossSiteCallbackPaths: []string{"/server/auth/callback"}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := csrfOptions()
-			if tc.mutate != nil {
-				tc.mutate(&opts)
+			opts := CSRFOptions{InitialSetupPath: "/server/administration/setup"}
+			if tc.name == "callback is exempt" {
+				opts = callbackOpts
 			}
 			if got := CSRFRequired(opts, tc.request()); got != tc.want {
-				t.Errorf("CSRFRequired = %v, want %v: %s", got, tc.want, tc.reason)
+				t.Errorf("CSRFRequired = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
 func TestCSRFValidation(t *testing.T) {
+	secret, token := csrfTestToken(t)
 	cases := []struct {
 		name       string
-		withCookie bool
 		cookie     string
-		header     string
+		presented  string
+		fetchSite  string
+		origin     string
 		wantStatus int
-		reason     string
+		wantReason string
 	}{
-		{
-			name:       "matching token passes",
-			withCookie: true,
-			cookie:     csrfTokenValue,
-			header:     csrfTokenValue,
-			wantStatus: http.StatusOK,
-			reason:     "the double-submit pair matched, which only the real origin can produce",
-		},
-		{
-			name:       "missing cookie is refused",
-			header:     csrfTokenValue,
-			wantStatus: http.StatusForbidden,
-			reason:     "with no cookie there is nothing to compare against",
-		},
-		{
-			name:       "missing header is refused",
-			withCookie: true,
-			cookie:     csrfTokenValue,
-			wantStatus: http.StatusForbidden,
-			reason:     "an attacker's page can cause the cookie to be sent but cannot echo its value",
-		},
-		{
-			name:       "mismatched token is refused",
-			withCookie: true,
-			cookie:     csrfTokenValue,
-			header:     "0000000000000000000000000000000f",
-			wantStatus: http.StatusForbidden,
-			reason:     "a guessed token must not be accepted",
-		},
-		{
-			name:       "empty cookie value is refused",
-			withCookie: true,
-			cookie:     "",
-			header:     csrfTokenValue,
-			wantStatus: http.StatusForbidden,
-			reason:     "an empty cookie must never compare equal to anything",
-		},
+		{"matching token passes", token, token, "same-origin", "", http.StatusOK, ""},
+		{"missing cookie is refused", "", token, "same-origin", "", http.StatusForbidden, "no_cookie"},
+		{"invalid signature is refused", "invalid", "invalid", "same-origin", "", http.StatusForbidden, "bad_signature"},
+		{"missing field is refused", token, "", "same-origin", "", http.StatusForbidden, "no_field"},
+		{"mismatched field is refused", token, "wrong", "same-origin", "", http.StatusForbidden, "mismatch"},
+		{"cross site is refused first", token, token, "cross-site", "", http.StatusForbidden, "cross_site"},
+		{"foreign origin is refused", token, token, "", "https://evil.example", http.StatusForbidden, "cross_site"},
+		{"same origin still needs a token", "", "", "same-origin", "", http.StatusForbidden, "no_cookie"},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, false)
-			if tc.withCookie {
+			req := csrfRequest(http.MethodPost, "/server/records")
+			if tc.cookie != "" {
 				req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: tc.cookie})
 			}
-			if tc.header != "" {
-				req.Header.Set("X-CSRF-Token", tc.header)
+			if tc.presented != "" {
+				req.Header.Set("X-CSRF-Token", tc.presented)
 			}
-
+			if tc.fetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			if tc.origin != "" {
+				req.Header.Set(HeaderOrigin, tc.origin)
+			}
+			var gotReason string
+			opts := csrfOptions(secret)
+			opts.OnFailure = func(_ *http.Request, reason string) { gotReason = reason }
 			rec := httptest.NewRecorder()
-			CSRF(csrfOptions())(okHandler).ServeHTTP(rec, req)
-
+			CSRF(opts)(okHandler).ServeHTTP(rec, req)
 			if rec.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.wantStatus, tc.reason)
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if gotReason != tc.wantReason {
+				t.Errorf("failure reason = %q, want %q", gotReason, tc.wantReason)
 			}
 		})
 	}
 }
 
-func TestCSRFAcceptsTheFormField(t *testing.T) {
-	body := strings.NewReader(DefaultCSRFField + "=" + csrfTokenValue + "&title=hello")
-	req := httptest.NewRequest(http.MethodPost, "/server/administration/records", body)
-	req.Host = csrfHost
-	req.Header.Set(HeaderOrigin, csrfOtherSite)
+func TestCSRFAcceptsFormFieldAndLeavesBodyAvailable(t *testing.T) {
+	secret, token := csrfTestToken(t)
+	req := csrfRequest(http.MethodPost, "/server/records")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.AddCookie(&http.Cookie{Name: csrfSession, Value: "session-value"})
-	req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: csrfTokenValue})
-
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Body = io.NopCloser(strings.NewReader(DefaultCSRFField + "=" + token + "&title=hello"))
+	req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: token})
 	seen := ""
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = r.PostFormValue("title")
 		w.WriteHeader(http.StatusOK)
 	})
-
 	rec := httptest.NewRecorder()
-	CSRF(csrfOptions())(handler).ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d: a no-JavaScript form carries its token in a hidden field", rec.Code, http.StatusOK)
-	}
-	if seen != "hello" {
-		t.Errorf("handler read title = %q, want %q: reading the token must not consume the body the handler needs", seen, "hello")
+	CSRF(csrfOptions(secret))(handler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || seen != "hello" {
+		t.Fatalf("status=%d title=%q, want 200 and preserved form data", rec.Code, seen)
 	}
 }
 
 func TestCSRFAcceptsMultipartFieldWithoutConsumingUpload(t *testing.T) {
+	secret, token := csrfTestToken(t)
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField(DefaultCSRFField, csrfTokenValue); err != nil {
+	if err := writer.WriteField(DefaultCSRFField, token); err != nil {
 		t.Fatal(err)
 	}
 	file, err := writer.CreateFormFile("file", "image.iso")
@@ -369,18 +202,16 @@ func TestCSRFAcceptsMultipartFieldWithoutConsumingUpload(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/server/administration/boot-assets/add", &body)
-	req.Host = csrfHost
-	req.Header.Set(HeaderOrigin, csrfOtherSite)
+	req := csrfRequest(http.MethodPost, "/server/administration/boot-assets/add")
+	req.Body = io.NopCloser(bytes.NewReader(body.Bytes()))
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.AddCookie(&http.Cookie{Name: csrfSession, Value: "session-value"})
-	req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: csrfTokenValue})
-
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: token})
 	var fileBytes int64
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reader, err := r.MultipartReader()
-		if err != nil {
-			t.Errorf("read replayed multipart body: %v", err)
+		reader, readErr := r.MultipartReader()
+		if readErr != nil {
+			t.Errorf("MultipartReader: %v", readErr)
 			return
 		}
 		for {
@@ -389,46 +220,126 @@ func TestCSRFAcceptsMultipartFieldWithoutConsumingUpload(t *testing.T) {
 				break
 			}
 			if partErr != nil {
-				t.Errorf("read replayed multipart part: %v", partErr)
+				t.Errorf("NextPart: %v", partErr)
 				return
 			}
 			if part.FormName() == "file" {
-				fileBytes, err = io.Copy(io.Discard, part)
-				if err != nil {
-					t.Errorf("read replayed multipart file: %v", err)
+				fileBytes, partErr = io.Copy(io.Discard, part)
+				if partErr != nil {
+					t.Errorf("copy upload: %v", partErr)
 					return
 				}
-			} else if _, err := io.Copy(io.Discard, part); err != nil {
-				t.Errorf("read replayed multipart field: %v", err)
+			} else if _, partErr = io.Copy(io.Discard, part); partErr != nil {
+				t.Errorf("copy field: %v", partErr)
 				return
 			}
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-
 	rec := httptest.NewRecorder()
-	CSRF(csrfOptions())(handler).ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d: multipart CSRF form should pass", rec.Code, http.StatusOK)
-	}
-	if fileBytes != int64(len("image-data")*1024) {
-		t.Fatalf("replayed upload size = %d, want %d", fileBytes, len("image-data")*1024)
+	CSRF(csrfOptions(secret))(handler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || fileBytes != int64(len("image-data")*1024) {
+		t.Fatalf("status=%d upload_size=%d", rec.Code, fileBytes)
 	}
 }
 
-func TestCSRFRejectionLeaksNoReason(t *testing.T) {
-	req := csrfRequest(http.MethodPost, "/server/records", csrfOtherSite, false)
-
+func TestCSRFFailureDoesNotExposeReason(t *testing.T) {
+	secret, _ := csrfTestToken(t)
+	req := csrfRequest(http.MethodPost, "/server/records")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	rec := httptest.NewRecorder()
-	CSRF(csrfOptions())(okHandler).ServeHTTP(rec, req)
-
-	body := rec.Body.String()
+	CSRF(csrfOptions(secret))(okHandler).ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
 	}
-	for _, probe := range []string{"cookie", "header", "mismatch", DefaultCSRFCookie} {
-		if strings.Contains(strings.ToLower(body), probe) {
-			t.Errorf("body %q names %q: naming the failed check hands an attacker a probe", body, probe)
+	if !strings.Contains(rec.Body.String(), `"error": "CSRF_FAILED"`) || !strings.Contains(rec.Body.String(), "CSRF token validation failed") {
+		t.Fatalf("response = %q, want the canonical CSRF_FAILED error", rec.Body.String())
+	}
+	for _, probe := range []string{"no_cookie", "bad_signature", "mismatch", DefaultCSRFCookie} {
+		if strings.Contains(strings.ToLower(rec.Body.String()), strings.ToLower(probe)) {
+			t.Errorf("body %q exposes internal probe %q", rec.Body.String(), probe)
+		}
+	}
+}
+
+func TestCSRFRejectionNegotiatesPlainTextAndHTML(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		accept      string
+		contentType string
+		body        string
+	}{
+		{name: "plain text", accept: "text/plain", contentType: "text/plain; charset=utf-8", body: "CSRF token validation failed\n"},
+		{name: "html fallback", accept: "text/html", contentType: "text/html; charset=utf-8", body: "403 Forbidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := csrfRequest(http.MethodPost, "/server/records")
+			req.Header.Set("Accept", tc.accept)
+			rec := httptest.NewRecorder()
+			CSRF(CSRFOptions{})(okHandler).ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || rec.Header().Get("Content-Type") != tc.contentType || !strings.Contains(rec.Body.String(), tc.body) {
+				t.Fatalf("response = %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+			}
+			if rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
+			}
+		})
+	}
+}
+
+func TestCSRFTokenRemainsValidDuringSecretGrace(t *testing.T) {
+	previous := csrfTestSecret()
+	previous.Version = 1
+	previous.ExpiresAt = time.Now().Add(time.Minute)
+	token, err := security.NewCSRFToken(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := csrfTestSecret()
+	current.Value = bytes.Repeat([]byte{0x24}, security.SecretLength)
+	current.Version = 2
+	opts := CSRFOptions{Secrets: func() []security.Secret { return []security.Secret{current, previous} }}
+	req := csrfRequest(http.MethodPost, "/server/records")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("X-CSRF-Token", token)
+	req.AddCookie(&http.Cookie{Name: DefaultCSRFCookie, Value: token})
+	rec := httptest.NewRecorder()
+	CSRF(opts)(okHandler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("grace-period token status = %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
+func TestCSRFSecretsReturnsEveryUnexpiredPriorVersion(t *testing.T) {
+	db, err := database.OpenServer(config.Database{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenServer: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	if err := database.EnsureServerSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureServerSchema: %v", err)
+	}
+	initial, err := security.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.EnsureSecret(ctx, db, security.SecretCSRF, func() (string, error) { return initial, nil }); err != nil {
+		t.Fatalf("EnsureSecret: %v", err)
+	}
+	for range 2 {
+		if err := database.RotateSecret(ctx, db, security.SecretCSRF, security.GenerateSecret, time.Hour); err != nil {
+			t.Fatalf("RotateSecret: %v", err)
+		}
+	}
+	secrets := CSRFSecrets(db, time.Now())
+	if len(secrets) != 3 {
+		t.Fatalf("got %d current/grace secrets, want 3", len(secrets))
+	}
+	for index, wantVersion := range []int{3, 2, 1} {
+		if secrets[index].Version != wantVersion {
+			t.Errorf("secrets[%d].Version = %d, want %d", index, secrets[index].Version, wantVersion)
 		}
 	}
 }

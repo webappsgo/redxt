@@ -62,6 +62,13 @@ func (s *Server) queueWebhookEvent(ctx context.Context, event notify.WebhookEven
 	return nil
 }
 
+func (s *Server) queueHTTPPolicyHit() {
+	_ = s.queueWebhookEvent(context.Background(), notify.WebhookEvent{
+		Role: "security", Event: "policy_hit", Subject: "HTTP request blocked by policy",
+		Body: "A blocked HTTP request matched a configured server policy.", Severity: "warning",
+	})
+}
+
 var webhookTransports = []string{"telegram", "discord", "slack", "generic"}
 
 func effectiveWebhook(contact *config.Contact, role, transport string) (string, string, bool) {

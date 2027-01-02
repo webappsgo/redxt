@@ -420,7 +420,7 @@ func (h *Handler) saveSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.audit != nil {
-		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{"web.security.policy"}, "bytes": len(policy)}, true)
+		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{"web.security_txt.policy"}, "bytes": len(policy)}, true)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/security/policy?saved=1")
 }
@@ -438,7 +438,7 @@ func (h *Handler) resetSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.audit != nil {
-		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{"web.security.policy"}, "bytes": 0}, true)
+		h.audit("config.updated", admin.Username, map[string]any{"variables": []string{"web.security_txt.policy"}, "bytes": 0}, true)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/security/policy?reset=1")
 }

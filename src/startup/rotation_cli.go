@@ -53,7 +53,7 @@ func maintenanceSecret(ctx context.Context, opts *cli.Options, resolved paths.Pa
 		return ExitFailure
 	}
 	if !paths.IsPrivileged() && strings.TrimSpace(cfg.Server.Token) == "" {
-		streams.diagnostic("secret rotate requires root or a configured server.token")
+		streams.diagnostic("secret rotate requires root or a configured server.operator_token")
 		return ExitFailure
 	}
 	if cfg.SecretsUnavailable() {
@@ -86,7 +86,7 @@ func maintenanceSecret(ctx context.Context, opts *cli.Options, resolved paths.Pa
 		return ExitFailure
 	}
 	defer func() { _ = logger.Close() }()
-	actor := "cli:server.token"
+	actor := "cli:server.operator_token"
 	if paths.IsPrivileged() {
 		actor = "cli:root"
 	}

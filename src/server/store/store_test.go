@@ -190,52 +190,6 @@ func TestNotificationLinkRequiresSafeSameOriginPath(t *testing.T) {
 	}
 }
 
-func TestLegacyNotificationIDsUsePublicIDsWithoutChangingInternalKeys(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	account := makeUser(t, s, "legacy-notification", "legacy-notification@example.test")
-	if _, err := s.db.ExecContext(ctx, `DROP TABLE user_notifications`); err != nil {
-		t.Fatalf("drop fresh notification table: %v", err)
-	}
-	if _, err := s.db.ExecContext(ctx, `CREATE TABLE user_notifications (
-		id INTEGER PRIMARY KEY,
-		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-		level TEXT NOT NULL CHECK(level IN ('success', 'info', 'warning', 'error', 'security')),
-		title TEXT NOT NULL,
-		body TEXT NOT NULL DEFAULT '',
-		link TEXT NOT NULL DEFAULT '',
-		read_at TIMESTAMP,
-		created_at TIMESTAMP NOT NULL
-	)`); err != nil {
-		t.Fatalf("create legacy notification table: %v", err)
-	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO user_notifications (id, user_id, level, title, body, link, created_at)
-		VALUES (73, ?, 'info', 'Legacy', 'Preserved row', '/users/settings', ?)`, account.ID, database.FormatTime(time.Now().UTC())); err != nil {
-		t.Fatalf("seed legacy notification: %v", err)
-	}
-	if err := database.EnsureUsersSchema(ctx, s.db); err != nil {
-		t.Fatalf("upgrade legacy notification table: %v", err)
-	}
-	items, err := s.ListNotifications(ctx, AccountUser, account.ID, false)
-	if err != nil || len(items) != 1 {
-		t.Fatalf("list upgraded notifications = %d, %v; want 1", len(items), err)
-	}
-	if !validNotificationID(items[0].ID) {
-		t.Fatalf("upgraded public id = %q, want notif_ ULID", items[0].ID)
-	}
-	if err := s.MarkNotificationRead(ctx, AccountUser, account.ID, items[0].ID); err != nil {
-		t.Fatalf("mark upgraded notification read: %v", err)
-	}
-	created, err := s.CreateNotification(ctx, AccountUser, model.Notification{OwnerID: account.ID, Level: "info", Title: "New"}, 30)
-	if err != nil || !validNotificationID(created.ID) {
-		t.Fatalf("create upgraded notification = %+v, %v", created, err)
-	}
-	var internalID int64
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM user_notifications WHERE public_id = ?`, items[0].ID).Scan(&internalID); err != nil || internalID != 73 {
-		t.Fatalf("legacy internal id = %d, error = %v; want 73", internalID, err)
-	}
-}
-
 // TestAMissingRowIsReportedAsNotFound covers the lookup path every
 // caller branches on.
 func TestAMissingRowIsReportedAsNotFound(t *testing.T) {
@@ -345,6 +299,33 @@ func TestRemovingAMemberWithdrawsTheirOrgTokens(t *testing.T) {
 	}
 	if after.Usable(time.Now().UTC()) {
 		t.Error("the token survived the member's removal")
+	}
+}
+
+func TestRotateOrgTokenChangesOnlyTheOwnedOrganizationsCredential(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	owner := makeUser(t, s, "token-owner", "token-owner@example.test")
+	org := makeOrg(t, s, "token-org", owner.ID)
+	token, err := s.CreateToken(ctx, model.Token{
+		Name: "org-ci", Hash: "old-hash", OwnerType: "org", OwnerID: org.ID,
+		OrgID: org.ID, Scope: "read", ExpiresAt: time.Now().UTC().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+	if err = s.RotateOrgToken(ctx, org.ID, token.ID, "new-hash", "org_new", "wxyz"); err != nil {
+		t.Fatalf("RotateOrgToken: %v", err)
+	}
+	got, err := s.TokenByID(ctx, token.ID)
+	if err != nil {
+		t.Fatalf("TokenByID: %v", err)
+	}
+	if got.Hash != "new-hash" || got.Prefix != "org_new" || got.Last4 != "wxyz" || got.OwnerID != org.ID || got.OrgID != org.ID {
+		t.Fatalf("rotated token = %+v", got)
+	}
+	if err = s.RotateOrgToken(ctx, org.ID+1, token.ID, "wrong-owner", "org_bad", "bad!"); err == nil {
+		t.Fatal("RotateOrgToken accepted a mismatched organization owner")
 	}
 }
 

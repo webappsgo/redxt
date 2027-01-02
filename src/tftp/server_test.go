@@ -215,8 +215,8 @@ func TestServerBusyUsesUndefinedTFTPErrorCode(t *testing.T) {
 	if len(packet) < 5 || binary.BigEndian.Uint16(packet[:2]) != errorOpcode || binary.BigEndian.Uint16(packet[2:4]) != 0 || string(packet[4:]) != "Server is busy\x00" {
 		t.Fatalf("busy response = %v, want ERROR code 0 with server-busy message", packet)
 	}
-	if responseAddr.String() != serverAddr.String() {
-		t.Fatalf("busy response source = %s, want listener TID %s", responseAddr, serverAddr)
+	if responseAddr.String() == serverAddr.String() {
+		t.Fatalf("busy response source = %s, want a transfer TID distinct from listener %s", responseAddr, serverAddr)
 	}
 	if _, err := firstClient.WriteTo([]byte{0, ackOpcode, 0, 1}, transferAddr); err != nil {
 		t.Fatal(err)
@@ -598,6 +598,21 @@ func TestServerRejectsPacketsFromUnknownTransferID(t *testing.T) {
 	}
 	if _, err := client.WriteTo([]byte{0, ackOpcode, 0, 1}, transferAddr); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTransferPacketConnMapsIPv6WildcardForIPv4Peer(t *testing.T) {
+	conn, err := transferPacketConn(
+		&net.UDPAddr{IP: net.IPv6unspecified},
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 69},
+	)
+	if err != nil {
+		t.Fatalf("transferPacketConn on IPv6 wildcard for IPv4 peer: %v", err)
+	}
+	defer conn.Close()
+	local, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || local.IP.To4() == nil {
+		t.Fatalf("transfer address = %v, want IPv4 TID", conn.LocalAddr())
 	}
 }
 

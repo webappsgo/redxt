@@ -3,7 +3,7 @@
 <section class="admin-panel" aria-labelledby="updates-settings-heading">
   <h2 id="updates-settings-heading">{{t "admin_updates.title"}}</h2>
   <form method="post" action="{{.Base}}/updates/save" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label for="updates-branch">{{t "admin_updates.branch"}}
       <select id="updates-branch" name="branch" required>
         <option value="stable" {{if eq .Data.Branch "stable"}}selected{{end}}>stable</option>
@@ -28,9 +28,9 @@
   <h2 id="updates-status-heading">{{t "admin_updates.status"}}</h2>
   <p>{{t "admin_updates.current_version"}}: <code>{{.Data.CurrentVersion}}</code></p>
   {{if .Data.Checked}}{{if .Data.NoUpdate}}<p role="status">{{t "admin_updates.no_update"}}</p>{{else if .Data.LatestVersion}}<p role="status">{{t "pwa.update.available"}} <code>{{.Data.LatestVersion}}</code></p>{{end}}{{end}}
-  <form method="post" action="{{.Base}}/updates/check" class="admin-inline-form"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin_updates.check"}}</button></form>
+  <form method="post" action="{{.Base}}/updates/check" class="admin-inline-form">{{csrfField .CSRF}}<button type="submit">{{t "admin_updates.check"}}</button></form>
   <form method="post" action="{{.Base}}/updates/apply" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label for="updates-apply-confirm">{{t "admin_updates.confirm_word"}}
       <input id="updates-apply-confirm" type="text" name="confirm" autocomplete="off" required>
     </label>

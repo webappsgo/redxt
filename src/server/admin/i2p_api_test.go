@@ -12,7 +12,7 @@ import (
 func TestI2PAPIReadsAndPartiallyUpdatesOnlyEditableSettings(t *testing.T) {
 	h, _, _ := newTestHandler(t, nil)
 	h.config.Server.I2P.Enabled = false
-	h.config.Server.I2P.Expose = true
+	h.config.Server.I2P.PublishAddress = true
 	token, err := security.GenerateToken(security.PrefixAdmin)
 	if err != nil {
 		t.Fatal(err)

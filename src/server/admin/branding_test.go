@@ -49,10 +49,10 @@ func TestAdminBrandingAPIReadsAndPartiallyUpdatesSettings(t *testing.T) {
 	}
 
 	read := request(http.MethodGet, "")
-	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"branding"`) || !strings.Contains(read.Body.String(), `"web"`) {
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"branding"`) || strings.Contains(read.Body.String(), `"web"`) {
 		t.Fatalf("GET branding status=%d body=%s", read.Code, read.Body.String())
 	}
-	updated := request(http.MethodPatch, `{"branding":{"title":"Example DNS","tagline":{"en":"Fast DNS","de":"Schnelles DNS"},"logo":"logo.svg"},"seo":{"noindex":true,"meta_tags":{"application-name":"Example"}},"web":{"ui":{"theme":"light","accent":"#123ABC"}}}`)
+	updated := request(http.MethodPatch, `{"branding":{"title":"Example DNS","tagline":{"en":"Fast DNS","de":"Schnelles DNS"},"logo":"logo.svg","theme":"light","accent":"#123ABC"},"seo":{"noindex":true,"meta_tags":{"application-name":"Example"}}}`)
 	if updated.Code != http.StatusOK {
 		t.Fatalf("PATCH branding status=%d body=%s", updated.Code, updated.Body.String())
 	}
@@ -96,7 +96,7 @@ func TestAdminBrandingAPIRejectsUnknownInvalidAndOversizedImageValues(t *testing
 		code int
 	}{
 		{name: "unknown key", body: `{"branding":{"unknown":"x"}}`, code: http.StatusBadRequest},
-		{name: "invalid theme", body: `{"web":{"ui":{"theme":"sepia"}}}`, code: http.StatusUnprocessableEntity},
+		{name: "invalid theme", body: `{"branding":{"theme":"sepia"}}`, code: http.StatusUnprocessableEntity},
 		{name: "unsafe image path", body: `{"branding":{"logo":"../secret.svg"}}`, code: http.StatusUnprocessableEntity},
 		{name: "unsupported image type", body: `{"branding":{"favicon":"data:text/html;base64,PHNjcmlwdD4="}}`, code: http.StatusUnprocessableEntity},
 	} {
@@ -161,9 +161,9 @@ func TestAdminBrandingFormStoresPrivateImageUpload(t *testing.T) {
 		"title": "Example DNS", "tagline": "Fast DNS", "description": "Authoritative DNS",
 		"tagline_translations":     `{"en":"Fast DNS","de":"Schnelles DNS"}`,
 		"description_translations": `{"en":"Authoritative DNS","de":"Autoritatives DNS"}`,
-		"logo":                     "", "favicon": "", "og_image": "", "keywords": "dns, hosting",
-		"author": "Example Team", "twitter_handle": "@example", "title_separator": " - ",
-		"canonical": "", "theme": "dark", "accent": "", "meta_tags": "{}",
+		"logo":                     "", "favicon": "", "seo.opengraph.image": "", "keywords": "dns, hosting",
+		"author": "Example Team", "seo.twitter.site": "@example", "title_separator": " - ",
+		"seo.canonical_url": "", "theme": "dark", "accent": "", "meta_tags": "{}",
 		"opengraph_type": "website", "opengraph_site_name": "Example DNS",
 		"twitter_card": "summary_large_image", "twitter_creator": "@author", "verify_custom": "[]",
 	}

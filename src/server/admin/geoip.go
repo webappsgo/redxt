@@ -193,8 +193,8 @@ func geoIPPolicyFromForm(r *http.Request, current config.GeoIP) (config.GeoIP, e
 	if policy.AllowCountries, err = parseGeoIPCountryText(r.FormValue("allow_countries")); err != nil {
 		return policy, err
 	}
-	policy.UnknownBehavior = r.FormValue("unknown_behavior")
-	policy.TorBehavior = r.FormValue("tor_behavior")
+	policy.UnknownBehavior = r.FormValue("geoip.unknown")
+	policy.TorBehavior = r.FormValue("geoip.tor")
 	if policy.UnknownBehavior != "allow" && policy.UnknownBehavior != "block" || policy.TorBehavior != "allow" && policy.TorBehavior != "block" {
 		return policy, errors.New("invalid behavior")
 	}

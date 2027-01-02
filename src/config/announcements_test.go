@@ -31,7 +31,7 @@ func TestValidateAnnouncements(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := ValidateAnnouncements(SiteAnnouncements{Enabled: true, Messages: test.messages})
+			err := ValidateAnnouncements(SiteAnnouncements{Messages: test.messages})
 			if (err != nil) != test.wantErr {
 				t.Fatalf("ValidateAnnouncements() error = %v, want error %v", err, test.wantErr)
 			}
@@ -44,7 +44,7 @@ func TestValidateWebFallsBackForInvalidAnnouncements(t *testing.T) {
 	defaults := DefaultConfig()
 	cfg.Web.Announcements.Messages = []Announcement{{ID: "broken", Type: "unknown"}}
 	cfg.validateWeb(defaults)
-	if cfg.Web.Announcements.Enabled != defaults.Web.Announcements.Enabled || len(cfg.Web.Announcements.Messages) != 0 {
+	if len(cfg.Web.Announcements.Messages) != len(defaults.Web.Announcements.Messages) {
 		t.Fatalf("invalid announcements = %+v, want defaults %+v", cfg.Web.Announcements, defaults.Web.Announcements)
 	}
 }

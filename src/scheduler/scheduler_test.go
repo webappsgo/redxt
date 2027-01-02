@@ -76,6 +76,33 @@ func TestReadOnlyTaskViewsReadPersistedTasksAndHistory(t *testing.T) {
 	}
 }
 
+func TestSchedulerHistoryPageUsesNewestFirstOffset(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	sched := New(db, "node-a", time.UTC, time.Hour, nil, noopLogger{})
+	if err := sched.Register(Task{Name: "paged", Schedule: "@every 1h", Enabled: true}); err != nil {
+		t.Fatalf("register task: %v", err)
+	}
+	for index := 0; index < 3; index++ {
+		started := time.Date(2026, time.December, 18, 12+index, 0, 0, 0, time.UTC)
+		if _, err := database.ExecContext(ctx, db, database.TimeoutWrite, `
+			INSERT INTO scheduler_history (task_name, node_id, status, message, duration_ms, started_at)
+			VALUES (?, ?, ?, ?, ?, ?)`, "paged", "node-a", "success", "done", int64(index), started); err != nil {
+			t.Fatalf("insert history: %v", err)
+		}
+	}
+	page, err := sched.HistoryPage(ctx, "paged", 1, 1)
+	if err != nil || len(page) != 1 {
+		t.Fatalf("HistoryPage() = (%#v, %v), want one record", page, err)
+	}
+	if !page[0].StartedAt.Equal(time.Date(2026, time.December, 18, 13, 0, 0, 0, time.UTC)) {
+		t.Fatalf("HistoryPage() returned %s, want middle newest-first record", page[0].StartedAt)
+	}
+	if _, err := sched.HistoryPage(ctx, "missing", 0, 1); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("HistoryPage() unknown task error = %v, want ErrTaskNotFound", err)
+	}
+}
+
 func TestSchedulerRunsDueTask(t *testing.T) {
 	db := openTestDB(t)
 	metrics := &fakeMetrics{}

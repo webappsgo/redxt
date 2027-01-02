@@ -166,7 +166,7 @@ func (s *Server) applyTorConfig(cfg config.Tor) error {
 }
 
 // startI2P implements PART 32.2. The eepsite is opt-in and stays off
-// until server.i2p.enabled resolves true, which defaults on only in an
+// until i2p.enabled resolves true, which defaults on only in an
 // application container and remains off on hosts and in VMs.
 func (s *Server) startI2P(ctx context.Context) {
 	if !s.Config.Server.I2P.Enabled {

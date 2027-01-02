@@ -7,8 +7,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/webappsgo/redxt/src/config"
 	"github.com/webappsgo/redxt/src/database"
@@ -41,6 +44,9 @@ func newTestService(t *testing.T) (*Service, *database.DB) {
 	t.Cleanup(func() { _ = serverDB.Close() })
 	if err := database.EnsureServerSchema(ctx, serverDB); err != nil {
 		t.Fatalf("EnsureServerSchema: %v", err)
+	}
+	if _, _, err := database.EnsureSecret(ctx, serverDB, security.SecretCSRF, security.GenerateSecret); err != nil {
+		t.Fatalf("EnsureSecret(CSRF): %v", err)
 	}
 	if _, err := serverDB.Exec(`CREATE TABLE srv_cluster_state (
 		key TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '', value TEXT NOT NULL,
@@ -214,6 +220,37 @@ func TestLoginSuccessAndFailure(t *testing.T) {
 	}
 }
 
+func TestAdminLoginRehashesVerifiedBcryptPassword(t *testing.T) {
+	svc, serverDB := newTestService(t)
+	ctx := context.Background()
+	setupToken := seedSetupToken(t, serverDB)
+	admin, err := svc.CompleteSetup(ctx, setupToken, "site-manager", "root@example.test", "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("CompleteSetup: %v", err)
+	}
+	legacyHash, err := bcrypt.GenerateFromPassword([]byte("correct horse battery staple"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("GenerateFromPassword: %v", err)
+	}
+	if err := svc.store.UpdateAdminPassword(ctx, admin.ID, string(legacyHash), 0); err != nil {
+		t.Fatalf("seed legacy password hash: %v", err)
+	}
+	if _, _, err := svc.Login(ctx, admin.Username, "correct horse battery staple", "127.0.0.1", "test-agent"); err != nil {
+		t.Fatalf("Login with legacy bcrypt password: %v", err)
+	}
+	updated, err := svc.store.AdminByID(ctx, admin.ID)
+	if err != nil {
+		t.Fatalf("AdminByID after login: %v", err)
+	}
+	if strings.HasPrefix(updated.PasswordHash, "$2") {
+		t.Fatal("successful login did not replace the bcrypt hash")
+	}
+	valid, err := security.VerifyPassword("correct horse battery staple", updated.PasswordHash)
+	if err != nil || !valid {
+		t.Fatalf("VerifyPassword(rehashed value) = (%v, %v), want (true, nil)", valid, err)
+	}
+}
+
 func TestAdminSessionIdleTimeoutExpiresSession(t *testing.T) {
 	svc, serverDB := newTestService(t)
 	ctx := context.Background()
@@ -265,9 +302,9 @@ func TestAdminLoginAppliesAndClearsAccountLockout(t *testing.T) {
 		t.Fatalf("CompleteSetup: %v", err)
 	}
 	svc.lockout = config.AccountLockout{
-		SoftLockAttempts: 1, SoftLockWindow: config.Duration(time.Minute), SoftLockDuration: config.Duration(time.Minute),
-		HardLockAttempts: 2, HardLockWindow: config.Duration(time.Hour), HardLockDuration: config.Duration(time.Hour),
-		PermanentLockAttempts: 3, PermanentLockWindow: config.Duration(24 * time.Hour),
+		Soft:      config.AccountLockoutTier{Attempts: 1, Duration: config.Duration(time.Minute)},
+		Hard:      config.AccountLockoutTier{Attempts: 2, Duration: config.Duration(time.Hour)},
+		Permanent: config.PermanentAccountLockout{Attempts: 3},
 	}
 	var eventName string
 	var eventDetails map[string]any
@@ -306,9 +343,9 @@ func TestAdminLoginAllowlistedIPDoesNotAccumulateFailures(t *testing.T) {
 		t.Fatalf("CompleteSetup: %v", err)
 	}
 	svc.lockout = config.AccountLockout{
-		SoftLockAttempts: 1, SoftLockWindow: config.Duration(time.Minute), SoftLockDuration: config.Duration(time.Minute),
-		HardLockAttempts: 2, HardLockWindow: config.Duration(time.Hour), HardLockDuration: config.Duration(time.Hour),
-		PermanentLockAttempts: 3, PermanentLockWindow: config.Duration(24 * time.Hour),
+		Soft:      config.AccountLockoutTier{Attempts: 1, Duration: config.Duration(time.Minute)},
+		Hard:      config.AccountLockoutTier{Attempts: 2, Duration: config.Duration(time.Hour)},
+		Permanent: config.PermanentAccountLockout{Attempts: 3},
 	}
 	var loginErr error
 	allowlisted := middleware.Allowlist(middleware.AllowlistOptions{

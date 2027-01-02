@@ -70,9 +70,9 @@ func (c *Config) ReplaceFrom(replacement *Config) {
 	c.secretsWriteBlocked = replacement.secretsWriteBlocked
 	c.secretsUnavailable = replacement.secretsUnavailable
 	c.secretsErrorLine = replacement.secretsErrorLine
-	c.dnsSecretsMigrationDeferred = replacement.dnsSecretsMigrationDeferred
-	c.backupSecretsMigrationDeferred = replacement.backupSecretsMigrationDeferred
-	c.samlSecretsMigrationDeferred = replacement.samlSecretsMigrationDeferred
+	c.dnsSecretWriteDeferred = replacement.dnsSecretWriteDeferred
+	c.backupSecretWriteDeferred = replacement.backupSecretWriteDeferred
+	c.samlSecretWriteDeferred = replacement.samlSecretWriteDeferred
 	c.dropInPaths = append([]string(nil), replacement.dropInPaths...)
 	c.sources = cloneStringMap(replacement.sources)
 	c.snapshot = replacement.snapshot
@@ -174,14 +174,14 @@ func (c *Config) setPendingRestart(settings []string) {
 
 func restartRequiredSetting(path string) bool {
 	switch path {
-	case "server.port", "server.address", "server.daemonize", "server.pidfile",
-		"config.dir", "data.dir", "cache.dir", "log.dir", "backup.dir":
+	case "server.port", "server.address", "server.mode", "server.daemonize", "server.pid_file",
+		"data.dir", "cache.dir", "logging.dir", "backup.dir":
 		return true
 	}
-	if strings.HasPrefix(path, "server.database.") {
+	if strings.HasPrefix(path, "db.") {
 		return true
 	}
-	return strings.HasPrefix(path, "server.ssl.") && !strings.HasPrefix(path, "server.ssl.letsencrypt.")
+	return strings.HasPrefix(path, "ssl.") && !strings.HasPrefix(path, "ssl.letsencrypt.")
 }
 
 func cloneRevisionMap(source map[string]int64) map[string]int64 {

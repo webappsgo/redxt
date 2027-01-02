@@ -25,7 +25,7 @@ func TestBrowserReportSettingsPageAndAPIUseSeparateSurface(t *testing.T) {
 		"web.reports.rate_limit_per_minute", "web.reports.rate_limit_per_ip_burst",
 		"web.csp.reports_enabled", "web.csp.reports_sample_rate",
 		"web.headers.nel_enabled", "web.headers.nel_max_age_seconds", "web.headers.nel_include_subdomains", "web.headers.nel_sample_rate",
-		"web.headers.server_timing_in_debug_only",
+		"web.headers.server_timing_in_debug_only", "web.headers.honor_gpc",
 	} {
 		if !strings.Contains(pageResponse.Body.String(), `name="`+key+`"`) {
 			t.Errorf("report settings page missing %q", key)
@@ -50,13 +50,14 @@ func TestBrowserReportSettingsPageAndAPIUseSeparateSurface(t *testing.T) {
 		"web.headers.nel_include_subdomains":      {"false", "true"},
 		"web.headers.nel_sample_rate":             {"0.5"},
 		"web.headers.server_timing_in_debug_only": {"false", "true"},
+		"web.headers.honor_gpc":                   {"false", "true"},
 	}
 	postRequest := httptest.NewRequest(http.MethodPost, pagePath, strings.NewReader(values.Encode()))
 	postRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	postRequest.AddCookie(&http.Cookie{Name: SessionCookieName(h.config), Value: session})
 	postResponse := httptest.NewRecorder()
 	h.Web().ServeHTTP(postResponse, postRequest)
-	if postResponse.Code != http.StatusSeeOther || h.config.Web.Reports.RateLimitPerMinute != 120 || h.config.Web.Reports.RateLimitPerIPBurst != 20 || !h.config.Web.CSP.ReportsEnabled || h.config.Web.CSP.ReportsSampleRate != 0.25 || !h.config.Web.Headers.NELEnabled || h.config.Web.Headers.NELMaxAgeSeconds != 86400 || !h.config.Web.Headers.NELIncludeSubdomains || h.config.Web.Headers.NELSampleRate != 0.5 || !h.config.Web.Headers.ServerTimingInDebugOnly {
+	if postResponse.Code != http.StatusSeeOther || h.config.Web.Reports.RateLimitPerMinute != 120 || h.config.Web.Reports.RateLimitPerIPBurst != 20 || !h.config.Web.CSP.ReportsEnabled || h.config.Web.CSP.ReportsSampleRate != 0.25 || !h.config.Web.Headers.NELEnabled || h.config.Web.Headers.NELMaxAgeSeconds != 86400 || !h.config.Web.Headers.NELIncludeSubdomains || h.config.Web.Headers.NELSampleRate != 0.5 || !h.config.Web.Headers.ServerTimingInDebugOnly || !h.config.Web.Headers.HonorGPC {
 		t.Fatalf("report settings POST status=%d config=%+v body=%s", postResponse.Code, h.config.Web, postResponse.Body.String())
 	}
 
@@ -74,12 +75,12 @@ func TestBrowserReportSettingsPageAndAPIUseSeparateSurface(t *testing.T) {
 	if apiResponse.Code != http.StatusOK || !strings.Contains(apiResponse.Body.String(), `"rate_limit_per_minute": 120`) || !strings.Contains(apiResponse.Body.String(), `"reports_sample_rate": 0.25`) || !strings.Contains(apiResponse.Body.String(), `"nel_max_age_seconds": 86400`) {
 		t.Fatalf("report settings API GET status=%d body=%s", apiResponse.Code, apiResponse.Body.String())
 	}
-	patchRequest := httptest.NewRequest(http.MethodPatch, apiPath, strings.NewReader(`{"web":{"reports":{"rate_limit_per_minute":180},"csp":{"reports_sample_rate":0.75},"headers":{"nel_enabled":false,"nel_sample_rate":0.1,"server_timing_in_debug_only":false}}}`))
+	patchRequest := httptest.NewRequest(http.MethodPatch, apiPath, strings.NewReader(`{"web":{"reports":{"rate_limit_per_minute":180},"csp":{"reports_sample_rate":0.75},"headers":{"nel_enabled":false,"nel_sample_rate":0.1,"server_timing_in_debug_only":false,"honor_gpc":false}}}`))
 	patchRequest.Header.Set("Authorization", "Bearer "+operatorToken)
 	patchRequest.Header.Set("Content-Type", "application/json")
 	patchResponse := httptest.NewRecorder()
 	api.ServeHTTP(patchResponse, patchRequest)
-	if patchResponse.Code != http.StatusOK || h.config.Web.Reports.RateLimitPerMinute != 180 || h.config.Web.CSP.ReportsSampleRate != 0.75 || h.config.Web.Headers.NELEnabled || h.config.Web.Headers.NELSampleRate != 0.1 || h.config.Web.Headers.ServerTimingInDebugOnly {
+	if patchResponse.Code != http.StatusOK || h.config.Web.Reports.RateLimitPerMinute != 180 || h.config.Web.CSP.ReportsSampleRate != 0.75 || h.config.Web.Headers.NELEnabled || h.config.Web.Headers.NELSampleRate != 0.1 || h.config.Web.Headers.ServerTimingInDebugOnly || h.config.Web.Headers.HonorGPC {
 		t.Fatalf("report settings API PATCH status=%d config=%+v body=%s", patchResponse.Code, h.config.Web, patchResponse.Body.String())
 	}
 	invalidRequest := httptest.NewRequest(http.MethodPatch, apiPath, strings.NewReader(`{"web":{"csp":{"reports_sample_rate":1.01}}}`))

@@ -17,6 +17,7 @@ type browserReportSettingsPageData struct {
 	NELIncludeSubdomains    bool
 	NELSampleRate           float64
 	ServerTimingInDebugOnly bool
+	HonorGPC                bool
 }
 
 func (h *Handler) browserReportSettingsPage(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +48,7 @@ func (h *Handler) browserReportSettingsPageData() browserReportSettingsPageData 
 		NELIncludeSubdomains:    h.config.Web.Headers.NELIncludeSubdomains,
 		NELSampleRate:           h.config.Web.Headers.NELSampleRate,
 		ServerTimingInDebugOnly: h.config.Web.Headers.ServerTimingInDebugOnly,
+		HonorGPC:                h.config.Web.Headers.HonorGPC,
 	}
 }
 
@@ -105,6 +107,7 @@ func (h *Handler) saveBrowserReportSettingsPage(w http.ResponseWriter, r *http.R
 		},
 		Headers: &browserReportHeadersUpdate{
 			ServerTimingInDebugOnly: boolForm(r, "web.headers.server_timing_in_debug_only"),
+			HonorGPC:                boolForm(r, "web.headers.honor_gpc"),
 			NELEnabled:              boolForm(r, "web.headers.nel_enabled"),
 			NELMaxAgeSeconds:        &nelMaxAge,
 			NELIncludeSubdomains:    boolForm(r, "web.headers.nel_include_subdomains"),

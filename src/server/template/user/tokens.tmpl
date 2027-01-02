@@ -31,11 +31,11 @@
         <td>
           {{if .RevokedAt.IsZero}}
           <form method="post" action="{{$.Base}}/users/tokens/{{.ID}}/rotate">
-            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            {{csrfField $.CSRF}}
             <button class="btn" type="submit">{{t "tokens.rotate"}}</button>
           </form>
           <form method="post" action="{{$.Base}}/users/tokens/{{.ID}}/revoke">
-            <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+            {{csrfField $.CSRF}}
             <button class="btn btn-danger" type="submit">{{t "tokens.revoke"}}</button>
           </form>
           {{end}}
@@ -53,7 +53,7 @@
   <h2 id="create-token-heading">{{t "tokens.create"}}</h2>
   {{if .Data.Orgs}}
   <form method="post" action="{{.Base}}/users/tokens">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <div class="form-group">
       <label for="token-name">{{t "tokens.name"}}</label>
       <input class="form-input" id="token-name" type="text" name="name" autocomplete="off" required>

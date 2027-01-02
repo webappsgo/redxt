@@ -5,6 +5,28 @@ import (
 	"time"
 )
 
+func TestTaskDeadlineFromSchedule(t *testing.T) {
+	tests := []struct {
+		schedule string
+		want     time.Duration
+	}{
+		{"@every 30s", 15 * time.Second},
+		{"@every 5m", 2*time.Minute + 30*time.Second},
+		{"0 2 * * *", time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.schedule, func(t *testing.T) {
+			got, err := TaskDeadline(tt.schedule, time.UTC)
+			if err != nil {
+				t.Fatalf("TaskDeadline: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("TaskDeadline(%q) = %s, want %s", tt.schedule, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseSchedule(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -6,7 +6,7 @@
 <p>{{t "public.pages.zone.publish_verify"}}</p>
 <table><tr><th>{{t "public.pages.zone.name"}}</th><td>{{.Data.Verification.Name}}</td></tr><tr><th>{{t "public.pages.zone.type"}}</th><td>{{.Data.Verification.Type}}</td></tr><tr><th>{{t "public.pages.zone.value"}}</th><td><code class="long-string">{{.Data.Verification.Value}}</code></td></tr></table>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/verification">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <button type="submit">{{t "public.pages.zone.check_verification"}}</button>
 </form>
 {{end}}
@@ -30,7 +30,7 @@
 {{if .Data.CanAdmin}}
 <h2>{{t "public.pages.zone.settings"}}</h2>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.zone.kind"}}
     <select name="kind">
       <option value="primary" {{if eq .Data.Zone.Kind "primary"}}selected{{end}}>{{t "public.pages.zone.kinds.primary"}}</option>
@@ -66,7 +66,7 @@
   <button type="submit">{{t "public.pages.zone.save_settings"}}</button>
 </form>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/delete">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label><input type="checkbox" name="confirm" value="delete" required> {{t "public.pages.zone.confirm_delete"}}</label>
   <button type="submit">{{t "public.pages.zone.delete"}}</button>
 </form>
@@ -81,14 +81,14 @@
     {{if or $.Data.CanEdit $.Data.CanAdmin}}<td>
       {{if $.Data.CanEdit}}<details><summary>{{t "public.pages.zone.edit_record"}}</summary>
       <form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/records/{{.ID}}">
-        <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+        {{csrfField $.CSRF}}
         <label>{{t "public.pages.zone.name"}} <input type="text" name="name" value="{{.Name}}" required></label>
         <label>{{t "public.pages.zone.type"}} <input type="text" name="type" value="{{.Type}}" required></label>
         <label>TTL <input type="number" name="ttl" min="1" value="{{.TTL}}" required></label>
         <label>{{t "public.pages.zone.record_data"}} <input type="text" name="rdata" value="{{.RData}}" required></label>
         <button type="submit">{{t "public.pages.zone.save_record"}}</button>
       </form></details>{{end}}
-      {{if $.Data.CanAdmin}}<form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/records/{{.ID}}/remove"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button type="submit">{{t "public.pages.zone.remove_record"}}</button></form>{{end}}
+      {{if $.Data.CanAdmin}}<form method="post" action="{{$.Base}}/orgs/{{$.Data.Slug}}/zones/{{$.Data.Zone.ID}}/records/{{.ID}}/remove">{{csrfField $.CSRF}}<button type="submit">{{t "public.pages.zone.remove_record"}}</button></form>{{end}}
     </td>{{end}}
   </tr>
   {{end}}
@@ -96,7 +96,7 @@
 {{if .Data.CanEdit}}
 <h3>{{t "public.pages.zone.add_record"}}</h3>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/zones/{{.Data.Zone.ID}}/records">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "public.pages.zone.name"}} <input type="text" name="name" placeholder="{{t "public.pages.zone.name_placeholder"}}"></label>
   <label>{{t "public.pages.zone.type"}}
     <select name="type">

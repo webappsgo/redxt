@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"sync"
 	"time"
 
@@ -8,8 +9,17 @@ import (
 	"github.com/webappsgo/redxt/src/paths"
 )
 
+const (
+	// DefaultReadHeaderTimeout is the fixed request-header receive limit.
+	DefaultReadHeaderTimeout = 10 * time.Second
+	// DefaultTransferStallTimeout is the fixed pause limit for transfers.
+	DefaultTransferStallTimeout = 60 * time.Second
+	// DefaultTransfersPerClient is the fixed concurrent transfer cap per client.
+	DefaultTransfersPerClient = 8
+)
+
 // Default application identity. These are the first-run values for
-// server.application_name and server.application_tagline.
+// branding.title and branding.tagline.
 const (
 	DefaultApplicationName    = "redxt"
 	DefaultApplicationTagline = "The Complete DNS Server"
@@ -27,10 +37,8 @@ const (
 const DefaultMode = "production"
 
 // ValidModes are the values `--maintenance mode` accepts and the only
-// values server.mode may hold. Debug mode is deliberately absent: PART 6
-// makes it explicit opt-in via --mode/MODE only, and a persisted value
-// would re-enable it on every restart without an operator saying so.
-var ValidModes = []string{"production", "development"}
+// values server.mode may hold. Persisting debug is an explicit opt-in.
+var ValidModes = []string{"production", "development", "debug"}
 
 // DefaultHSTSMaxAge is the two-year max-age AI.md PART 15 requires on
 // the Strict-Transport-Security header.
@@ -90,12 +98,6 @@ var DefaultBlockedDomainPatterns = []string{
 	`.*\.(gov|mil|edu)$`,
 }
 
-// DefaultCSRFExemptPaths lists protocol paths that do not use browser forms.
-var DefaultCSRFExemptPaths = []string{
-	"/api/",
-	"/.well-known/",
-}
-
 // defaultPortRangeLow and defaultPortRangeHigh bound the random
 // first-run port selection described in AI.md PART 5, Port Rules.
 const (
@@ -118,17 +120,18 @@ var DefaultCompressionTypes = []string{
 // from this value and overlays the file on top, so any key absent
 // from server.yml keeps its default without needing a zero check.
 func DefaultConfig() *Config {
-	return &Config{
+	cfg := &Config{
+		I2P: DefaultI2PConfig(),
+		Tor: DefaultTorConfig(),
 		Data: Data{
-			CVE:   CVEData{Source: "https://services.nvd.nist.gov/rest/json/cves/2.0"},
-			Trivy: TrivyData{Source: "ghcr.io/aquasecurity/trivy-db:2"},
+			CVE:   CVEData{URL: "https://nvd.nist.gov/feeds/json/cve/2.0"},
+			Trivy: TrivyData{URL: "ghcr.io/aquasecurity/trivy-db:2", Source: "ghcr.io/aquasecurity/trivy-db:2"},
 		},
 		pendingRestartMu: &sync.RWMutex{},
 		Web: Web{
-			CORS:          "*",
-			LLMS:          LLMS{IncludeEndpoints: true, CustomSections: []LLMSSection{}},
-			Announcements: SiteAnnouncements{Enabled: true, Messages: []Announcement{}},
-			UI:            WebUI{Theme: "dark"},
+			CORS: "*",
+			LLMS: LLMS{IncludeEndpoints: true, CustomSections: []LLMSSection{}},
+			UI:   WebUI{Theme: "dark"},
 			Robots: Robots{
 				Allow: []string{"/", "/api"},
 				Deny:  []string{},
@@ -143,13 +146,14 @@ func DefaultConfig() *Config {
 				IncludeSubdomains: true,
 				Preload:           true,
 			},
-			CSP:     CSP{Enabled: true, ReportsEnabled: true, ReportsSampleRate: 1},
+			CSP:     CSP{Mode: "enforce", ReportsEnabled: true, ReportsSampleRate: 1},
 			Reports: WebReports{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
 			Headers: WebHeaders{
 				ClearSiteDataOnLogout:            true,
 				ClearSiteDataOnAccountDelete:     true,
 				ClearSiteDataOnConsentWithdrawal: true,
 				ClearSiteDataExecutionContexts:   false,
+				HonorGPC:                         true,
 				ServerTimingInDebugOnly:          true,
 				NELEnabled:                       true,
 				NELMaxAgeSeconds:                 2592000,
@@ -158,21 +162,20 @@ func DefaultConfig() *Config {
 			},
 		},
 		Limit: LimitSettings{
-			Read: LimitBucket{Requests: 120, Window: 60}, Write: LimitBucket{Requests: 10, Window: 60},
-			Health:       LimitBucket{Requests: 120, Window: 60},
-			Strict:       LimitBucket{Requests: 10, Window: 900},
-			AuthFailures: LimitAuthFailures{Requests: 5, Window: 900, PrefixRequests: 20, GlobalRequests: 1000},
-			FileUpload:   LimitBucket{Requests: 10, Window: 3600},
-			GlobalBurst:  240,
-			MaxBodySize:  ByteSize(10 << 20),
-			ReadTimeout:  Duration(30 * time.Second),
-			WriteTimeout: Duration(30 * time.Second),
-			IdleTimeout:  Duration(120 * time.Second),
+			Rate: LimitRate{
+				Read: LimitRequestCount{Requests: 120}, Write: LimitRequestCount{Requests: 10},
+				Health: LimitRequestCount{Requests: 120}, TokenOps: LimitRequestCount{Requests: 10},
+				AuthFailures: AuthFailureLimit{PerIP: 5}, Upload: LimitRequestCount{Requests: 10},
+				PerClientMax: 240,
+			},
+			MaxBodySize: ByteSize(10 << 20),
+			Timeout:     LimitTimeout{Read: Duration(30 * time.Second), Write: Duration(30 * time.Second)},
 		},
 		DNS: DNS{
 			Enabled:               true,
 			Port:                  53,
 			QueryLogRetentionDays: 30,
+			Dnstap:                DNSDnstap{Socket: "dnstap.sock"},
 			Forwarders: DNSForwarderPair{
 				Primary:   DNSForwarder{Profile: "cloudflare-standard", Transport: "udp"},
 				Secondary: DNSForwarder{Profile: "google", Transport: "udp"},
@@ -196,18 +199,20 @@ func DefaultConfig() *Config {
 			Port:    69,
 		},
 		Logs: Logs{
-			Level: "", Rotate: "weekly,50MB", Keep: "none",
+			Level: "", Rotate: "weekly,50MB", Keep: "0", Compress: true,
 			Protocol: DefaultProtocolLogs(),
-			Access:   AccessLog{LogFile: LogFile{Filename: "access.log", Format: "apache"}, Rotate: "monthly"},
-			Server:   LogFile{Filename: "server.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"},
-			Error:    LogFile{Filename: "error.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"},
-			Audit:    AuditLog{Enabled: true, LogFile: LogFile{Filename: "audit.log", Format: "json"}, Rotate: "daily", Keep: "none"},
-			Security: LogFile{Filename: "security.log", Format: "fail2ban", Rotate: "weekly,50MB", Keep: "none"},
-			Debug:    DebugLog{LogFile: LogFile{Filename: "debug.log", Format: "text", Rotate: "weekly,50MB", Keep: "none"}},
-			Syslog:   SyslogLog{Transport: "udp", AppName: "redxt", Facility: "user", TLSVerifyPeer: true},
+			Access:   AccessLog{LogFile: LogFile{Filename: "access.log"}, Format: "apache", Rotate: "monthly"},
+			Server:   LogFile{Filename: "server.log", Format: "text", Rotate: "weekly,50MB", Keep: "0"},
+			Error:    LogFile{Filename: "error.log", Format: "text", Rotate: "weekly,50MB", Keep: "0"},
+			Audit:    AuditLog{Enabled: true, LogFile: LogFile{Filename: "audit.log"}, Format: "ocsf", Rotate: "daily", Keep: "0", IncludeUserAgent: true},
+			Security: SecurityLog{LogFile: LogFile{Filename: "security.log", Rotate: "weekly,50MB", Keep: "0"}, Format: "fail2ban"},
+			Debug:    DebugLog{LogFile: LogFile{Filename: "debug.log", Format: "text", Rotate: "weekly,50MB", Keep: "0"}},
+			Syslog:   SyslogLog{Transport: "udp", AppName: "redxt", Facility: "user", TLSVerifyPeer: true, TLS: SyslogTLSSettings{Verify: true}},
 		},
+		Terminal: Output{Color: "auto"},
 		Metrics: RemoteMetrics{
 			Enabled:         true,
+			RootAlias:       true,
 			Root:            MetricsRoot{Enabled: true},
 			IncludeSystem:   true,
 			IncludeRuntime:  true,
@@ -215,19 +220,16 @@ func DefaultConfig() *Config {
 			SizeBuckets:     append([]float64(nil), DefaultMetricsSizeBuckets...),
 		},
 		Server: Server{
-			PXE:     PXEConfig{MaxUploadBytes: ByteSize(8 << 30)},
-			Mode:    DefaultMode,
-			PIDFile: true,
-			Listen:  "::",
-			Port:    0,
-			BaseURL: "/",
-			URLDetection: URLDetection{
-				Learning: true, MinSamples: 3, SampleWindow: Duration(5 * time.Minute),
-				LogChanges: true, LiveReload: true,
-			},
+			PXE:                PXEConfig{MaxUploadBytes: ByteSize(8 << 30)},
+			Mode:               DefaultMode,
+			SpecVersion:        InstallSpecVersion(),
+			PIDFile:            true,
+			Listen:             "::",
+			Port:               0,
+			BaseURL:            "/",
 			ApplicationName:    DefaultApplicationName,
 			ApplicationTagline: DefaultApplicationTagline,
-			Branding:           Branding{Title: DefaultApplicationName},
+			Branding:           Branding{Title: DefaultApplicationName, Theme: "dark"},
 			AdminPath:          DefaultAdminPath,
 			APIVersion:         DefaultAPIVersion,
 			SEO: SEO{
@@ -237,8 +239,13 @@ func DefaultConfig() *Config {
 				Sitemap:        Sitemap{MaxURLs: 50000},
 				Feed:           Feed{MaxItems: 50},
 			},
-			Auth:    ExternalAuth{PartialSessionTTL: Duration(5 * time.Minute)},
-			Contact: Contact{Security: ContactRole{Email: "security@{fqdn}"}},
+			Auth: ExternalAuth{PartialSessionTTL: Duration(5 * time.Minute)},
+			Contact: Contact{
+				Admin:      ContactRole{Email: "webmaster@{fqdn}"},
+				Security:   ContactRole{Email: "security@{fqdn}"},
+				Abuse:      ContactRole{Email: "abuse@{fqdn}"},
+				Postmaster: ContactRole{Email: "postmaster@{fqdn}"},
+			},
 
 			SSL: SSL{
 				Enabled:    false,
@@ -248,12 +255,6 @@ func DefaultConfig() *Config {
 					Challenge: "http-01",
 					Staging:   false,
 				},
-			},
-
-			CSRF: CSRF{
-				Enabled:     true,
-				Secure:      "auto",
-				ExemptPaths: append([]string(nil), DefaultCSRFExemptPaths...),
 			},
 
 			Limits: Limits{
@@ -316,6 +317,7 @@ func DefaultConfig() *Config {
 				Host:          "localhost",
 				Port:          6379,
 				DB:            0,
+				ClusterNodes:  []string{},
 				TLSSkipVerify: true,
 				PoolSize:      10,
 				MinIdle:       2,
@@ -329,7 +331,7 @@ func DefaultConfig() *Config {
 
 			Database: Database{
 				Type:            "sqlite",
-				SSLMode:         "disable",
+				SSLMode:         "",
 				MaxOpenConns:    25,
 				MaxIdleConns:    5,
 				ConnMaxLifetime: Duration(5 * time.Minute),
@@ -347,13 +349,13 @@ func DefaultConfig() *Config {
 					Enabled: true, Escalation: true, FirstDuration: Duration(time.Hour),
 					MaxDuration: Duration(7 * 24 * time.Hour), HistoryRetentionDays: 90,
 				},
-				Reports:  SecurityReports{RetentionDays: 365},
+				Reports:  SecurityReports{Retention: RetentionDuration(365 * 24 * time.Hour)},
 				Password: PasswordPolicy{MinLength: 8},
-				MFA:      MFAPolicy{Methods: []string{"totp"}},
+				MFA:      MFAPolicy{Methods: []string{"totp", "passkey"}},
 				AccountLockout: AccountLockout{
-					SoftLockAttempts: 5, SoftLockWindow: Duration(15 * time.Minute), SoftLockDuration: Duration(15 * time.Minute),
-					HardLockAttempts: 10, HardLockWindow: Duration(time.Hour), HardLockDuration: Duration(time.Hour),
-					PermanentLockAttempts: 15, PermanentLockWindow: Duration(24 * time.Hour),
+					Soft:      AccountLockoutTier{Attempts: 5, Duration: Duration(15 * time.Minute)},
+					Hard:      AccountLockoutTier{Attempts: 10, Duration: Duration(time.Hour)},
+					Permanent: PermanentAccountLockout{Attempts: 15},
 				},
 				Tokens: SecurityTokens{
 					DefaultExpiry:    0,
@@ -409,6 +411,9 @@ func DefaultConfig() *Config {
 					DefaultRole:  DefaultOrgMemberRole,
 					AllowInvites: true,
 				},
+				Tokens: OrgTokens{
+					MaxExpiry: Duration(365 * 24 * time.Hour),
+				},
 			},
 
 			Features: Features{
@@ -462,8 +467,6 @@ func DefaultConfig() *Config {
 				Presets:             map[string][]string{},
 			},
 
-			I2P: DefaultI2PConfig(),
-
 			Metrics: Metrics{
 				Enabled: true,
 				Root: MetricsRoot{
@@ -507,7 +510,6 @@ func DefaultConfig() *Config {
 				Cleanup:     MaintenanceCleanup{DiskThreshold: 90, LogRetentionDays: 7},
 				Notify:      MaintenanceNotify{OnEnter: true, OnExit: true},
 			},
-			Tor: DefaultTorConfig(),
 			Pages: Pages{
 				Contact: ContactPage{
 					Enabled: true, Captcha: "simple",
@@ -523,7 +525,21 @@ func DefaultConfig() *Config {
 			},
 			Privacy: defaultPrivacyConfig(),
 		},
+		Maps: Maps{
+			Provider:    "openstreetmap",
+			TileURL:     "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+			Attribution: "© OpenStreetMap contributors",
+			GeocoderURL: "https://nominatim.openstreetmap.org",
+		},
 	}
+	cfg.syncCanonicalFromDatabase()
+	cfg.syncOverlayToServer()
+	cfg.syncTerminalToServer()
+	cfg.syncConfigRootsFromServer()
+	baseline := cloneConfigValue(reflect.ValueOf(cfg).Elem()).Interface().(Config)
+	baseline.snapshot = nil
+	cfg.snapshot = &baseline
+	return cfg
 }
 
 func defaultPrivacyConfig() Privacy {
@@ -531,7 +547,7 @@ func defaultPrivacyConfig() Privacy {
 		Data: PrivacyData{
 			StoredOnServer: true,
 			Sharing: []SharingCondition{
-				{Condition: "analytics", When: "Tracking configured (server.tracking.type set) AND user consents", Data: "Anonymized: page views, browser type, country"},
+				{Condition: "analytics", When: "Tracking configured (analytics.provider set) AND user consents", Data: "Anonymized: page views, browser type, country"},
 				{Condition: "email", When: "SMTP configured for sending emails", Data: "Email address, message content"},
 				{Condition: "user_initiated", When: "User explicitly shares content (social buttons, exports)", Data: "Whatever user chooses to share"},
 			},
@@ -571,7 +587,7 @@ const DefaultBackupDiskThreshold = 90
 func DefaultTorConfig() Tor {
 	return Tor{
 		Enabled:                   true,
-		Expose:                    false,
+		PublishAddress:            false,
 		Binary:                    "",
 		StartupTimeout:            60,
 		UseNetwork:                false,
@@ -595,7 +611,7 @@ func DefaultTorConfig() Tor {
 func DefaultI2PConfig() I2P {
 	return I2P{
 		Enabled:          paths.IsApplicationContainer(),
-		Expose:           false,
+		PublishAddress:   false,
 		Binary:           "",
 		SAMAddress:       "",
 		VirtualPort:      80,

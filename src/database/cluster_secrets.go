@@ -29,36 +29,51 @@ type ClusterSecretsSnapshot struct {
 // ErrClusterSecretConflict reports that a local secret edit lost to a newer
 // cluster version before it could be published.
 func ensureClusterSecretsSchema(ctx context.Context, db *DB) error {
-	if db == nil || db.IsSQLite() || db.Driver() != DriverPostgres {
+	if db == nil || db.IsSQLite() || (db.Driver() != DriverPostgres && db.Driver() != DriverMySQL && db.Driver() != DriverMSSQL) {
 		return nil
 	}
-	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
-		for _, statement := range []string{
-			`CREATE TABLE IF NOT EXISTS srv_secrets (
+	if err := ensureSchema(ctx, db, "cluster secrets", []string{
+		`CREATE TABLE IF NOT EXISTS srv_secrets (
 				key VARCHAR(255) PRIMARY KEY,
 				value_enc TEXT NOT NULL,
 				version BIGINT NOT NULL DEFAULT 1,
 				updated_by VARCHAR(255) NOT NULL DEFAULT '',
 				updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)`,
-			`CREATE TABLE IF NOT EXISTS srv_secrets_meta (
+		`CREATE TABLE IF NOT EXISTS srv_secrets_meta (
 				id INTEGER PRIMARY KEY CHECK (id = 1),
 				version BIGINT NOT NULL DEFAULT 0,
 				updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)`,
-			`CREATE TABLE IF NOT EXISTS srv_secret_revisions (
+		`CREATE TABLE IF NOT EXISTS srv_secret_revisions (
 				key VARCHAR(255) PRIMARY KEY,
 				version BIGINT NOT NULL,
 				updated_by VARCHAR(255) NOT NULL DEFAULT '',
 				updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)`,
-			`INSERT INTO srv_secrets_meta (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING`,
-			`INSERT INTO srv_secret_revisions (key, version, updated_by, updated_at)
-			 SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM srv_secrets AS secrets
-			 WHERE NOT EXISTS (SELECT 1 FROM srv_secret_revisions AS revisions WHERE revisions.key = secrets.key)`,
-		} {
+	}); err != nil {
+		return err
+	}
+	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		seedMeta := `INSERT INTO srv_secrets_meta (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING`
+		seedRevisions := `INSERT INTO srv_secret_revisions (key, version, updated_by, updated_at)
+			SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM srv_secrets AS secrets
+			WHERE NOT EXISTS (SELECT 1 FROM srv_secret_revisions AS revisions WHERE revisions.key = secrets.key)`
+		switch db.Driver() {
+		case DriverMySQL:
+			seedMeta = `INSERT INTO srv_secrets_meta (id, version) VALUES (1, 0) ON DUPLICATE KEY UPDATE id = id`
+			seedRevisions = `INSERT IGNORE INTO srv_secret_revisions (key, version, updated_by, updated_at)
+				SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM srv_secrets AS secrets`
+		case DriverMSSQL:
+			seedMeta = `IF NOT EXISTS (SELECT 1 FROM dbo.srv_secrets_meta WITH (UPDLOCK, HOLDLOCK) WHERE id = 1)
+				INSERT INTO dbo.srv_secrets_meta (id, version) VALUES (1, 0)`
+			seedRevisions = `INSERT INTO dbo.srv_secret_revisions (key, version, updated_by, updated_at)
+				SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM dbo.srv_secrets AS secrets
+				WHERE NOT EXISTS (SELECT 1 FROM dbo.srv_secret_revisions AS revisions WITH (UPDLOCK, HOLDLOCK) WHERE revisions.[key] = secrets.[key])`
+		}
+		for _, statement := range []string{seedMeta, seedRevisions} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("database: create cluster secrets schema: %w", err)
+				return fmt.Errorf("database: initialize cluster secrets schema: %w", err)
 			}
 		}
 		return nil
@@ -323,7 +338,7 @@ func DeleteClusterSecrets(ctx context.Context, db *DB, keys []string, updatedBy 
 	ordered := append([]string(nil), keys...)
 	sort.Strings(ordered)
 	for i, key := range ordered {
-		if strings.TrimSpace(key) != key || key == "" || key == "server.security.encryption_key" || i > 0 && ordered[i-1] == key {
+		if strings.TrimSpace(key) != key || key == "" || key == "security.encryption_key" || i > 0 && ordered[i-1] == key {
 			return 0, errors.New("database: invalid cluster secret deletion")
 		}
 	}
@@ -359,7 +374,7 @@ func DeleteClusterSecret(ctx context.Context, db *DB, key, updatedBy string) (in
 	if err := requireClusterConfigDB(db); err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(key) != key || key == "" || key == "server.security.encryption_key" || strings.TrimSpace(updatedBy) != updatedBy || updatedBy == "" {
+	if strings.TrimSpace(key) != key || key == "" || key == "security.encryption_key" || strings.TrimSpace(updatedBy) != updatedBy || updatedBy == "" {
 		return 0, errors.New("database: invalid cluster secret key")
 	}
 	var version int64
@@ -432,7 +447,7 @@ func updateClusterSecretsWithAgentInstructions(ctx context.Context, db *DB, valu
 	deletes := append([]string(nil), removed...)
 	sort.Strings(deletes)
 	for i, key := range deletes {
-		if strings.TrimSpace(key) != key || key == "" || key == "server.security.encryption_key" || i > 0 && deletes[i-1] == key {
+		if strings.TrimSpace(key) != key || key == "" || key == "security.encryption_key" || i > 0 && deletes[i-1] == key {
 			return 0, errors.New("database: invalid cluster secret removal")
 		}
 		if _, alsoWritten := values[key]; alsoWritten {
@@ -510,7 +525,7 @@ func validateClusterSecrets(values map[string]string, updatedBy string) error {
 		return errors.New("database: invalid cluster secret writer")
 	}
 	for key, value := range values {
-		if strings.TrimSpace(key) != key || key == "" || key == "server.security.encryption_key" || strings.TrimSpace(value) == "" {
+		if strings.TrimSpace(key) != key || key == "" || key == "security.encryption_key" || strings.TrimSpace(value) == "" {
 			return errors.New("database: invalid cluster secret value")
 		}
 	}

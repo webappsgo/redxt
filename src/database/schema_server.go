@@ -7,18 +7,16 @@ import "slices"
 // policy objects from IDEA.md.
 var serverTables = slices.Concat(serverCoreTables, serverDNSTables, serverPXETables)
 
-// serverUpdates is the full server.db additive update list.
-//
-// PART 10 rules for anything added here: every statement must be idempotent,
-// every added column must carry a DEFAULT or be nullable, nothing is ever
-// renamed or dropped, and a comment above each entry names the version that
-// introduced it.
-var serverUpdates = slices.Concat(serverCoreUpdates, serverDNSUpdates, serverPXEUpdates)
-
 // serverCoreTables holds server and instance state. Per the PART 5 "Full
 // Database Schema Summary" rule, everything that describes the running server
 // rather than a user's data lives here.
 var serverCoreTables = []string{
+	`CREATE TABLE IF NOT EXISTS server_state (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`,
+
 	// PART 13: public health request totals persist across restarts; the
 	// hourly table keeps the bounded rolling window used by requests_24h.
 	`CREATE TABLE IF NOT EXISTS health_request_totals (
@@ -206,14 +204,6 @@ var serverCoreTables = []string{
 		source      TEXT NOT NULL DEFAULT 'trusted_proxy'
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_learned_origins_observed ON learned_origins(observed_at)`,
-	// trusted_proxy_scheme stores the last valid scheme reported by a trusted
-	// reverse proxy. The singleton is shared by cluster nodes using a remote DB.
-	`CREATE TABLE IF NOT EXISTS srv_trusted_proxy_scheme (
-		id          INTEGER PRIMARY KEY CHECK (id = 1),
-		scheme      TEXT NOT NULL DEFAULT '',
-		observed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	)`,
-
 	// rate_limits holds the per-identifier sliding-window counters. The
 	// identifier is an IP, a login name, or an API token fingerprint; bucket
 	// names the rule class (read, write, health, login, ...). Shared through
@@ -355,7 +345,7 @@ var serverCoreTables = []string{
 
 	// notification_channels holds the configured outbound notification
 	// transports. credentials holds the channel secret encrypted with
-	// server.security.encryption_key; it is never stored in plaintext and
+	// security.encryption_key; it is never stored in plaintext and
 	// never returned by an API.
 	`CREATE TABLE IF NOT EXISTS notification_channels (
 		id            INTEGER PRIMARY KEY,
@@ -438,33 +428,4 @@ var serverCoreTables = []string{
 		expires_at TIMESTAMP NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
-}
-
-// serverCoreUpdates holds the additive server.db schema changes.
-var serverCoreUpdates = []string{
-	// PART 14 OIDC API-mode binds the browser callback to a native client poll.
-	`ALTER TABLE external_auth_transactions ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE external_auth_transactions ADD COLUMN api_status TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE external_auth_transactions ADD COLUMN api_result TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE external_auth_transactions ADD COLUMN api_code_hash TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE external_auth_transactions ADD COLUMN state_used INTEGER NOT NULL DEFAULT 0`,
-	`CREATE INDEX IF NOT EXISTS idx_external_auth_transactions_request ON external_auth_transactions(request_hash)`,
-	`ALTER TABLE admin_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
-	`ALTER TABLE admin_sessions ADD COLUMN idp_sid TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE admin_sessions ADD COLUMN idp_sub TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE ip_blocks ADD COLUMN block_type TEXT NOT NULL DEFAULT 'temporary'`,
-	`ALTER TABLE ip_blocks ADD COLUMN offense_count INTEGER NOT NULL DEFAULT 0`,
-	// PART 34: expose node identity in cluster listings without rebuilding rows.
-	`ALTER TABLE cluster_nodes ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE cluster_nodes ADD COLUMN public_url TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE cluster_nodes ADD COLUMN uptime_seconds INTEGER NOT NULL DEFAULT 0`,
-	`ALTER TABLE cluster_nodes ADD COLUMN system_info TEXT NOT NULL DEFAULT '{}'`,
-	`ALTER TABLE cluster_nodes ADD COLUMN database_info TEXT NOT NULL DEFAULT '{}'`,
-	`ALTER TABLE cluster_nodes ADD COLUMN tor_info TEXT NOT NULL DEFAULT '{}'`,
-	`ALTER TABLE cluster_nodes ADD COLUMN telemetry_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`,
-	// PART 8: preserve the earlier observed-origin columns while adding the
-	// canonical host, scheme, and source fields without rebuilding the table.
-	`ALTER TABLE learned_origins ADD COLUMN host TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE learned_origins ADD COLUMN scheme TEXT NOT NULL DEFAULT 'https'`,
-	`ALTER TABLE learned_origins ADD COLUMN source TEXT NOT NULL DEFAULT 'trusted_proxy'`,
 }

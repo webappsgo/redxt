@@ -31,6 +31,3 @@ var serverPXETables = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_boot_asset_audit_asset_time ON boot_asset_audit(asset_id, created_at DESC)`,
 }
-
-// serverPXEUpdates contains add-only changes introduced in daily-422-g3ce0ca61979a.
-var serverPXEUpdates = []string{}

@@ -57,6 +57,35 @@ func ParseSchedule(expr string) (*schedule, error) {
 	}
 }
 
+// TaskDeadline returns PART 19's run deadline: half the gap between
+// consecutive runs, bounded to 10 seconds through 1 hour.
+func TaskDeadline(expr string, loc *time.Location) (time.Duration, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	parsed, err := ParseSchedule(expr)
+	if err != nil {
+		return 0, err
+	}
+	now := time.Now().In(loc)
+	first, err := parsed.Next(now, loc)
+	if err != nil {
+		return 0, err
+	}
+	second, err := parsed.Next(first, loc)
+	if err != nil {
+		return 0, err
+	}
+	deadline := second.Sub(first) / 2
+	if deadline < 10*time.Second {
+		deadline = 10 * time.Second
+	}
+	if deadline > time.Hour {
+		deadline = time.Hour
+	}
+	return deadline, nil
+}
+
 func parseCron(expr string) (*schedule, error) {
 	fields := strings.Fields(expr)
 	if len(fields) != 5 {

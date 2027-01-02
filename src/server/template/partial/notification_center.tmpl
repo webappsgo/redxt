@@ -11,7 +11,7 @@
     <p>{{t "notifications.clear_confirm_body"}}</p>
     <div class="notification-center-actions">
       <form method="post" action="{{.NotificationCenter.ClearURL}}">
-        <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+        {{csrfField .NotificationCenter.CSRF}}
         <button type="submit" class="button-danger">{{t "notifications.clear_all"}}</button>
       </form>
       <a class="button" href="{{.NotificationCenter.ListURL}}">{{t "common.cancel"}}</a>
@@ -21,7 +21,7 @@
   <div class="notification-center-actions">
     {{if gt .NotificationCenter.UnreadCount 0}}
     <form method="post" action="{{.NotificationCenter.ReadAllURL}}">
-      <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+      {{csrfField .NotificationCenter.CSRF}}
       <button type="submit">{{t "notifications.mark_all_read"}}</button>
     </form>
     {{end}}
@@ -43,7 +43,7 @@
       </div>
       {{if and (not .Read) .MarkReadURL}}
       <form method="post" action="{{.MarkReadURL}}" class="notification-read-form">
-        <input type="hidden" name="csrf_token" value="{{$.NotificationCenter.CSRF}}">
+        {{csrfField $.NotificationCenter.CSRF}}
         <button type="submit">{{t "notifications.mark_read"}}</button>
       </form>
       {{end}}
@@ -59,7 +59,7 @@
   <h2 id="clear-notifications-title">{{t "notifications.clear_confirm_title"}}</h2>
   <p>{{t "notifications.clear_confirm_body"}}</p>
   <form method="post" action="{{.NotificationCenter.ClearURL}}">
-    <input type="hidden" name="csrf_token" value="{{.NotificationCenter.CSRF}}">
+    {{csrfField .NotificationCenter.CSRF}}
     <button type="submit" class="button-danger">{{t "notifications.clear_all"}}</button>
   </form>
 </dialog>

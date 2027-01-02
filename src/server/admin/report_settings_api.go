@@ -32,6 +32,7 @@ type browserCSPReportsSettings struct {
 
 type browserReportHeadersSettings struct {
 	ServerTimingInDebugOnly bool    `json:"server_timing_in_debug_only"`
+	HonorGPC                bool    `json:"honor_gpc"`
 	NELEnabled              bool    `json:"nel_enabled"`
 	NELMaxAgeSeconds        int     `json:"nel_max_age_seconds"`
 	NELIncludeSubdomains    bool    `json:"nel_include_subdomains"`
@@ -60,6 +61,7 @@ type browserCSPReportsUpdate struct {
 
 type browserReportHeadersUpdate struct {
 	ServerTimingInDebugOnly *bool    `json:"server_timing_in_debug_only"`
+	HonorGPC                *bool    `json:"honor_gpc"`
 	NELEnabled              *bool    `json:"nel_enabled"`
 	NELMaxAgeSeconds        *int     `json:"nel_max_age_seconds"`
 	NELIncludeSubdomains    *bool    `json:"nel_include_subdomains"`
@@ -125,7 +127,7 @@ func (h *Handler) browserReportSettings() browserReportSettingsView {
 	return browserReportSettingsView{Web: browserReportWebSettings{
 		Reports: browserReportsSettings{RateLimitPerMinute: h.config.Web.Reports.RateLimitPerMinute, RateLimitPerIPBurst: h.config.Web.Reports.RateLimitPerIPBurst},
 		CSP:     browserCSPReportsSettings{ReportsEnabled: h.config.Web.CSP.ReportsEnabled, ReportsSampleRate: h.config.Web.CSP.ReportsSampleRate},
-		Headers: browserReportHeadersSettings{ServerTimingInDebugOnly: h.config.Web.Headers.ServerTimingInDebugOnly, NELEnabled: h.config.Web.Headers.NELEnabled, NELMaxAgeSeconds: h.config.Web.Headers.NELMaxAgeSeconds, NELIncludeSubdomains: h.config.Web.Headers.NELIncludeSubdomains, NELSampleRate: h.config.Web.Headers.NELSampleRate},
+		Headers: browserReportHeadersSettings{ServerTimingInDebugOnly: h.config.Web.Headers.ServerTimingInDebugOnly, HonorGPC: h.config.Web.Headers.HonorGPC, NELEnabled: h.config.Web.Headers.NELEnabled, NELMaxAgeSeconds: h.config.Web.Headers.NELMaxAgeSeconds, NELIncludeSubdomains: h.config.Web.Headers.NELIncludeSubdomains, NELSampleRate: h.config.Web.Headers.NELSampleRate},
 	}}
 }
 
@@ -175,6 +177,9 @@ func (h *Handler) applyBrowserReportSettings(update browserReportSettingsUpdate)
 	if headers := update.Web.Headers; headers != nil {
 		if headers.ServerTimingInDebugOnly != nil {
 			h.config.Web.Headers.ServerTimingInDebugOnly = *headers.ServerTimingInDebugOnly
+		}
+		if headers.HonorGPC != nil {
+			h.config.Web.Headers.HonorGPC = *headers.HonorGPC
 		}
 		if headers.NELEnabled != nil {
 			h.config.Web.Headers.NELEnabled = *headers.NELEnabled

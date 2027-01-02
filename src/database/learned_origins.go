@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,7 +32,7 @@ func WriteLearnedOrigin(ctx context.Context, db *DB, rawHost, rawScheme string, 
 	if scheme == "" {
 		return errors.New("database: learned origin scheme must be http or https")
 	}
-	host, normalizedScheme, ok := normalizeLegacyLearnedOrigin(scheme + "://" + strings.TrimSpace(rawHost))
+	host, normalizedScheme, ok := normalizeLearnedOrigin(scheme + "://" + strings.TrimSpace(rawHost))
 	if !ok || normalizedScheme != scheme {
 		return errors.New("database: learned origin host is invalid")
 	}
@@ -39,24 +42,8 @@ func WriteLearnedOrigin(ctx context.Context, db *DB, rawHost, rawScheme string, 
 	now = now.UTC()
 	ctx, cancel := withTimeout(ctx, TimeoutWrite)
 	defer cancel()
-	columns, err := legacyTOTPColumns(ctx, db, "learned_origins")
-	if err != nil {
-		return fmt.Errorf("database: inspect learned origins: %w", err)
-	}
-	legacy, timestamp := false, false
-	for _, column := range columns {
-		if strings.EqualFold(column.name, "origin") {
-			legacy = true
-		}
-		if strings.EqualFold(column.name, "observed_at") {
-			timestamp = strings.Contains(strings.ToUpper(column.typeName), "TIMESTAMP")
-		}
-	}
-	if legacy {
-		return writeLegacyLearnedOrigin(ctx, db, host, scheme, now, timestamp)
-	}
 	epoch := now.Unix()
-	_, err = ExecContext(ctx, db, TimeoutWrite, `
+	_, err := ExecContext(ctx, db, TimeoutWrite, `
 		INSERT INTO learned_origins (host, scheme, first_seen, observed_at, source)
 		VALUES (?, ?, ?, ?, 'trusted_proxy')
 		ON CONFLICT (host) DO UPDATE SET
@@ -70,67 +57,15 @@ func WriteLearnedOrigin(ctx context.Context, db *DB, rawHost, rawScheme string, 
 	return nil
 }
 
-func writeLegacyLearnedOrigin(ctx context.Context, db *DB, host, scheme string, now time.Time, timestamp bool) error {
-	var stamp any = now.Unix()
-	var cutoff any = now.Add(-time.Minute).Unix()
-	if timestamp {
-		stamp = now
-		cutoff = now.Add(-time.Minute)
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("database: begin legacy learned-origin write: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	result, err := tx.ExecContext(ctx, `UPDATE learned_origins SET scheme = ?, observed_at = ?, source = 'trusted_proxy'
-		WHERE host = ? AND (observed_at <= ? OR scheme <> ?)`, scheme, stamp, host, cutoff, scheme)
-	if err != nil {
-		return fmt.Errorf("database: update legacy learned origin: %w", err)
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("database: count legacy learned-origin updates: %w", err)
-	}
-	if changed == 0 {
-		var first any = now.Unix()
-		if timestamp {
-			first = now
-		}
-		origin := scheme + "://" + host
-		if _, err := tx.ExecContext(ctx, `INSERT INTO learned_origins
-			(origin, host, scheme, first_seen, observed_at, source)
-			VALUES (?, ?, ?, ?, ?, 'trusted_proxy')`, origin, host, scheme, first, stamp); err != nil {
-			return fmt.Errorf("database: insert legacy learned origin: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("database: commit legacy learned-origin write: %w", err)
-	}
-	return nil
-}
-
 // ReadLearnedOriginEntries returns trusted-proxy hosts and schemes observed within retention.
 func ReadLearnedOriginEntries(ctx context.Context, db *DB, now time.Time) ([]LearnedOrigin, error) {
 	if db == nil {
 		return nil, errors.New("database: learned origins: nil server database")
 	}
-	columns, err := legacyTOTPColumns(ctx, db, "learned_origins")
-	if err != nil {
-		return nil, fmt.Errorf("database: inspect learned origins: %w", err)
-	}
-	timestamp := false
-	for _, column := range columns {
-		if strings.EqualFold(column.name, "observed_at") {
-			timestamp = strings.Contains(strings.ToUpper(column.typeName), "TIMESTAMP")
-		}
-	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	cutoff := any(now.Add(-learnedOriginRetention).Unix())
-	if timestamp {
-		cutoff = now.Add(-learnedOriginRetention).UTC()
-	}
+	cutoff := now.Add(-learnedOriginRetention).Unix()
 	rows, cancel, err := QueryContext(ctx, db, TimeoutSimple,
 		`SELECT host, scheme FROM learned_origins WHERE host IS NOT NULL AND host <> '' AND observed_at >= ? ORDER BY host`, cutoff)
 	if err != nil {
@@ -198,48 +133,23 @@ func CleanupLearnedOrigins(ctx context.Context, db *DB, now time.Time) error {
 	if db == nil {
 		return errors.New("database: learned origins cleanup: nil server database")
 	}
-	columns, err := legacyTOTPColumns(ctx, db, "learned_origins")
-	if err != nil {
-		return fmt.Errorf("database: inspect learned origins: %w", err)
-	}
-	legacy, timestamp := false, false
-	for _, column := range columns {
-		if strings.EqualFold(column.name, "origin") {
-			legacy = true
-		}
-		if strings.EqualFold(column.name, "observed_at") {
-			timestamp = strings.Contains(strings.ToUpper(column.typeName), "TIMESTAMP")
-		}
-	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	cutoff := any(now.Add(-learnedOriginRetention).Unix())
-	if timestamp {
-		cutoff = now.Add(-learnedOriginRetention).UTC()
-	}
+	cutoff := now.Add(-learnedOriginRetention).Unix()
 	ctx, cancel := withTimeout(ctx, TimeoutWrite)
 	defer cancel()
 	if _, err := ExecContext(ctx, db, TimeoutWrite, `DELETE FROM learned_origins WHERE observed_at < ?`, cutoff); err != nil {
 		return fmt.Errorf("database: expire learned origins: %w", err)
 	}
-	key := "host"
-	if legacy {
-		key = "origin"
-	}
-	query := `DELETE FROM learned_origins WHERE ` + key + ` IN (
-		SELECT ` + key + ` FROM learned_origins ORDER BY observed_at DESC OFFSET 1000)`
+	query := `DELETE FROM learned_origins WHERE host IN (
+		SELECT host FROM learned_origins ORDER BY observed_at DESC OFFSET 1000)`
 	if db.Driver() == DriverSQLite || db.Driver() == DriverLibSQL {
-		query = `DELETE FROM learned_origins WHERE ` + key + ` IN (
-			SELECT ` + key + ` FROM learned_origins ORDER BY observed_at DESC LIMIT -1 OFFSET 1000)`
+		query = `DELETE FROM learned_origins WHERE host IN (
+			SELECT host FROM learned_origins ORDER BY observed_at DESC LIMIT -1 OFFSET 1000)`
 	}
 	if _, err := ExecContext(ctx, db, TimeoutWrite, query); err != nil {
 		return fmt.Errorf("database: cap learned origins: %w", err)
-	}
-	if _, err := ExecContext(ctx, db, TimeoutWrite, `DELETE FROM srv_trusted_proxy_scheme
-		WHERE id = 1 AND NOT EXISTS (
-			SELECT 1 FROM learned_origins WHERE host IS NOT NULL AND host <> '')`); err != nil {
-		return fmt.Errorf("database: clear unassociated legacy proxy scheme: %w", err)
 	}
 	return nil
 }
@@ -257,4 +167,43 @@ func latestLearnedOriginScheme(ctx context.Context, db *DB) (string, error) {
 		return "", fmt.Errorf("database: read latest learned-origin scheme: %w", err)
 	}
 	return normalizeTrustedProxyScheme(scheme), nil
+}
+func normalizeLearnedOrigin(raw string) (string, string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
+		return "", "", false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", "", false
+		}
+		for _, char := range label {
+			valid := char == '-' || char >= 'a' && char <= 'z' || char >= '0' && char <= '9'
+			if !valid {
+				return "", "", false
+			}
+		}
+	}
+	port := u.Port()
+	if port != "" {
+		value, err := strconv.Atoi(port)
+		if err != nil || value < 1 || value > 65535 {
+			return "", "", false
+		}
+		if scheme == "http" && value == 80 || scheme == "https" && value == 443 {
+			port = ""
+		}
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return host, scheme, true
 }

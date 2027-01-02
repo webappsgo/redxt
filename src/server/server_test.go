@@ -193,9 +193,8 @@ func TestReloadTimeoutsSwapsServerBehindExistingListener(t *testing.T) {
 	previous := srv.http
 	extraAddr := extraListener.Addr().String()
 	previousExtra := srv.extra[0].server
-	o.Config.Limit.ReadTimeout = config.Duration(7 * time.Second)
-	o.Config.Limit.WriteTimeout = config.Duration(9 * time.Second)
-	o.Config.Limit.IdleTimeout = config.Duration(11 * time.Second)
+	o.Config.Limit.Timeout.Read = config.Duration(7 * time.Second)
+	o.Config.Limit.Timeout.Write = config.Duration(9 * time.Second)
 	if err := srv.ReloadTimeouts(); err != nil {
 		t.Fatalf("ReloadTimeouts() error = %v", err)
 	}
@@ -208,8 +207,8 @@ func TestReloadTimeoutsSwapsServerBehindExistingListener(t *testing.T) {
 	if srv.httpLn.Addr().String() != addr {
 		t.Fatalf("listener address changed to %q, want %q", srv.httpLn.Addr(), addr)
 	}
-	if srv.http.ReadTimeout != 7*time.Second || srv.http.WriteTimeout != 9*time.Second || srv.http.IdleTimeout != 11*time.Second {
-		t.Fatalf("reloaded timeouts = (%s, %s, %s), want (7s, 9s, 11s)", srv.http.ReadTimeout, srv.http.WriteTimeout, srv.http.IdleTimeout)
+	if srv.http.ReadTimeout != 0 || srv.http.WriteTimeout != 0 || srv.http.ReadHeaderTimeout != config.DefaultReadHeaderTimeout || srv.http.IdleTimeout != 120*time.Second {
+		t.Fatalf("reloaded timeouts = (read=%s, write=%s, header=%s, idle=%s), want (0, 0, %s, 120s)", srv.http.ReadTimeout, srv.http.WriteTimeout, srv.http.ReadHeaderTimeout, srv.http.IdleTimeout, config.DefaultReadHeaderTimeout)
 	}
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()

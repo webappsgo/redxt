@@ -49,7 +49,7 @@
 <section class="section-card" aria-labelledby="user-agent-assignments-heading">
   <h2 id="user-agent-assignments-heading">{{t "user_agents.assignments"}}</h2>
   <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <div class="form-group"><label for="agent-name">{{t "admin_agents.name"}}</label><input class="form-input" id="agent-name" name="name" maxlength="100" value="{{.Data.Form.Name}}" required></div>
     <div class="form-group"><label for="agent-tags">{{t "admin_agents.tags"}}</label><input class="form-input" id="agent-tags" name="tags" maxlength="2048" value="{{.Data.Form.Tags}}"></div>
     <div class="form-group"><label for="agent-zone-scope">{{t "user_agents.zone_scope"}}</label><select class="form-input" id="agent-zone-scope" name="zone_scope"><option value="all"{{if eq .Data.Form.ZoneScope "all"}} selected{{end}}>{{t "user_agents.scope_all"}}</option><option value="selected"{{if eq .Data.Form.ZoneScope "selected"}} selected{{end}}>{{t "user_agents.scope_selected"}}</option></select></div>
@@ -60,8 +60,8 @@
 </section>
 <section class="section-card" aria-labelledby="user-agent-token-actions-heading">
   <h2 id="user-agent-token-actions-heading">{{t "admin_agents.actions"}}</h2>
-  <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}/token"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="btn" type="submit">{{t "admin_agents.regenerate"}}</button></form>
-  <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><label class="check-row"><input type="checkbox" name="confirm" value="1" required> {{t "user_agents.confirm_remove"}}</label><button class="btn btn-danger" type="submit">{{t "common.delete"}}</button></form>
+  <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}/token">{{csrfField .CSRF}}<button class="btn" type="submit">{{t "admin_agents.regenerate"}}</button></form>
+  <form method="post" action="{{.Base}}/users/agents/{{.Data.Agent.ID}}/delete">{{csrfField .CSRF}}<label class="check-row"><input type="checkbox" name="confirm" value="1" required> {{t "user_agents.confirm_remove"}}</label><button class="btn btn-danger" type="submit">{{t "common.delete"}}</button></form>
 </section>
 {{else}}
 <header class="page-header">
@@ -81,7 +81,7 @@
 <section class="section-card" id="create-user-agent" aria-labelledby="create-user-agent-heading">
   <h2 id="create-user-agent-heading">{{t "user_agents.create"}}</h2>
   <form method="post" action="{{.Base}}/users/agents">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <div class="form-group"><label for="new-agent-name">{{t "admin_agents.name_optional"}}</label><input class="form-input" id="new-agent-name" name="name" maxlength="100" value="{{.Data.Form.Name}}"></div>
     <div class="form-group"><label for="new-agent-tags">{{t "admin_agents.tags"}}</label><input class="form-input" id="new-agent-tags" name="tags" maxlength="2048" value="{{.Data.Form.Tags}}"></div>
     <div class="form-group"><label for="new-agent-zone-scope">{{t "user_agents.zone_scope"}}</label><select class="form-input" id="new-agent-zone-scope" name="zone_scope"><option value="all"{{if eq .Data.Form.ZoneScope "all"}} selected{{end}}>{{t "user_agents.scope_all"}}</option><option value="selected"{{if eq .Data.Form.ZoneScope "selected"}} selected{{end}}>{{t "user_agents.scope_selected"}}</option></select></div>

@@ -83,10 +83,10 @@ func BuildAutodiscovery(o Options, r *http.Request) Autodiscovery {
 
 	if o.OverlayAddresses != nil {
 		onion, i2p := o.OverlayAddresses()
-		if o.Config.Server.Tor.Expose && onion != "" {
+		if o.Config.Server.Tor.PublishAddress && onion != "" {
 			doc.Onion = onion
 		}
-		if o.Config.Server.I2P.Expose && i2p != "" {
+		if o.Config.Server.I2P.PublishAddress && i2p != "" {
 			doc.I2P = i2p
 		}
 	}

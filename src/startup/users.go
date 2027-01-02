@@ -122,15 +122,16 @@ func (s *Server) openUsers(adminSvc *admin.Service) (*handler.Handler, error) {
 	}
 
 	return handler.New(handler.Options{
-		CacheDir:     s.Paths.Cache,
-		DataDir:      s.Paths.Data,
-		CVE:          s.CVE,
-		Service:      svc,
-		Config:       s.Config,
-		Templates:    pages,
-		URLVars:      s.URLVars,
-		ClientIP:     middleware.ClientIPFunc(s.URLVars),
-		AdminService: adminSvc,
+		CacheDir:        s.Paths.Cache,
+		DataDir:         s.Paths.Data,
+		CVE:             s.CVE,
+		Service:         svc,
+		Config:          s.Config,
+		Templates:       pages,
+		URLVars:         s.URLVars,
+		ClientIP:        middleware.ClientIPFunc(s.URLVars),
+		TransferLimiter: s.transferLimiter,
+		AdminService:    adminSvc,
 		IsHTTPS: func(req *http.Request) bool {
 			proto, _, _ := s.URLVars.URLVars(req)
 			return proto == urlvars.ProtoHTTPS

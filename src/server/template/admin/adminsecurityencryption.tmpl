@@ -4,7 +4,7 @@
 <section class="admin-card">
   <h2>{{t "admin_security.rotate_encryption_key"}}</h2>
   <form method="post" action="{{.Base}}/security/encryption/rotate" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin_security.administrator_password"}} <input name="password" type="password" autocomplete="current-password" required></label>
     <label>{{t "admin_security.rotate_secret_confirmation"}} <input name="confirm" autocomplete="off" required></label>
     <label>{{t "admin_security.reason_length"}} <input name="reason" minlength="10" maxlength="500" required></label>

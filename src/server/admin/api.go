@@ -25,6 +25,7 @@ import (
 	"github.com/webappsgo/redxt/src/server/model"
 	serverstore "github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/ssl"
+	"github.com/webappsgo/redxt/src/swagger"
 	"github.com/webappsgo/redxt/src/user"
 )
 
@@ -100,6 +101,9 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 		}
 		mu.Lock()
 		if mounted == nil || mountedBase != base || mountedTokenHash != tokenHash {
+			if mounted != nil && mountedBase != base {
+				h.routeRegistry.RemovePrefix(mountedBase)
+			}
 			mountedBase, mountedTokenHash = base, tokenHash
 			mounted = h.apiForBase(tlsManager, base, tokenHash)
 		}
@@ -110,7 +114,31 @@ func (h *Handler) API(tlsManager *ssl.Manager) http.Handler {
 }
 
 func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash string) http.Handler {
-	mux := http.NewServeMux()
+	mux := h.routeRegistry.Fork(http.NewServeMux(), nil, "api")
+	operations := h.apiOperations
+	if operations == nil {
+		operations = swagger.NewRegistry()
+		if err := swagger.RegisterServerOperations(operations, h.regularUsers != nil, h.config.Server.Orgs.Enabled); err != nil {
+			panic(err)
+		}
+	}
+	mux.SetOperationLookup(func(routePath string) []swagger.Operation {
+		adminSegment := strings.TrimPrefix(h.config.AdminBasePath(), "/server/")
+		matched := make([]swagger.Operation, 0)
+		for _, operation := range operations.Operations() {
+			if operation.Scope != swagger.ScopeAPI {
+				continue
+			}
+			fullPath := strings.ReplaceAll(operation.FullPath(h.config.APIBasePath()), "{admin_path}", adminSegment)
+			if !adminRoutePatternMatches(routePath, fullPath) {
+				continue
+			}
+			operation.Scope = swagger.ScopeRoot
+			operation.Path = fullPath
+			matched = append(matched, operation)
+		}
+		return matched
+	})
 	mux.HandleFunc(h.config.APIBasePath()+"/server/cluster/identity", h.apiClusterIdentity)
 	mux.HandleFunc(base+"/setup", h.apiSetup)
 	mux.HandleFunc(base+"/setup/verify", h.apiSetup)
@@ -145,8 +173,8 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 	mux.HandleFunc(base+"/logs/test-format", func(w http.ResponseWriter, r *http.Request) {
 		h.testLogFormat(w, r)
 	})
-	mux.HandleFunc("GET "+base+"/logs/{type}/export", h.apiLogExport)
-	mux.HandleFunc("GET "+base+"/logs/security/fail2ban", h.apiFail2ban)
+	mux.Handle("GET "+base+"/logs/{type}/export", h.routeHandler("download", http.HandlerFunc(h.apiLogExport)))
+	mux.Handle("GET "+base+"/logs/security/fail2ban", h.routeHandler("download", http.HandlerFunc(h.apiFail2ban)))
 	mux.HandleFunc(base+"/updates", func(w http.ResponseWriter, r *http.Request) {
 		h.apiUpdateSettings(w, r, operatorTokenHash)
 	})
@@ -164,20 +192,29 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 	mux.HandleFunc(base+"/network/tor/restart", h.apiTorRestart)
 	mux.HandleFunc(base+"/network/tor/vanity", h.apiTorVanity)
 	mux.HandleFunc(base+"/network/tor/vanity/apply", h.apiTorVanityApply)
-	mux.HandleFunc(base+"/network/tor/import", h.apiTorImport)
+	mux.Handle("POST "+base+"/network/tor/import", h.routeHandler("upload", http.HandlerFunc(h.apiTorImport)))
 	mux.HandleFunc(base+"/network/i2p", h.apiI2P)
 	mux.HandleFunc(base+"/network/i2p/validate", h.apiI2PValidate)
 	mux.HandleFunc(base+"/network/i2p/regenerate", h.apiI2PRegenerate)
 	mux.HandleFunc(base+"/network/i2p/restart", h.apiI2PRestart)
-	mux.HandleFunc(base+"/boot-assets", h.apiBootAssets)
+	mux.Handle("GET "+base+"/boot-assets", h.routeHandler("", http.HandlerFunc(h.apiBootAssets)))
+	mux.Handle("POST "+base+"/boot-assets", h.routeHandler("upload", http.HandlerFunc(h.apiBootAssets)))
 	mux.HandleFunc(base+"/boot-assets/import", h.apiImportBootAsset)
-	mux.HandleFunc(base+"/boot-assets/{asset_id}/content", h.apiBootAssetContent)
+	mux.Handle("GET "+base+"/boot-assets/{asset_id}/content", h.routeHandler("download", http.HandlerFunc(h.apiBootAssetContent)))
 	mux.HandleFunc(base+"/boot-assets/{asset_id}", h.apiBootAsset)
 	mux.HandleFunc(base+"/tftp/access", h.apiTFTPAccess)
 	mux.HandleFunc(base+"/dns/conditional-forwards", h.apiDNSConditionalForwarders)
+	mux.HandleFunc(base+"/dns/dnstap", h.apiDNSDnstapSettings)
 	mux.HandleFunc(base+"/dns/client-groups", h.apiDNSClientGroups)
 	mux.HandleFunc(base+"/dns/client-credentials", h.apiDNSClientCredentials)
 	mux.HandleFunc(base+"/dns/client-credentials/", h.apiDNSClientCredential)
+	mux.HandleFunc("GET "+base+"/scheduler", h.apiScheduler)
+	mux.HandleFunc("GET "+base+"/scheduler/{id}", h.apiScheduler)
+	mux.HandleFunc("PATCH "+base+"/scheduler/{id}", h.apiScheduler)
+	mux.HandleFunc("GET "+base+"/scheduler/{id}/history", h.apiScheduler)
+	mux.HandleFunc("POST "+base+"/scheduler/{id}/run", h.apiScheduler)
+	mux.HandleFunc("POST "+base+"/scheduler/{id}/enable", h.apiScheduler)
+	mux.HandleFunc("POST "+base+"/scheduler/{id}/disable", h.apiScheduler)
 	mux.HandleFunc(base+"/branding", h.apiBranding)
 	mux.HandleFunc(base+"/url/settings", h.apiURLSettings)
 	mux.HandleFunc(base+"/announcements", h.apiAnnouncements)
@@ -189,6 +226,7 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 			h.apiPage(w, r)
 		})
 	}
+	mux.HandleFunc("DELETE "+base+"/pages/{page}", h.apiPage)
 	mux.HandleFunc(base+"/pages/{page}/preview", h.apiPagePreview)
 	mux.HandleFunc(base+"/web", h.apiWebSettings)
 	mux.HandleFunc(base+"/web/robots", h.apiWebRobots)
@@ -209,12 +247,13 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 	mux.HandleFunc(base+"/agents/heartbeat", h.apiHeartbeatAdminAgent)
 	mux.HandleFunc(base+"/agents/report", h.apiReportAdminAgent)
 	mux.HandleFunc(base+"/agents/policy", h.apiAgentPolicy)
-	mux.HandleFunc(base+"/nodes/api-key", h.apiClusterAPIKey)
+	mux.HandleFunc("PUT "+base+"/nodes/api-key", h.apiClusterAPIKey)
+	mux.HandleFunc("DELETE "+base+"/nodes/api-key", h.apiClusterAPIKey)
 	mux.HandleFunc(base+"/nodes", h.apiClusterNodes)
 	mux.HandleFunc(base+"/nodes/{node}", h.apiClusterNodeDetail)
 	mux.HandleFunc(base+"/nodes/settings", h.apiClusterNodeSettings)
 	mux.HandleFunc(base+"/nodes/tokens", h.apiClusterJoinTokens)
-	mux.HandleFunc(base+"/nodes/join", h.apiClusterJoin)
+	mux.HandleFunc("POST "+base+"/nodes/join", h.apiClusterJoin)
 	mux.HandleFunc(base+"/security/locked-accounts", h.apiLockedAccounts)
 	mux.HandleFunc(base+"/security/locked-accounts/{kind}/{id}", h.apiUnlockAccount)
 	mux.HandleFunc(base+"/security/settings", h.apiSecuritySettings)
@@ -223,7 +262,7 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 	mux.HandleFunc(base+"/security/auth/{kind}/providers", h.apiExternalAuthProviders)
 	mux.HandleFunc("POST "+base+"/security/auth/ldap/providers/{provider}/test", h.apiTestLDAPProvider)
 	mux.HandleFunc(base+"/security/auth/{kind}/providers/{provider}", h.apiExternalAuthProvider)
-	mux.HandleFunc(base+"/security/auth/saml/providers/{provider}/certificate", h.apiSAMLProviderCertificate)
+	mux.Handle("POST "+base+"/security/auth/saml/providers/{provider}/certificate", h.routeHandler("upload", http.HandlerFunc(h.apiSAMLProviderCertificate)))
 	mux.HandleFunc(base+"/security/policy", h.apiSecurityPolicy)
 	mux.HandleFunc(base+"/security/blocked-ips", h.apiBlockedIPs)
 	mux.HandleFunc(base+"/security/blocked-ips/", h.apiBlockedIPs)
@@ -603,7 +642,7 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 			h.apiTestBackup(w, r)
 		}
 	})
-	mux.HandleFunc(base+"/backup/{id}/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET "+base+"/backup/{id}/download", h.routeHandler("download", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			_ = apierror.SendErrorCode(w, apierror.CodeMethodNotAllowed)
@@ -612,7 +651,7 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 		if _, ok := h.authorizeAdminAPI(w, r, operatorTokenHash); ok {
 			h.apiDownloadBackup(w, r)
 		}
-	})
+	})))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, base+"/") {
 			parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, base+"/"), "/"), "/")
@@ -690,6 +729,35 @@ func (h *Handler) apiForBase(tlsManager *ssl.Manager, base, operatorTokenHash st
 		_, ok := h.authorizeAdminAPI(w, r, operatorTokenHash)
 		return ok
 	}))
+}
+
+func adminRoutePatternMatches(routePattern, operationPath string) bool {
+	if routePattern == "/" {
+		return false
+	}
+	if strings.HasSuffix(routePattern, "/") {
+		prefix := strings.TrimSuffix(routePattern, "/")
+		return prefix != "" && strings.HasPrefix(operationPath, prefix+"/")
+	}
+	routeParts := strings.Split(strings.Trim(routePattern, "/"), "/")
+	operationParts := strings.Split(strings.Trim(operationPath, "/"), "/")
+	if len(routeParts) != len(operationParts) {
+		return false
+	}
+	for index, part := range routeParts {
+		routeParam := strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}")
+		operationParam := strings.HasPrefix(operationParts[index], "{") && strings.HasSuffix(operationParts[index], "}")
+		if routeParam && operationParam {
+			continue
+		}
+		if routeParam || operationParam {
+			return false
+		}
+		if part != operationParts[index] {
+			return false
+		}
+	}
+	return true
 }
 
 type apiBackupCreate struct {

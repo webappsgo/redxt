@@ -8,7 +8,7 @@
   <p><a href="{{.Base}}/security/blocked-ips/export">{{t "admin.blocked_ips.download_csv"}}</a> · <a href="{{.Base}}/security/blocked-ips/export?format=json">{{t "admin.blocked_ips.download_json"}}</a></p>
   {{if .Data.Blocks}}
   <form method="post" action="{{.Base}}/security/blocked-ips/bulk">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="action" value="unblock">
+    {{csrfField .CSRF}}<input type="hidden" name="action" value="unblock">
     {{range .Data.Blocks}}<article class="admin-card">
       <label><input type="checkbox" name="ip" value="{{.PathIP}}"> {{t "admin.blocked_ips.select"}}</label>
       <h3><a href="{{$.Base}}/security/blocked-ips/{{.PathIP}}"><code class="blocklist-value">{{.CIDR}}</code></a></h3>
@@ -21,7 +21,7 @@
 <section class="admin-panel" aria-labelledby="blocked-add-title">
   <h2 id="blocked-add-title">{{t "admin.blocked_ips.add_block"}}</h2>
   <form method="post" action="{{.Base}}/security/blocked-ips" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin.blocked_ips.ip_or_cidr"}}<input name="ip" maxlength="128" autocomplete="off" required></label>
     <label>{{t "admin.blocked_ips.reason"}}<input name="reason" maxlength="500"></label>
     <label>{{t "admin.blocked_ips.duration_help"}}<input name="duration" placeholder="1h" pattern="[0-9]+[mhd]"></label>
@@ -31,6 +31,6 @@
 <section class="admin-panel" aria-labelledby="blocked-history-title">
   <h2 id="blocked-history-title">{{t "admin.blocked_ips.history_title"}}</h2>
   {{range .Data.History}}<article class="admin-card"><h3><code class="blocklist-value">{{.CIDR}}</code></h3><p>{{if eq .HistoryStatus "released"}}{{tf "admin.blocked_ips.history_released_by" "name" .HistoryReleasedBy}}{{else}}{{t "admin.blocked_ips.history_expired_at"}}{{end}}{{if .HistoryAt.Display}} <time datetime="{{.HistoryAt.RFC3339}}">{{.HistoryAt.Display}}</time>{{end}}</p><p>{{if eq .Type "temporary"}}{{t "admin.blocked_ips.type_temporary"}}{{else if eq .Type "permanent"}}{{t "admin.blocked_ips.type_permanent"}}{{else}}{{.Type}}{{end}} · {{.Reason}} · {{.OffenseCountDisplay}} {{t "admin.blocked_ips.offenses"}}</p></article>{{else}}<p>{{t "admin.blocked_ips.no_history"}}</p>{{end}}
-  <form method="post" action="{{.Base}}/security/blocked-ips/expired/delete"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">{{t "admin.blocked_ips.purge_expired"}}</button></form>
+  <form method="post" action="{{.Base}}/security/blocked-ips/expired/delete">{{csrfField .CSRF}}<button type="submit">{{t "admin.blocked_ips.purge_expired"}}</button></form>
 </section>
 {{end}}

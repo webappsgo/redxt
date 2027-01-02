@@ -51,6 +51,7 @@ import (
 	"github.com/webappsgo/redxt/src/server/template"
 	userservice "github.com/webappsgo/redxt/src/service"
 	"github.com/webappsgo/redxt/src/ssl"
+	"github.com/webappsgo/redxt/src/swagger"
 	tftpservice "github.com/webappsgo/redxt/src/tftp"
 	"github.com/webappsgo/redxt/src/update"
 	"github.com/webappsgo/redxt/src/urlvars"
@@ -62,9 +63,6 @@ var adminCSS []byte
 
 //go:embed admin.js
 var adminJS []byte
-
-// csrfTokenLength is the length of a freshly minted double-submit token.
-const csrfTokenLength = 32
 
 // Options configures a Handler.
 type Options struct {
@@ -87,6 +85,8 @@ type Options struct {
 	TFTPPolicyChanged func(tftpservice.SourcePolicy)
 	// DNSRecursionPolicyChanged applies a persisted recursion ACL to the live DNS handler.
 	DNSRecursionPolicyChanged func(config.DNSRecursion)
+	// DNSDnstapSettingsChanged applies persisted dnstap settings to the live exporter.
+	DNSDnstapSettingsChanged func(config.DNSDnstap)
 	// DNSConditionalForwardRulesChanged applies persisted conditional rules to the live resolver.
 	DNSConditionalForwardRulesChanged func([]dns.ConditionalForwardRule)
 	// DNSClientGroupForwardRulesChanged applies persisted client-group overrides to the live resolver.
@@ -114,6 +114,8 @@ type Options struct {
 	IsHTTPS func(*http.Request) bool
 	// ClientIP resolves the peer address using the configured trusted-proxy rules.
 	ClientIP func(*http.Request) string
+	// TransferLimiter shares transfer caps with the rest of the HTTP server.
+	TransferLimiter *middleware.TransferLimiter
 	// ResolveOrigin returns the trusted request scheme and canonical origin.
 	ResolveOrigin func(*http.Request) (string, string)
 	// OverlayAddresses returns the active onion and I2P hostnames.
@@ -191,6 +193,8 @@ type Options struct {
 
 // Handler serves the admin panel's server-rendered surface.
 type Handler struct {
+	routeRegistry                     *redxtserver.RouteRegistry
+	apiOperations                     *swagger.Registry
 	svc                               *Service
 	regularUsers                      *userservice.Service
 	backups                           BackupManager
@@ -199,6 +203,7 @@ type Handler struct {
 	geoIPPolicyChanged                func(config.GeoIP)
 	tftpPolicyChanged                 func(tftpservice.SourcePolicy)
 	dnsRecursionPolicyChanged         func(config.DNSRecursion)
+	dnsDnstapSettingsChanged          func(config.DNSDnstap)
 	dnsConditionalForwardRulesChanged func([]dns.ConditionalForwardRule)
 	dnsClientGroupForwardRulesChanged func([]dns.ClientGroupForwardRule)
 	blocklists                        *blocklist.Manager
@@ -210,6 +215,7 @@ type Handler struct {
 	isRegularUser                     func(*http.Request) bool
 	isHTTPS                           func(*http.Request) bool
 	clientIP                          func(*http.Request) string
+	transferLimiter                   *middleware.TransferLimiter
 	resolveOrigin                     func(*http.Request) (string, string)
 	overlayAddresses                  func() (onion, i2p string)
 	torManager                        func() *overlay.TorManager
@@ -264,6 +270,21 @@ type Handler struct {
 	profileTokenViews                 map[int64]adminProfileTokenView
 }
 
+// SetRouteRegistry attaches the process-wide HTTP route inventory.
+func (h *Handler) SetRouteRegistry(registry *redxtserver.RouteRegistry) {
+	if h != nil {
+		h.routeRegistry = registry
+	}
+}
+
+// SetAPIOperationRegistry supplies the operation declarations used by both
+// admin API documentation and route mounting.
+func (h *Handler) SetAPIOperationRegistry(registry *swagger.Registry) {
+	if h != nil {
+		h.apiOperations = registry
+	}
+}
+
 func (h *Handler) auditAPI(ctx context.Context, event, actor string, details map[string]any, success bool) {
 	if h.auditContext != nil {
 		h.auditContext(ctx, event, actor, details, success)
@@ -292,6 +313,9 @@ func New(opts Options) (*Handler, error) {
 	if opts.Updates == nil {
 		opts.Updates = update.NewClient()
 	}
+	if opts.TransferLimiter == nil {
+		opts.TransferLimiter = middleware.NewTransferLimiter()
+	}
 	if opts.ValidateClusterPublicURL == nil {
 		opts.ValidateClusterPublicURL = validateClusterPublicURL
 	}
@@ -310,11 +334,6 @@ func New(opts Options) (*Handler, error) {
 			BaseURL: opts.Config.Server.BaseURL, PublicOrigin: opts.Config.Server.PublicOrigin,
 			HTTPSServing: opts.Config.HTTPSPort() > 0, HTTPSPort: opts.Config.HTTPSPort(),
 			TrustedProxies: opts.Config.Server.TrustedProxies, OnionAddress: opts.Config.Server.Tor.OnionAddress,
-			Learning: urlvars.LearningOptions{
-				Enabled: urlvars.Bool(opts.Config.Server.URLDetection.Learning), MinSamples: opts.Config.Server.URLDetection.MinSamples,
-				SampleWindow: opts.Config.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(opts.Config.Server.URLDetection.LogChanges),
-				LiveReload: urlvars.Bool(opts.Config.Server.URLDetection.LiveReload),
-			},
 			Mode: mode.Mode(opts.Config.Server.Mode), ProjectName: paths.ProjectName(),
 		})
 	}
@@ -327,6 +346,7 @@ func New(opts Options) (*Handler, error) {
 		geoIPPolicyChanged:                opts.GeoIPPolicyChanged,
 		tftpPolicyChanged:                 opts.TFTPPolicyChanged,
 		dnsRecursionPolicyChanged:         opts.DNSRecursionPolicyChanged,
+		dnsDnstapSettingsChanged:          opts.DNSDnstapSettingsChanged,
 		dnsConditionalForwardRulesChanged: opts.DNSConditionalForwardRulesChanged,
 		dnsClientGroupForwardRulesChanged: opts.DNSClientGroupForwardRulesChanged,
 		blocklists:                        opts.Blocklists,
@@ -338,6 +358,7 @@ func New(opts Options) (*Handler, error) {
 		isRegularUser:                     opts.IsRegularUser,
 		isHTTPS:                           opts.IsHTTPS,
 		clientIP:                          opts.ClientIP,
+		transferLimiter:                   opts.TransferLimiter,
 		resolveOrigin:                     opts.ResolveOrigin,
 		overlayAddresses:                  opts.OverlayAddresses,
 		torManager:                        opts.TorManager,
@@ -393,8 +414,8 @@ func New(opts Options) (*Handler, error) {
 // configured admin path changes during a graceful configuration reload.
 func (h *Handler) Web() http.Handler {
 	var mu sync.Mutex
-	var mountedBase string
-	var mounted http.Handler
+	mountedBase := h.config.AdminBasePath()
+	mounted := h.webForBase(mountedBase)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := h.config.AdminBasePath()
 		if r.URL.Path != base && !strings.HasPrefix(r.URL.Path, base+"/") {
@@ -402,7 +423,8 @@ func (h *Handler) Web() http.Handler {
 			return
 		}
 		mu.Lock()
-		if mounted == nil || mountedBase != base {
+		if mountedBase != base {
+			h.routeRegistry.RemovePrefix(mountedBase)
 			mountedBase = base
 			mounted = h.webForBase(base)
 		}
@@ -427,6 +449,7 @@ func (h *Handler) SetWellKnownPreview(fn func(*http.Request, string) (contentTyp
 type adminPageRoute struct {
 	method  string
 	path    string
+	class   string
 	handler http.HandlerFunc
 }
 
@@ -461,7 +484,7 @@ func (h *Handler) adminAccountOrDomainPage(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) webForBase(base string) http.Handler {
-	mux := http.NewServeMux()
+	mux := h.routeRegistry.Fork(http.NewServeMux(), nil, "page")
 
 	mux.HandleFunc("GET "+base+"/setup", h.setupPage)
 	mux.HandleFunc("POST "+base+"/setup", h.setup)
@@ -480,7 +503,7 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("GET "+base+"/{segment_one}/{segment_two}", h.adminAccountOrDomainPage)
 	mux.HandleFunc("GET "+base+"/{admin_username}/notifications/preferences", h.notificationPreferencesPage)
 	mux.HandleFunc("POST "+base+"/{admin_username}/notifications/preferences", h.saveNotificationPreferences)
-	mux.HandleFunc("GET "+base+"/{admin_username}/notifications/ws", h.webNotificationsWS)
+	mux.Handle("GET "+base+"/{admin_username}/notifications/ws", h.routeHandler("stream", http.HandlerFunc(h.webNotificationsWS)))
 	mux.HandleFunc("GET "+base+"/{admin_username}/notifications/clear", h.confirmClearNotifications)
 	mux.HandleFunc("POST "+base+"/{admin_username}/notifications/{notification_id}/read", h.markNotificationRead)
 	mux.HandleFunc("POST "+base+"/{admin_username}/notifications/read-all", h.markAllNotificationsRead)
@@ -541,7 +564,7 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/network/tor", h.saveTorPage)
 	mux.HandleFunc("POST "+base+"/network/tor/regenerate", h.regenerateTorAddressPage)
 	mux.HandleFunc("POST "+base+"/network/tor/restart", h.restartTorPage)
-	mux.HandleFunc("POST "+base+"/network/tor/import", h.importTorKeysPage)
+	mux.Handle("POST "+base+"/network/tor/import", h.routeHandler("upload", http.HandlerFunc(h.importTorKeysPage)))
 	mux.HandleFunc("POST "+base+"/network/tor/vanity", h.startTorVanityPage)
 	mux.HandleFunc("POST "+base+"/network/tor/vanity/cancel", h.cancelTorVanityPage)
 	mux.HandleFunc("POST "+base+"/network/tor/vanity/apply", h.applyTorVanityPage)
@@ -553,13 +576,13 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/network/blocklists/update/{id}", h.updateBlocklistPageSource)
 	mux.HandleFunc("POST "+base+"/network/blocklists/check", h.checkBlocklistPageIP)
 	for _, route := range h.bootAssetPageRoutes(base) {
-		mux.HandleFunc(route.method+" "+route.path, route.handler)
+		mux.Handle(route.method+" "+route.path, h.routeHandler(route.class, route.handler))
 	}
 	for _, route := range h.tftpAccessPageRoutes(base) {
-		mux.HandleFunc(route.method+" "+route.path, route.handler)
+		mux.Handle(route.method+" "+route.path, h.routeHandler(route.class, route.handler))
 	}
 	for _, route := range h.dnsForwardingPageRoutes(base) {
-		mux.HandleFunc(route.method+" "+route.path, route.handler)
+		mux.Handle(route.method+" "+route.path, h.routeHandler(route.class, route.handler))
 	}
 	mux.HandleFunc("GET "+base+"/security/allowlist", h.allowlistPage)
 	mux.HandleFunc("GET "+base+"/security/firewall", h.firewallPage)
@@ -567,7 +590,7 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/security/allowlist/check", h.checkAllowlistPageIP)
 	mux.HandleFunc("POST "+base+"/security/allowlist/{id}/remove", h.removeAllowlistPageEntry)
 	mux.HandleFunc("GET "+base+"/security/blocked-ips", h.blockedIPsPage)
-	mux.HandleFunc("GET "+base+"/security/blocked-ips/export", h.blockedIPsExportPage)
+	mux.Handle("GET "+base+"/security/blocked-ips/export", h.routeHandler("download", http.HandlerFunc(h.blockedIPsExportPage)))
 	mux.HandleFunc("GET "+base+"/security/blocked-ips/{ip}", h.blockedIPDetailPage)
 	mux.HandleFunc("POST "+base+"/security/blocked-ips", h.addBlockedIPPage)
 	mux.HandleFunc("POST "+base+"/security/blocked-ips/bulk", h.bulkUnblockBlockedIPsPage)
@@ -589,11 +612,8 @@ func (h *Handler) webForBase(base string) http.Handler {
 		mux.HandleFunc("POST "+base+"/pages/"+page+"/preview", h.previewPageEditor)
 	}
 	mux.HandleFunc("GET "+base+"/updates", h.updatesPage)
-	mux.HandleFunc("GET "+base+"/update", h.updatesPage)
 	mux.HandleFunc("POST "+base+"/updates/save", h.saveUpdateSettings)
-	mux.HandleFunc("POST "+base+"/update/save", h.saveUpdateSettings)
 	mux.HandleFunc("POST "+base+"/updates/check", h.checkForUpdates)
-	mux.HandleFunc("POST "+base+"/update/check", h.checkForUpdates)
 	mux.HandleFunc("POST "+base+"/updates/apply", h.installUpdate)
 	mux.HandleFunc("GET "+base+"/scheduler", h.schedulerPage)
 	for id := range h.config.Server.Scheduler.Tasks {
@@ -621,9 +641,9 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/logs/settings", h.saveLogSettingsPage)
 	mux.HandleFunc("POST "+base+"/logs/test-format", h.testLogFormatPage)
 	mux.HandleFunc("GET "+base+"/logs/security/fail2ban", h.fail2banPage)
-	mux.HandleFunc("GET "+base+"/logs/security/fail2ban/download", h.fail2banDownload)
-	mux.HandleFunc("GET "+base+"/logs/{type}/download", h.downloadLog)
-	mux.HandleFunc("GET "+base+"/logs/{type}/export", h.webLogExport)
+	mux.Handle("GET "+base+"/logs/security/fail2ban/download", h.routeHandler("download", http.HandlerFunc(h.fail2banDownload)))
+	mux.Handle("GET "+base+"/logs/{type}/download", h.routeHandler("download", http.HandlerFunc(h.downloadLog)))
+	mux.Handle("GET "+base+"/logs/{type}/export", h.routeHandler("download", http.HandlerFunc(h.webLogExport)))
 	mux.HandleFunc("GET "+base+"/logs/{type}", h.logsPage)
 	for kind := range h.logTypes() {
 		logType := kind
@@ -666,17 +686,17 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/security/auth/{kind}/{provider}", h.saveExternalAuthProviderPage)
 	mux.HandleFunc("POST "+base+"/security/auth/{kind}/{provider}/remove", h.removeExternalAuthProviderPage)
 	mux.HandleFunc("POST "+base+"/security/auth/ldap/{provider}/test", h.testLDAPProviderPage)
-	mux.HandleFunc("POST "+base+"/security/auth/saml/{provider}/certificate", h.samlProviderCertificatePage)
+	mux.Handle("POST "+base+"/security/auth/saml/{provider}/certificate", h.routeHandler("upload", http.HandlerFunc(h.samlProviderCertificatePage)))
 	mux.HandleFunc("GET "+base+"/security/settings", h.securitySettingsPage)
 	mux.HandleFunc("POST "+base+"/security/settings", h.saveSecuritySettingsPage)
 	mux.HandleFunc("GET "+base+"/security/report-settings", h.browserReportSettingsPage)
 	mux.HandleFunc("POST "+base+"/security/report-settings", h.saveBrowserReportSettingsPage)
-	mux.HandleFunc("GET "+base+"/security/keypair/public", h.downloadSecurityPublicKey)
+	mux.Handle("GET "+base+"/security/keypair/public", h.routeHandler("download", http.HandlerFunc(h.downloadSecurityPublicKey)))
 	mux.HandleFunc("POST "+base+"/security/keypair/generate", h.generateSecurityKeypair)
 	mux.HandleFunc("POST "+base+"/security/keypair/rotate", h.rotateSecurityKeypair)
 	mux.HandleFunc("POST "+base+"/security/keypair/publish", h.republishSecurityKeypair)
-	mux.HandleFunc("POST "+base+"/security/keypair/export", h.exportSecurityPrivateKey)
-	mux.HandleFunc("POST "+base+"/security/keypair/import", h.importSecurityPrivateKey)
+	mux.Handle("POST "+base+"/security/keypair/export", h.routeHandler("download", http.HandlerFunc(h.exportSecurityPrivateKey)))
+	mux.Handle("POST "+base+"/security/keypair/import", h.routeHandler("upload", http.HandlerFunc(h.importSecurityPrivateKey)))
 	mux.HandleFunc("POST "+base+"/security/keypair/delete", h.deleteSecurityKeypair)
 	mux.HandleFunc("POST "+base+"/security/keypair/installation-secret/rotate", h.rotateInstallationSecretPage)
 	mux.HandleFunc("POST "+base+"/security/encryption/rotate", h.rotateEncryptionKeyPage)
@@ -699,7 +719,7 @@ func (h *Handler) webForBase(base string) http.Handler {
 	mux.HandleFunc("POST "+base+"/backup/settings", h.saveBackupSettings)
 	mux.HandleFunc("POST "+base+"/backup/password", h.setBackupPassword)
 	mux.HandleFunc("POST "+base+"/backup/password/remove", h.removeBackupPassword)
-	mux.HandleFunc("GET "+base+"/backup/download", h.downloadBackup)
+	mux.Handle("GET "+base+"/backup/download", h.routeHandler("download", http.HandlerFunc(h.downloadBackup)))
 	mux.HandleFunc("POST "+base+"/backup", h.createBackup)
 	mux.HandleFunc("POST "+base+"/backup/test", h.testBackup)
 	mux.HandleFunc("POST "+base+"/backup/{id}/delete", h.deleteBackup)
@@ -734,26 +754,52 @@ func (h *Handler) WebPrefixes() []string {
 // the rest of the site's forms use: the token defends against a
 // cross-site POST regardless of which account space it targets.
 func (h *Handler) csrfToken(w http.ResponseWriter, r *http.Request) string {
-	if cookie, err := r.Cookie(middleware.DefaultCSRFCookie); err == nil && cookie.Value != "" {
+	secrets := middleware.CSRFSecrets(h.securityDB, time.Now())
+	if cookie, err := r.Cookie(middleware.DefaultCSRFCookie); err == nil && security.VerifyCSRFToken(secrets, cookie.Value, time.Now()) {
+		if r.Method == http.MethodGet {
+			h.setCSRFCookie(w, r, cookie.Value)
+		}
 		return cookie.Value
 	}
-	return h.rotateCSRFCookie(w, r)
+	if r.Method != http.MethodGet && !h.isInitialSetupRequest(r) {
+		return ""
+	}
+	return h.issueCSRFCookie(w, r, secrets)
 }
 
 func (h *Handler) rotateCSRFCookie(w http.ResponseWriter, r *http.Request) string {
-	token, err := security.RandomString(csrfTokenLength)
+	if !strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/logout") && !h.isInitialSetupRequest(r) {
+		return h.csrfToken(w, r)
+	}
+	return h.issueCSRFCookie(w, r, middleware.CSRFSecrets(h.securityDB, time.Now()))
+}
+
+func (h *Handler) isInitialSetupRequest(r *http.Request) bool {
+	return r != nil && r.Method == http.MethodPost && r.URL.Path == h.config.AdminBasePath()+"/setup"
+}
+
+func (h *Handler) issueCSRFCookie(w http.ResponseWriter, r *http.Request, secrets []security.Secret) string {
+	if len(secrets) == 0 {
+		return ""
+	}
+	token, err := security.NewCSRFToken(secrets[0])
 	if err != nil {
 		return ""
 	}
+	h.setCSRFCookie(w, r, token)
+	return token
+}
+
+func (h *Handler) setCSRFCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     middleware.DefaultCSRFCookie,
 		Value:    token,
 		Path:     "/",
+		MaxAge:   30 * 24 * 60 * 60,
 		HttpOnly: false,
-		Secure:   h.cookieSecure(h.config.Server.CSRF.Secure, r),
-		SameSite: http.SameSiteStrictMode,
+		Secure:   h.isHTTPS != nil && h.isHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
 	})
-	return token
 }
 
 // requestLanguage resolves the active language for r per PART 31's
@@ -838,7 +884,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 		section = "pages"
 	case h.config.AdminBasePath() + "/pages":
 		section = "pages"
-	case h.config.AdminBasePath() + "/updates", h.config.AdminBasePath() + "/update":
+	case h.config.AdminBasePath() + "/updates":
 		section = "updates"
 	case h.config.AdminBasePath() + "/scheduler":
 		section = "scheduler"
@@ -972,8 +1018,6 @@ func adminSectionRootPath(section string, multiUser bool) string {
 	switch section {
 	case "agents", "announcements", "backup", "boot-assets", "branding", "email", "info", "logs", "nodes", "pages", "privacy", "scheduler", "settings", "ssl", "tracking", "updates", "url":
 		return "/" + section
-	case "update":
-		return "/updates"
 	case "domains", "users":
 		if multiUser {
 			return "/" + section
@@ -1209,7 +1253,7 @@ type setupData struct {
 	Email              string
 	AppName            string
 	GeneratedPassword  string
-	FQDN               string
+	PublicOrigin       string
 	Mode               string
 	PrimaryForwarder   string
 	SecondaryForwarder string
@@ -1315,7 +1359,7 @@ func (h *Handler) setupPageData(step, token string) setupData {
 		timezone = "America/New_York"
 	}
 	data := setupData{SetupToken: token, Username: "steward", AppName: h.config.Server.ApplicationName, Step: step, StepNumber: setupStepNumber(step),
-		FQDN: h.config.Server.FQDN, Mode: h.config.Server.Mode, Timezone: timezone,
+		PublicOrigin: h.config.Server.PublicOrigin, Mode: h.config.Server.Mode, Timezone: timezone,
 		HTTPSEnabled: h.config.Server.SSL.Enabled, MultiUserEnabled: h.config.Server.Users.Enabled,
 		PrimaryForwarder:   h.config.DNS.Forwarders.Primary.Profile + "|" + h.config.DNS.Forwarders.Primary.Transport,
 		SecondaryForwarder: h.config.DNS.Forwarders.Secondary.Profile + "|" + h.config.DNS.Forwarders.Secondary.Transport,
@@ -1436,16 +1480,16 @@ func (h *Handler) setupConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		data := h.setupPageData("config", token)
-		data.FQDN, data.Mode = formValue(r, "fqdn"), formValue(r, "mode")
+		data.PublicOrigin, data.Mode = formValue(r, "public_origin"), formValue(r, "mode")
 		data.PrimaryForwarder, data.SecondaryForwarder = formValue(r, "dns_forwarder_primary"), formValue(r, "dns_forwarder_secondary")
 		data.PrimaryEndpoint, data.SecondaryEndpoint = formValue(r, "dns_forwarder_primary_endpoint"), formValue(r, "dns_forwarder_secondary_endpoint")
 		h.renderErr(w, r, http.StatusBadRequest, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data, h.translate(w, r, "admin_panel.setup_forwarder_invalid"))
 		return
 	}
-	if err := h.svc.SaveSetupConfig(r.Context(), token, h.config, formValue(r, "application_name"), formValue(r, "fqdn"), formValue(r, "mode"), forwarders); err != nil {
+	if err := h.svc.SaveSetupConfig(r.Context(), token, h.config, formValue(r, "application_name"), formValue(r, "public_origin"), formValue(r, "mode"), forwarders); err != nil {
 		status, key := setupWebError(err)
 		data := h.setupPageData("config", token)
-		data.FQDN, data.Mode = formValue(r, "fqdn"), formValue(r, "mode")
+		data.PublicOrigin, data.Mode = formValue(r, "public_origin"), formValue(r, "mode")
 		data.PrimaryForwarder, data.SecondaryForwarder = formValue(r, "dns_forwarder_primary"), formValue(r, "dns_forwarder_secondary")
 		data.PrimaryEndpoint, data.SecondaryEndpoint = formValue(r, "dns_forwarder_primary_endpoint"), formValue(r, "dns_forwarder_secondary_endpoint")
 		h.renderErr(w, r, status, "adminsetup", h.translate(w, r, "admin_panel.setup_title"), data, h.translate(w, r, key))
@@ -1684,12 +1728,9 @@ func (h *Handler) settingsPage(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) settingsPageData(w http.ResponseWriter, r *http.Request) settingsData {
 	return settingsData{
-		ApplicationName:                         h.config.Server.ApplicationName,
-		ApplicationNameSource:                   h.settingSource(w, r, "server.application_name"),
-		ApplicationNameReadOnly:                 h.config.SourceReadOnly("server.application_name"),
-		Tagline:                                 h.config.Server.ApplicationTagline,
-		TaglineSource:                           h.settingSource(w, r, "server.application_tagline"),
-		TaglineReadOnly:                         h.config.SourceReadOnly("server.application_tagline"),
+		OrgTokenMaxExpiry:                       h.config.Server.Orgs.Tokens.MaxExpiry.String(),
+		OrgTokenMaxExpirySource:                 h.settingSource(w, r, "org.tokens.max_expiry"),
+		OrgTokenMaxExpiryReadOnly:               h.config.SourceReadOnly("org.tokens.max_expiry"),
 		PXEMaxUploadBytes:                       h.config.Server.PXE.MaxUploadBytes.String(),
 		PXEMaxUploadSource:                      h.settingSource(w, r, "server.pxe.max_upload_bytes"),
 		PXEMaxUploadReadOnly:                    h.config.SourceReadOnly("server.pxe.max_upload_bytes"),
@@ -1705,6 +1746,12 @@ func (h *Handler) settingsPageData(w http.ResponseWriter, r *http.Request) setti
 		DNSNegativeTrustAnchors:                 formatDNSNegativeTrustAnchors(h.config.DNS.Recursion.NegativeTrustAnchors),
 		DNSNegativeTrustAnchorsSource:           h.settingSource(w, r, "dns.recursion.negative_trust_anchors"),
 		DNSNegativeTrustAnchorsReadOnly:         h.config.SourceReadOnly("dns.recursion.negative_trust_anchors"),
+		DNSDnstapEnabled:                        h.config.DNS.Dnstap.Enabled,
+		DNSDnstapEnabledSource:                  h.settingSource(w, r, "dns.dnstap.enabled"),
+		DNSDnstapEnabledReadOnly:                h.config.SourceReadOnly("dns.dnstap.enabled"),
+		DNSDnstapSocket:                         h.config.DNS.Dnstap.Socket,
+		DNSDnstapSocketSource:                   h.settingSource(w, r, "dns.dnstap.socket"),
+		DNSDnstapSocketReadOnly:                 h.config.SourceReadOnly("dns.dnstap.socket"),
 	}
 }
 
@@ -2566,8 +2613,6 @@ func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 		h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), h.settingsPageData(w, r), h.translate(w, r, "admin_panel.form_error"))
 		return
 	}
-	name := strings.TrimSpace(r.PostFormValue("application_name"))
-	tagline := strings.TrimSpace(r.PostFormValue("application_tagline"))
 	pxeMaxUpload := h.config.Server.PXE.MaxUploadBytes
 	_, pxeMaxUploadSubmitted := r.PostForm["pxe_max_upload_bytes"]
 	if !h.config.SourceReadOnly("server.pxe.max_upload_bytes") && pxeMaxUploadSubmitted {
@@ -2579,6 +2624,18 @@ func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pxeMaxUpload = config.ByteSize(parsed)
+	}
+	orgTokenMaxExpiry := h.config.Server.Orgs.Tokens.MaxExpiry
+	_, orgTokenMaxExpirySubmitted := r.PostForm["org_tokens_max_expiry"]
+	if !h.config.SourceReadOnly("org.tokens.max_expiry") && orgTokenMaxExpirySubmitted {
+		parsed, parseErr := config.ParseDuration(strings.TrimSpace(r.PostFormValue("org_tokens_max_expiry")))
+		if parseErr != nil || parsed < 24*time.Hour || parsed > 10*365*24*time.Hour {
+			data := h.settingsPageData(w, r)
+			data.OrgTokenMaxExpiry = strings.TrimSpace(r.PostFormValue("org_tokens_max_expiry"))
+			h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), data, h.translate(w, r, "admin_panel.settings_validation_error"))
+			return
+		}
+		orgTokenMaxExpiry = config.Duration(parsed)
 	}
 	allowPrivateMigrationTargets := h.config.DNS.Migration.AllowPrivateTargets
 	if !h.config.SourceReadOnly("dns.migration.allow_private_targets") {
@@ -2613,39 +2670,54 @@ func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 			negativeTrustAnchors = parsed
 		}
 	}
-	if name == "" || len([]rune(name)) > 120 || len([]rune(tagline)) > 240 {
-		data := h.settingsPageData(w, r)
-		data.ApplicationName, data.Tagline = name, tagline
-		h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), data, h.translate(w, r, "admin_panel.settings_validation_error"))
-		return
+	dnstap := h.config.DNS.Dnstap
+	if !h.config.SourceReadOnly("dns.dnstap.enabled") {
+		dnstap.Enabled = r.PostFormValue("dns_dnstap_enabled") == "on"
 	}
-	oldName, oldTagline, oldPXEMaxUpload := h.config.Server.ApplicationName, h.config.Server.ApplicationTagline, h.config.Server.PXE.MaxUploadBytes
+	if !h.config.SourceReadOnly("dns.dnstap.socket") {
+		if submitted, ok := r.PostForm["dns_dnstap_socket"]; ok {
+			validated, err := config.ValidateDNSDnstapSocket(submitted[0])
+			if err != nil {
+				data := h.settingsPageData(w, r)
+				data.DNSDnstapSocket = strings.TrimSpace(submitted[0])
+				h.renderErr(w, r, http.StatusBadRequest, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), data, h.translate(w, r, "admin_panel.settings_validation_error"))
+				return
+			}
+			dnstap.Socket = validated
+		}
+	}
+	oldPXEMaxUpload := h.config.Server.PXE.MaxUploadBytes
+	oldOrgTokenMaxExpiry := h.config.Server.Orgs.Tokens.MaxExpiry
 	oldAllowPrivateMigrationTargets := h.config.DNS.Migration.AllowPrivateTargets
 	oldRecursion := h.config.DNS.Recursion
-	h.config.Server.ApplicationName = name
-	h.config.Server.ApplicationTagline = tagline
+	oldDnstap := h.config.DNS.Dnstap
 	h.config.Server.PXE.MaxUploadBytes = pxeMaxUpload
+	h.config.Server.Orgs.Tokens.MaxExpiry = orgTokenMaxExpiry
 	h.config.DNS.Migration.AllowPrivateTargets = allowPrivateMigrationTargets
 	h.config.DNS.Recursion.AllowedCIDRs = recursionCIDRs
 	h.config.DNS.Recursion.AllowAny = recursionAllowAny
 	h.config.DNS.Recursion.NegativeTrustAnchors = negativeTrustAnchors
+	h.config.DNS.Dnstap = dnstap
 	if err := h.config.Save(); err != nil {
-		h.config.Server.ApplicationName = oldName
-		h.config.Server.ApplicationTagline = oldTagline
 		h.config.Server.PXE.MaxUploadBytes = oldPXEMaxUpload
+		h.config.Server.Orgs.Tokens.MaxExpiry = oldOrgTokenMaxExpiry
 		h.config.DNS.Migration.AllowPrivateTargets = oldAllowPrivateMigrationTargets
 		h.config.DNS.Recursion = oldRecursion
+		h.config.DNS.Dnstap = oldDnstap
 		h.renderErr(w, r, http.StatusInternalServerError, "adminsettings", h.translate(w, r, "admin_panel.settings_title"), h.settingsPageData(w, r), h.translate(w, r, "admin_panel.settings_save_error"))
 		return
 	}
 	if h.audit != nil {
 		h.audit("config.updated", admin.Username, map[string]any{
-			"variables":                     []string{"server.application_name", "server.application_tagline", "server.pxe.max_upload_bytes", "dns.migration.allow_private_targets", "dns.recursion.allowed_cidrs", "dns.recursion.allow_any", "dns.recursion.negative_trust_anchors"},
+			"variables":                     []string{"org.tokens.max_expiry", "server.pxe.max_upload_bytes", "dns.migration.allow_private_targets", "dns.recursion.allowed_cidrs", "dns.recursion.allow_any", "dns.recursion.negative_trust_anchors", "dns.dnstap.enabled", "dns.dnstap.socket"},
 			"dnssec_negative_trust_anchors": negativeTrustAnchors,
 		}, true)
 	}
 	if h.dnsRecursionPolicyChanged != nil {
 		h.dnsRecursionPolicyChanged(h.config.DNS.Recursion)
+	}
+	if h.dnsDnstapSettingsChanged != nil {
+		h.dnsDnstapSettingsChanged(h.config.DNS.Dnstap)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/settings?saved=1")
 }
@@ -2772,12 +2844,9 @@ func formValue(r *http.Request, name string) string {
 }
 
 type settingsData struct {
-	ApplicationName                         string
-	ApplicationNameSource                   string
-	ApplicationNameReadOnly                 bool
-	Tagline                                 string
-	TaglineSource                           string
-	TaglineReadOnly                         bool
+	OrgTokenMaxExpiry                       string
+	OrgTokenMaxExpirySource                 string
+	OrgTokenMaxExpiryReadOnly               bool
 	PXEMaxUploadBytes                       string
 	PXEMaxUploadSource                      string
 	PXEMaxUploadReadOnly                    bool
@@ -2793,6 +2862,12 @@ type settingsData struct {
 	DNSNegativeTrustAnchors                 string
 	DNSNegativeTrustAnchorsSource           string
 	DNSNegativeTrustAnchorsReadOnly         bool
+	DNSDnstapEnabled                        bool
+	DNSDnstapEnabledSource                  string
+	DNSDnstapEnabledReadOnly                bool
+	DNSDnstapSocket                         string
+	DNSDnstapSocketSource                   string
+	DNSDnstapSocketReadOnly                 bool
 }
 
 type adminTokenRow struct {

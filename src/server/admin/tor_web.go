@@ -125,10 +125,10 @@ func (h *Handler) saveTorPage(w http.ResponseWriter, r *http.Request) {
 	var err error
 	updated.Enabled, err = torBooleanForm(r, "enabled")
 	if err == nil {
-		updated.UseNetwork, err = torBooleanForm(r, "use_network")
+		updated.UseNetwork, err = torBooleanForm(r, "tor.outbound")
 	}
 	if err == nil {
-		updated.AllowUserPreference, err = torBooleanForm(r, "allow_user_preference")
+		updated.AllowUserPreference, err = torBooleanForm(r, "tor.allow_user_outbound")
 	}
 	if err != nil {
 		h.renderTorPage(w, r, http.StatusUnprocessableEntity, h.translate(w, r, "admin_tor.boolean_error"))
@@ -167,8 +167,8 @@ func (h *Handler) saveTorPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.audit != nil {
 		h.audit("tor.configuration_updated", admin.Username, map[string]any{
-			"enabled": updated.Enabled, "use_network": updated.UseNetwork,
-			"allow_user_preference": updated.AllowUserPreference,
+			"enabled": updated.Enabled, "outbound": updated.UseNetwork,
+			"allow_user_outbound": updated.AllowUserPreference,
 		}, true)
 	}
 	redirect(w, r, h.config.AdminBasePath()+"/network/tor?saved=1")

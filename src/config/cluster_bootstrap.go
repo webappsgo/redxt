@@ -52,7 +52,7 @@ func (c *Config) ApplyClusterBootstrap(input ClusterBootstrap) error {
 	c.Server.Database = input.Database
 	c.Server.Cache = input.Cache
 	c.Server.Cluster.Enabled = true
-	if value := clusterBootstrapSecret(input.Secrets, "security.encryption_key_version", "server.security.encryption_key_version"); value != "" {
+	if value := clusterBootstrapSecret(input.Secrets, "security.encryption_key_version"); value != "" {
 		version, err := strconv.Atoi(value)
 		if err != nil || version < 1 {
 			*c = previous
@@ -60,19 +60,20 @@ func (c *Config) ApplyClusterBootstrap(input ClusterBootstrap) error {
 		}
 		c.Server.Security.EncryptionKeyVersion = version
 	}
-	if value := clusterBootstrapSecret(input.Secrets, "server.token"); value != "" {
+	if value := clusterBootstrapSecret(input.Secrets, "server.operator_token"); value != "" {
 		c.Server.Token = value
 	}
-	if value := clusterBootstrapSecret(input.Secrets, "server.agents.signing_key"); value != "" {
+	if value := clusterBootstrapSecret(input.Secrets, "agent.signing_key"); value != "" {
 		c.Server.Agents.SigningKey = value
 	}
-	if value := clusterBootstrapSecret(input.Secrets, "metrics.prometheus.token", "server.metrics.auth.tokens.prometheus"); value != "" {
+	if value := clusterBootstrapSecret(input.Secrets, "metric.prometheus.token"); value != "" {
 		c.Metrics.Prometheus.Token = value
 	}
-	if value := clusterBootstrapSecret(input.Secrets, "metrics.grafana.token", "server.metrics.auth.tokens.grafana"); value != "" {
+	if value := clusterBootstrapSecret(input.Secrets, "metric.grafana.token"); value != "" {
 		c.Metrics.Grafana.Token = value
 	}
-	if value := clusterBootstrapSecret(input.Secrets, "metrics.loki.token.pull", "server.metrics.auth.tokens.loki"); value != "" {
+	if value := clusterBootstrapSecret(input.Secrets, "metric.loki.status_token"); value != "" {
+		c.Metrics.Loki.StatusToken = value
 		c.Metrics.Loki.Token.Pull = value
 	}
 	c.Metrics.Auth.Tokens = MetricsTokens{Prometheus: c.Metrics.Prometheus.Token, Grafana: c.Metrics.Grafana.Token, Loki: c.Metrics.Loki.Token.Pull}
@@ -83,18 +84,15 @@ func (c *Config) ApplyClusterBootstrap(input ClusterBootstrap) error {
 		return errors.New("config: cluster bootstrap has no encryption key")
 	}
 	remove := [][]string{
-		{"server", "metrics", "auth", "tokens", "prometheus"}, {"server", "metrics", "auth", "tokens", "grafana"},
-		{"server", "metrics", "auth", "tokens", "loki"},
-		{"server", "database", "password"}, {"server", "database", "token"}, {"server", "database", "url"},
-		{"server", "cache", "password"}, {"server", "cache", "url"},
+		{"db", "password"}, {"db", "token"}, {"db", "url"},
+		{"db", "cache", "password"}, {"db", "cache", "url"},
 	}
 	values := make([]storedSecret, 0, len(input.Secrets))
 	for key, value := range input.Secrets {
-		canonical := canonicalClusterBootstrapSecretPath(key)
-		if canonical == "security.encryption_key" || canonical == "security.encryption_key_version" || canonical == "server.token" || canonical == "agents.signing_key" || canonical == "server.agents.signing_key" || strings.HasPrefix(canonical, "db.") || strings.HasPrefix(canonical, "cache.") {
+		if key == "security.encryption_key" || key == "security.encryption_key_version" || key == "server.operator_token" || key == "agent.signing_key" || strings.HasPrefix(key, "db.") {
 			continue
 		}
-		parts := strings.Split(canonical, ".")
+		parts := strings.Split(key, ".")
 		if !validClusterSecretPath(parts) {
 			*c = previous
 			return fmt.Errorf("config: invalid cluster secret key %q", key)
@@ -104,16 +102,16 @@ func (c *Config) ApplyClusterBootstrap(input ClusterBootstrap) error {
 			*c = previous
 			return fmt.Errorf("config: invalid cluster secret value for %q", key)
 		}
-		values = append(values, storedSecret{path: strings.Split(key, "."), value: normalizeClusterSecretValue(canonical, decoded)})
+		values = append(values, storedSecret{path: parts, value: normalizeClusterSecretValue(key, decoded)})
 	}
 	if c.Server.Security.EncryptionKey != "" {
-		values = append(values, storedSecret{path: []string{"server", "security", "encryption_key"}, value: c.Server.Security.EncryptionKey})
+		values = append(values, storedSecret{path: []string{"security", "encryption_key"}, value: c.Server.Security.EncryptionKey})
 	}
 	if c.Server.Security.EncryptionKeyVersion > 0 {
-		values = append(values, storedSecret{path: []string{"server", "security", "encryption_key_version"}, value: c.Server.Security.EncryptionKeyVersion})
+		values = append(values, storedSecret{path: []string{"security", "encryption_key_version"}, value: c.Server.Security.EncryptionKeyVersion})
 	}
 	if c.Server.Token != "" {
-		values = append(values, storedSecret{path: []string{"server", "token"}, value: c.Server.Token})
+		values = append(values, storedSecret{path: []string{"server", "operator_token"}, value: c.Server.Token})
 	}
 	if input.Database.URL != "" && databaseStringHasCredential(input.Database.URL) {
 		values = append(values, storedSecret{path: []string{"db", "url"}, value: input.Database.URL})
@@ -124,10 +122,21 @@ func (c *Config) ApplyClusterBootstrap(input ClusterBootstrap) error {
 		values = append(values, storedSecret{path: []string{"db", "token"}, value: input.Database.Token})
 	}
 	if input.Cache.URL != "" && urlHasCredential(input.Cache.URL) {
-		values = append(values, storedSecret{path: []string{"cache", "url"}, value: input.Cache.URL})
+		values = append(values, storedSecret{path: []string{"db", "cache", "url"}, value: input.Cache.URL})
 	} else if input.Cache.Password != "" {
-		values = append(values, storedSecret{path: []string{"cache", "password"}, value: input.Cache.Password})
+		values = append(values, storedSecret{path: []string{"db", "cache", "password"}, value: input.Cache.Password})
 	}
+	present := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		present[strings.Join(value.path, ".")] = struct{}{}
+	}
+	filteredRemove := remove[:0]
+	for _, path := range remove {
+		if _, exists := present[strings.Join(path, ".")]; !exists {
+			filteredRemove = append(filteredRemove, path)
+		}
+	}
+	remove = filteredRemove
 	for _, protect := range []func(*Config, []storedSecret) error{
 		protectDNSCredentialValues,
 		protectBackupPasswordValue,
@@ -138,10 +147,6 @@ func (c *Config) ApplyClusterBootstrap(input ClusterBootstrap) error {
 			*c = previous
 			return err
 		}
-	}
-	for i := range values {
-		canonical := canonicalClusterBootstrapSecretPath(strings.Join(values[i].path, "."))
-		values[i].path = strings.Split(canonical, ".")
 	}
 	if err := c.Save(); err != nil {
 		*c = previous
@@ -176,35 +181,6 @@ func validClusterSecretPath(parts []string) bool {
 		}
 	}
 	return true
-}
-
-func canonicalClusterBootstrapSecretPath(key string) string {
-	if key == "server.token" {
-		return key
-	}
-	if strings.HasPrefix(key, "server.metrics.auth.tokens.") {
-		service := strings.TrimPrefix(key, "server.metrics.auth.tokens.")
-		if service == "loki" {
-			return "metrics.loki.token.pull"
-		}
-		return "metrics." + service + ".token"
-	}
-	if strings.HasPrefix(key, "server.security.") {
-		return strings.TrimPrefix(key, "server.")
-	}
-	if !strings.HasPrefix(key, "server.") {
-		return key
-	}
-	key = strings.TrimPrefix(key, "server.")
-	for legacy, canonical := range map[string]string{
-		"database.": "db.", "notifications.": "notify.", "users.": "user.", "orgs.": "org.",
-		"pages.": "page.", "logs.": "log.", "rate_limit.": "limit.", "limits.": "limit.",
-	} {
-		if strings.HasPrefix(key, legacy) {
-			return canonical + strings.TrimPrefix(key, legacy)
-		}
-	}
-	return key
 }
 
 func clusterBootstrapSecret(secrets map[string]string, keys ...string) string {

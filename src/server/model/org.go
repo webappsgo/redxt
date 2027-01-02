@@ -82,7 +82,7 @@ func (i Invite) Redeemable(now time.Time) bool {
 	return i.UseCount < i.MaxUses
 }
 
-// AuditEntry is one organization_audit or custom_domain_audit row.
+// AuditEntry is one organization_audit or custom-domain audit row.
 type AuditEntry struct {
 	ID        int64
 	SubjectID int64

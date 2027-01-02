@@ -92,7 +92,7 @@ func (h *Handler) apiSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		var input struct {
 			ApplicationName string                   `json:"application_name"`
-			FQDN            string                   `json:"fqdn"`
+			PublicOrigin    string                   `json:"public_origin"`
 			Mode            string                   `json:"mode"`
 			Forwarders      *config.DNSForwarderPair `json:"forwarders"`
 		}
@@ -103,7 +103,7 @@ func (h *Handler) apiSetup(w http.ResponseWriter, r *http.Request) {
 		if input.Forwarders != nil {
 			forwarders = *input.Forwarders
 		}
-		if err := h.svc.SaveSetupConfig(r.Context(), token, h.config, input.ApplicationName, input.FQDN, input.Mode, forwarders); err != nil {
+		if err := h.svc.SaveSetupConfig(r.Context(), token, h.config, input.ApplicationName, input.PublicOrigin, input.Mode, forwarders); err != nil {
 			h.sendSetupError(w, r, err)
 			return
 		}

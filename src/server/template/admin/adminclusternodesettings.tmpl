@@ -3,7 +3,7 @@
 <p>{{t "admin_cluster_node_settings.description"}}</p>
 {{if .Data.ErrorKey}}<p class="error" role="alert">{{t .Data.ErrorKey}}</p>{{end}}
 <form method="post" action="{{.Base}}/nodes/settings" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>{{t "admin_cluster_node_settings.node_id"}}
     <input type="text" name="node_id" value="{{.Data.ID}}" required{{if .Data.IDLocked}} readonly{{else}} pattern="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?" maxlength="63"{{end}}>
     <small>{{t "admin_cluster_node_settings.node_id_locked"}}</small>

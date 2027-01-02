@@ -147,6 +147,7 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 			}
 		},
 		DNSRecursionPolicyChanged: s.applyDNSRecursionPolicy,
+		DNSDnstapSettingsChanged:  s.applyDNSDnstapSettings,
 		DNSConditionalForwardRulesChanged: func(rules []dnsservice.ConditionalForwardRule) {
 			if s.DNSResolver == nil {
 				return
@@ -356,11 +357,12 @@ func (s *Server) openAdminHandler(svc *admin.Service, users *handler.Handler) (*
 			}
 			return s.Blocklists.RetireSource(id)
 		},
-		SSLRoot:       s.Paths.SSL,
-		LogRoot:       s.Paths.Logs,
-		Templates:     pages,
-		IsRegularUser: regularUserSession(users),
-		ClientIP:      middleware.ClientIPFunc(s.URLVars),
+		SSLRoot:         s.Paths.SSL,
+		LogRoot:         s.Paths.Logs,
+		Templates:       pages,
+		IsRegularUser:   regularUserSession(users),
+		ClientIP:        middleware.ClientIPFunc(s.URLVars),
+		TransferLimiter: s.transferLimiter,
 		AfterRestore: func(action func() error) bool {
 			if s.restoreRequested == nil {
 				return false

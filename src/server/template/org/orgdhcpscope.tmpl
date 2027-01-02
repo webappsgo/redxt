@@ -12,7 +12,7 @@
 {{if .Data.Editable}}
 <h2>Update scope</h2>
 <form method="post" action="{{.Base}}/orgs/{{.Data.Slug}}/dhcp/scopes/{{.Data.Scope.ID}}">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label>Address family
     <select name="family" required>
       <option value="ipv4" {{if eq .Data.Family "ipv4"}}selected{{end}}>IPv4</option>

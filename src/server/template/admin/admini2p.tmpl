@@ -35,14 +35,14 @@
 
   <div class="i2p-actions">
     <form method="post" action="{{.Base}}/network/i2p/restart">
-      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      {{csrfField .CSRF}}
       <button type="submit">{{t "admin_i2p.restart"}}</button>
     </form>
     <details class="admin-confirm">
       <summary>{{t "admin_i2p.regenerate"}}</summary>
       <p>{{t "admin_i2p.regenerate_help"}}</p>
       <form method="post" action="{{.Base}}/network/i2p/regenerate" class="admin-form">
-        <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+        {{csrfField .CSRF}}
         <label class="admin-check"><input type="checkbox" name="confirm" value="1" required> {{t "admin_i2p.regenerate_confirm"}}</label>
         <button type="submit" class="i2p-danger">{{t "admin_i2p.regenerate_submit"}}</button>
       </form>
@@ -53,7 +53,7 @@
 <section class="admin-panel" aria-labelledby="i2p-config-title">
   <h2 id="i2p-config-title">{{t "admin_i2p.configuration"}}</h2>
   <form method="post" action="{{.Base}}/network/i2p" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label class="toggle">
       <input class="toggle-input" type="checkbox" name="enabled" value="true" role="switch" {{if .Data.Enabled}}checked{{end}}>
       <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>

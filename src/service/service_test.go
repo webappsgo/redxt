@@ -16,6 +16,7 @@ import (
 	"github.com/webappsgo/redxt/src/server/model"
 	"github.com/webappsgo/redxt/src/server/store"
 	"github.com/webappsgo/redxt/src/user"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // testPassword satisfies the default password policy, so a test that
@@ -247,9 +248,8 @@ func TestRepeatedFailuresLockTheAccount(t *testing.T) {
 	ctx := context.Background()
 
 	const limit = 3
-	svc.config.Server.Security.AccountLockout.SoftLockAttempts = limit
-	svc.config.Server.Security.AccountLockout.SoftLockWindow = config.Duration(15 * time.Minute)
-	svc.config.Server.Security.AccountLockout.SoftLockDuration = config.Duration(time.Hour)
+	svc.config.Server.Security.AccountLockout.Soft.Attempts = limit
+	svc.config.Server.Security.AccountLockout.Soft.Duration = config.Duration(time.Hour)
 	var eventName string
 	var eventDetails map[string]any
 	svc.securityEvent = func(_ context.Context, event string, details map[string]any) error {
@@ -796,6 +796,64 @@ func TestIssueTokenEnforcesConfiguredMaximumExpiry(t *testing.T) {
 	}
 }
 
+func TestIssueOrgTokenUsesTheTighterLifetimeCapAndAlwaysExpires(t *testing.T) {
+	svc := newTestService(t)
+	svc.config.Server.Orgs.Tokens.MaxExpiry = config.Duration(2 * time.Hour)
+	svc.config.Server.Security.Tokens.MaxExpiry = config.Duration(3 * time.Hour)
+	svc.config.Server.Security.Tokens.DefaultExpiry = 0
+	ctx := context.Background()
+	owner := newUser(t, svc, "org-token-owner")
+	org := newOrg(t, svc, owner.ID, "org-token-cap")
+
+	if _, err := svc.IssueOrgToken(ctx, org.ID, owner.ID, OrgTokenInput{Name: "too-long", ExpiresIn: 3 * time.Hour}); err == nil {
+		t.Fatal("IssueOrgToken accepted a lifetime beyond the organization cap")
+	}
+	issued, err := svc.IssueOrgToken(ctx, org.ID, owner.ID, OrgTokenInput{Name: "default-cap"})
+	if err != nil {
+		t.Fatalf("IssueOrgToken default lifetime: %v", err)
+	}
+	if issued.Token.OwnerType != string(security.OwnerOrg) || issued.Token.OwnerID != org.ID || issued.Token.OrgID != org.ID {
+		t.Fatalf("token owner/org = %s/%d/%d, want org/%d/%d", issued.Token.OwnerType, issued.Token.OwnerID, issued.Token.OrgID, org.ID, org.ID)
+	}
+	if issued.Token.ExpiresAt.IsZero() || time.Until(issued.Token.ExpiresAt) <= 0 || time.Until(issued.Token.ExpiresAt) > 2*time.Hour {
+		t.Fatalf("default organization token expiry = %s, want future within 2h", issued.Token.ExpiresAt)
+	}
+	if !strings.HasPrefix(issued.Secret, security.PrefixOrg) {
+		t.Fatalf("organization token prefix = %q, want %q", issued.Secret, security.PrefixOrg)
+	}
+
+	rotated, err := svc.RotateOrgToken(ctx, org.ID, owner.ID, issued.Token.ID)
+	if err != nil {
+		t.Fatalf("RotateOrgToken: %v", err)
+	}
+	if rotated.Secret == issued.Secret || rotated.Token.ExpiresAt != issued.Token.ExpiresAt || rotated.Token.OwnerType != string(security.OwnerOrg) {
+		t.Fatalf("rotation changed token lifetime/owner or retained secret: before=%+v after=%+v", issued.Token, rotated.Token)
+	}
+}
+
+func TestIssueOrgTokenUsesGlobalLifetimeCapAndValidatesCustomExpiry(t *testing.T) {
+	svc := newTestService(t)
+	svc.config.Server.Orgs.Tokens.MaxExpiry = config.Duration(3 * time.Hour)
+	svc.config.Server.Security.Tokens.MaxExpiry = config.Duration(time.Hour)
+	ctx := context.Background()
+	owner := newUser(t, svc, "org-token-global-cap")
+	org := newOrg(t, svc, owner.ID, "org-token-global")
+	if _, err := svc.IssueOrgToken(ctx, org.ID, owner.ID, OrgTokenInput{Name: "too-long", ExpiresIn: 2 * time.Hour}); err == nil {
+		t.Fatal("IssueOrgToken accepted a lifetime beyond the global cap")
+	}
+	issued, err := svc.IssueOrgToken(ctx, org.ID, owner.ID, OrgTokenInput{
+		Name: "custom", Custom: true, ExpiresAt: time.Now().UTC().Add(30 * time.Minute),
+	})
+	if err != nil || issued.Token.ExpiresAt.IsZero() {
+		t.Fatalf("IssueOrgToken custom expiry = %s, error = %v", issued.Token.ExpiresAt, err)
+	}
+	if _, err = svc.IssueOrgToken(ctx, org.ID, owner.ID, OrgTokenInput{
+		Name: "past", Custom: true, ExpiresAt: time.Now().UTC().Add(-time.Minute),
+	}); err == nil {
+		t.Fatal("IssueOrgToken accepted an expired custom date")
+	}
+}
+
 // TestAViewerCannotIssueAWritingToken covers the other half of the
 // scoping rule: the requested scope is refused rather than quietly
 // widened past what the role can do.
@@ -1205,6 +1263,33 @@ func TestPasswordHistoryRejectsReuseAndPasswordAgeForcesChangeAtLogin(t *testing
 	required, err := svc.PasswordChangeRequired(ctx, account.ID)
 	if err != nil || !required {
 		t.Fatalf("PasswordChangeRequired = %t, err %v; want true", required, err)
+	}
+}
+
+func TestLoginRehashesVerifiedBcryptPassword(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	account := newUser(t, svc, "bcrypt-rehash")
+	legacyHash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("GenerateFromPassword: %v", err)
+	}
+	if err := svc.store.UpdatePasswordWithHistory(ctx, account.ID, string(legacyHash), 0); err != nil {
+		t.Fatalf("seed legacy password hash: %v", err)
+	}
+	if _, err := svc.Login(ctx, LoginInput{Identifier: account.Username, Password: testPassword}); err != nil {
+		t.Fatalf("Login with legacy bcrypt password: %v", err)
+	}
+	updated, err := svc.User(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("User after login: %v", err)
+	}
+	if strings.HasPrefix(updated.PasswordHash, "$2") {
+		t.Fatal("successful login did not replace the bcrypt hash")
+	}
+	valid, err := security.VerifyPassword(testPassword, updated.PasswordHash)
+	if err != nil || !valid {
+		t.Fatalf("VerifyPassword(rehashed value) = (%v, %v), want (true, nil)", valid, err)
 	}
 }
 

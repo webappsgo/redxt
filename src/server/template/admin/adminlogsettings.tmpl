@@ -8,44 +8,40 @@
 <section class="admin-panel" aria-labelledby="log-settings-heading">
   <h2 id="log-settings-heading">{{t "admin_log_settings.settings_heading"}}</h2>
   <form method="post" action="{{.Base}}/logs/settings" class="admin-form log-settings-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-    {{$access := index .Data.Log "access"}}
-    {{$server := index .Data.Log "server"}}
-    {{$error := index .Data.Log "error"}}
-    {{$audit := index .Data.Log "audit"}}
-    {{$security := index .Data.Log "security"}}
-    {{$debug := index .Data.Log "debug"}}
+    {{csrfField .CSRF}}
+    {{$access := index .Data.Log "access_log"}}
+    {{$server := index .Data.Log "server_log"}}
+    {{$error := index .Data.Log "error_log"}}
+    {{$audit := index .Data.Log "audit_log"}}
+    {{$security := index .Data.Log "security_log"}}
+    {{$debug := index .Data.Log "debug_log"}}
     <div class="log-settings-type-grid">
+      <label>{{t "admin_log_settings.level"}}<select name="logging.level"><option value="" {{if eq (index .Data.Log "level") ""}}selected{{end}}>{{t "admin_log_settings.default"}}</option><option value="debug" {{if eq (index .Data.Log "level") "debug"}}selected{{end}}>debug</option><option value="info" {{if eq (index .Data.Log "level") "info"}}selected{{end}}>info</option><option value="warn" {{if eq (index .Data.Log "level") "warn"}}selected{{end}}>warn</option><option value="error" {{if eq (index .Data.Log "level") "error"}}selected{{end}}>error</option></select></label>
+      <label>{{t "admin_log_settings.rotate"}}<input name="logging.rotate" value="{{index .Data.Log "rotate"}}" maxlength="64" required autocomplete="off"></label>
+      <label>{{t "admin_log_settings.retention"}}<input name="logging.retention" value="{{index .Data.Log "retention"}}" maxlength="32" required autocomplete="off"></label>
       <label>{{t "admin_log_settings.access_type"}}
-        <select name="log.access.type">
-          {{range index .Data.AllowedTypes "access"}}<option value="{{.}}" {{if eq (index $access "type") .}}selected{{end}}>{{.}}</option>{{end}}
-        </select>
-      </label>
-      <label>{{t "admin_log_settings.server_type"}}
-        <select name="log.server.type">
-          {{range index .Data.AllowedTypes "server"}}<option value="{{.}}" {{if eq (index $server "type") .}}selected{{end}}>{{.}}</option>{{end}}
-        </select>
-      </label>
-      <label>{{t "admin_log_settings.error_type"}}
-        <select name="log.error.type">
-          {{range index .Data.AllowedTypes "error"}}<option value="{{.}}" {{if eq (index $error "type") .}}selected{{end}}>{{.}}</option>{{end}}
+        <select name="logging.access_log.format">
+          {{range index .Data.AllowedTypes "access_log"}}<option value="{{.}}" {{if eq (index $access "format") .}}selected{{end}}>{{.}}</option>{{end}}
         </select>
       </label>
       <label>{{t "admin_log_settings.audit_type"}}
-        <select name="log.audit.type">
-          {{range index .Data.AllowedTypes "audit"}}<option value="{{.}}" {{if eq (index $audit "type") .}}selected{{end}}>{{.}}</option>{{end}}
+        <select name="logging.audit_log.format">
+          {{range index .Data.AllowedTypes "audit_log"}}<option value="{{.}}" {{if eq (index $audit "format") .}}selected{{end}}>{{.}}</option>{{end}}
         </select>
       </label>
       <label>{{t "admin_log_settings.security_type"}}
-        <select name="log.security.type">
-          {{range index .Data.AllowedTypes "security"}}<option value="{{.}}" {{if eq (index $security "type") .}}selected{{end}}>{{.}}</option>{{end}}
+        <select name="logging.security_log.format">
+          {{range index .Data.AllowedTypes "security_log"}}<option value="{{.}}" {{if eq (index $security "format") .}}selected{{end}}>{{.}}</option>{{end}}
         </select>
       </label>
-      <label>{{t "admin_log_settings.debug_type"}}
-        <select name="log.debug.type">
-          {{range index .Data.AllowedTypes "debug"}}<option value="{{.}}" {{if eq (index $debug "type") .}}selected{{end}}>{{.}}</option>{{end}}
-        </select>
-      </label>
+    </div>
+    <div class="log-settings-type-grid">
+      <label>{{t "admin_logs.access"}} {{t "admin_log_settings.protocol_file"}}<input name="logging.access_log.file" value="{{index $access "file"}}" maxlength="255" required autocomplete="off" spellcheck="false"></label>
+      <label>{{t "admin_logs.server"}} {{t "admin_log_settings.protocol_file"}}<input name="logging.server_log.file" value="{{index $server "file"}}" maxlength="255" required autocomplete="off" spellcheck="false"></label>
+      <label>{{t "admin_logs.error"}} {{t "admin_log_settings.protocol_file"}}<input name="logging.error_log.file" value="{{index $error "file"}}" maxlength="255" required autocomplete="off" spellcheck="false"></label>
+      <label>{{t "admin_logs.debug"}} {{t "admin_log_settings.protocol_file"}}<input name="logging.debug_log.file" value="{{index $debug "file"}}" maxlength="255" required autocomplete="off" spellcheck="false"></label>
+      <label>{{t "admin_logs.security"}} {{t "admin_log_settings.protocol_file"}}<input name="logging.security_log.file" value="{{index $security "file"}}" maxlength="255" required autocomplete="off" spellcheck="false"></label>
+      <label>{{t "admin_logs.audit"}} {{t "admin_log_settings.protocol_file"}}<input name="logging.audit_log.file" value="{{index $audit "file"}}" maxlength="64" required autocomplete="off" spellcheck="false"></label>
     </div>
     {{if .Data.ProtocolOptions}}
     <fieldset class="admin-form-section" aria-labelledby="log-protocol-heading">
@@ -57,10 +53,10 @@
         <fieldset class="log-settings-protocol-stream" aria-labelledby="log-protocol-{{.ServiceID}}-{{.LogID}}">
           <legend id="log-protocol-{{.ServiceID}}-{{.LogID}}">{{if eq .LogID "queries"}}{{t "admin_log_settings.protocol_queries"}}{{else if eq .LogID "query-errors"}}{{t "admin_log_settings.protocol_query_errors"}}{{else if eq .LogID "xfer-in"}}{{t "admin_log_settings.protocol_xfer_in"}}{{else if eq .LogID "xfer-out"}}{{t "admin_log_settings.protocol_xfer_out"}}{{else if eq .LogID "update"}}{{t "admin_log_settings.protocol_update"}}{{else if eq .LogID "notify"}}{{t "admin_log_settings.protocol_notify"}}{{else if eq .LogID "security"}}{{t "admin_log_settings.protocol_security"}}{{else if eq .LogID "dnssec"}}{{t "admin_log_settings.protocol_dnssec"}}{{else if eq .LogID "resolver"}}{{t "admin_log_settings.protocol_resolver"}}{{else if eq .ServiceID "dhcp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_dhcp_errors"}}{{else}}{{t "admin_log_settings.protocol_dhcp_transactions"}}{{end}}{{else if eq .ServiceID "tftp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_tftp_errors"}}{{else}}{{t "admin_log_settings.protocol_tftp_access"}}{{end}}{{else}}{{.Label}}{{end}}</legend>
           <label>{{t "admin_log_settings.protocol_file"}}
-            <input name="log.protocol.{{.ServiceID}}.{{.LogID}}.file" value="{{.File}}" maxlength="255" required autocomplete="off" spellcheck="false">
+          <input name="logging.protocol.{{.ServiceID}}.{{.LogID}}.file" value="{{.File}}" maxlength="255" required autocomplete="off" spellcheck="false">
           </label>
           <label>{{t "admin_log_settings.protocol_type"}}
-            <select name="log.protocol.{{.ServiceID}}.{{.LogID}}.type">
+            <select name="logging.protocol.{{.ServiceID}}.{{.LogID}}.format">
               {{range .Types}}<option value="{{.}}" {{if eq $currentType .}}selected{{end}}>{{.}}</option>{{end}}
             </select>
           </label>
@@ -70,28 +66,31 @@
     </fieldset>
     {{end}}
     <label>{{t "admin_log_settings.access_custom"}}
-      <input name="log.access.custom" value="{{index $access "custom"}}" maxlength="4096" autocomplete="off" spellcheck="false">
+      <input name="logging.access_log.pattern" value="{{index $access "pattern"}}" maxlength="4096" autocomplete="off" spellcheck="false">
       <small class="admin-muted">{{t "admin_log_settings.access_custom_help"}}</small>
     </label>
-    <label>{{t "admin_log_settings.custom"}}
-      <input name="log.custom" value="{{index .Data.Log "custom"}}" maxlength="4096" autocomplete="off" spellcheck="false">
-      <small class="admin-muted">{{t "admin_log_settings.custom_help"}}</small>
-    </label>
-    <label class="log-settings-toggle"><input type="hidden" name="log.compress" value="0"><input type="checkbox" name="log.compress" value="1" {{if index .Data.Log "compress"}}checked{{end}}> {{t "admin_log_settings.compress"}}</label>
+    <div class="log-settings-type-grid">
+      <label>{{t "admin_log_settings.access_type"}} {{t "admin_log_settings.rotate"}}<input name="logging.access_log.rotate" value="{{index $access "rotate"}}" maxlength="64" required autocomplete="off"></label>
+      <label>{{t "admin_log_settings.audit_type"}} {{t "admin_log_settings.rotate"}}<input name="logging.audit_log.rotate" value="{{index $audit "rotate"}}" maxlength="64" required autocomplete="off"></label>
+      <label>{{t "admin_log_settings.audit_type"}} {{t "admin_log_settings.retention"}}<input name="logging.audit_log.retention" value="{{index $audit "retention"}}" maxlength="32" required autocomplete="off"></label>
+      <label>{{t "admin_log_settings.audit_group"}}<input name="logging.audit_log.group" value="{{index $audit "group"}}" maxlength="128" autocomplete="off"></label>
+    </div>
+    <label class="log-settings-toggle"><input type="hidden" name="logging.compress" value="0"><input type="checkbox" name="logging.compress" value="1" {{if index .Data.Log "compress"}}checked{{end}}> {{t "admin_log_settings.compress"}}</label>
+    <label class="log-settings-toggle"><input type="hidden" name="logging.audit_log.mask_usernames" value="0"><input type="checkbox" name="logging.audit_log.mask_usernames" value="1" {{if index $audit "mask_usernames"}}checked{{end}}> logging.audit_log.mask_usernames</label>
+    <label class="log-settings-toggle"><input type="hidden" name="logging.audit_log.include_user_agent" value="0"><input type="checkbox" name="logging.audit_log.include_user_agent" value="1" {{if index $audit "include_user_agent"}}checked{{end}}> logging.audit_log.include_user_agent</label>
     <fieldset class="log-settings-syslog">
       <legend>{{t "admin_log_settings.syslog_heading"}}</legend>
       {{$syslog := index .Data.Log "syslog"}}
-      <label class="log-settings-toggle"><input type="hidden" name="log.syslog.enabled" value="0"><input type="checkbox" name="log.syslog.enabled" value="1" {{if index $syslog "enabled"}}checked{{end}}> {{t "admin_log_settings.syslog_enabled"}}</label>
-      <label class="log-settings-toggle"><input type="hidden" name="log.syslog.forward_debug" value="0"><input type="checkbox" name="log.syslog.forward_debug" value="1" {{if index $syslog "forward_debug"}}checked{{end}}> {{t "admin_log_settings.syslog_forward_debug"}}</label>
+      <label class="log-settings-toggle"><input type="hidden" name="logging.syslog.debug" value="0"><input type="checkbox" name="logging.syslog.debug" value="1" {{if index $syslog "debug"}}checked{{end}}> {{t "admin_log_settings.syslog_forward_debug"}}</label>
       <div class="log-settings-syslog-grid">
-        <label>{{t "admin_log_settings.syslog_address"}}<input name="log.syslog.address" value="{{index $syslog "address"}}" maxlength="1024" autocomplete="off"></label>
-        <label>{{t "admin_log_settings.syslog_transport"}}<select name="log.syslog.transport"><option value="udp" {{if eq (index $syslog "transport") "udp"}}selected{{end}}>UDP</option><option value="tcp" {{if eq (index $syslog "transport") "tcp"}}selected{{end}}>TCP</option><option value="tls" {{if eq (index $syslog "transport") "tls"}}selected{{end}}>TLS</option></select></label>
-        <label>{{t "admin_log_settings.syslog_app_name"}}<input name="log.syslog.app_name" value="{{index $syslog "app_name"}}" maxlength="48" autocomplete="off"></label>
-        <label>{{t "admin_log_settings.syslog_facility"}}<input name="log.syslog.facility" value="{{index $syslog "facility"}}" maxlength="32" autocomplete="off"></label>
-        <label class="log-settings-toggle"><input type="hidden" name="log.syslog.tls_verify_peer" value="0"><input type="checkbox" name="log.syslog.tls_verify_peer" value="1" {{if index $syslog "tls_verify_peer"}}checked{{end}}> {{t "admin_log_settings.syslog_tls_verify"}}</label>
-        <label>{{t "admin_log_settings.syslog_tls_ca"}}<input name="log.syslog.tls_ca_file" value="{{index $syslog "tls_ca_file"}}" autocomplete="off"></label>
-        <label>{{t "admin_log_settings.syslog_tls_cert"}}<input name="log.syslog.tls_client_cert_file" value="{{index $syslog "tls_client_cert_file"}}" autocomplete="off"></label>
-        <label>{{t "admin_log_settings.syslog_tls_key"}}<input name="log.syslog.tls_client_key_file" value="{{index $syslog "tls_client_key_file"}}" autocomplete="off"></label>
+        <label>{{t "admin_log_settings.syslog_address"}}<input name="logging.syslog.address" value="{{index $syslog "address"}}" maxlength="1024" autocomplete="off"></label>
+        <label>{{t "admin_log_settings.syslog_transport"}}<select name="logging.syslog.transport"><option value="udp" {{if eq (index $syslog "transport") "udp"}}selected{{end}}>UDP</option><option value="tcp" {{if eq (index $syslog "transport") "tcp"}}selected{{end}}>TCP</option><option value="tls" {{if eq (index $syslog "transport") "tls"}}selected{{end}}>TLS</option></select></label>
+        <label>{{t "admin_log_settings.syslog_facility"}}<input name="logging.syslog.facility" value="{{index $syslog "facility"}}" maxlength="32" autocomplete="off"></label>
+        {{$tls := index $syslog "tls"}}
+        <label class="log-settings-toggle"><input type="hidden" name="logging.syslog.tls.verify" value="0"><input type="checkbox" name="logging.syslog.tls.verify" value="1" {{if index $tls "verify"}}checked{{end}}> {{t "admin_log_settings.syslog_tls_verify"}}</label>
+        <label>{{t "admin_log_settings.syslog_tls_ca"}}<input name="logging.syslog.tls.ca" value="{{index $tls "ca"}}" autocomplete="off"></label>
+        <label>{{t "admin_log_settings.syslog_tls_cert"}}<input name="logging.syslog.tls.cert" value="{{index $tls "cert"}}" autocomplete="off"></label>
+        <label>{{t "admin_log_settings.syslog_tls_key"}}<input name="logging.syslog.tls.key" value="{{index $tls "key"}}" autocomplete="off"></label>
       </div>
       <p class="admin-muted">{{t "admin_log_settings.syslog_help"}}</p>
     </fieldset>
@@ -103,7 +102,7 @@
   <p class="admin-muted">{{t "admin_log_settings.test_lead"}}</p>
   {{range .Data.TestOptions}}
   <form method="post" action="{{$.Base}}/logs/test-format" class="admin-form log-settings-test-form">
-    <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    {{csrfField $.CSRF}}
     <input type="hidden" name="kind" value="{{.Kind}}">
     {{if eq .Kind "protocol"}}<input type="hidden" name="service_id" value="{{.ServiceID}}"><input type="hidden" name="log_id" value="{{.LogID}}">{{end}}
     <strong>{{if eq .Kind "protocol"}}{{if eq .LogID "queries"}}{{t "admin_log_settings.protocol_queries"}}{{else if eq .LogID "query-errors"}}{{t "admin_log_settings.protocol_query_errors"}}{{else if eq .LogID "xfer-in"}}{{t "admin_log_settings.protocol_xfer_in"}}{{else if eq .LogID "xfer-out"}}{{t "admin_log_settings.protocol_xfer_out"}}{{else if eq .LogID "update"}}{{t "admin_log_settings.protocol_update"}}{{else if eq .LogID "notify"}}{{t "admin_log_settings.protocol_notify"}}{{else if eq .LogID "security"}}{{t "admin_log_settings.protocol_security"}}{{else if eq .LogID "dnssec"}}{{t "admin_log_settings.protocol_dnssec"}}{{else if eq .LogID "resolver"}}{{t "admin_log_settings.protocol_resolver"}}{{else if eq .ServiceID "dhcp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_dhcp_errors"}}{{else}}{{t "admin_log_settings.protocol_dhcp_transactions"}}{{end}}{{else if eq .ServiceID "tftp"}}{{if eq .LogID "errors"}}{{t "admin_log_settings.protocol_tftp_errors"}}{{else}}{{t "admin_log_settings.protocol_tftp_access"}}{{end}}{{else}}{{.Label}}{{end}}{{else}}{{.Label}}{{end}}</strong>

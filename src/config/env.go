@@ -29,7 +29,6 @@ var InitOnlyVars = []string{
 	"DB_USER",
 	"DB_PASSWORD",
 	"DB_TOKEN",
-	"DATABASE_DRIVER",
 	"DATABASE_URL",
 	"CACHE_URL",
 	"CACHE_TYPE",
@@ -143,20 +142,20 @@ var EveryStartVars = []string{
 func (c *Config) applyOutputEnv() {
 	if value := strings.TrimSpace(os.Getenv("REDXT_OUTPUT_COLOR")); value != "" {
 		if _, err := ParseBool(value, false); err == nil || strings.EqualFold(value, "auto") {
-			c.Server.Output.Color = value
-			c.SetSource("server.output.color", "environment variable REDXT_OUTPUT_COLOR")
+			c.Terminal.Color = value
+			c.SetSource("terminal.color", "environment variable REDXT_OUTPUT_COLOR")
 		} else {
 			c.warnf("invalid REDXT_OUTPUT_COLOR %q, ignoring it", value)
 		}
 	}
 	if value, ok := os.LookupEnv("REDXT_OUTPUT_EMOJI"); ok {
-		fallback := c.Server.Output.Emoji != nil && *c.Server.Output.Emoji
+		fallback := c.Terminal.Emoji != nil && *c.Terminal.Emoji
 		if _, err := ParseBool(value, fallback); err != nil {
 			ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
 		} else {
 			parsed := ParseBoolOrDefault("REDXT_OUTPUT_EMOJI", value, fallback)
-			c.Server.Output.Emoji = &parsed
-			c.SetSource("server.output.emoji", "environment variable REDXT_OUTPUT_EMOJI")
+			c.Terminal.Emoji = &parsed
+			c.SetSource("terminal.emoji", "environment variable REDXT_OUTPUT_EMOJI")
 		}
 	}
 }
@@ -231,12 +230,8 @@ func (c *Config) applyDatabaseInitEnv(defaults *Config) {
 		}
 	}
 	rawURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	legacyDriver := strings.TrimSpace(os.Getenv("DATABASE_DRIVER"))
 	if rawURL != "" {
 		ignored := append([]string(nil), setVars...)
-		if legacyDriver != "" {
-			ignored = append(ignored, "DATABASE_DRIVER")
-		}
 		if len(ignored) > 0 {
 			c.warnf("DATABASE_URL is set; ignoring %s", strings.Join(ignored, ", "))
 		}
@@ -248,20 +243,14 @@ func (c *Config) applyDatabaseInitEnv(defaults *Config) {
 		}
 		return
 	}
-	if len(setVars) == 0 && legacyDriver == "" {
+	if len(setVars) == 0 {
 		return
 	}
 
 	db := &c.Server.Database
 	typeValue := strings.TrimSpace(os.Getenv("DB_TYPE"))
-	if typeValue != "" && legacyDriver != "" && NormalizeDatabaseDriver(typeValue) != NormalizeDatabaseDriver(legacyDriver) {
-		c.warnf("DB_TYPE and DATABASE_DRIVER differ; using DB_TYPE")
-	}
-	if typeValue == "" {
-		typeValue = legacyDriver
-	}
 	if db.URL != "" {
-		c.warnf("server.database.url is set; ignoring %s", strings.Join(setVars, ", "))
+		c.warnf("db.url is set; ignoring %s", strings.Join(setVars, ", "))
 		return
 	}
 	if typeValue != "" && db.Type == defaults.Server.Database.Type {
@@ -343,7 +332,7 @@ func (c *Config) applyCacheInitEnv() {
 		return
 	}
 	if c.Server.Cache.URL != "" {
-		c.warnf("server.cache.url is set; ignoring %s", strings.Join(setVars, ", "))
+		c.warnf("db.cache.url is set; ignoring %s", strings.Join(setVars, ", "))
 		return
 	}
 	cache := &c.Server.Cache

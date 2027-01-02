@@ -46,17 +46,6 @@ func TestPostgresSchemaStatement(t *testing.T) {
 	if strings.Contains(got, "AUTOINCREMENT") || strings.Contains(got, "strftime") {
 		t.Fatalf("PostgreSQL schema statement retains SQLite syntax: %q", got)
 	}
-	if translated := postgresSchemaStatement(`UPDATE admin_passkeys SET public_id = lower(printf('%08x-0000-4000-8000-%012x', admin_id, id))`); !strings.Contains(translated, "lpad(to_hex(admin_id), 8") || !strings.Contains(translated, "lpad(to_hex(id), 12") {
-		t.Fatalf("PostgreSQL migration retains SQLite printf: %q", translated)
-	}
-
-	addColumn := postgresSchemaStatement("ALTER TABLE users ADD COLUMN nickname TEXT DEFAULT ''")
-	if addColumn != "ALTER TABLE users ADD COLUMN IF NOT EXISTS nickname TEXT DEFAULT ''" {
-		t.Fatalf("add-column statement = %q", addColumn)
-	}
-	if again := postgresSchemaStatement(addColumn); again != addColumn {
-		t.Fatalf("schema translation is not idempotent: %q became %q", addColumn, again)
-	}
 }
 
 func TestPostgresDSN(t *testing.T) {

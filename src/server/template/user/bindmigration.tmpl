@@ -14,7 +14,7 @@
 {{end}}
 
 <form class="section-card" method="post" enctype="multipart/form-data" action="{{.Base}}/orgs/{{.Data.Slug}}/zone-migrations/live-preview">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label for="bind-migration-configuration">{{t "public.pages.zone.migration.configuration"}}</label>
   <textarea id="bind-migration-configuration" name="configuration" rows="16" maxlength="10469376" spellcheck="false" autocapitalize="off" autocomplete="off" required aria-describedby="bind-migration-configuration-help"></textarea>
   <p id="bind-migration-configuration-help" class="muted">{{t "public.pages.zone.migration.configuration_help"}}</p>

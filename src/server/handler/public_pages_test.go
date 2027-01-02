@@ -127,7 +127,8 @@ func TestDefaultFooterPageLinksUseRequiredSingleRowOrder(t *testing.T) {
 	pageLinks = pageLinks[:rowEnd]
 	paths := []string{
 		"/server/about", "/server/privacy", "/server/terms", "/server/help",
-		"/server/docs/swagger", "/server/preferences", "/server/preferences#language",
+		"/server/docs/swagger",
+		"https://github.com/webappsgo/redxt/tree/main/docs", "/server/preferences", "/server/preferences#language",
 	}
 	previous := -1
 	for _, path := range paths {
@@ -958,7 +959,7 @@ func TestBuildDatesUseLocaleAndServerTimezone(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/server/privacy?lang=de", nil)
 	format, operatorFooter, ok := ts.handler.operatorSource(req, "footer")
-	if !ok || format != "html" || !strings.Contains(operatorFooter, "04.12.2025 20:05:13 EST 2026") {
+	if !ok || format != "html" || !strings.Contains(operatorFooter, "04.12.2025 20:05:13 EST 2027") {
 		t.Fatalf("operator footer placeholders = (%q, %q, %v)", format, operatorFooter, ok)
 	}
 	response := httptest.NewRecorder()
@@ -1134,6 +1135,19 @@ func TestPublicHelpPageAndAPIShareCurrentHelpContent(t *testing.T) {
 	}
 }
 
+func TestConfiguredHelpMarkdownAppearsInPageAndAPI(t *testing.T) {
+	ts := newTestServer(t)
+	ts.handler.config.Server.Pages.Help.Content = "## Resolver policy\n\nUse the DNS service configured by the operator."
+	page := ts.do(t, http.MethodGet, "/server/help", nil)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Resolver policy") || !strings.Contains(page.Body.String(), "configured by the operator") {
+		t.Fatalf("GET /server/help omitted configured Markdown: status=%d body=%s", page.Code, page.Body.String())
+	}
+	api := ts.do(t, http.MethodGet, ts.base+"/server/help", nil)
+	if api.Code != http.StatusOK || !strings.Contains(api.Body.String(), "Resolver policy") || !strings.Contains(api.Body.String(), "configured by the operator") {
+		t.Fatalf("GET Help API omitted configured Markdown: status=%d body=%s", api.Code, api.Body.String())
+	}
+}
+
 func TestPublicPageRegistryRoutesAndHubListsStayInSync(t *testing.T) {
 	ts := newTestServer(t)
 	session := ts.account(t, "page-registry")
@@ -1144,7 +1158,16 @@ func TestPublicPageRegistryRoutesAndHubListsStayInSync(t *testing.T) {
 		{name: "help", path: "/server/help"},
 		{name: "preferences", path: "/server/preferences"},
 	} {
-		entries := ts.handler.enabledPageEntries(hub.name)
+		declared := ts.handler.enabledPageEntries(hub.name)
+		entries := ts.handler.routeRegistry.PageRegistry().Child(hub.name).Entries()
+		if len(entries) != len(declared) {
+			t.Fatalf("%s page registry has %d entries, declarations have %d", hub.name, len(entries), len(declared))
+		}
+		for index, page := range entries {
+			if page.Path != declared[index].Path || page.Order != declared[index].Order {
+				t.Fatalf("%s page registry entry %d = %+v, declaration = %+v", hub.name, index, page, declared[index])
+			}
+		}
 		hubPage := ts.do(t, http.MethodGet, hub.path, nil)
 		if hubPage.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d, want %d", hub.path, hubPage.Code, http.StatusOK)
@@ -1176,7 +1199,7 @@ func TestPublicPageRegistryRoutesAndHubListsStayInSync(t *testing.T) {
 	if err := json.Unmarshal(api.Body.Bytes(), &envelope); err != nil || !envelope.OK {
 		t.Fatalf("decode help registry API: %v: %s", err, api.Body.String())
 	}
-	entries := ts.handler.enabledPageEntries("help")
+	entries := ts.handler.routeRegistry.PageRegistry().Child("help").Entries()
 	if len(envelope.Data.Pages) != len(entries) {
 		t.Fatalf("help JSON page count = %d, registry has %d", len(envelope.Data.Pages), len(entries))
 	}
@@ -1809,9 +1832,9 @@ func TestHelpPageIncludesOnlyLiveOverlayAddresses(t *testing.T) {
 
 func TestFooterOverlayAddressesUseSingleLineScrollingClasses(t *testing.T) {
 	ts := newTestServer(t)
-	ts.handler.config.Server.Tor.Expose = true
+	ts.handler.config.Server.Tor.PublishAddress = true
 	ts.handler.config.Server.I2P.Enabled = true
-	ts.handler.config.Server.I2P.Expose = true
+	ts.handler.config.Server.I2P.PublishAddress = true
 	ts.handler.SetOverlayAddresses(func() (string, string) {
 		return "liveexampleonion.onion", "liveexample.b32.i2p"
 	})
@@ -1832,7 +1855,7 @@ func TestFooterOverlayAddressesUseSingleLineScrollingClasses(t *testing.T) {
 func TestFooterHidesI2PAddressWhenExposureIsDisabled(t *testing.T) {
 	ts := newTestServer(t)
 	ts.handler.config.Server.I2P.Enabled = true
-	ts.handler.config.Server.I2P.Expose = false
+	ts.handler.config.Server.I2P.PublishAddress = false
 	ts.handler.SetOverlayAddresses(func() (string, string) {
 		return "", "liveexample.b32.i2p"
 	})
@@ -1842,6 +1865,6 @@ func TestFooterHidesI2PAddressWhenExposureIsDisabled(t *testing.T) {
 		t.Fatalf("GET /server/about status = %d, want %d", page.Code, http.StatusOK)
 	}
 	if strings.Contains(page.Body.String(), "liveexample.b32.i2p") || strings.Contains(page.Body.String(), `class="footer-i2p"`) {
-		t.Fatal("footer exposed the I2P address while server.i2p.expose is false")
+		t.Fatal("footer exposed the I2P address while i2p.publish_address is false")
 	}
 }

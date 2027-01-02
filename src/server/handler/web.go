@@ -25,6 +25,7 @@ import (
 	"github.com/webappsgo/redxt/src/externalauth"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/security"
+	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/admin"
 	"github.com/webappsgo/redxt/src/server/middleware"
 	"github.com/webappsgo/redxt/src/server/model"
@@ -34,8 +35,6 @@ import (
 	"github.com/webappsgo/redxt/src/user"
 )
 
-// csrfTokenLength is the length of a freshly minted double-submit token.
-const csrfTokenLength = 32
 const partialSessionCookieName = "partial_session"
 
 //go:embed public.css
@@ -44,6 +43,7 @@ var publicCSS []byte
 type webRoute struct {
 	Method  string
 	Path    string
+	Class   string
 	Handler http.HandlerFunc
 }
 
@@ -52,7 +52,7 @@ func (h *Handler) projectZoneWebRoutes() []webRoute {
 		{Method: http.MethodGet, Path: "/", Handler: h.webIndex},
 		{Method: http.MethodGet, Path: "/pxeboot", Handler: h.webPXEGuide},
 		{Method: http.MethodGet, Path: "/pxeboot/{profile_id}/windows.ipxe", Handler: h.webPXEWindowsScript},
-		{Method: http.MethodGet, Path: "/pxeboot/{profile_id}/{asset_path...}", Handler: h.webPXEAsset},
+		{Method: http.MethodGet, Path: "/pxeboot/{profile_id}/{asset_path...}", Class: "download", Handler: h.webPXEAsset},
 		{Method: http.MethodGet, Path: "/orgs/{slug}/boot-profiles", Handler: h.webOrgBootProfiles},
 		{Method: http.MethodGet, Path: "/orgs/{slug}/boot-profiles/add", Handler: h.webOrgBootProfileAddPage},
 		{Method: http.MethodPost, Path: "/orgs/{slug}/boot-profiles/add", Handler: h.webOrgBootProfileCreate},
@@ -98,7 +98,7 @@ func (h *Handler) projectZoneWebRoutes() []webRoute {
 		{Method: http.MethodPost, Path: "/orgs/{slug}/security/sessions/{session_id}/revoke", Handler: h.webRevokeOrgSession},
 		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}/history", Handler: h.webZoneHistoryPage},
 		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}/history/{version_id}", Handler: h.webZoneVersionPage},
-		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}/dnssec/export", Handler: h.webExportZoneDS},
+		{Method: http.MethodGet, Path: "/orgs/{slug}/zones/{zone_id}/dnssec/export", Class: "download", Handler: h.webExportZoneDS},
 		{Method: http.MethodPost, Path: "/orgs/{slug}/zones", Handler: h.webCreateZone},
 		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}", Handler: h.webUpdateZone},
 		{Method: http.MethodPost, Path: "/orgs/{slug}/zones/{zone_id}/delete", Handler: h.webDeleteZone},
@@ -120,10 +120,7 @@ func (h *Handler) projectZoneWebRoutes() []webRoute {
 // answered with a redirect, which is the plain HTML path PART 16
 // requires to work before any script is considered.
 func (h *Handler) Web() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /update", h.ddnsDuckDNSUpdate)
-	mux.HandleFunc("GET /nic/update", h.ddnsDynDNSUpdate)
-	mux.HandleFunc("GET /update.php", h.ddnsFreeDNSUpdate)
+	mux := h.routeRegistry.Fork(http.NewServeMux(), h.ExternalAuthProviderCondition, "page")
 	mux.HandleFunc("GET /assets/app.css", h.webStylesheet)
 	mux.HandleFunc("GET /server/tracking.js", h.webTrackingJS)
 	mux.HandleFunc("POST /server/announcements/dismiss", h.webDismissAnnouncement)
@@ -134,7 +131,12 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("GET /server/terms", h.webTerms)
 	mux.HandleFunc("GET /server/help", h.webHelp)
 	for _, page := range h.enabledPageEntries("help") {
-		mux.HandleFunc("GET "+page.Path, page.Handler(h))
+		metadata := redxtserver.PageMetadata{
+			Path: page.Path, Hub: page.Hub, TitleKey: page.TitleKey,
+			DescriptionKey: page.DescriptionKey, Order: page.Order, Sitemap: page.Sitemap,
+			Enabled: func() bool { return page.Enabled == nil || page.Enabled(h) },
+		}
+		mux.Handle("GET "+page.Path, redxtserver.WithPageMetadata(metadata, page.Handler(h)))
 	}
 	mux.HandleFunc("GET /server/privacy", h.webPrivacy)
 	mux.HandleFunc("GET /server/dpo", h.webDPO)
@@ -145,7 +147,12 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST /server/preferences/sync", h.webPreferenceSyncPost)
 	mux.HandleFunc("GET /server/preferences/sync/import", h.webPreferenceSyncImport)
 	for _, page := range h.enabledPageEntries("preferences") {
-		mux.HandleFunc("GET "+page.Path, page.Handler(h))
+		metadata := redxtserver.PageMetadata{
+			Path: page.Path, Hub: page.Hub, TitleKey: page.TitleKey,
+			DescriptionKey: page.DescriptionKey, Order: page.Order, Sitemap: page.Sitemap,
+			Enabled: func() bool { return page.Enabled == nil || page.Enabled(h) },
+		}
+		mux.Handle("GET "+page.Path, redxtserver.WithPageMetadata(metadata, page.Handler(h)))
 	}
 
 	mux.HandleFunc("GET /server/auth/login", h.webLoginPage)
@@ -194,7 +201,7 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("GET /users/account", h.webAccountPage)
 	mux.HandleFunc("POST /users/account", h.webSaveAccount)
 	mux.HandleFunc("GET /uploads/avatars/{avatar}", h.serveAvatar)
-	mux.HandleFunc("POST /users/avatar", h.webUploadAvatar)
+	mux.Handle("POST /users/avatar", h.routeHandler("upload", http.HandlerFunc(h.webUploadAvatar)))
 	mux.HandleFunc("POST /users/avatar/type", h.webSelectAvatar)
 	mux.HandleFunc("GET /users/settings", h.webSettingsPage)
 	mux.HandleFunc("POST /users/settings", h.webSaveSettings)
@@ -204,7 +211,13 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("GET /users/passkeys.js", h.webPasskeyScript)
 	mux.HandleFunc("GET /users/tokens", h.webTokensPage)
 	mux.HandleFunc("GET /users/notifications", h.webNotifications)
-	mux.HandleFunc("GET /users/notifications/ws", h.webNotificationsWS)
+	if err := mux.Add(redxtserver.Route{
+		Method: http.MethodGet, Kind: "internal", Internal: true,
+		Path: "/users/notifications/ws", Class: "stream",
+		Handler: h.routeHandler("stream", http.HandlerFunc(h.webNotificationsWS)),
+	}); err != nil {
+		panic(err)
+	}
 	mux.HandleFunc("GET /users/notifications/clear", h.webConfirmClearNotifications)
 	mux.HandleFunc("POST /users/notifications/{notification_id}/read", h.webMarkNotificationRead)
 	mux.HandleFunc("POST /users/notifications/read-all", h.webMarkAllNotificationsRead)
@@ -230,11 +243,15 @@ func (h *Handler) Web() http.Handler {
 	mux.HandleFunc("POST /orgs", h.webCreateOrg)
 	mux.HandleFunc("POST /users/invites/{code}", h.webAcceptInvite)
 	mux.HandleFunc("GET /orgs/{slug}", h.webOrgPage)
+	mux.HandleFunc("GET /orgs/{slug}/tokens", h.webOrgTokensPage)
+	mux.HandleFunc("POST /orgs/{slug}/tokens", h.webCreateOrgToken)
+	mux.HandleFunc("POST /orgs/{slug}/tokens/{token_id}/rotate", h.webRotateOrgToken)
+	mux.HandleFunc("POST /orgs/{slug}/tokens/{token_id}/revoke", h.webRevokeOrgToken)
 	for _, route := range h.projectZoneWebRoutes() {
 		if route.Path == "/" {
 			continue
 		}
-		mux.HandleFunc(route.Method+" "+route.Path, route.Handler)
+		mux.Handle(route.Method+" "+route.Path, h.routeHandler(route.Class, route.Handler))
 	}
 	mux.HandleFunc("POST /orgs/{slug}/settings", h.webSaveOrg)
 	mux.HandleFunc("POST /orgs/{slug}/avatar", h.webUploadOrgAvatar)
@@ -343,25 +360,14 @@ func (h *Handler) WebPrefixes() []string {
 // PublicSitemapPages returns anonymous frontend pages served by this
 // handler. Authenticated account, organization and token pages are omitted.
 func (h *Handler) PublicSitemapPages() []string {
-	paths := []string{"/server/about", "/server/terms", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo", "/server/preferences", "/server/preferences/sync"}
-	for _, entry := range h.enabledPageEntries("help") {
-		paths = append(paths, entry.Path)
-	}
-	for _, entry := range h.enabledPageEntries("preferences") {
-		if entry.Path != "/server/preferences/tokens" {
+	entries := h.routeRegistry.PageRegistry().Entries()
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Sitemap {
 			paths = append(paths, entry.Path)
 		}
 	}
-	seen := make(map[string]struct{}, len(paths))
-	unique := make([]string, 0, len(paths))
-	for _, path := range paths {
-		if _, exists := seen[path]; exists {
-			continue
-		}
-		seen[path] = struct{}{}
-		unique = append(unique, path)
-	}
-	return unique
+	return paths
 }
 
 type aboutPage struct {
@@ -438,15 +444,16 @@ type pageRegistryEntry struct {
 	TitleKey       string
 	DescriptionKey string
 	Order          int
+	Sitemap        bool
 	Enabled        func(*Handler) bool
 	Handler        func(*Handler) http.HandlerFunc
 }
 
 func publicPageRegistry() []pageRegistryEntry {
 	return []pageRegistryEntry{
-		{Hub: "help", Path: "/server/help/mcp", TitleKey: "public.help.mcp_title", DescriptionKey: "public.help.mcp_description", Order: 1, Enabled: func(*Handler) bool { return true }, Handler: func(h *Handler) http.HandlerFunc { return h.webMCPHelp }},
+		{Hub: "help", Path: "/server/help/mcp", TitleKey: "public.help.mcp_title", DescriptionKey: "public.help.mcp_description", Order: 1, Sitemap: true, Enabled: func(*Handler) bool { return true }, Handler: func(h *Handler) http.HandlerFunc { return h.webMCPHelp }},
 		{Hub: "preferences", Path: "/server/preferences/tokens", TitleKey: "tokens.title", DescriptionKey: "tokens.lead", Order: 1, Enabled: func(h *Handler) bool { return h.config.Server.Users.Enabled && h.config.Server.Users.Tokens.Enabled }, Handler: func(h *Handler) http.HandlerFunc { return h.webTokensPage }},
-		{Hub: "preferences", Path: "/server/preferences/sync", TitleKey: "public.pages.sync_title", DescriptionKey: "public.pages.sync_description", Order: 2, Enabled: func(*Handler) bool { return true }, Handler: func(h *Handler) http.HandlerFunc { return h.webPreferenceSyncPage }},
+		{Hub: "preferences", Path: "/server/preferences/sync", TitleKey: "public.pages.sync_title", DescriptionKey: "public.pages.sync_description", Order: 2, Sitemap: true, Enabled: func(*Handler) bool { return true }, Handler: func(h *Handler) http.HandlerFunc { return h.webPreferenceSyncPage }},
 	}
 }
 
@@ -463,9 +470,12 @@ func (h *Handler) enabledPageEntries(hub string) []pageRegistryEntry {
 }
 
 func (h *Handler) registeredPages(hub, lang string) []helpPageLink {
-	entries := h.enabledPageEntries(hub)
+	entries := h.routeRegistry.PageRegistry().Child(hub).Entries()
 	pages := make([]helpPageLink, 0, len(entries))
 	for _, entry := range entries {
+		if entry.TitleKey == "" {
+			continue
+		}
 		pages = append(pages, helpPageLink{
 			Title:       i18n.Translate(lang, entry.TitleKey),
 			Path:        entry.Path,
@@ -483,8 +493,9 @@ type helpResponse struct {
 }
 
 type helpPageData struct {
-	Sections  []helpPage
-	MorePages []helpPageLink
+	Sections   []helpPage
+	MorePages  []helpPageLink
+	CustomHTML htmltemplate.HTML
 }
 
 // webAbout renders the project description from the configured application
@@ -515,8 +526,9 @@ func (h *Handler) webHelp(w http.ResponseWriter, r *http.Request) {
 	}
 	lang := h.requestLanguage(w, r)
 	h.render(w, r, http.StatusOK, "help", i18n.Translate(lang, "public.help.title"), helpPageData{
-		Sections:  h.helpPage(lang),
-		MorePages: h.registeredPages("help", lang),
+		Sections:   h.helpPage(lang),
+		MorePages:  h.registeredPages("help", lang),
+		CustomHTML: markdown.Render(h.config.Server.Pages.Help.Content, 2),
 	})
 }
 
@@ -746,35 +758,62 @@ func (h *Handler) helpMarkdown(lang string, pages []helpPage) string {
 			b.WriteByte('\n')
 		}
 	}
+	if content := strings.TrimSpace(h.config.Server.Pages.Help.Content); content != "" {
+		b.WriteString("\n")
+		b.WriteString(content)
+		b.WriteString("\n")
+	}
 	return b.String()
 }
 
-// csrfToken returns the request's double-submit token, minting and
-// setting one when the request carried none.
-//
-// The token is embedded in the form server-side; keeping the cookie
-// readable also supports the frontend's double-submit validation model.
+// csrfToken returns a valid signed double-submit token and renews its cookie on page reads.
 func (h *Handler) csrfToken(w http.ResponseWriter, r *http.Request) string {
-	if cookie, err := r.Cookie(middleware.DefaultCSRFCookie); err == nil && cookie.Value != "" {
+	secrets := middleware.CSRFSecrets(h.svc.ServerDB(), time.Now())
+	if cookie, err := r.Cookie(middleware.DefaultCSRFCookie); err == nil && security.VerifyCSRFToken(secrets, cookie.Value, time.Now()) {
+		if r.Method == http.MethodGet {
+			h.setCSRFCookie(w, r, cookie.Value)
+		}
 		return cookie.Value
 	}
-	return h.rotateCSRFCookie(w, r)
+	if r.Method != http.MethodGet && !h.isInitialSetupRequest(r) {
+		return ""
+	}
+	return h.issueCSRFCookie(w, r, secrets)
 }
 
 func (h *Handler) rotateCSRFCookie(w http.ResponseWriter, r *http.Request) string {
-	token, err := security.RandomString(csrfTokenLength)
+	if !strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/logout") && !h.isInitialSetupRequest(r) {
+		return h.csrfToken(w, r)
+	}
+	return h.issueCSRFCookie(w, r, middleware.CSRFSecrets(h.svc.ServerDB(), time.Now()))
+}
+
+func (h *Handler) isInitialSetupRequest(r *http.Request) bool {
+	return r != nil && r.Method == http.MethodPost && r.URL.Path == h.config.AdminBasePath()+"/setup"
+}
+
+func (h *Handler) issueCSRFCookie(w http.ResponseWriter, r *http.Request, secrets []security.Secret) string {
+	if len(secrets) == 0 {
+		return ""
+	}
+	token, err := security.NewCSRFToken(secrets[0])
 	if err != nil {
 		return ""
 	}
+	h.setCSRFCookie(w, r, token)
+	return token
+}
+
+func (h *Handler) setCSRFCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     middleware.DefaultCSRFCookie,
 		Value:    token,
 		Path:     "/",
+		MaxAge:   30 * 24 * 60 * 60,
 		HttpOnly: false,
-		Secure:   h.cookieSecure(h.config.Server.CSRF.Secure, r),
-		SameSite: http.SameSiteStrictMode,
+		Secure:   h.isHTTPS != nil && h.isHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
 	})
-	return token
 }
 
 // requestLanguage resolves the active language for r per PART 31's
@@ -879,8 +918,8 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, title string, dat
 	}
 	if h.overlayAddresses != nil {
 		onion, i2p := h.overlayAddresses()
-		p.TorEnabled, p.TorRunning, p.TorExpose = onion != "", onion != "", h.config.Server.Tor.Expose
-		p.I2PEnabled, p.I2PRunning, p.I2PExpose = h.config.Server.I2P.Enabled, i2p != "", h.config.Server.I2P.Expose
+		p.TorEnabled, p.TorRunning, p.TorExpose = onion != "", onion != "", h.config.Server.Tor.PublishAddress
+		p.I2PEnabled, p.I2PRunning, p.I2PExpose = h.config.Server.I2P.Enabled, i2p != "", h.config.Server.I2P.PublishAddress
 		if p.TorExpose {
 			p.OnionAddress = onion
 		}
@@ -981,7 +1020,7 @@ func (h *Handler) renderOperatorHTML(r *http.Request, name string) (htmltemplate
 	}
 	rendered, err := markdown.RenderOperator(format, body, name == "header" || name == "footer")
 	if err != nil {
-		log.Printf("invalid server.branding.content.%s: %v; using built-in content", name, err)
+		log.Printf("invalid branding.content.%s: %v; using built-in content", name, err)
 		return "", false
 	}
 	return rendered, true
@@ -1006,7 +1045,7 @@ func (h *Handler) operatorSource(r *http.Request, name string) (string, string, 
 		return "", "", false
 	}
 	if len(body) > 256*1024 {
-		log.Printf("invalid server.branding.content.%s: body exceeds 256 KiB; using built-in content", name)
+		log.Printf("invalid branding.content.%s: body exceeds 256 KiB; using built-in content", name)
 		return "", "", false
 	}
 	zone := h.requestDisplayZone(displayWriter, r)
@@ -1022,10 +1061,10 @@ func (h *Handler) operatorSource(r *http.Request, name string) (string, string, 
 	}
 	if h.overlayAddresses != nil {
 		onion, i2p := h.overlayAddresses()
-		if onion != "" && h.config.Server.Tor.Expose {
+		if onion != "" && h.config.Server.Tor.PublishAddress {
 			values["{onion_address}"] = onion
 		}
-		if i2p != "" && h.config.Server.I2P.Expose {
+		if i2p != "" && h.config.Server.I2P.PublishAddress {
 			values["{i2p_address}"] = i2p
 		}
 	}
@@ -1033,7 +1072,7 @@ func (h *Handler) operatorSource(r *http.Request, name string) (string, string, 
 		body = strings.ReplaceAll(body, key, value)
 	}
 	if _, err := markdown.RenderOperator(format, body, name == "header" || name == "footer"); err != nil {
-		log.Printf("invalid server.branding.content.%s: %v; using built-in content", name, err)
+		log.Printf("invalid branding.content.%s: %v; using built-in content", name, err)
 		return "", "", false
 	}
 	return format, body, true
@@ -1185,6 +1224,7 @@ func (h *Handler) webSavePreferences(w http.ResponseWriter, r *http.Request) {
 // render writes a page, or a plain error when the template surface is
 // switched off.
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, name, title string, data any) {
+	w.Header().Set("Cache-Control", "no-store")
 	if h.templates == nil {
 		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
 		return
@@ -1217,6 +1257,36 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, nam
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(buffer.Body.Bytes())
+}
+
+// RenderCSRFFailure renders the negotiated frontend response for a rejected form.
+func (h *Handler) RenderCSRFFailure(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	format := httputil.NegotiateFrontend(r)
+	if format == httputil.FormatJSON {
+		_ = apierror.SendErrorCode(w, apierror.CodeCSRFFailed)
+		return
+	}
+	if format == httputil.FormatText {
+		w.Header().Set("Content-Type", httputil.FormatText.ContentType())
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(i18n.Translate(h.requestLanguage(w, r), "common.csrf_failed") + "\n"))
+		return
+	}
+	page := h.page(w, r, i18n.Translate(h.requestLanguage(w, r), "common.error"), struct {
+		ReturnPath string
+	}{ReturnPath: r.URL.Path})
+	page.Error = i18n.Translate(page.Language, "common.csrf_failed")
+	buffer := httptest.NewRecorder()
+	if h.templates != nil && h.templates.Render(buffer, http.StatusForbidden, "error", page) == nil {
+		w.Header().Set("Content-Type", httputil.FormatHTML.ContentType())
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write(buffer.Body.Bytes())
+		return
+	}
+	w.Header().Set("Content-Type", httputil.FormatHTML.ContentType())
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>403 Forbidden</title><main><h1>403 Forbidden</h1><p>CSRF token validation failed</p><p>Reload the page and submit again.</p><a href=\"/\">Home</a></main></html>"))
 }
 
 func offlinePagePath(path string) bool {
@@ -1432,12 +1502,15 @@ type orgData struct {
 	Org              orgView
 	Role             string
 	SessionsOnly     bool
+	TokensOnly       bool
 	Sessions         []orgSessionPageRow
 	CanManageMembers bool
+	CanManageTokens  bool
 	CanManageZones   bool
 	CanSettings      bool
 	Members          []orgMemberPageRow
 	Invites          []orgInvitePageRow
+	Tokens           []tokenView
 	Domains          []domainView
 	Zones            []model.Zone
 	ZoneTemplates    []model.ZoneTemplate
@@ -2907,8 +2980,16 @@ func (h *Handler) orgPageData(w http.ResponseWriter, r *http.Request, c caller, 
 		Org:              newOrgView(access.Org),
 		Role:             string(access.Role),
 		CanManageMembers: access.Can(user.PermMembersManage),
+		CanManageTokens:  access.Can(user.PermTokensManage),
 		CanSettings:      access.Can(user.PermOrgSettings),
 		CanManageZones:   access.Can(user.PermZonesManage),
+	}
+	if data.CanManageTokens {
+		tokens, _, tokenErr := h.svc.ListOrgTokensPage(r.Context(), access.Org.ID, c.UserID, 100, 0)
+		if tokenErr != nil {
+			return orgData{}, tokenErr
+		}
+		data.Tokens = tokenViews(tokens)
 	}
 	lang, displayZone := h.userAgentDisplaySettings(w, r, c.UserID)
 	prefs, err := h.svc.Preferences(r.Context(), c.UserID)

@@ -26,7 +26,7 @@ func newOIDCLogoutProvider(t *testing.T) *httptest.Server {
 			"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys",
 			"response_types_supported": []string{"code"}, "subject_types_supported": []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
-			"end_session_endpoint": issuer + "/logout",
+			"end_session_endpoint":                  issuer + "/logout",
 		})
 	}))
 	issuer = server.URL

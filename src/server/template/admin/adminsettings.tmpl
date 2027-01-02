@@ -4,14 +4,12 @@
 <p><a href="{{.Base}}/branding">{{t "admin_branding.page_title"}}</a></p>
 <p><a href="{{.Base}}/url">{{t "admin_url.title"}}</a></p>
 <form method="post" action="{{.Base}}/settings" class="admin-form">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
-  <label>{{t "admin_panel.application_name"}}
-    <input type="text" name="application_name" value="{{.Data.ApplicationName}}" maxlength="120" required{{if .Data.ApplicationNameReadOnly}} readonly{{end}}>
-    <small>{{t "admin_panel.setting_source"}}: {{.Data.ApplicationNameSource}}{{if .Data.ApplicationNameReadOnly}} ({{t "admin_panel.setting_read_only"}}){{end}}</small>
-  </label>
-  <label>{{t "admin_panel.tagline"}}
-    <input type="text" name="application_tagline" value="{{.Data.Tagline}}" maxlength="240"{{if .Data.TaglineReadOnly}} readonly{{end}}>
-    <small>{{t "admin_panel.setting_source"}}: {{.Data.TaglineSource}}{{if .Data.TaglineReadOnly}} ({{t "admin_panel.setting_read_only"}}){{end}}</small>
+  {{csrfField .CSRF}}
+  <label>{{t "admin_panel.org_token_max_expiry"}}
+    <input type="text" name="org_tokens_max_expiry" value="{{.Data.OrgTokenMaxExpiry}}" required{{if .Data.OrgTokenMaxExpiryReadOnly}} readonly{{end}}>
+    <small>org.tokens.max_expiry</small>
+    <small>{{t "admin_panel.org_token_max_expiry_help"}}</small>
+    <small>{{t "admin_panel.setting_source"}}: {{.Data.OrgTokenMaxExpirySource}}{{if .Data.OrgTokenMaxExpiryReadOnly}} ({{t "admin_panel.setting_read_only"}}){{end}}</small>
   </label>
   <label>{{t "admin_panel.pxe_max_upload_bytes"}}
     <input type="text" name="pxe_max_upload_bytes" value="{{.Data.PXEMaxUploadBytes}}" required{{if .Data.PXEMaxUploadReadOnly}} readonly{{end}}>
@@ -37,6 +35,16 @@
     <textarea name="dnssec_negative_trust_anchors" rows="5" spellcheck="false"{{if .Data.DNSNegativeTrustAnchorsReadOnly}} readonly{{end}}>{{.Data.DNSNegativeTrustAnchors}}</textarea>
     <small>{{t "admin_panel.dnssec_negative_trust_anchors_help"}}</small>
     <small>{{t "admin_panel.setting_source"}}: {{.Data.DNSNegativeTrustAnchorsSource}}{{if .Data.DNSNegativeTrustAnchorsReadOnly}} ({{t "admin_panel.setting_read_only"}}){{end}}</small>
+  </label>
+  <label>{{t "admin_panel.dns_dnstap_enabled"}}
+    <input type="checkbox" name="dns_dnstap_enabled" value="on"{{if .Data.DNSDnstapEnabled}} checked{{end}}{{if .Data.DNSDnstapEnabledReadOnly}} disabled{{end}}>
+    <small>{{t "admin_panel.dns_dnstap_enabled_help"}}</small>
+    <small>{{t "admin_panel.setting_source"}}: {{.Data.DNSDnstapEnabledSource}}{{if .Data.DNSDnstapEnabledReadOnly}} ({{t "admin_panel.setting_read_only"}}){{end}}</small>
+  </label>
+  <label>{{t "admin_panel.dns_dnstap_socket"}}
+    <input type="text" name="dns_dnstap_socket" value="{{.Data.DNSDnstapSocket}}" required{{if .Data.DNSDnstapSocketReadOnly}} readonly{{end}}>
+    <small>{{t "admin_panel.dns_dnstap_socket_help"}}</small>
+    <small>{{t "admin_panel.setting_source"}}: {{.Data.DNSDnstapSocketSource}}{{if .Data.DNSDnstapSocketReadOnly}} ({{t "admin_panel.setting_read_only"}}){{end}}</small>
   </label>
   <button type="submit">{{t "admin_panel.save_settings"}}</button>
 </form>

@@ -3,7 +3,7 @@
 <p>{{t "admin_web.description"}}</p>
 {{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <form method="post" action="{{.Base}}/web" class="admin-form">
-<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+{{csrfField .CSRF}}
 <label for="web-cors">{{t "admin_web.cors_origins"}}</label>
 <input id="web-cors" name="cors" type="text" value="{{.Data.CORS}}" autocomplete="off" aria-describedby="web-cors-help">
 <small id="web-cors-help">{{t "admin_web.cors_help"}}</small>

@@ -47,9 +47,9 @@ type Options struct {
 	// followed the --maintenance subcommand.
 	MaintenanceArgs []string
 	// Confirm and Reason authorize sensitive maintenance operations.
-	Confirm string
-	Reason  string
-	TokenFile string
+	Confirm          string
+	Reason           string
+	TokenFile        string
 	OverrideIdentity bool
 
 	// Update is the --update subcommand: check, yes, branch, or help.
@@ -80,7 +80,7 @@ type Options struct {
 	// DebugSet records whether --debug appeared at all, so an unset
 	// flag falls through to the DEBUG environment variable.
 	DebugSet bool
-	// I2P is an explicit override for server.i2p.enabled.
+	// I2P is an explicit override for i2p.enabled.
 	I2P    bool
 	I2PSet bool
 	// Color is auto or a truthy/falsey output preference.

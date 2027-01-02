@@ -145,7 +145,7 @@ func (h *Handler) updateScheduledTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("id")
-	schedule := strings.TrimSpace(formValue(r, "schedule"))
+	schedule := strings.TrimSpace(formValue(r, "scheduler."+name+".schedule"))
 	if name == "" || schedule == "" {
 		h.renderSchedulerError(w, r, http.StatusBadRequest, "admin_scheduler.validation_error")
 		return

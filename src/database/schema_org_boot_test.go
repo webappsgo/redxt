@@ -24,15 +24,3 @@ func TestEnsureOrgBootSchemaIsIdempotent(t *testing.T) {
 		t.Fatalf("org_boot_profiles count = %d, want 1", count)
 	}
 }
-
-func TestOrgBootProfileHasGeneratedPostgresIDAndLegacyMapping(t *testing.T) {
-	if !postgresInsertNeedsID("INSERT INTO org_boot_profiles (org_id) VALUES (?)") {
-		t.Fatal("PostgreSQL insert into org_boot_profiles does not request its generated ID")
-	}
-	for _, mapping := range legacyPostgresTableMappings() {
-		if mapping.source == "org_boot_profiles" && mapping.target == "usr_org_boot_profiles" {
-			return
-		}
-	}
-	t.Fatal("legacy org_boot_profiles table mapping is missing")
-}

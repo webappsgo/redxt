@@ -17,13 +17,13 @@ func TestClusterSecretInitializationWriteDeleteAndVersioning(t *testing.T) {
 		t.Fatalf("ensureClusterSecretsSchema: %v", err)
 	}
 	initialized, err := InitializeClusterSecrets(ctx, db, map[string]string{
-		"server.token":              "enc:v1:encrypted-token",
-		"server.agents.signing_key": "enc:v1:encrypted-agent-key",
+		"server.operator_token": "enc:v1:encrypted-token",
+		"agent.signing_key":     "enc:v1:encrypted-agent-key",
 	}, "node:test")
 	if err != nil || !initialized {
 		t.Fatalf("InitializeClusterSecrets() = %t, %v", initialized, err)
 	}
-	initialized, err = InitializeClusterSecrets(ctx, db, map[string]string{"server.token": "enc:v1:other"}, "node:other")
+	initialized, err = InitializeClusterSecrets(ctx, db, map[string]string{"server.operator_token": "enc:v1:other"}, "node:other")
 	if err != nil || initialized {
 		t.Fatalf("repeat InitializeClusterSecrets() = %t, %v, want false", initialized, err)
 	}
@@ -31,14 +31,14 @@ func TestClusterSecretInitializationWriteDeleteAndVersioning(t *testing.T) {
 	if err != nil || snapshot.Version != 1 || len(snapshot.Entries) != 2 {
 		t.Fatalf("initial ReadClusterSecrets() = %+v, %v", snapshot, err)
 	}
-	written, err := WriteClusterSecret(ctx, db, "server.agents.signing_key", "enc:v1:rotated", "node:second")
+	written, err := WriteClusterSecret(ctx, db, "agent.signing_key", "enc:v1:rotated", "node:second")
 	if err != nil || written.Version != 2 || written.ValueEnc != "enc:v1:rotated" {
 		t.Fatalf("WriteClusterSecret() = %+v, %v", written, err)
 	}
-	if _, err := WriteClusterSecret(ctx, db, "server.security.encryption_key", "enc:v1:forbidden", "node:second"); err == nil {
+	if _, err := WriteClusterSecret(ctx, db, "security.encryption_key", "enc:v1:forbidden", "node:second"); err == nil {
 		t.Fatal("WriteClusterSecret accepted the excluded encryption key")
 	}
-	version, err := DeleteClusterSecret(ctx, db, "server.token", "node:second")
+	version, err := DeleteClusterSecret(ctx, db, "server.operator_token", "node:second")
 	if err != nil || version != 3 {
 		t.Fatalf("DeleteClusterSecret() = %d, %v", version, err)
 	}
@@ -56,7 +56,7 @@ func TestWriteClusterSecretsPublishesAtOneVersion(t *testing.T) {
 	if err := ensureClusterSecretsSchema(ctx, db); err != nil {
 		t.Fatalf("ensureClusterSecretsSchema: %v", err)
 	}
-	if _, err := InitializeClusterSecrets(ctx, db, map[string]string{"server.token": "enc:v1:token"}, "node:one"); err != nil {
+	if _, err := InitializeClusterSecrets(ctx, db, map[string]string{"server.operator_token": "enc:v1:token"}, "node:one"); err != nil {
 		t.Fatalf("InitializeClusterSecrets: %v", err)
 	}
 	snapshot, err := WriteClusterSecrets(ctx, db, map[string]string{
@@ -83,7 +83,7 @@ func TestWriteClusterSecretsPublishesAtOneVersion(t *testing.T) {
 		t.Fatalf("DeleteClusterSecrets() = %d, %v; want version 3", version, err)
 	}
 	stored, err = ReadClusterSecrets(ctx, db)
-	if err != nil || stored.Version != 3 || len(stored.Entries) != 1 || stored.Entries[0].Key != "server.token" {
+	if err != nil || stored.Version != 3 || len(stored.Entries) != 1 || stored.Entries[0].Key != "server.operator_token" {
 		t.Fatalf("ReadClusterSecrets() after pair deletion = %+v, %v", stored, err)
 	}
 }
@@ -97,16 +97,16 @@ func TestUpdateClusterSecretsWritesAndRemovesAtOneVersion(t *testing.T) {
 		t.Fatalf("ensureClusterSecretsSchema: %v", err)
 	}
 	if _, err := InitializeClusterSecrets(ctx, db, map[string]string{
-		"server.token": "enc:v1:token", "server.database.password": "enc:v1:old-password",
+		"server.operator_token": "enc:v1:token", "db.password": "enc:v1:old-password",
 	}, "node:one"); err != nil {
 		t.Fatalf("InitializeClusterSecrets: %v", err)
 	}
-	version, err := UpdateClusterSecrets(ctx, db, map[string]string{"server.token": "enc:v1:new-token"}, []string{"server.database.password"}, "node:two")
+	version, err := UpdateClusterSecrets(ctx, db, map[string]string{"server.operator_token": "enc:v1:new-token"}, []string{"db.password"}, "node:two")
 	if err != nil || version != 2 {
 		t.Fatalf("UpdateClusterSecrets() = %d, %v; want version 2", version, err)
 	}
 	snapshot, err := ReadClusterSecrets(ctx, db)
-	if err != nil || snapshot.Version != 2 || len(snapshot.Entries) != 1 || snapshot.Entries[0].Key != "server.token" || snapshot.Entries[0].ValueEnc != "enc:v1:new-token" || snapshot.Revisions["server.database.password"] != 2 {
+	if err != nil || snapshot.Version != 2 || len(snapshot.Entries) != 1 || snapshot.Entries[0].Key != "server.operator_token" || snapshot.Entries[0].ValueEnc != "enc:v1:new-token" || snapshot.Revisions["db.password"] != 2 {
 		t.Fatalf("ReadClusterSecrets() = %+v, %v", snapshot, err)
 	}
 }
@@ -122,7 +122,7 @@ func TestClusterSecretRotationRollsBackWithAgentInstructions(t *testing.T) {
 	if err := ensureClusterSecretsSchema(ctx, db); err != nil {
 		t.Fatalf("ensureClusterSecretsSchema: %v", err)
 	}
-	if _, err := InitializeClusterSecrets(ctx, db, map[string]string{"server.agents.signing_key": "enc:v1:old"}, "node:one"); err != nil {
+	if _, err := InitializeClusterSecrets(ctx, db, map[string]string{"agent.signing_key": "enc:v1:old"}, "node:one"); err != nil {
 		t.Fatalf("InitializeClusterSecrets: %v", err)
 	}
 	if _, err := ExecContext(ctx, db, TimeoutWrite,
@@ -130,7 +130,7 @@ func TestClusterSecretRotationRollsBackWithAgentInstructions(t *testing.T) {
 		t.Fatalf("insert agent: %v", err)
 	}
 	version, err := UpdateClusterSecretsWithAgentInstructions(ctx, db,
-		map[string]string{"server.agents.signing_key": "enc:v1:new"}, nil, "node:two",
+		map[string]string{"agent.signing_key": "enc:v1:new"}, nil, "node:two",
 		[]AgentInstructionBatch{{AgentID: "agent-1", Build: []AgentInstructionBuilder{func(uint64) ([]byte, error) {
 			return nil, errors.New("signing failed")
 		}}}},
@@ -159,7 +159,7 @@ func TestClusterSecretRotationFactoryIsVersionCheckedAndAtomic(t *testing.T) {
 	if err := ensureClusterSecretsSchema(ctx, db); err != nil {
 		t.Fatalf("ensureClusterSecretsSchema: %v", err)
 	}
-	if _, err := InitializeClusterSecrets(ctx, db, map[string]string{"server.agents.signing_key": "enc:v1:old"}, "node:one"); err != nil {
+	if _, err := InitializeClusterSecrets(ctx, db, map[string]string{"agent.signing_key": "enc:v1:old"}, "node:one"); err != nil {
 		t.Fatalf("InitializeClusterSecrets: %v", err)
 	}
 	if _, err := ExecContext(ctx, db, TimeoutWrite,
@@ -172,7 +172,7 @@ func TestClusterSecretRotationFactoryIsVersionCheckedAndAtomic(t *testing.T) {
 		}}}}, nil
 	}
 	if version, err := UpdateClusterSecretsWithAgentInstructionFactoryAtVersion(ctx, db,
-		map[string]string{"server.agents.signing_key": "enc:v1:new"}, "node:two", 1, factory); err == nil || version != 0 {
+		map[string]string{"agent.signing_key": "enc:v1:new"}, "node:two", 1, factory); err == nil || version != 0 {
 		t.Fatalf("failed factory rotation = %d, %v; want rollback", version, err)
 	}
 	snapshot, err := ReadClusterSecrets(ctx, db)
@@ -184,7 +184,7 @@ func TestClusterSecretRotationFactoryIsVersionCheckedAndAtomic(t *testing.T) {
 		t.Fatalf("failed factory rotation stored instructions: %q %v", instructions, err)
 	}
 	if version, err := UpdateClusterSecretsWithAgentInstructionFactoryAtVersion(ctx, db,
-		map[string]string{"server.agents.signing_key": "enc:v1:stale"}, "node:two", 0, func(context.Context, *sql.Tx) ([]AgentInstructionBatch, error) {
+		map[string]string{"agent.signing_key": "enc:v1:stale"}, "node:two", 0, func(context.Context, *sql.Tx) ([]AgentInstructionBatch, error) {
 			t.Fatal("stale rotation enumerated agents before checking the expected version")
 			return nil, nil
 		}); !errors.Is(err, ErrClusterSecretConflict) || version != 0 {
@@ -223,7 +223,7 @@ func TestClusterSecretsRequireRemoteDatabase(t *testing.T) {
 	if _, err := ReadClusterSecrets(context.Background(), db); err == nil {
 		t.Fatal("ReadClusterSecrets accepted single-instance SQLite")
 	}
-	if _, err := WriteClusterSecret(context.Background(), db, "server.token", "enc:v1:value", "node:test"); err == nil {
+	if _, err := WriteClusterSecret(context.Background(), db, "server.operator_token", "enc:v1:value", "node:test"); err == nil {
 		t.Fatal("WriteClusterSecret accepted single-instance SQLite")
 	}
 }

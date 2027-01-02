@@ -51,6 +51,7 @@ type apiSecuritySession struct {
 }
 
 type apiSessionScope struct {
+	Expiry      string `json:"expiry"`
 	IdleTimeout string `json:"idle_timeout"`
 }
 
@@ -65,14 +66,16 @@ type apiSecurityPassword struct {
 }
 
 type apiSecurityLockout struct {
-	SoftLockAttempts      int    `json:"soft_lock_attempts"`
-	SoftLockWindow        string `json:"soft_lock_window"`
-	SoftLockDuration      string `json:"soft_lock_duration"`
-	HardLockAttempts      int    `json:"hard_lock_attempts"`
-	HardLockWindow        string `json:"hard_lock_window"`
-	HardLockDuration      string `json:"hard_lock_duration"`
-	PermanentLockAttempts int    `json:"permanent_lock_attempts"`
-	PermanentLockWindow   string `json:"permanent_lock_window"`
+	Soft      apiLockoutTier `json:"soft"`
+	Hard      apiLockoutTier `json:"hard"`
+	Permanent struct {
+		Attempts int `json:"attempts"`
+	} `json:"permanent"`
+}
+
+type apiLockoutTier struct {
+	Attempts int    `json:"attempts"`
+	Duration string `json:"duration"`
 }
 
 type securityAuthUpdate struct {
@@ -105,6 +108,7 @@ type securitySessionUpdate struct {
 }
 
 type sessionScopeUpdate struct {
+	Expiry      *string `json:"expiry"`
 	IdleTimeout *string `json:"idle_timeout"`
 }
 
@@ -119,14 +123,18 @@ type passwordPolicyUpdate struct {
 }
 
 type accountLockoutUpdate struct {
-	SoftLockAttempts      *int    `json:"soft_lock_attempts"`
-	SoftLockWindow        *string `json:"soft_lock_window"`
-	SoftLockDuration      *string `json:"soft_lock_duration"`
-	HardLockAttempts      *int    `json:"hard_lock_attempts"`
-	HardLockWindow        *string `json:"hard_lock_window"`
-	HardLockDuration      *string `json:"hard_lock_duration"`
-	PermanentLockAttempts *int    `json:"permanent_lock_attempts"`
-	PermanentLockWindow   *string `json:"permanent_lock_window"`
+	Soft      *accountLockoutTierUpdate `json:"soft"`
+	Hard      *accountLockoutTierUpdate `json:"hard"`
+	Permanent *permanentLockoutUpdate   `json:"permanent"`
+}
+
+type accountLockoutTierUpdate struct {
+	Attempts *int    `json:"attempts"`
+	Duration *string `json:"duration"`
+}
+
+type permanentLockoutUpdate struct {
+	Attempts *int `json:"attempts"`
 }
 
 type securityAuthPageData struct {
@@ -229,7 +237,9 @@ func (h *Handler) saveSecurityAuthPage(w http.ResponseWriter, r *http.Request) {
 			"password_history_count":     h.config.Server.Security.Password.HistoryCount,
 			"account_lockout":            h.config.Server.Security.AccountLockout,
 			"session_extend_on_activity": h.config.Server.Session.ExtendOnActivity,
+			"session_admin_expiry":       h.config.Server.Session.Admin.MaxAge.String(),
 			"session_admin_idle_timeout": h.config.Server.Session.Admin.IdleTimeout.String(),
+			"session_user_expiry":        h.config.Server.Session.User.MaxAge.String(),
 			"session_user_idle_timeout":  h.config.Server.Session.User.IdleTimeout.String(),
 			"mfa_enabled":                h.config.Server.Security.MFA.Enabled,
 			"mfa_methods":                h.config.Server.Security.MFA.Methods,
@@ -242,45 +252,44 @@ func securityAuthUpdateFromForm(r *http.Request) (securityAuthUpdate, error) {
 	parseInt := func(name string) (int, error) {
 		return strconv.Atoi(formValue(r, name))
 	}
-	minLength, err := parseInt("min_length")
+	minLength, err := parseInt("security.password.min_length")
 	if err != nil {
 		return securityAuthUpdate{}, err
 	}
-	maxAge, err := parseInt("max_age_days")
+	maxAge, err := parseInt("security.password.max_age")
 	if err != nil {
 		return securityAuthUpdate{}, err
 	}
-	history, err := parseInt("history_count")
+	history, err := parseInt("security.password.history")
 	if err != nil {
 		return securityAuthUpdate{}, err
 	}
-	softAttempts, err := parseInt("soft_lock_attempts")
+	softAttempts, err := parseInt("security.account_lockout.soft.attempts")
 	if err != nil {
 		return securityAuthUpdate{}, err
 	}
-	hardAttempts, err := parseInt("hard_lock_attempts")
+	hardAttempts, err := parseInt("security.account_lockout.hard.attempts")
 	if err != nil {
 		return securityAuthUpdate{}, err
 	}
-	permanentAttempts, err := parseInt("permanent_lock_attempts")
+	permanentAttempts, err := parseInt("security.account_lockout.permanent.attempts")
 	if err != nil {
 		return securityAuthUpdate{}, err
 	}
 	return securityAuthUpdate{
 		Password: &passwordPolicyUpdate{
-			MinLength: &minLength, RequireUppercase: boolForm(r, "require_uppercase"),
-			RequireLowercase: boolForm(r, "require_lowercase"), RequireNumber: boolForm(r, "require_number"),
-			RequireSpecial: boolForm(r, "require_special"), MaxAgeDays: &maxAge, HistoryCount: &history,
+			MinLength: &minLength, RequireUppercase: boolForm(r, "security.password.require_uppercase"),
+			RequireLowercase: boolForm(r, "security.password.require_lowercase"), RequireNumber: boolForm(r, "security.password.require_number"),
+			RequireSpecial: boolForm(r, "security.password.require_special"), MaxAgeDays: &maxAge, HistoryCount: &history,
 		},
 		AccountLockout: &accountLockoutUpdate{
-			SoftLockAttempts: &softAttempts, SoftLockWindow: stringForm(r, "soft_lock_window"),
-			SoftLockDuration: stringForm(r, "soft_lock_duration"), HardLockAttempts: &hardAttempts,
-			HardLockWindow: stringForm(r, "hard_lock_window"), HardLockDuration: stringForm(r, "hard_lock_duration"),
-			PermanentLockAttempts: &permanentAttempts, PermanentLockWindow: stringForm(r, "permanent_lock_window"),
+			Soft:      &accountLockoutTierUpdate{Attempts: &softAttempts, Duration: stringForm(r, "security.account_lockout.soft.duration")},
+			Hard:      &accountLockoutTierUpdate{Attempts: &hardAttempts, Duration: stringForm(r, "security.account_lockout.hard.duration")},
+			Permanent: &permanentLockoutUpdate{Attempts: &permanentAttempts},
 		},
 		Session: &securitySessionUpdate{
-			Admin:            &sessionScopeUpdate{IdleTimeout: stringForm(r, "session.admin.idle_timeout")},
-			User:             &sessionScopeUpdate{IdleTimeout: stringForm(r, "session.user.idle_timeout")},
+			Admin:            &sessionScopeUpdate{Expiry: stringForm(r, "session.admin.expiry"), IdleTimeout: stringForm(r, "session.admin.idle_timeout")},
+			User:             &sessionScopeUpdate{Expiry: stringForm(r, "session.user.expiry"), IdleTimeout: stringForm(r, "session.user.idle_timeout")},
 			ExtendOnActivity: boolForm(r, "session.extend_on_activity"),
 		},
 		MFA: &securityMFAUpdate{Enabled: boolForm(r, "mfa.enabled"), Methods: append([]string{}, r.Form["mfa.methods"]...)},
@@ -368,7 +377,9 @@ func (h *Handler) apiSecurityAuth(w http.ResponseWriter, r *http.Request) {
 				"password_history_count":     h.config.Server.Security.Password.HistoryCount,
 				"account_lockout":            h.config.Server.Security.AccountLockout,
 				"session_extend_on_activity": h.config.Server.Session.ExtendOnActivity,
+				"session_admin_expiry":       h.config.Server.Session.Admin.MaxAge.String(),
 				"session_admin_idle_timeout": h.config.Server.Session.Admin.IdleTimeout.String(),
+				"session_user_expiry":        h.config.Server.Session.User.MaxAge.String(),
 				"session_user_idle_timeout":  h.config.Server.Session.User.IdleTimeout.String(),
 				"mfa_enabled":                h.config.Server.Security.MFA.Enabled,
 				"mfa_methods":                h.config.Server.Security.MFA.Methods,
@@ -392,14 +403,15 @@ func (h *Handler) securityAuthSettings() securityAuthSettings {
 			HistoryCount: password.HistoryCount,
 		},
 		AccountLockout: apiSecurityLockout{
-			SoftLockAttempts: lockout.SoftLockAttempts, SoftLockWindow: lockout.SoftLockWindow.String(),
-			SoftLockDuration: lockout.SoftLockDuration.String(), HardLockAttempts: lockout.HardLockAttempts,
-			HardLockWindow: lockout.HardLockWindow.String(), HardLockDuration: lockout.HardLockDuration.String(),
-			PermanentLockAttempts: lockout.PermanentLockAttempts, PermanentLockWindow: lockout.PermanentLockWindow.String(),
+			Soft: apiLockoutTier{Attempts: lockout.Soft.Attempts, Duration: lockout.Soft.Duration.String()},
+			Hard: apiLockoutTier{Attempts: lockout.Hard.Attempts, Duration: lockout.Hard.Duration.String()},
+			Permanent: struct {
+				Attempts int `json:"attempts"`
+			}{Attempts: lockout.Permanent.Attempts},
 		},
 		Session: apiSecuritySession{
-			Admin:            apiSessionScope{IdleTimeout: h.config.Server.Session.Admin.IdleTimeout.String()},
-			User:             apiSessionScope{IdleTimeout: h.config.Server.Session.User.IdleTimeout.String()},
+			Admin:            apiSessionScope{Expiry: h.config.Server.Session.Admin.MaxAge.String(), IdleTimeout: h.config.Server.Session.Admin.IdleTimeout.String()},
+			User:             apiSessionScope{Expiry: h.config.Server.Session.User.MaxAge.String(), IdleTimeout: h.config.Server.Session.User.IdleTimeout.String()},
 			ExtendOnActivity: h.config.Server.Session.ExtendOnActivity,
 		},
 		MFA: apiSecurityMFA{Enabled: h.config.Server.Security.MFA.Enabled, Methods: append([]string(nil), h.config.Server.Security.MFA.Methods...)},
@@ -423,16 +435,13 @@ func (h *Handler) restoreSecurityAuthSettings(settings securityAuthSettings) {
 		HistoryCount: settings.Password.HistoryCount,
 	}
 	lockout := &h.config.Server.Security.AccountLockout
-	lockout.SoftLockAttempts = settings.AccountLockout.SoftLockAttempts
-	lockout.SoftLockWindow = config.Duration(mustParseDuration(settings.AccountLockout.SoftLockWindow))
-	lockout.SoftLockDuration = config.Duration(mustParseDuration(settings.AccountLockout.SoftLockDuration))
-	lockout.HardLockAttempts = settings.AccountLockout.HardLockAttempts
-	lockout.HardLockWindow = config.Duration(mustParseDuration(settings.AccountLockout.HardLockWindow))
-	lockout.HardLockDuration = config.Duration(mustParseDuration(settings.AccountLockout.HardLockDuration))
-	lockout.PermanentLockAttempts = settings.AccountLockout.PermanentLockAttempts
-	lockout.PermanentLockWindow = config.Duration(mustParseDuration(settings.AccountLockout.PermanentLockWindow))
+	lockout.Soft = config.AccountLockoutTier{Attempts: settings.AccountLockout.Soft.Attempts, Duration: config.Duration(mustParseDuration(settings.AccountLockout.Soft.Duration))}
+	lockout.Hard = config.AccountLockoutTier{Attempts: settings.AccountLockout.Hard.Attempts, Duration: config.Duration(mustParseDuration(settings.AccountLockout.Hard.Duration))}
+	lockout.Permanent = config.PermanentAccountLockout{Attempts: settings.AccountLockout.Permanent.Attempts}
 	h.config.Server.Session.ExtendOnActivity = settings.Session.ExtendOnActivity
+	h.config.Server.Session.Admin.MaxAge = config.Duration(mustParseDuration(settings.Session.Admin.Expiry))
 	h.config.Server.Session.Admin.IdleTimeout = config.Duration(mustParseDuration(settings.Session.Admin.IdleTimeout))
+	h.config.Server.Session.User.MaxAge = config.Duration(mustParseDuration(settings.Session.User.Expiry))
 	h.config.Server.Session.User.IdleTimeout = config.Duration(mustParseDuration(settings.Session.User.IdleTimeout))
 	h.svc.SetSessionPolicy(h.config.Server.Session)
 }
@@ -480,33 +489,28 @@ func (h *Handler) applySecurityAuthUpdate(update securityAuthUpdate) error {
 		}
 	}
 	if settings := update.AccountLockout; settings != nil {
-		if settings.SoftLockAttempts != nil {
-			lockout.SoftLockAttempts = *settings.SoftLockAttempts
-		}
-		if settings.HardLockAttempts != nil {
-			lockout.HardLockAttempts = *settings.HardLockAttempts
-		}
-		if settings.PermanentLockAttempts != nil {
-			lockout.PermanentLockAttempts = *settings.PermanentLockAttempts
-		}
-		for _, setting := range []struct {
-			value  *string
-			target *config.Duration
+		for _, item := range []struct {
+			update *accountLockoutTierUpdate
+			target *config.AccountLockoutTier
 		}{
-			{settings.SoftLockWindow, &lockout.SoftLockWindow},
-			{settings.SoftLockDuration, &lockout.SoftLockDuration},
-			{settings.HardLockWindow, &lockout.HardLockWindow},
-			{settings.HardLockDuration, &lockout.HardLockDuration},
-			{settings.PermanentLockWindow, &lockout.PermanentLockWindow},
+			{settings.Soft, &lockout.Soft}, {settings.Hard, &lockout.Hard},
 		} {
-			if setting.value == nil {
+			if item.update == nil {
 				continue
 			}
-			duration, err := config.ParseDuration(*setting.value)
-			if err != nil || duration <= 0 {
-				return errors.New("admin: invalid account lockout duration")
+			if item.update.Attempts != nil {
+				item.target.Attempts = *item.update.Attempts
 			}
-			*setting.target = config.Duration(duration)
+			if item.update.Duration != nil {
+				duration, err := config.ParseDuration(*item.update.Duration)
+				if err != nil || duration <= 0 {
+					return errors.New("admin: invalid account lockout duration")
+				}
+				item.target.Duration = config.Duration(duration)
+			}
+		}
+		if settings.Permanent != nil && settings.Permanent.Attempts != nil {
+			lockout.Permanent.Attempts = *settings.Permanent.Attempts
 		}
 	}
 	if settings := update.Session; settings != nil && settings.ExtendOnActivity != nil {
@@ -515,20 +519,27 @@ func (h *Handler) applySecurityAuthUpdate(update securityAuthUpdate) error {
 	if settings := update.Session; settings != nil {
 		for _, item := range []struct {
 			update *sessionScopeUpdate
-			target *config.Duration
-			maxAge config.Duration
+			scope  *config.SessionScope
 		}{
-			{settings.Admin, &session.Admin.IdleTimeout, session.Admin.MaxAge},
-			{settings.User, &session.User.IdleTimeout, session.User.MaxAge},
+			{settings.Admin, &session.Admin}, {settings.User, &session.User},
 		} {
-			if item.update == nil || item.update.IdleTimeout == nil {
+			if item.update == nil {
 				continue
 			}
-			duration, err := config.ParseDuration(*item.update.IdleTimeout)
-			if err != nil || duration <= 0 || duration > item.maxAge.Duration() {
-				return errors.New("admin: invalid session idle timeout")
+			if item.update.Expiry != nil {
+				duration, err := config.ParseDuration(*item.update.Expiry)
+				if err != nil || duration <= 0 {
+					return errors.New("admin: invalid session expiry")
+				}
+				item.scope.MaxAge = config.Duration(duration)
 			}
-			*item.target = config.Duration(duration)
+			if item.update.IdleTimeout != nil {
+				duration, err := config.ParseDuration(*item.update.IdleTimeout)
+				if err != nil || duration <= 0 || duration > item.scope.MaxAge.Duration() {
+					return errors.New("admin: invalid session idle timeout")
+				}
+				item.scope.IdleTimeout = config.Duration(duration)
+			}
 		}
 	}
 	if settings := update.MFA; settings != nil {
@@ -562,10 +573,10 @@ func (h *Handler) applySecurityAuthUpdate(update securityAuthUpdate) error {
 			return errors.New("admin: password policy is below the active compliance minimum")
 		}
 	}
-	if lockout.SoftLockAttempts <= 0 || lockout.HardLockAttempts <= lockout.SoftLockAttempts || lockout.PermanentLockAttempts <= lockout.HardLockAttempts {
+	if lockout.Soft.Attempts <= 0 || lockout.Hard.Attempts <= lockout.Soft.Attempts || lockout.Permanent.Attempts <= lockout.Hard.Attempts {
 		return errors.New("admin: invalid account lockout attempt thresholds")
 	}
-	if lockout.SoftLockWindow <= 0 || lockout.SoftLockDuration <= 0 || lockout.HardLockWindow <= 0 || lockout.HardLockDuration <= 0 || lockout.PermanentLockWindow <= 0 {
+	if lockout.Soft.Duration <= 0 || lockout.Hard.Duration <= 0 {
 		return errors.New("admin: invalid account lockout durations")
 	}
 	h.config.Server.Security.Password = password

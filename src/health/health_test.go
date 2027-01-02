@@ -168,7 +168,7 @@ func TestApplyClearsStaleRestartReasons(t *testing.T) {
 		t.Fatalf("restart_reason = %v, want nil", r.RestartReason)
 	}
 
-	r.Apply(State{PendingRestart: true}, []string{"server.port", "server.listen"})
+	r.Apply(State{PendingRestart: true}, []string{"server.port", "server.address"})
 	if r.Status != StatusRestartRequired {
 		t.Fatalf("status = %q, want %q", r.Status, StatusRestartRequired)
 	}
@@ -188,11 +188,11 @@ func TestApplyCopiesRestartReasons(t *testing.T) {
 }
 
 func TestApplyReportsDegradedReasonsOnlyWithoutAComponentFailure(t *testing.T) {
-	reasons := []string{"config_conflict", "secrets_unreadable", "server_token_invalid"}
+	reasons := []string{"secrets_unreadable", "server_token_invalid"}
 	r := &Response{Checks: allOK()}
 	r.Apply(State{DegradedReasons: reasons}, nil)
 	reasons[0] = "mutated"
-	if r.Status != StatusDegraded || strings.Join(r.DegradedReasons, ",") != "config_conflict,secrets_unreadable,server_token_invalid" {
+	if r.Status != StatusDegraded || strings.Join(r.DegradedReasons, ",") != "secrets_unreadable,server_token_invalid" {
 		t.Fatalf("degraded response = status %q reasons %v", r.Status, r.DegradedReasons)
 	}
 	r.Checks.Cache = CheckDegraded

@@ -558,6 +558,21 @@ func TestNoContentSuccessStatusHasNoSchema(t *testing.T) {
 	}
 }
 
+func TestOperationRejectsUnknownRequestClass(t *testing.T) {
+	op := Operation{
+		ID: "asset.read", Method: http.MethodGet, Scope: ScopeAPI,
+		Path: "/assets/{id}", Summary: "Read asset", Auth: AuthBearer,
+		ResponseKind: KindJSON, Class: "transfer",
+	}
+	if err := validateOperation(op); err == nil {
+		t.Fatal("operation with unknown request class unexpectedly validated")
+	}
+	op.Class = "download"
+	if err := validateOperation(op); err != nil {
+		t.Fatalf("operation with download class: %v", err)
+	}
+}
+
 func TestAcceptedBodylessSuccessHasNoOpenAPISchema(t *testing.T) {
 	op := Operation{
 		ID: "geoip.update", Method: http.MethodPost, Scope: ScopeAPI,
@@ -657,8 +672,6 @@ func TestBuildDocumentShape(t *testing.T) {
 
 	wantPaths := []string{
 		testAPIBase + "/server/healthz",
-		testAPIBase + "/server/metrics",
-		testAPIBase + "/server/metrics/{service}",
 		testAPIBase + "/cli/binaries/{filename}",
 		testAPIBase + "/agent/binaries/{filename}",
 		testAPIBase + "/widget",
@@ -668,6 +681,11 @@ func TestBuildDocumentShape(t *testing.T) {
 	for _, path := range wantPaths {
 		if _, ok := doc.Paths[path]; !ok {
 			t.Errorf("paths is missing %q", path)
+		}
+	}
+	for _, path := range []string{testAPIBase + "/server/metrics", testAPIBase + "/server/metrics/{service}"} {
+		if _, ok := doc.Paths[path]; ok {
+			t.Errorf("internal metrics path %q appeared in OpenAPI", path)
 		}
 	}
 	if item := doc.Paths[testAPIBase+"/widget"]; item.Post == nil || item.Post.OperationID != "widget.create" {

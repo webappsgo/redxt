@@ -48,14 +48,6 @@ func configDropInWatchPath(configDir string) (string, error) {
 	if !os.IsNotExist(serverErr) {
 		return "", fmt.Errorf("inspect configuration drop-in directory: %w", serverErr)
 	}
-	legacyDir := filepath.Join(configDir, "yaml.d")
-	_, legacyErr := os.Lstat(legacyDir)
-	if legacyErr == nil {
-		return legacyDir, nil
-	}
-	if !os.IsNotExist(legacyErr) {
-		return "", fmt.Errorf("inspect legacy configuration drop-in directory: %w", legacyErr)
-	}
 	return serverDir, nil
 }
 
@@ -98,7 +90,7 @@ func fingerprintPath(h io.Writer, root, path string, followDirectoryLink bool) e
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		isDropInDir := filepath.Base(root) == "server.d" || filepath.Base(root) == "yaml.d"
+		isDropInDir := filepath.Base(root) == "server.d"
 		if entry.IsDir() && isDropInDir {
 			continue
 		}
@@ -245,7 +237,11 @@ func (s *Server) reloadConfigFromFiles() error {
 	oldLogs := s.Config.Logs
 	oldOutputColor := s.Config.Server.Output.Color
 	oldLimits := s.Config.Server.Limits
+	oldDNSDnstap := s.Config.DNS.Dnstap
 	s.Config.ReplaceFrom(loaded)
+	if !reflect.DeepEqual(oldDNSDnstap, s.Config.DNS.Dnstap) {
+		s.applyDNSDnstapSettings(s.Config.DNS.Dnstap)
+	}
 	if reloadedTFTPPolicy != nil {
 		s.TFTP.SetPolicy(*reloadedTFTPPolicy)
 	}
@@ -256,7 +252,7 @@ func (s *Server) reloadConfigFromFiles() error {
 		}
 	}
 	if s.URLVars != nil {
-		s.URLVars.SetURLSettings(s.Config.Server.PublicOrigin, s.Config.Server.URLDetection)
+		s.URLVars.SetPublicOrigin(s.Config.Server.PublicOrigin)
 	}
 	if s.HTTP != nil && (!reflect.DeepEqual(oldLogs, s.Config.Logs) || oldOutputColor != s.Config.Server.Output.Color) {
 		if err := s.reconfigureLoggerFromCurrentConfig(); err != nil {

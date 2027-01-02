@@ -392,7 +392,7 @@ func applyDisplayDirectorySettings(cfg *config.Config, opts *cli.Options, resolv
 	set("config.dir", &cfg.ConfigPath.Dir, resolved.Config, "--config", opts.Config, "CONFIG_DIR")
 	set("data.dir", &cfg.Data.Dir, resolved.Data, "--data", opts.Data, "DATA_DIR")
 	set("cache.dir", &cfg.CachePath.Dir, resolved.Cache, "--cache", opts.Cache, "CACHE_DIR")
-	set("log.dir", &cfg.Logs.Dir, resolved.Logs, "--log", opts.Log, "LOG_DIR")
+	set("logging.dir", &cfg.Logs.Dir, resolved.Logs, "--log", opts.Log, "LOG_DIR")
 	set("backup.dir", &cfg.BackupPath.Dir, resolved.Backup, "--backup", opts.Backup, "BACKUP_DIR")
 }
 
@@ -419,7 +419,7 @@ func maintenanceToken(resolved paths.Paths, streams IO) int {
 	}
 	masked, err := maskedServerToken(cfg.Server.Token)
 	if err != nil {
-		streams.diagnostic("token: configured server.token is missing or invalid")
+		streams.diagnostic("token: configured server.operator_token is missing or invalid")
 		return ExitFailure
 	}
 	_, _ = fmt.Fprintln(streams.Out, masked)
@@ -451,7 +451,7 @@ func maintenanceSetupToken(ctx context.Context, opts *cli.Options, streams IO) i
 		return ExitFailure
 	}
 	defer func() { _ = usersDB.Close() }()
-	if err := database.EnsureUsersSchema(ctx, usersDB, nil); err != nil {
+	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
 		streams.diagnostic("setup-token: %v", err)
 		return ExitFailure
 	}
@@ -722,7 +722,7 @@ func maintenanceRestore(ctx context.Context, opts *cli.Options, cfg *config.Conf
 // rather than silently rewriting the file.
 func maintenanceMode(opts *cli.Options, cfg *config.Config, streams IO) int {
 	if len(opts.MaintenanceArgs) == 0 {
-		streams.diagnostic("mode: a mode is required (production or development)")
+		streams.diagnostic("mode: a mode is required (production, development, or debug)")
 		return ExitUsage
 	}
 	if !paths.IsPrivileged() {
@@ -748,7 +748,7 @@ func maintenanceSetup(ctx context.Context, cfg *config.Config, resolved paths.Pa
 	}
 	defer func() { _ = usersDB.Close() }()
 
-	if err := database.EnsureUsersSchema(ctx, usersDB, legacyTOTPEncryptor(cfg)); err != nil {
+	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
 		streams.diagnostic("setup: %v", err)
 		return ExitFailure
 	}
@@ -832,7 +832,7 @@ func databaseIsEmpty(ctx context.Context, cfg *config.Config, resolved paths.Pat
 	}
 	defer func() { _ = usersDB.Close() }()
 
-	if err := database.EnsureUsersSchema(ctx, usersDB, legacyTOTPEncryptor(cfg)); err != nil {
+	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
 		return false, err
 	}
 	return adminsTableEmpty(ctx, usersDB)

@@ -110,7 +110,7 @@ func TestRemoteAppSecretsRestoreUsesPrefixedTableAndPreservesLiveRows(t *testing
 	}
 	archived, err := json.Marshal([]appSecretBackupRow{{
 		Name: "installation_secret", Version: 1,
-		Value: base64.StdEncoding.EncodeToString([]byte("archived-secret")),
+		Value:     base64.StdEncoding.EncodeToString([]byte("archived-secret")),
 		UpdatedAt: "2026-12-23T00:00:00Z",
 	}})
 	if err != nil {

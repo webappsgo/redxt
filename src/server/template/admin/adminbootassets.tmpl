@@ -35,7 +35,7 @@
       {{if eq .State "published"}}
         {{if eq .ReferenceCount 0}}
         <form method="post" action="{{$.Base}}/boot-assets/{{.ID}}/delete" class="admin-form">
-          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+          {{csrfField $.CSRF}}
           <label for="boot-asset-{{.ID}}-confirm">{{tf "admin_boot_assets.confirm_remove" "name" .Name}}</label>
           <input id="boot-asset-{{.ID}}-confirm" type="text" name="confirm" autocomplete="off" required>
           <button class="btn btn-danger" type="submit">{{t "admin_boot_assets.remove"}}</button>

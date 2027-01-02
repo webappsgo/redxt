@@ -15,7 +15,7 @@
   <span id="preference-sync-copy-status" role="status" aria-live="polite"></span>
 </section>
 <form class="section-card" method="post" action="{{.Base}}/server/preferences/sync">
-  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  {{csrfField .CSRF}}
   <label for="preference-sync-import">{{t "public.pages.sync_import_label"}}</label>
   <textarea id="preference-sync-import" name="code" maxlength="2048" rows="4"></textarea>
   <button type="submit">{{t "public.pages.sync_import"}}</button>

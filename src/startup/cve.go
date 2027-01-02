@@ -12,7 +12,10 @@ import (
 
 // startCVE loads the last-good CVE data without making startup depend on NVD.
 func (s *Server) startCVE(parent context.Context) {
-	updater := &cve.Updater{Source: s.Config.Data.CVE.Source, APIKey: s.Config.Data.CVE.APIKey, Dir: filepath.Join(s.Paths.Security, "cve")}
+	updater := &cve.Updater{Source: s.Config.Data.CVE.URL, Dir: filepath.Join(s.Paths.Security, "cve")}
+	if s.Log != nil {
+		updater.Warnf = s.Log.Warnf
+	}
 	s.CVE = updater
 	if err := updater.Load(); err != nil && s.Log != nil {
 		s.Log.Warnf("No valid NVD dataset is available yet: %v", err)

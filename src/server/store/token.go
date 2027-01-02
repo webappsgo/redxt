@@ -190,6 +190,16 @@ func (s *Store) RotateUserToken(ctx context.Context, id int64, hash, prefix, las
 	return affected(res, err)
 }
 
+// RotateOrgToken replaces an organization's token secret while preserving
+// its settings and identifier.
+func (s *Store) RotateOrgToken(ctx context.Context, orgID, id int64, hash, prefix, last4 string) error {
+	res, err := database.ExecContext(ctx, s.db, database.TimeoutWrite,
+		`UPDATE tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, last_used_at = NULL,
+			 created_at = ? WHERE id = ? AND owner_type = 'org' AND owner_id = ? AND revoked_at IS NULL`,
+		hash, prefix, last4, database.FormatTime(now()), id, orgID)
+	return affected(res, err)
+}
+
 // RevokeOrgTokensForUser revokes every token a user holds against one
 // organization. Removing a member must take their credentials with
 // them, or the membership check is bypassed by the token they kept.

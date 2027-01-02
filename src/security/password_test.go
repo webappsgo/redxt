@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // testParams are deliberately low-cost so the test suite stays fast; they are
@@ -77,6 +79,25 @@ func TestVerifyPasswordWrongPassword(t *testing.T) {
 				t.Fatal("VerifyPassword accepted a wrong password")
 			}
 		})
+	}
+}
+
+func TestVerifyBcryptPasswordAndRequireRehash(t *testing.T) {
+	encoded, err := bcrypt.GenerateFromPassword([]byte("legacy password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("GenerateFromPassword: %v", err)
+	}
+	ok, err := VerifyPassword("legacy password", string(encoded))
+	if err != nil || !ok {
+		t.Fatalf("VerifyPassword(correct bcrypt password) = (%v, %v), want (true, nil)", ok, err)
+	}
+	ok, err = VerifyPassword("wrong password", string(encoded))
+	if err != nil || ok {
+		t.Fatalf("VerifyPassword(wrong bcrypt password) = (%v, %v), want (false, nil)", ok, err)
+	}
+	needs, err := NeedsRehash(string(encoded), DefaultParams())
+	if err != nil || !needs {
+		t.Fatalf("NeedsRehash(bcrypt) = (%v, %v), want (true, nil)", needs, err)
 	}
 }
 

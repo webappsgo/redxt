@@ -368,17 +368,17 @@ func TestHealthHTMLUsesHumanLabelsForDegradedReasons(t *testing.T) {
 	doc := health.Response{
 		Project:         health.ProjectInfo{Name: "Example"},
 		Status:          health.StatusDegraded,
-		DegradedReasons: []string{"server_token_invalid", "secrets_unreadable", "config_conflict"},
+		DegradedReasons: []string{"server_token_invalid", "secrets_unreadable"},
 		Timestamp:       time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
 	}
 
 	page := healthHTML(doc, "en")
-	for _, want := range []string{"Degraded reasons", "Invalid server token", "Secrets file cannot be read", "Conflicting legacy configuration keys"} {
+	for _, want := range []string{"Degraded reasons", "Invalid server token", "Secrets file cannot be read"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("health page lacks human degraded-reason label %q:\n%s", want, page)
 		}
 	}
-	if strings.Contains(page, "server_token_invalid") || strings.Contains(page, "secrets_unreadable") || strings.Contains(page, "config_conflict") {
+	if strings.Contains(page, "server_token_invalid") || strings.Contains(page, "secrets_unreadable") {
 		t.Errorf("health page exposed internal degraded-reason keys:\n%s", page)
 	}
 }

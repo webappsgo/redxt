@@ -28,18 +28,16 @@ import (
 )
 
 type publicFiles struct {
-	config         *config.Config
-	urls           *urlvars.Resolver
-	pages          []string
-	includeSwagger bool
-	includeGraphQL bool
-	registry       *swagger.Registry
-	dataPath       string
+	config        *config.Config
+	urls          *urlvars.Resolver
+	registry      *swagger.Registry
+	routeRegistry *RouteRegistry
+	dataPath      string
 }
 
 // newPublicFiles constructs the always-on robots, sitemap and empty public
 // syndication feeds required by AI.md PART 16.
-func newPublicFiles(cfg *config.Config, urls *urlvars.Resolver, pages []string, swagger, graphQL bool, registry *swagger.Registry, dataPath string) *publicFiles {
+func newPublicFiles(cfg *config.Config, urls *urlvars.Resolver, registry *swagger.Registry, routeRegistry *RouteRegistry, dataPath string) *publicFiles {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
@@ -48,24 +46,18 @@ func newPublicFiles(cfg *config.Config, urls *urlvars.Resolver, pages []string, 
 			Listen: cfg.Server.Listen, Port: cfg.Server.Port, BaseURL: cfg.Server.BaseURL,
 			PublicOrigin: cfg.Server.PublicOrigin,
 			HTTPSServing: cfg.HTTPSPort() > 0, HTTPSPort: cfg.HTTPSPort(),
-			Learning: urlvars.LearningOptions{
-				Enabled: urlvars.Bool(cfg.Server.URLDetection.Learning), MinSamples: cfg.Server.URLDetection.MinSamples,
-				SampleWindow: cfg.Server.URLDetection.SampleWindow.Duration(), LogChanges: urlvars.Bool(cfg.Server.URLDetection.LogChanges),
-				LiveReload: urlvars.Bool(cfg.Server.URLDetection.LiveReload),
-			},
 			TrustedProxies: cfg.Server.TrustedProxies, OnionAddress: cfg.Server.Tor.OnionAddress,
 			Mode: mode.Mode(cfg.Server.Mode), ProjectName: paths.ProjectName(),
 		})
 	}
 	return &publicFiles{
-		config: cfg, urls: urls, pages: append([]string(nil), pages...),
-		includeSwagger: swagger, includeGraphQL: graphQL,
-		registry: registry, dataPath: dataPath,
+		config: cfg, urls: urls,
+		registry: registry, routeRegistry: routeRegistry, dataPath: dataPath,
 	}
 }
 
-// PreviewLLMS renders the same public document used by the well-known route.
-func PreviewLLMS(cfg *config.Config, urls *urlvars.Resolver, registry *swagger.Registry, dataPath string, r *http.Request) (contentType, body, source, status string, err error) {
+// PreviewLLMS renders the public discovery document from the shared route inventory.
+func PreviewLLMS(cfg *config.Config, urls *urlvars.Resolver, registry *swagger.Registry, routeRegistry *RouteRegistry, dataPath string, r *http.Request) (contentType, body, source, status string, err error) {
 	if r == nil {
 		return "", "", "", "", fmt.Errorf("server: llms preview requires a request")
 	}
@@ -73,7 +65,7 @@ func PreviewLLMS(cfg *config.Config, urls *urlvars.Resolver, registry *swagger.R
 	requestURL := *r.URL
 	request.URL = &requestURL
 	request.URL.Path = "/.well-known/llms.txt"
-	preview := newPublicFiles(cfg, urls, nil, false, false, registry, dataPath)
+	preview := newPublicFiles(cfg, urls, registry, routeRegistry, dataPath)
 	recorder := httptest.NewRecorder()
 	preview.llms(recorder, request)
 	response := recorder.Result()
@@ -144,7 +136,7 @@ func (p *publicFiles) generatedLLMS(r *http.Request) []byte {
 	fmt.Fprintf(&b, "## API\nBase URL: %s\n", p.urls.BuildURL(r, apiBase))
 	authentication := "none"
 	hasBearer, hasSession := false, false
-	for _, op := range discoveryOperations(p.registry, cfg.AdminBasePath()) {
+	for _, op := range p.discoveryOperations() {
 		hasBearer = hasBearer || op.Auth == swagger.AuthBearer
 		hasSession = hasSession || op.Auth == swagger.AuthSession
 	}
@@ -166,7 +158,7 @@ func (p *publicFiles) generatedLLMS(r *http.Request) []byte {
 	fmt.Fprintf(&b, "MCP: %s (Streamable HTTP; Bearer token required; use a %s token)\n", p.urls.BuildURL(r, apiBase+"/server/mcp"), mcpTokenKind(cfg))
 	if cfg.Web.LLMS.IncludeEndpoints {
 		b.WriteString("\n## Endpoints\n")
-		ops := discoveryOperations(p.registry, cfg.AdminBasePath())
+		ops := p.discoveryOperations()
 		for _, op := range ops {
 			path := op.Path
 			if op.Scope == swagger.ScopeAPI {
@@ -179,7 +171,7 @@ func (p *publicFiles) generatedLLMS(r *http.Request) []byte {
 			fmt.Fprintf(&b, "- %s %s - %s%s\n", op.Method, path, plainMarkdown(op.Summary), auth)
 		}
 	}
-	capabilities := discoveryCapabilities(cfg, p.registry)
+	capabilities := discoveryCapabilities(cfg, p.routeRegistry)
 	b.WriteString("\n## Capabilities\n")
 	for _, capability := range capabilities {
 		fmt.Fprintf(&b, "- %s\n", plainMarkdown(capability))
@@ -219,6 +211,13 @@ func (p *publicFiles) generatedLLMS(r *http.Request) []byte {
 	return []byte(b.String())
 }
 
+func (p *publicFiles) discoveryOperations() []swagger.Operation {
+	if p.routeRegistry == nil {
+		return nil
+	}
+	return p.routeRegistry.ListedOperations()
+}
+
 func (p *publicFiles) overlayRequest(r *http.Request) (tor, i2p bool) {
 	_, fqdn, _ := p.urls.URLVars(r)
 	fqdn = strings.ToLower(strings.TrimSuffix(fqdn, "."))
@@ -234,30 +233,7 @@ func (p *publicFiles) overlayRequest(r *http.Request) (tor, i2p bool) {
 	return tor, i2p
 }
 
-func discoveryOperations(registry *swagger.Registry, adminPath string) []swagger.Operation {
-	if registry == nil {
-		return nil
-	}
-	var out []swagger.Operation
-	for _, op := range registry.Operations() {
-		path := op.Path
-		adminPathMatches := adminPath != "" && (path == adminPath || strings.HasPrefix(path, strings.TrimSuffix(adminPath, "/")+"/"))
-		if op.Internal || strings.EqualFold(op.Tag, "admin") || strings.EqualFold(op.Tag, "administration") || adminPathMatches {
-			continue
-		}
-		if op.Scope == swagger.ScopeRoot {
-			if path != "/server/healthz" {
-				continue
-			}
-		} else if op.Scope != swagger.ScopeAPI || strings.Contains(path, "/server/administration") || strings.HasPrefix(path, "/internal/") || strings.Contains(path, "/metrics") {
-			continue
-		}
-		out = append(out, op)
-	}
-	return out
-}
-
-func discoveryCapabilities(cfg *config.Config, registry *swagger.Registry) []string {
+func discoveryCapabilities(cfg *config.Config, routeRegistry *RouteRegistry) []string {
 	values := map[string]bool{}
 	if cfg.Server.Users.Enabled {
 		values["User accounts and API tokens"] = true
@@ -274,10 +250,14 @@ func discoveryCapabilities(cfg *config.Config, registry *swagger.Registry) []str
 	if cfg.DNS.Enabled {
 		values["DNS service"] = true
 	}
-	if cfg.Server.Tor.Expose || cfg.Server.Tor.OnionAddress != "" {
+	if cfg.Server.Tor.PublishAddress || cfg.Server.Tor.OnionAddress != "" {
 		values["Tor hidden service"] = true
 	}
-	for _, op := range discoveryOperations(registry, cfg.AdminBasePath()) {
+	var operations []swagger.Operation
+	if routeRegistry != nil {
+		operations = routeRegistry.ListedOperations()
+	}
+	for _, op := range operations {
 		if op.Tag != "" && op.Tag != "default" {
 			values[strings.ToUpper(op.Tag[:1])+op.Tag[1:]+" API"] = true
 		}
@@ -352,12 +332,8 @@ func (p *publicFiles) sitemap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	paths := []string{"/"}
-	paths = append(paths, p.pages...)
-	if p.includeSwagger {
-		paths = append(paths, "/server/docs/swagger")
-	}
-	if p.includeGraphQL {
-		paths = append(paths, "/server/docs/graphql")
+	if p.routeRegistry != nil {
+		paths = append(paths, p.routeRegistry.PageRegistry().SitemapPaths()...)
 	}
 	paths = uniquePaths(paths)
 	paths = sortPublicPaths(paths)
@@ -367,7 +343,7 @@ func (p *publicFiles) sitemap(w http.ResponseWriter, r *http.Request) {
 		lastmod = time.Unix(epoch, 0).UTC().Format("2006-01-02")
 	}
 	for _, path := range paths {
-		if !isPublicFrontendPath(path) || !robotsAllows(p.config, path) {
+		if !robotsAllows(p.config, path) {
 			continue
 		}
 		priority, frequency := "0.8", "weekly"
@@ -518,15 +494,6 @@ func uniquePaths(paths []string) []string {
 		result = append(result, path)
 	}
 	return result
-}
-
-func isPublicFrontendPath(path string) bool {
-	switch path {
-	case "/", "/server/about", "/server/terms", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo", "/server/preferences", "/server/preferences/sync", "/server/docs/swagger", "/server/docs/graphql":
-		return true
-	default:
-		return false
-	}
 }
 
 func robotsAllows(cfg *config.Config, candidate string) bool {

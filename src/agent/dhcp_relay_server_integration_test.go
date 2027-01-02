@@ -62,9 +62,10 @@ func TestAgentRelayAppliesSignedAssignmentAndContinuesLeaseAcrossPrimaryFailover
 	handlerA := policyA.OrgDHCPv4PacketHandler(resolverA)
 	serverA, err := dhcpv4.Start(ctx, primaryA, &dhcpv4.Server{
 		Handler: func(ctx context.Context, request dhcpv4.Request) (*dhcpv4.Packet, error) {
-			t.Logf("responder A received DHCP packet from %s:%d with GIAddr %s", request.PeerIP, request.PeerPort, request.Packet.GIAddr)
+			if request.Packet.XID != 101 && request.Packet.XID != 102 {
+				return nil, nil
+			}
 			response, handlerErr := handlerA(ctx, request)
-			t.Logf("responder A reply: nil=%t error=%v", response == nil, handlerErr)
 			return response, handlerErr
 		},
 		OnError: func(err error) { t.Logf("responder A transport error: %v", err) },
@@ -81,7 +82,7 @@ func TestAgentRelayAppliesSignedAssignmentAndContinuesLeaseAcrossPrimaryFailover
 
 	relayConn, err := net.ListenPacket("udp4", net.JoinHostPort(interfaceAddress.String(), strconv.Itoa(dhcpv4.DHCPServerPort)))
 	if err != nil {
-		t.Skipf("bind agent DHCP relay on %s:%d: %v", interfaceAddress, dhcpv4.DHCPServerPort, err)
+		t.Skipf("bind agent DHCP relay on %s: %v", interfaceAddress, err)
 	}
 	assignment := DHCPRelayAssignment{
 		ScopeID: scopeID, Family: "ipv4", Subnet: prefix.Masked().String(), SiteID: "integration-site", InterfaceName: iface.Name,
@@ -101,7 +102,7 @@ func TestAgentRelayAppliesSignedAssignmentAndContinuesLeaseAcrossPrimaryFailover
 
 	client, err := net.ListenUDP("udp4", &net.UDPAddr{Port: dhcpv4.DHCPClientPort})
 	if err != nil {
-		t.Skipf("bind isolated DHCP client on %s:%d: %v", interfaceAddress, dhcpv4.DHCPClientPort, err)
+		t.Skipf("bind isolated DHCP client on port %d: %v", dhcpv4.DHCPClientPort, err)
 	}
 	defer func() { _ = client.Close() }()
 	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {

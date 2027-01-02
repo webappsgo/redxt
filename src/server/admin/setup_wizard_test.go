@@ -110,7 +110,7 @@ func TestSetupAPISecurityAndTOTPRequireRecoveryAcknowledgement(t *testing.T) {
 	if token := post("/setup/token", "{}"); token.Code != http.StatusOK {
 		t.Fatalf("issue setup API token response = %d %s", token.Code, token.Body.String())
 	}
-	if configResponse := post("/setup/config", `{"application_name":"DNS Service","fqdn":"dns.example.com","mode":"production"}`); configResponse.Code != http.StatusOK {
+	if configResponse := post("/setup/config", `{"application_name":"DNS Service","public_origin":"https://dns.example.com","mode":"production"}`); configResponse.Code != http.StatusOK {
 		t.Fatalf("save setup config response = %d %s", configResponse.Code, configResponse.Body.String())
 	}
 	securityResponse := post("/setup/security", `{"backup_password":"backup-secret","two_factor":true}`)
@@ -224,7 +224,7 @@ func TestSetupAPIConfigStepValidatesAndPersists(t *testing.T) {
 		api.ServeHTTP(response, req)
 		return response
 	}
-	if got := request("/setup/config", `{"application_name":"DNS Service","fqdn":"dns.example.com","mode":"development"}`); got.Code != http.StatusConflict {
+	if got := request("/setup/config", `{"application_name":"DNS Service","public_origin":"https://dns.example.com","mode":"development"}`); got.Code != http.StatusConflict {
 		t.Fatalf("config before account/token response = %d %s; want step-order conflict", got.Code, got.Body.String())
 	}
 	accountReq := httptest.NewRequest(http.MethodPost, base+"/setup/account", strings.NewReader(
@@ -244,10 +244,10 @@ func TestSetupAPIConfigStepValidatesAndPersists(t *testing.T) {
 	if tokenResponse.Code != http.StatusOK {
 		t.Fatalf("issue setup token response = %d %s", tokenResponse.Code, tokenResponse.Body.String())
 	}
-	if got := request("/setup/config", `{"application_name":"DNS Service","fqdn":"dns.example.com","mode":"development","forwarders":{"primary":{"profile":"cloudflare-standard","transport":"tls"},"secondary":{"profile":"google","transport":"https"}}}`); got.Code != http.StatusOK {
+	if got := request("/setup/config", `{"application_name":"DNS Service","public_origin":"https://dns.example.com","mode":"debug","forwarders":{"primary":{"profile":"cloudflare-standard","transport":"tls"},"secondary":{"profile":"google","transport":"https"}}}`); got.Code != http.StatusOK {
 		t.Fatalf("save config response = %d %s", got.Code, got.Body.String())
 	}
-	if h.config.Server.ApplicationName != "DNS Service" || h.config.Server.Branding.Title != "DNS Service" || h.config.Server.FQDN != "dns.example.com" {
+	if h.config.Server.ApplicationName != "DNS Service" || h.config.Branding.Title != "DNS Service" || h.config.Server.PublicOrigin != "https://dns.example.com" || h.config.Server.Mode != "debug" {
 		t.Fatalf("saved configuration = %+v", h.config.Server)
 	}
 	if h.config.DNS.Forwarders.Primary.Profile != "cloudflare-standard" || h.config.DNS.Forwarders.Primary.Transport != "tls" ||
@@ -258,7 +258,7 @@ func TestSetupAPIConfigStepValidatesAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"application_name: DNS Service", "fqdn: dns.example.com", "mode: development"} {
+	for _, want := range []string{"title: DNS Service", "public_origin: https://dns.example.com", "mode: debug"} {
 		if !strings.Contains(string(contents), want) {
 			t.Errorf("saved config missing %q:\n%s", want, contents)
 		}
@@ -267,8 +267,11 @@ func TestSetupAPIConfigStepValidatesAndPersists(t *testing.T) {
 	if err != nil || progress.Config != "done" {
 		t.Fatalf("setup progress = %+v, error = %v", progress, err)
 	}
-	if got := request("/setup/config", `{"application_name":"DNS Service","fqdn":"invalid","mode":"production"}`); got.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("invalid FQDN response = %d %s; want validation failure", got.Code, got.Body.String())
+	if got := request("/setup/config", `{"application_name":"DNS Service","public_origin":"invalid","mode":"production"}`); got.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid public origin response = %d %s; want validation failure", got.Code, got.Body.String())
+	}
+	if got := request("/setup/config", `{"application_name":"DNS Service","public_origin":"https://dns.example.com","mode":"staging"}`); got.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid mode response = %d %s; want validation failure", got.Code, got.Body.String())
 	}
 }
 

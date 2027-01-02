@@ -2,7 +2,7 @@
   <span class="site-banner-icon" aria-hidden="true">{{if eq .Type "info"}}i{{else if eq .Type "warning"}}⚠{{else if eq .Type "error"}}×{{else}}✓{{end}}</span>
   <span class="site-banner-text">{{if .Title}}<strong>{{.Title}}</strong>{{if .Message}}: {{end}}{{end}}{{.Message}}</span>
   {{if .Dismissible}}<form method="post" action="/server/announcements/dismiss" class="site-banner-dismiss">
-    <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+    {{csrfField $.CSRF}}
     <input type="hidden" name="id" value="{{.ID}}">
     <button type="submit" class="site-banner-close" aria-label="{{t "common.close"}}">&times;</button>
   </form>{{end}}

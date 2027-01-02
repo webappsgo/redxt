@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/webappsgo/redxt/src/backup"
 	"github.com/webappsgo/redxt/src/blocklist"
 	"github.com/webappsgo/redxt/src/cache"
@@ -42,6 +43,7 @@ import (
 	"github.com/webappsgo/redxt/src/dhcpv4"
 	"github.com/webappsgo/redxt/src/dhcpv6"
 	dnsservice "github.com/webappsgo/redxt/src/dns"
+	dnstapservice "github.com/webappsgo/redxt/src/dnstap"
 	"github.com/webappsgo/redxt/src/geoip"
 	"github.com/webappsgo/redxt/src/health"
 	"github.com/webappsgo/redxt/src/logging"
@@ -118,6 +120,8 @@ func (streams IO) diagnostic(format string, args ...any) {
 type Server struct {
 	// Paths are the locations resolved once in step 7.
 	Paths paths.Paths
+	// appReset records whether startup completed the configured cutoff reset.
+	appReset bool
 	// Config is the loaded configuration.
 	Config *config.Config
 	// Mode is the resolved application mode.
@@ -131,6 +135,7 @@ type Server struct {
 	ServerDB        *database.DB
 	allowlistLookup *middleware.AllowlistLookup
 	ipBlockLookup   *middleware.IPBlockLookup
+	transferLimiter *middleware.TransferLimiter
 	// UsersDB holds the identity tables.
 	UsersDB *database.DB
 	// EncryptionKeys reads current and grace-period encryption keys.
@@ -158,6 +163,7 @@ type Server struct {
 	dnsCredentialImportError string
 	dnsCredentialImportPath  string
 	updateWatchdog           *time.Timer
+	instanceLock             *flock.Flock
 	// HTTP is the listener set from PART 14, held so shutdown can drain
 	// it before the databases behind it close.
 	HTTP *server.Server
@@ -179,7 +185,10 @@ type Server struct {
 	dhcpv4HealthReady atomic.Bool
 	dhcpv6HealthReady atomic.Bool
 	// DNSQuery is the shared authoritative engine for Do53 and encrypted DNS transports.
-	DNSQuery *dnsservice.Authoritative
+	DNSQuery       *dnsservice.Authoritative
+	dnstapMu       sync.Mutex
+	dnstapExporter *dnstapservice.Exporter
+	dnstapWarnAt   atomic.Int64
 	// SSL is the certificate manager from PART 15. It is nil when no
 	// HTTPS listener is configured, and the scheduler's daily renewal
 	// check reads it once PART 19 is wired in.
@@ -236,7 +245,7 @@ type Server struct {
 	// exists on the host.
 	Tor *overlay.TorManager
 	// I2P is the PART 32.2 eepsite. It is nil unless the resolved
-	// server.i2p.enabled setting is true.
+	// i2p.enabled setting is true.
 	I2P *overlay.I2PManager
 	// overlayMu protects the manager pointers and lifecycle states because
 	// overlay bootstrap runs after HTTP begins serving health requests.
@@ -563,6 +572,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	}
 	s := &Server{
 		Started:           time.Now(),
+		transferLimiter:   middleware.NewTransferLimiter(),
 		clusterInstanceID: instanceID,
 		streams:           streams,
 		cliOptions:        opts,
@@ -573,6 +583,35 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	// Step 7: resolve every path once, CLI flag over environment
 	// variable over OS default.
 	s.Paths = paths.ResolveWith(overridesFrom(opts))
+	if err := os.MkdirAll(s.Paths.Config, 0o750); err != nil {
+		return nil, fmt.Errorf("startup: create config directory for instance lock: %w", err)
+	}
+	s.instanceLock = flock.New(filepath.Join(s.Paths.Config, "instance.lock"))
+	locked, err := s.instanceLock.TryRLock()
+	if err != nil {
+		return nil, fmt.Errorf("startup: acquire shared instance lock: %w", err)
+	}
+	if !locked {
+		return nil, fmt.Errorf("startup: already running: cannot acquire shared instance lock")
+	}
+	lockTransferred := false
+	defer func() {
+		if !lockTransferred && s.instanceLock != nil {
+			_ = s.instanceLock.Unlock()
+		}
+	}()
+	running, runningPID, err := pidfile.CheckAs(s.Paths.PIDFile, pidfile.BinaryName)
+	if err != nil {
+		return nil, fmt.Errorf("startup: check server PID file: %w", err)
+	}
+	if running && runningPID != os.Getpid() {
+		return nil, fmt.Errorf("startup: already running (pid %d)", runningPID)
+	}
+	reset, err := runAppResetWithPolicy(ctx, s.Paths, config.AppReset, config.AppResetCutoff, s.instanceLock)
+	if err != nil {
+		return nil, err
+	}
+	s.appReset = reset
 	s.systemPrivilegeMode = startupPrivilegeLifecycleEnabled && paths.StartedElevated() && runtime.GOOS != "windows"
 
 	cliPorts, err := opts.Ports()
@@ -661,13 +700,6 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		return nil, err
 	}
 	if s.systemPrivilegeMode {
-		if legacyName := legacyDarwinServiceAccountName(runtime.GOOS, paths.InternalName()); legacyName != "" {
-			if _, lookupErr := osuser.Lookup(legacyName); lookupErr == nil {
-				privilegeWarnings = append(privilegeWarnings, fmt.Sprintf(
-					"legacy macOS service account %s exists; startup uses %s and reassigns application directories, remove the legacy account manually when it is no longer needed",
-					legacyName, paths.InternalName()))
-			}
-		}
 		warn := func(format string, values ...any) {
 			privilegeWarnings = append(privilegeWarnings, fmt.Sprintf(format, values...))
 		}
@@ -867,6 +899,12 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	if err != nil {
 		return nil, s.unwind(err)
 	}
+	if s.appReset || cfg.Source("server.spec_version") == "" {
+		cfg.Server.SpecVersion = config.InstallSpecVersion()
+		if err := cfg.Save(); err != nil {
+			return nil, s.unwind(fmt.Errorf("record specification version: %w", err))
+		}
+	}
 	if s.dnsCredentialImportError != "" {
 		s.Log.Errorf("DNSUPDATE_TSIG_FILE %s: key file import failed: %s", s.dnsCredentialImportPath, s.dnsCredentialImportError)
 	} else if s.dnsCredentialImport != nil {
@@ -889,7 +927,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 		cfg.Logs.Audit.Group = ""
 	}
 	if !s.systemPrivilegeMode && cfg.Logs.Audit.Group != "" {
-		s.Log.Warnf("log.audit.group is ignored outside system service mode")
+		s.Log.Warnf("logging.audit_log.group is ignored outside system service mode")
 		cfg.Logs.Audit.Group = ""
 	}
 	if !s.systemPrivilegeMode && runtime.GOOS != "windows" {
@@ -935,7 +973,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 			return nil, s.unwind(err)
 		}
 		if created {
-			generatedSecrets = append(generatedSecrets, "server.security.encryption_key")
+			generatedSecrets = append(generatedSecrets, "security.encryption_key")
 			s.Log.Infof("Generated the server encryption key")
 		}
 		tokenCreated, err := config.EnsureOperatorToken(cfg, func() (string, error) {
@@ -945,7 +983,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 			return nil, s.unwind(err)
 		}
 		if tokenCreated {
-			generatedSecrets = append(generatedSecrets, "server.token")
+			generatedSecrets = append(generatedSecrets, "server.operator_token")
 			s.firstRunOperatorToken = cfg.Server.Token
 		}
 		metricSecrets, err := config.EnsureMetricsTokens(cfg, func() (string, error) {
@@ -1099,6 +1137,7 @@ func Start(ctx context.Context, opts *cli.Options, streams IO) (*Server, error) 
 	}
 	s.startConfigFileWatcher(ctx)
 
+	lockTransferred = true
 	return s, nil
 }
 
@@ -1160,13 +1199,37 @@ func (s *Server) reconfigureLoggerFromCurrentConfig() error {
 
 // openDatabases performs step 15.
 func (s *Server) openDatabases(ctx context.Context) error {
-	serverDB, err := database.OpenServer(s.Config.Server.Database, s.Paths.DB)
+	dbConfigs := appResetDatabaseConfigs(s.Config)
+	if len(dbConfigs) == 0 {
+		dbConfigs = []config.Database{s.Config.Server.Database}
+	}
+	dbConfigs, err := orderResetDatabasesByPromotion(ctx, s.Config, s.Paths.DB, dbConfigs)
+	if err != nil {
+		return fmt.Errorf("select promoted database primary: %w", err)
+	}
+	if config.AppReset {
+		_, _, err := resetConfiguredDatabases(ctx, dbConfigs, s.Paths.DB, true, config.AppResetCutoff, func() {
+			clearApplicationCache(ctx, s.Config, s.Paths.Config)
+		})
+		if err != nil {
+			return fmt.Errorf("reset newly connected database before schema initialization: %w", err)
+		}
+	}
+	serverDB, err := database.OpenServer(dbConfigs[0], s.Paths.DB)
 	if err != nil {
 		return err
 	}
 	s.ServerDB = serverDB
 	if err := database.EnsureServerSchema(ctx, serverDB); err != nil {
 		return err
+	}
+	if err := database.RunMigrations(ctx, serverDB, s.Config.Server.SpecVersion); err != nil {
+		return err
+	}
+	if s.appReset || s.FirstRun {
+		if err := recordSpecVersion(ctx, serverDB); err != nil {
+			return err
+		}
 	}
 	allowlistEntries, err := loadAllowlistEntries(ctx, serverDB, s.Config.Server.Security.Allowlist)
 	if err != nil {
@@ -1185,17 +1248,13 @@ func (s *Server) openDatabases(ctx context.Context) error {
 		return fmt.Errorf("compile persistent IP blocks: %w", err)
 	}
 
-	usersDB, err := database.OpenUsers(s.Config.Server.Database, s.Paths.DB)
+	usersDB, err := database.OpenUsers(dbConfigs[0], s.Paths.DB)
 	if err != nil {
 		return err
 	}
 	s.UsersDB = usersDB
-	if err := database.EnsureUsersSchema(ctx, usersDB, legacyTOTPEncryptor(s.Config)); err != nil {
+	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
 		return err
-	}
-	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite,
-		`DELETE FROM app_secrets WHERE name = 'setup_token_hash'`); err != nil {
-		return fmt.Errorf("remove legacy database setup-token hash: %w", err)
 	}
 	if _, _, err := database.EnsureSecret(ctx, serverDB, security.SecretInstallation, security.GenerateSecret); err != nil {
 		return fmt.Errorf("initialize installation secret: %w", err)
@@ -1242,7 +1301,7 @@ func (s *Server) openDatabases(ctx context.Context) error {
 				s.Log.Audit(logging.AuditEntry{
 					Event: "config.secret_generated", Category: logging.CategoryConfiguration,
 					Severity: logging.SeverityInfo, Actor: logging.AuditActor{Type: logging.ActorSystem, ID: "startup"},
-					Details: map[string]any{"name": "server.agents.signing_key"}, Result: logging.ResultSuccess,
+					Details: map[string]any{"name": "agent.signing_key"}, Result: logging.ResultSuccess,
 				})
 			}
 		}
@@ -1516,6 +1575,10 @@ func (s *Server) shutdownWithRestore(afterDatabaseClose func() error) error {
 		errs = append(errs, s.Log.Close())
 		s.Log = nil
 	}
+	if s.instanceLock != nil {
+		errs = append(errs, s.instanceLock.Unlock())
+		s.instanceLock = nil
+	}
 
 	return errors.Join(errs...)
 }
@@ -1564,11 +1627,11 @@ func applyCLIOverrides(cfg *config.Config, opts *cli.Options) {
 	}
 	if opts.I2PSet {
 		cfg.Server.I2P.Enabled = opts.I2P
-		cfg.SetSource("server.i2p.enabled", "command-line flag --i2p")
+		cfg.SetSource("i2p.enabled", "command-line flag --i2p")
 	}
 	if opts.Address != "" {
 		cfg.Server.Listen = opts.Address
-		cfg.SetSource("server.listen", "command-line flag --address")
+		cfg.SetSource("server.address", "command-line flag --address")
 	}
 	if ports, err := opts.Ports(); err == nil && len(ports) > 0 {
 		cfg.Server.Port = ports[0]
@@ -1577,12 +1640,12 @@ func applyCLIOverrides(cfg *config.Config, opts *cli.Options) {
 		// keeps separate from the plaintext one.
 		if len(ports) > 1 {
 			cfg.Server.SSL.Port = ports[1]
-			cfg.SetSource("server.ssl.port", "command-line flag --port")
+			cfg.SetSource("ssl.port", "command-line flag --port")
 		}
 	}
 	if opts.BaseURL != "" {
 		cfg.Server.BaseURL = opts.BaseURL
-		cfg.SetSource("server.baseurl", "command-line flag --baseurl")
+		cfg.SetSource("server.base_path", "command-line flag --baseurl")
 	}
 }
 

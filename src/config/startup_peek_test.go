@@ -22,7 +22,7 @@ func TestPeekStartupSettingsMergesOnlyStartupAndRawListenerFields(t *testing.T) 
 	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  port: \"8090,8443\"\n  address: \"[::1]\"\n  daemonize: true\n  pidfile: false\n  mode: invalid-value\ndns:\n  enabled: true\n  address: 127.0.0.1\n  port: 5353\n  dot:\n    enabled: false\n    port: 8853\ndhcpv4:\n  enabled: true\n  address: 127.0.0.3\n  port: 1067\ndhcpv6:\n  enabled: false\n  address: ::1\n  port: 1547\ntftp:\n  enabled: true\n  address: 127.0.0.2\n  port: 1069\n  access_cidrs: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropInDir := filepath.Join(p.Config, "yaml.d")
+	dropInDir := filepath.Join(p.Config, "server.d")
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -58,14 +58,14 @@ func TestPeekStartupSettingsMergesOnlyStartupAndRawListenerFields(t *testing.T) 
 
 func TestPeekAuditPermissionsReadsOnlyMergedAuditFields(t *testing.T) {
 	p := testPaths(t)
-	if err := os.WriteFile(p.ConfigFile, []byte("server:\n  logs:\n    audit:\n      group: operators\n      filename: audit.jsonl\n    server:\n      filename: changed.log\n  token: ignored\n"), 0o600); err != nil {
+	if err := os.WriteFile(p.ConfigFile, []byte("logging:\n  audit_log:\n    group: operators\n    file: audit.jsonl\n  server_log:\n    file: changed.log\nserver:\n  token: ignored\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropInDir := filepath.Join(p.Config, "yaml.d")
+	dropInDir := filepath.Join(p.Config, "server.d")
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropInDir, "10-audit.yml"), []byte("server:\n  logs:\n    audit:\n      filename: current.audit\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropInDir, "10-audit.yml"), []byte("logging:\n  audit_log:\n    file: current.audit\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got := PeekAuditPermissions(p)
@@ -238,10 +238,10 @@ func TestEveryStartOutputOverrideShadowsInvalidFileValue(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	if cfg.Server.Output.Color != "true" {
-		t.Fatalf("server.output.color = %q, want environment override true", cfg.Server.Output.Color)
+		t.Fatalf("terminal.color = %q, want environment override true", cfg.Server.Output.Color)
 	}
 	for _, warning := range cfg.Warnings() {
-		if strings.Contains(warning, "server.output.color") {
+		if strings.Contains(warning, "terminal.color") {
 			t.Fatalf("shadowed file value produced a warning: %s", warning)
 		}
 	}

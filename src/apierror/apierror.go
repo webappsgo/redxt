@@ -22,6 +22,8 @@ import (
 const (
 	// CodeBadRequest reports a malformed or unparsable request.
 	CodeBadRequest = "BAD_REQUEST"
+	// CodeRequestTimeout reports an upload that exceeded its byte-stall timeout.
+	CodeRequestTimeout = "REQUEST_TIMEOUT"
 	// CodeValidationFailed reports a well-formed request that failed field validation.
 	CodeValidationFailed = "VALIDATION_FAILED"
 	// CodeUnauthorized reports a request that carried no usable credentials.
@@ -48,6 +50,8 @@ const (
 	CodeTwoFactorInvalid = "2FA_INVALID"
 	// CodeForbidden reports an authenticated caller lacking permission.
 	CodeForbidden = "FORBIDDEN"
+	// CodeCSRFFailed reports a missing, invalid, or cross-site frontend form token.
+	CodeCSRFFailed = "CSRF_FAILED"
 	// CodeDomainLimit reports that the operator-configured domain cap was reached.
 	CodeDomainLimit = "DOMAIN_LIMIT"
 	// CodeAccountLocked reports an account that has been administratively or automatically locked.
@@ -116,7 +120,7 @@ func HTTPStatus(code string) int {
 		return http.StatusUnprocessableEntity
 	case CodeUnauthorized, CodeInvalidCredentials, CodeTokenExpired, CodeTokenInvalid, CodeTokenRevoked, CodeTwoFactorRequired, CodeTwoFactorInvalid, CodeReauthenticationRequired:
 		return http.StatusUnauthorized
-	case CodeForbidden, CodeAccountLocked:
+	case CodeForbidden, CodeCSRFFailed, CodeAccountLocked:
 		return http.StatusForbidden
 	case CodeNotFound, CodeInvalidActivation:
 		return http.StatusNotFound
@@ -128,6 +132,8 @@ func HTTPStatus(code string) int {
 		return http.StatusConflict
 	case CodeRateLimited:
 		return http.StatusTooManyRequests
+	case CodeRequestTimeout:
+		return http.StatusRequestTimeout
 	case CodePayloadTooLarge:
 		return http.StatusRequestEntityTooLarge
 	case CodeEmailDeliveryFailed:
@@ -146,6 +152,8 @@ func DefaultMessage(code string) string {
 	switch code {
 	case CodeBadRequest:
 		return "Invalid request format"
+	case CodeRequestTimeout:
+		return "Request timeout"
 	case CodeValidationFailed:
 		return "Validation failed"
 	case CodeUnauthorized:
@@ -168,6 +176,8 @@ func DefaultMessage(code string) string {
 		return "Invalid 2FA code"
 	case CodeForbidden:
 		return "Permission denied"
+	case CodeCSRFFailed:
+		return "CSRF token validation failed"
 	case CodeDomainLimit:
 		return "Max domains limit reached"
 	case CodeAccountLocked:

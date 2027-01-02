@@ -11,7 +11,7 @@ func TestEncryptClusterBootstrapEncryptsSensitiveFieldsIndividually(t *testing.T
 		ClusterID: "cluster_abc123", ClusterName: "redxt", TokenID: "token-id",
 		Database:      ClusterBootstrapDatabase{Driver: "postgres", Host: "db.example.test", Port: 5432, Name: "redxt", Username: "redxt", Password: "database password", SSLMode: "require"},
 		Cache:         ClusterBootstrapCache{Type: "valkey", Host: "cache.example.test", Port: 6379, Password: "cache password", TLS: true, TLSSkipVerify: false},
-		EncryptionKey: "server encryption key", Secrets: map[string]string{"server.token": "operator token"},
+		EncryptionKey: "server encryption key", Secrets: map[string]string{"server.operator_token": "operator token"},
 		TLSFiles: map[string]string{"db-ca.pem": "private CA bytes"},
 	}
 	token := "node_abcdefghijklmnopqrstuvwxyz123456"
@@ -53,7 +53,7 @@ func TestEncryptClusterBootstrapEncryptsSensitiveFieldsIndividually(t *testing.T
 	}
 	var secrets, tlsFiles map[string]string
 	plain, err := cipher.Decrypt("secrets.encrypted", payload.Secrets.Encrypted)
-	if err != nil || json.Unmarshal(plain, &secrets) != nil || secrets["server.token"] != "operator token" {
+	if err != nil || json.Unmarshal(plain, &secrets) != nil || secrets["server.operator_token"] != "operator token" {
 		t.Fatalf("decrypt bootstrap secrets = %q, %v", plain, err)
 	}
 	plain, err = cipher.Decrypt("tls_files.encrypted", payload.TLSFiles.Encrypted)
@@ -113,7 +113,7 @@ func TestDecryptClusterBootstrapRoundTripsAndBindsHostname(t *testing.T) {
 		ClusterID: "cluster_abc123", ClusterName: "redxt", TokenID: "token-id",
 		Database:      ClusterBootstrapDatabase{Driver: "postgres", Host: "db.example.test", Port: 5432, Password: "db-password"},
 		Cache:         ClusterBootstrapCache{Type: "valkey", Host: "cache.example.test", Port: 6379, Password: "cache-password", TLS: true},
-		EncryptionKey: "encryption-key", Secrets: map[string]string{"server.token": "operator-token"},
+		EncryptionKey: "encryption-key", Secrets: map[string]string{"server.operator_token": "operator-token"},
 		TLSFiles: map[string]string{"db-ca.pem": "certificate bytes"},
 	}
 	token := "node_abcdefghijklmnopqrstuvwxyz123456"
@@ -125,7 +125,7 @@ func TestDecryptClusterBootstrapRoundTripsAndBindsHostname(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecryptClusterBootstrap: %v", err)
 	}
-	if got.ClusterID != input.ClusterID || got.ClusterName != input.ClusterName || got.TokenID != input.TokenID || got.Database != input.Database || got.Cache != input.Cache || got.EncryptionKey != input.EncryptionKey || got.Secrets["server.token"] != "operator-token" || got.TLSFiles["db-ca.pem"] != "certificate bytes" {
+	if got.ClusterID != input.ClusterID || got.ClusterName != input.ClusterName || got.TokenID != input.TokenID || got.Database != input.Database || got.Cache != input.Cache || got.EncryptionKey != input.EncryptionKey || got.Secrets["server.operator_token"] != "operator-token" || got.TLSFiles["db-ca.pem"] != "certificate bytes" {
 		t.Fatalf("decrypted bootstrap = %#v; want %#v", got, input)
 	}
 	if _, err := DecryptClusterBootstrap(token, "other.example.test", payload); err == nil {

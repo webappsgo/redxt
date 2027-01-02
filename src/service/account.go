@@ -131,7 +131,7 @@ type ProfileInput struct {
 
 // UpdateProfile writes a user's own profile.
 //
-// Fields the operator has switched off in server.users.profile are
+// Fields the operator has switched off in user.profile are
 // cleared rather than rejected, so turning a field off removes the data
 // already stored in it instead of leaving stale content published.
 func (s *Service) UpdateProfile(ctx context.Context, userID int64, in ProfileInput) (model.User, error) {
@@ -458,7 +458,7 @@ type TwoFactorConfirmation struct {
 // The seed is stored encrypted rather than hashed, because verifying a
 // time-based code requires recomputing it, which requires the seed. That
 // is the one secret in PART 34 that cannot be a one-way hash, and it is
-// why server.security.encryption_key must be configured before 2FA can
+// why security.encryption_key must be configured before 2FA can
 // be offered.
 func (s *Service) StartTwoFactor(ctx context.Context, userID int64, currentPassword string) (Enrollment, error) {
 	if !s.users().Auth.Allow2FA {

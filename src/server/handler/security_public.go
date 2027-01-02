@@ -24,6 +24,7 @@ import (
 	"github.com/webappsgo/redxt/src/mode"
 	"github.com/webappsgo/redxt/src/paths"
 	"github.com/webappsgo/redxt/src/securitypolicy"
+	redxtserver "github.com/webappsgo/redxt/src/server"
 	"github.com/webappsgo/redxt/src/server/template"
 	"github.com/webappsgo/redxt/src/urlvars"
 )
@@ -146,11 +147,9 @@ type publicPGP struct {
 
 // SecurityWeb serves the RFC 9116 public text file and disclosure pages.
 func (h *Handler) SecurityWeb() http.Handler {
-	mux := http.NewServeMux()
+	mux := h.routeRegistry.Fork(http.NewServeMux(), h.ExternalAuthProviderCondition, "page")
 	mux.HandleFunc("GET /.well-known/security.txt", h.wellKnownSecurity)
-	mux.HandleFunc("HEAD /.well-known/security.txt", h.wellKnownSecurity)
 	mux.HandleFunc("GET /.well-known/pgp-key.asc", h.wellKnownPGP)
-	mux.HandleFunc("HEAD /.well-known/pgp-key.asc", h.wellKnownPGP)
 	mux.HandleFunc("GET /server/security", h.webSecurityOverview)
 	mux.HandleFunc("GET /server/security/policy", h.webSecurityPolicy)
 	mux.HandleFunc("GET /server/security/thanks", h.webSecurityThanks)
@@ -163,15 +162,24 @@ func (h *Handler) SecurityWeb() http.Handler {
 
 // SecurityAPI serves the public JSON mirrors independently of Regular Users.
 func (h *Handler) SecurityAPI() http.Handler {
-	mux := http.NewServeMux()
+	mux := h.routeRegistry.Fork(http.NewServeMux(), h.ExternalAuthProviderCondition, "api")
 	base := h.config.APIBasePath()
-	mux.HandleFunc("GET "+base+"/server/security", h.apiSecurityOverview)
-	mux.HandleFunc("GET "+base+"/server/security/policy", h.apiSecurityPolicy)
-	mux.HandleFunc("GET "+base+"/server/security/thanks", h.apiSecurityThanks)
-	mux.HandleFunc("GET "+base+"/server/security/report-received", h.apiSecurityReportReceived)
-	mux.HandleFunc("GET "+base+"/server/contact", h.apiContact)
-	mux.HandleFunc("POST "+base+"/server/contact", h.apiContactPost)
-	return h.negotiateAPI(mux)
+	for _, declaration := range apiRoutes() {
+		operation := declaration.op
+		if !strings.HasPrefix(operation.Path, "/server/security") && operation.Path != "/server/contact" {
+			continue
+		}
+		registeredOperation := operation
+		if err := mux.Add(redxtserver.Route{
+			Method: operation.Method, Kind: "api", Path: operation.FullPath(base), OperationID: operation.ID,
+			Summary: operation.Summary, Listed: operation.Tag != "admin" && !operation.Internal,
+			Internal: operation.Internal, MountedWhen: operation.MountedWhen, Class: operation.Class,
+			Operation: &registeredOperation, Handler: h.routeHandler(operation.Class, declaration.handler(h)),
+		}); err != nil {
+			panic(err)
+		}
+	}
+	return h.negotiateAPI(mux, mux)
 }
 
 func (h *Handler) publicSecurityData(r *http.Request) (publicSecurityPage, error) {

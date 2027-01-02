@@ -207,7 +207,7 @@ func openDatabaseHandles(ctx context.Context, cfg *config.Config, dir string) (*
 		_ = serverDB.Close()
 		return nil, nil, err
 	}
-	if err := database.EnsureUsersSchema(ctx, usersDB, legacyTOTPEncryptor(cfg)); err != nil {
+	if err := database.EnsureUsersSchema(ctx, usersDB); err != nil {
 		_ = serverDB.Close()
 		_ = usersDB.Close()
 		return nil, nil, err

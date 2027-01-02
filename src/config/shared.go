@@ -42,6 +42,12 @@ func flattenSharedValues(value reflect.Value, path string, values map[string]str
 			}
 			parts := strings.Split(fieldType.Tag.Get("yaml"), ",")
 			name := parts[0]
+			if len(parts) > 1 && strings.Contains(parts[1], "inline") {
+				if err := flattenSharedValues(value.Field(index), path, values); err != nil {
+					return err
+				}
+				continue
+			}
 			if name == "-" {
 				continue
 			}
@@ -82,22 +88,24 @@ func isSharedConfigPath(path string) bool {
 		return false
 	}
 	switch path {
-	case "config.dir", "data.dir", "cache.dir", "log.dir", "backup.dir":
+	case "data.dir", "cache.dir", "logging.dir", "backup.dir":
 		return false
-	case "server.port", "server.address", "server.fqdn", "server.mode",
-		"server.api_version", "server.baseurl", "server.pidfile", "server.daemonize",
-		"server.database", "server.cache", "server.ssl", "server.trusted_proxies":
+	case "server.port", "server.address", "server.mode", "server.api_version",
+		"server.base_path", "server.pid_file", "server.daemonize", "server.spec_version",
+		"ssl", "proxy", "db.cache", "cluster.node_id", "cluster.display_name", "cluster.public_url":
 		return false
-	case "server.cluster":
+	}
+	if path == "db" || strings.HasPrefix(path, "db.") {
+		return strings.HasPrefix(path, "db.cluster.")
+	}
+	if path == "cluster.prune_after" {
 		return true
 	}
-	if strings.HasPrefix(path, "server.cluster.") {
-		return path == "server.cluster.prune_after"
+	if strings.HasPrefix(path, "cluster.") || strings.HasPrefix(path, "ssl.") || strings.HasPrefix(path, "proxy.") {
+		return false
 	}
-	for _, prefix := range []string{"server.database", "server.cache", "server.ssl", "server.trusted_proxies"} {
-		if strings.HasPrefix(path, prefix+".") {
-			return false
-		}
+	if strings.HasPrefix(path, "cache.") {
+		return false
 	}
-	return !strings.HasPrefix(path, "server.debug.") && path != "server.debug"
+	return true
 }

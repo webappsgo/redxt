@@ -2,24 +2,44 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/go-sql-driver/mysql"
 )
 
-// EnsureServerSchema creates and updates every server.db table.
+var (
+	schemaTableDDLName     = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`)
+	schemaIndexDDL         = regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)\s*\(([^)]*)\)`)
+	schemaUniqueDDL        = regexp.MustCompile(`(?i)\b(?:UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)`)
+	schemaTextColumn       = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\b`)
+	schemaGeneratedID      = regexp.MustCompile(`(?im)^([ \t]*id[ \t]+)INTEGER[ \t]+PRIMARY[ \t]+KEY(?:[ \t]+AUTOINCREMENT)?([ \t]*(?:,|$))`)
+	schemaIntegerType      = regexp.MustCompile(`(?i)\bINTEGER\b`)
+	schemaBlobType         = regexp.MustCompile(`(?i)\bBLOB\b`)
+	schemaTimestamp        = regexp.MustCompile(`(?i)\bTIMESTAMP\b`)
+	schemaEpochDefault     = regexp.MustCompile(`(?i)strftime\(\s*'%s'\s*,\s*'now'\s*\)`)
+	schemaMySQLIndex       = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b`)
+	schemaMSSQLTable       = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)`)
+	schemaMSSQLIndex       = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)`)
+	schemaMSSQLKeyDef      = regexp.MustCompile(`(?im)(^|[,(])([ \t]*)key([ \t]+)`)
+	schemaMSSQLKeyRef      = regexp.MustCompile(`(?i)([,(][ \t]*)key([ \t]*)([,)]|$)`)
+	schemaMySQLTextDefault = regexp.MustCompile(`(?i)\bDEFAULT\s+('(?:[^']|'')*')`)
+)
+
+// EnsureServerSchema creates every current server.db table and index.
 //
 // It implements the PART 10 self-creating schema: safe to run on every start,
 // safe to run concurrently from several cluster nodes, and never destructive.
 // Nothing here drops a table, drops a column, or deletes a row.
 func EnsureServerSchema(ctx context.Context, db *DB) error {
-	if err := ensureSchema(ctx, db, "server", serverTables, serverUpdates); err != nil {
+	if err := ensureSchema(ctx, db, "server", serverTables); err != nil {
 		return err
 	}
 	if err := ensureClusterStateSchema(ctx, db); err != nil {
 		return fmt.Errorf("database: create cluster state schema: %w", err)
-	}
-	if err := migrateLegacyLearnedOrigins(ctx, db); err != nil {
-		return err
 	}
 	if err := ensureClusterConfigSchema(ctx, db); err != nil {
 		return err
@@ -27,34 +47,11 @@ func EnsureServerSchema(ctx context.Context, db *DB) error {
 	return ensureClusterSecretsSchema(ctx, db)
 }
 
-// EnsureUsersSchema creates and updates every users.db table.
+// EnsureUsersSchema creates every current users.db table and index.
 //
-// It is idempotent and safe to run from every node on every start. The
-// user_sessions migration transactionally rebuilds legacy tables after
-// verifying that every preservable session row has been copied.
-func EnsureUsersSchema(ctx context.Context, db *DB, legacyTOTPEncryptors ...func(string) (string, int, error)) error {
-	if err := prepareLegacyPasswordHistory(ctx, db); err != nil {
-		return err
-	}
-	if err := prepareLegacyTOTPSchema(ctx, db); err != nil {
-		return err
-	}
-	if err := prepareLegacyEmailVerificationSchema(ctx, db); err != nil {
-		return err
-	}
-	if err := ensureSchema(ctx, db, "users", usersTables, usersUpdates); err != nil {
-		return err
-	}
-	if err := migrateUserSessions(ctx, db); err != nil {
-		return err
-	}
-	if err := migrateNotificationPublicIDs(ctx, db); err != nil {
-		return err
-	}
-	if err := migrateLegacyEmailVerifications(ctx, db); err != nil {
-		return err
-	}
-	if err := migrateLegacyPasswordHistory(ctx, db); err != nil {
+// It is idempotent and safe to run from every node on every start.
+func EnsureUsersSchema(ctx context.Context, db *DB) error {
+	if err := ensureSchema(ctx, db, "users", usersTables); err != nil {
 		return err
 	}
 	if err := EnsureOrgBlocklistsSchema(ctx, db); err != nil {
@@ -75,25 +72,6 @@ func EnsureUsersSchema(ctx context.Context, db *DB, legacyTOTPEncryptors ...func
 	if err := EnsureOrgGitSyncSchema(ctx, db); err != nil {
 		return err
 	}
-	if err := migratePrivacyRequestColumns(ctx, db); err != nil {
-		return err
-	}
-	var encryptLegacyTOTP func(string) (string, int, error)
-	if len(legacyTOTPEncryptors) > 0 {
-		encryptLegacyTOTP = legacyTOTPEncryptors[0]
-	}
-	if err := migrateLegacyTOTPColumns(ctx, db, encryptLegacyTOTP); err != nil {
-		return err
-	}
-	if err := migrateLegacyRecoveryKeys(ctx, db); err != nil {
-		return err
-	}
-	if err := migratePrivacySubjects(ctx, db); err != nil {
-		return err
-	}
-	if err := migratePrivacyRequestKeys(ctx, db); err != nil {
-		return err
-	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO admin_setup_state (id, setup_complete)
 		SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM admins) THEN 1 ELSE 0 END
 		WHERE NOT EXISTS (SELECT 1 FROM admin_setup_state WHERE id = 1)`); err != nil {
@@ -102,24 +80,102 @@ func EnsureUsersSchema(ctx context.Context, db *DB, legacyTOTPEncryptors ...func
 	return nil
 }
 
-// ensureSchema runs the two PART 10 phases against one database.
+// ResetApplicationSchema drops current application tables in reverse
+// declaration order so child tables disappear before the tables they reference.
+func ResetApplicationSchema(ctx context.Context, db *DB) error {
+	if db == nil {
+		return fmt.Errorf("database: reset requires a database")
+	}
+	declarations, err := applicationSchemaDeclarations(db.Name())
+	if err != nil {
+		return err
+	}
+	ctx, cancel := withTimeout(ctx, TimeoutSchema)
+	defer cancel()
+	seen := make(map[string]struct{})
+	var tables []string
+	for _, declaration := range declarations {
+		match := schemaTableNamePattern.FindStringSubmatch(declaration)
+		if len(match) != 2 {
+			continue
+		}
+		name := strings.ToLower(match[1])
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		seen[name] = struct{}{}
+		tables = append(tables, name)
+	}
+	for index := len(tables) - 1; index >= 0; index-- {
+		name := ResetTableName(db, tables[index])
+		if _, err := db.ExecContext(ctx, "DROP TABLE IF EXISTS "+name); err != nil {
+			return fmt.Errorf("database: reset table %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// ResetTableName returns the physical table name used by reset record queries.
+func ResetTableName(db *DB, logical string) string {
+	name := TableName(db, logical)
+	if db.Driver() == DriverMSSQL {
+		return "dbo." + name
+	}
+	return name
+}
+
+// ResetStateKeyColumn quotes the state key column for engines where KEY is reserved.
+func ResetStateKeyColumn(db *DB) string {
+	switch db.Driver() {
+	case DriverMySQL:
+		return "\x60key\x60"
+	case DriverMSSQL:
+		return "[key]"
+	default:
+		return "key"
+	}
+}
+
+func applicationSchemaDeclarations(store string) ([]string, error) {
+	switch store {
+	case "server":
+		return slices.Concat(serverTables, []string{
+			"CREATE TABLE IF NOT EXISTS srv_cluster_state (key TEXT NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS srv_config (key TEXT NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS srv_config_meta (id INTEGER PRIMARY KEY)",
+			"CREATE TABLE IF NOT EXISTS srv_secrets (key TEXT PRIMARY KEY)",
+			"CREATE TABLE IF NOT EXISTS srv_secrets_meta (id INTEGER PRIMARY KEY)",
+			"CREATE TABLE IF NOT EXISTS srv_secret_revisions (key TEXT PRIMARY KEY)",
+		}), nil
+	case "users":
+		return slices.Concat(usersTables, orgDatasetTables, orgBlocklistTables, orgBootTables, orgDHCPTables, orgGitSyncTables, orgPoliciesTables), nil
+	default:
+		return nil, fmt.Errorf("database: reset does not support store %q", store)
+	}
+}
+
+func applicationSchemaTableNames(store string) (map[string]struct{}, error) {
+	declarations, err := applicationSchemaDeclarations(store)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]struct{})
+	for _, declaration := range declarations {
+		match := schemaTableNamePattern.FindStringSubmatch(declaration)
+		if len(match) == 2 {
+			names[strings.ToLower(match[1])] = struct{}{}
+		}
+	}
+	return names, nil
+}
+
+// ensureSchema creates the current PART 10 schema in one database.
 //
-// Phase one creates the base objects inside a transaction, so a partially
-// created schema is never left behind by a crash mid-startup. SQLite executes
-// DDL transactionally, and the CREATE ... IF NOT EXISTS form makes a second
-// node's identical transaction a no-op rather than a conflict.
-//
-// Phase two applies the additive updates one statement at a time OUTSIDE that
-// transaction. This is deliberate: an ALTER TABLE ADD COLUMN for a column that
-// already exists is the expected outcome on every start after the first, and
-// swallowing that error inside a transaction would still leave the surrounding
-// batch at the mercy of drivers that abort a transaction on any statement
-// error. Run individually, an ignorable duplicate-column error costs nothing.
-//
-// The whole run is bounded by TimeoutMigration when the caller's context has
-// no deadline of its own.
-func ensureSchema(ctx context.Context, db *DB, name string, tables, updates []string) error {
-	ctx, cancel := withTimeout(ctx, TimeoutMigration)
+// Creation runs in a transaction, so failed startup leaves no partial schema.
+// CREATE ... IF NOT EXISTS makes a concurrent node's run idempotent. The run
+// is bounded by TimeoutSchema when the caller's context has no deadline.
+func ensureSchema(ctx context.Context, db *DB, name string, tables []string) error {
+	ctx, cancel := withTimeout(ctx, TimeoutSchema)
 	defer cancel()
 
 	tx, err := db.BeginTx(ctx, nil)
@@ -127,48 +183,116 @@ func ensureSchema(ctx context.Context, db *DB, name string, tables, updates []st
 		return fmt.Errorf("database: %s schema: begin: %w", name, err)
 	}
 	for _, stmt := range tables {
-		if db.Driver() == DriverPostgres {
-			stmt = postgresSchemaStatement(stmt)
-		}
+		mysqlIndex := db.Driver() == DriverMySQL && schemaMySQLIndex.MatchString(stmt)
+		stmt = schemaStatementForDriver(db.Driver(), stmt, schemaIndexedColumns(tables))
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			var mysqlErr *mysql.MySQLError
+			if mysqlIndex && errors.As(err, &mysqlErr) && mysqlErr.Number == 1061 {
+				continue
+			}
 			_ = tx.Rollback()
-			return fmt.Errorf("database: %s schema: create table: %w", name, err)
+			return fmt.Errorf("database: %s schema: statement %q: %w", name, stmt, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("database: %s schema: commit: %w", name, err)
 	}
 
-	for _, stmt := range updates {
-		if db.Driver() == DriverPostgres {
-			stmt = postgresSchemaStatement(stmt)
-		}
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			if isColumnExistsError(err) {
-				continue
-			}
-			return fmt.Errorf("database: %s schema: update: %w", name, err)
-		}
-	}
-
 	return nil
 }
 
-// isColumnExistsError reports whether err is a database's way of saying the
-// column or object an additive schema update tried to add is already there.
-//
-// This is the PART 10 pattern that makes ALTER TABLE ADD COLUMN idempotent
-// without a migration table. The comparison is case-insensitive so the same
-// check covers every driver's capitalisation:
-//
-//   - SQLite:     "duplicate column name: x"
-//   - PostgreSQL: "column \"x\" of relation \"y\" already exists"
-//   - MySQL:      "Duplicate column name 'x'" (error 1060)
-func isColumnExistsError(err error) bool {
-	if err == nil {
-		return false
+func schemaIndexedColumns(statements []string) map[string]map[string]struct{} {
+	indexed := make(map[string]map[string]struct{})
+	add := func(table, columns string) {
+		table = strings.ToLower(strings.TrimSpace(table))
+		if indexed[table] == nil {
+			indexed[table] = make(map[string]struct{})
+		}
+		for _, column := range strings.Split(columns, ",") {
+			column = strings.ToLower(strings.Trim(strings.TrimSpace(column), "[]`\""))
+			if column != "" {
+				indexed[table][column] = struct{}{}
+			}
+		}
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "duplicate column") ||
-		strings.Contains(msg, "already exists")
+	for _, statement := range statements {
+		if match := schemaIndexDDL.FindStringSubmatch(statement); len(match) == 3 {
+			add(match[1], match[2])
+		}
+		if match := schemaTableDDLName.FindStringSubmatch(statement); len(match) == 2 {
+			for _, unique := range schemaUniqueDDL.FindAllStringSubmatch(statement, -1) {
+				add(match[1], unique[1])
+			}
+		}
+	}
+	return indexed
+}
+
+func schemaStatementForDriver(driver, statement string, indexed map[string]map[string]struct{}) string {
+	if driver == DriverSQLite || driver == DriverLibSQL {
+		return statement
+	}
+	statement = rewriteSharedTableNames(statement)
+	if driver == DriverPostgres {
+		return postgresSchemaStatement(statement)
+	}
+	if driver != DriverMySQL && driver != DriverMSSQL {
+		return statement
+	}
+	table := ""
+	if match := schemaTableDDLName.FindStringSubmatch(statement); len(match) == 2 {
+		table = strings.ToLower(match[1])
+	}
+	isIndexed := func(column string) bool {
+		_, ok := indexed[table][strings.ToLower(column)]
+		return ok
+	}
+	statement = schemaGeneratedID.ReplaceAllStringFunc(statement, func(definition string) string {
+		if strings.Contains(strings.ToUpper(definition), "CHECK") || strings.Contains(strings.ToUpper(definition), "REFERENCES") {
+			return definition
+		}
+		if driver == DriverMySQL {
+			return schemaGeneratedID.ReplaceAllString(definition, "${1}BIGINT AUTO_INCREMENT PRIMARY KEY${2}")
+		}
+		return schemaGeneratedID.ReplaceAllString(definition, "${1}BIGINT IDENTITY(1,1) PRIMARY KEY${2}")
+	})
+	statement = schemaIntegerType.ReplaceAllString(statement, "BIGINT")
+	statement = schemaBlobType.ReplaceAllString(statement, map[bool]string{true: "LONGBLOB", false: "VARBINARY(MAX)"}[driver == DriverMySQL])
+	statement = schemaTimestamp.ReplaceAllString(statement, map[bool]string{true: "DATETIME(6)", false: "DATETIME2(6)"}[driver == DriverMySQL])
+	if driver == DriverMySQL {
+		statement = schemaEpochDefault.ReplaceAllString(statement, "UNIX_TIMESTAMP()")
+		statement = schemaTextColumn.ReplaceAllStringFunc(statement, func(column string) string {
+			parts := schemaTextColumn.FindStringSubmatch(column)
+			if isIndexed(parts[1]) {
+				return parts[1] + " VARCHAR(255)"
+			}
+			return parts[1] + " LONGTEXT"
+		})
+		statement = schemaMySQLTextDefault.ReplaceAllString(statement, "DEFAULT ($1)")
+		statement = schemaMSSQLKeyDef.ReplaceAllString(statement, "${1}${2}\x60key\x60${3}")
+		statement = schemaMSSQLKeyRef.ReplaceAllString(statement, "${1}\x60key\x60${2}${3}")
+		statement = schemaMySQLIndex.ReplaceAllString(statement, "CREATE ${1}INDEX")
+		return statement
+	}
+	statement = schemaEpochDefault.ReplaceAllString(statement, "DATEDIFF_BIG(SECOND, '1970-01-01', SYSUTCDATETIME())")
+	statement = schemaTextColumn.ReplaceAllStringFunc(statement, func(column string) string {
+		parts := schemaTextColumn.FindStringSubmatch(column)
+		if isIndexed(parts[1]) {
+			return parts[1] + " NVARCHAR(255)"
+		}
+		return parts[1] + " NVARCHAR(MAX)"
+	})
+	statement = schemaMSSQLKeyDef.ReplaceAllString(statement, "${1}${2}[key]${3}")
+	statement = schemaMSSQLKeyRef.ReplaceAllString(statement, "${1}[key]${2}${3}")
+	if match := schemaMSSQLTable.FindStringSubmatch(statement); len(match) == 2 {
+		physical := match[1]
+		statement = schemaMSSQLTable.ReplaceAllString(statement, "CREATE TABLE dbo.${1}")
+		statement = "IF OBJECT_ID(N'dbo." + physical + "', N'U') IS NULL " + statement
+	}
+	if match := schemaMSSQLIndex.FindStringSubmatch(statement); len(match) == 4 {
+		indexName, tableName := match[2], match[3]
+		statement = schemaMSSQLIndex.ReplaceAllString(statement, "CREATE ${1}INDEX ${2} ON dbo.${3}")
+		statement = "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'" + indexName + "' AND object_id=OBJECT_ID(N'dbo." + tableName + "')) " + statement
+	}
+	return statement
 }

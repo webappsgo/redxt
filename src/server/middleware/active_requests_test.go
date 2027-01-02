@@ -47,6 +47,53 @@ func TestActiveRequestLimitRejectsWithoutQueueAndRecovers(t *testing.T) {
 	}
 }
 
+func TestActiveRequestLimitReadsReloadedValue(t *testing.T) {
+	limit := 1
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	handler := ActiveRequestLimit(func() int { return limit })(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		entered <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	first := httptest.NewRecorder()
+	firstDone := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/", nil))
+		close(firstDone)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("first request did not enter handler")
+	}
+
+	limit = 2
+	second := httptest.NewRecorder()
+	secondDone := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/", nil))
+		close(secondDone)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("second request did not use the reloaded limit")
+	}
+	close(release)
+	for name, done := range map[string]<-chan struct{}{"first": firstDone, "second": secondDone} {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Errorf("%s request did not finish", name)
+		}
+	}
+	if first.Code != http.StatusNoContent || second.Code != http.StatusNoContent {
+		t.Fatalf("request statuses = %d, %d; want 204, 204", first.Code, second.Code)
+	}
+}
+
 func TestFileUploadRateLimitUsesPrincipalAndClientIP(t *testing.T) {
 	store := NewMemoryStore()
 	called := 0

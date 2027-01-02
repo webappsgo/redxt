@@ -12,7 +12,6 @@ import (
 const (
 	healthSecretsUnreadable  = "secrets_unreadable"
 	healthServerTokenInvalid = "server_token_invalid"
-	healthConfigConflict     = "config_conflict"
 )
 
 func (s *Server) registerCredentialHealth(cfg *config.Config) {
@@ -34,7 +33,7 @@ func (s *Server) registerCredentialHealth(cfg *config.Config) {
 		return
 	}
 	if s.Log != nil {
-		s.Log.Errorf("Invalid server.token; operator authentication is disabled")
+		s.Log.Errorf("Invalid server.operator_token; operator authentication is disabled")
 	}
 	if err := health.Register(healthServerTokenInvalid, false, func() string {
 		return health.CheckDegraded
@@ -47,9 +46,6 @@ func credentialHealthReasons(cfg *config.Config) []string {
 	var reasons []string
 	if cfg.SecretsUnavailable() {
 		reasons = append(reasons, healthSecretsUnreadable)
-	}
-	if cfg.ConfigConflict() {
-		reasons = append(reasons, healthConfigConflict)
 	}
 	token := strings.TrimSpace(cfg.Server.Token)
 	if token != "" {

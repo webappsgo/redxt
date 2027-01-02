@@ -21,14 +21,15 @@ func testLogs() config.Logs {
 	}
 	return config.Logs{
 		Level:  "info",
-		Access: config.AccessLog{LogFile: plain("access.log", FormatApacheName)},
+		Access: config.AccessLog{LogFile: plain("access.log", FormatApacheName), Format: FormatApacheName},
 		Server: plain("server.log", FormatTextName),
 		Error:  plain("error.log", FormatTextName),
 		Audit: config.AuditLog{
 			Enabled: true,
 			LogFile: plain("audit.log", FormatJSONName),
+			Format:  "ocsf",
 		},
-		Security: plain("security.log", FormatFail2banName),
+		Security: config.SecurityLog{LogFile: plain("security.log", FormatFail2banName), Format: FormatFail2banName},
 		Debug:    config.DebugLog{LogFile: plain("debug.log", FormatTextName)},
 	}
 }

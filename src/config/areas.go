@@ -43,47 +43,6 @@ func emptyYAMLMap() *yaml.Node {
 	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 }
 
-func ensureYAMLMap(mapping *yaml.Node, key string) *yaml.Node {
-	value, _, ok := mappingValue(mapping, key)
-	if ok && value.Kind == yaml.MappingNode {
-		return value
-	}
-	value = emptyYAMLMap()
-	setMappingValue(mapping, key, value)
-	return value
-}
-
-func setMappingValue(mapping *yaml.Node, key string, value *yaml.Node) {
-	if _, index, ok := mappingValue(mapping, key); ok {
-		mapping.Content[index+1] = value
-		return
-	}
-	mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
-}
-
-func mergeYAMLMaps(base, overlay *yaml.Node) *yaml.Node {
-	if base == nil {
-		return cloneYAMLNode(overlay)
-	}
-	if overlay == nil || base.Kind != yaml.MappingNode || overlay.Kind != yaml.MappingNode {
-		return cloneYAMLNode(overlay)
-	}
-	result := cloneYAMLNode(base)
-	for index := 0; index+1 < len(overlay.Content); index += 2 {
-		key, value := overlay.Content[index], overlay.Content[index+1]
-		if old, oldIndex, ok := mappingValue(result, key.Value); ok {
-			if old.Kind == yaml.MappingNode && value.Kind == yaml.MappingNode {
-				result.Content[oldIndex+1] = mergeYAMLMaps(old, value)
-			} else {
-				result.Content[oldIndex+1] = cloneYAMLNode(value)
-			}
-		} else {
-			result.Content = append(result.Content, cloneYAMLNode(key), cloneYAMLNode(value))
-		}
-	}
-	return result
-}
-
 func mappingValue(mapping *yaml.Node, key string) (*yaml.Node, int, bool) {
 	if mapping == nil || mapping.Kind != yaml.MappingNode {
 		return nil, -1, false
@@ -94,6 +53,21 @@ func mappingValue(mapping *yaml.Node, key string) (*yaml.Node, int, bool) {
 		}
 	}
 	return nil, -1, false
+}
+
+func yamlPathValue(root *yaml.Node, path []string) (*yaml.Node, bool) {
+	current := root
+	for _, part := range path {
+		if current == nil || current.Kind != yaml.MappingNode {
+			return nil, false
+		}
+		value, _, ok := mappingValue(current, part)
+		if !ok {
+			return nil, false
+		}
+		current = value
+	}
+	return current, true
 }
 
 func removeMappingEntry(mapping *yaml.Node, keyIndex int) {

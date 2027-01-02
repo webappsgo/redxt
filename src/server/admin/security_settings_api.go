@@ -27,32 +27,30 @@ type securitySettingsUpdate struct {
 	Security *securitySecurityUpdate `json:"security"`
 }
 
-const maxDurationSeconds = int64((1<<63 - 1) / int64(time.Second))
-
 type adminPathUpdate struct {
 	AdminPath *string `json:"admin_path"`
 }
 
 type securityLimitUpdate struct {
-	Read         *securityBucketUpdate       `json:"read"`
-	Write        *securityBucketUpdate       `json:"write"`
-	Health       *securityBucketUpdate       `json:"health"`
-	Strict       *securityBucketUpdate       `json:"strict"`
-	AuthFailures *securityAuthFailuresUpdate `json:"auth_failures"`
-	FileUpload   *securityBucketUpdate       `json:"file_upload"`
-	GlobalBurst  *int                        `json:"global_burst"`
+	Rate *securityRateUpdate `json:"rate"`
 }
 
-type securityBucketUpdate struct {
+type securityRateUpdate struct {
+	Read         *securityRateRequestsUpdate     `json:"read"`
+	Write        *securityRateRequestsUpdate     `json:"write"`
+	Health       *securityRateRequestsUpdate     `json:"health"`
+	TokenOps     *securityRateRequestsUpdate     `json:"token_ops"`
+	AuthFailures *securityAuthFailuresRateUpdate `json:"auth_failures"`
+	Upload       *securityRateRequestsUpdate     `json:"upload"`
+	PerClientMax *int                            `json:"per_client_max"`
+}
+
+type securityRateRequestsUpdate struct {
 	Requests *int `json:"requests"`
-	Window   *int `json:"window"`
 }
 
-type securityAuthFailuresUpdate struct {
-	Requests       *int `json:"requests"`
-	Window         *int `json:"window"`
-	PrefixRequests *int `json:"prefix_requests"`
-	GlobalRequests *int `json:"global_requests"`
+type securityAuthFailuresRateUpdate struct {
+	PerIP *int `json:"per_ip"`
 }
 
 type securityWebUpdate struct {
@@ -62,11 +60,10 @@ type securityWebUpdate struct {
 }
 
 type securityCSPUpdate struct {
-	Enabled *bool `json:"enabled"`
+	Mode *string `json:"mode"`
 }
 type securityHSTSUpdate struct {
-	Enabled       *bool `json:"enabled"`
-	MaxAgeSeconds *int  `json:"max_age_seconds"`
+	MaxAge *string `json:"max_age"`
 }
 
 type securitySecurityUpdate struct {
@@ -76,20 +73,23 @@ type securitySecurityUpdate struct {
 
 type securityIPBlockUpdate struct {
 	Enabled       *bool `json:"enabled"`
-	Escalation    *bool `json:"escalation"`
 	FirstDuration *int  `json:"first_duration"`
 	MaxDuration   *int  `json:"max_duration"`
 }
 
 type securityAccountLockoutUpdate struct {
-	SoftLockAttempts      *int `json:"soft_lock_attempts"`
-	SoftLockWindow        *int `json:"soft_lock_window"`
-	SoftLockDuration      *int `json:"soft_lock_duration"`
-	HardLockAttempts      *int `json:"hard_lock_attempts"`
-	HardLockWindow        *int `json:"hard_lock_window"`
-	HardLockDuration      *int `json:"hard_lock_duration"`
-	PermanentLockAttempts *int `json:"permanent_lock_attempts"`
-	PermanentLockWindow   *int `json:"permanent_lock_window"`
+	Soft      *securityLockoutTierUpdate      `json:"soft"`
+	Hard      *securityLockoutTierUpdate      `json:"hard"`
+	Permanent *securityPermanentLockoutUpdate `json:"permanent"`
+}
+
+type securityLockoutTierUpdate struct {
+	Attempts *int    `json:"attempts"`
+	Duration *string `json:"duration"`
+}
+
+type securityPermanentLockoutUpdate struct {
+	Attempts *int `json:"attempts"`
 }
 
 func (h *Handler) apiSecuritySettings(w http.ResponseWriter, r *http.Request) {
@@ -148,29 +148,27 @@ func (h *Handler) apiSecuritySettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) securitySettings() securitySettingsView {
-	r := h.config.Server.RateLimit
+	limit := h.config.Limit
 	lock := h.config.Server.Security.AccountLockout
 	block := h.config.Server.Security.IPBlock
 	return securitySettingsView{
 		Server: map[string]any{"admin_path": h.config.Server.AdminPath},
 		Limit: map[string]any{
-			"read":   map[string]any{"requests": r.Read.Requests, "window": int(time.Duration(r.Read.Window).Seconds())},
-			"write":  map[string]any{"requests": r.Write.Requests, "window": int(time.Duration(r.Write.Window).Seconds())},
-			"health": map[string]any{"requests": r.Health.Requests, "window": int(time.Duration(r.Health.Window).Seconds())},
-			"strict": map[string]any{"requests": h.config.Limit.Strict.Requests, "window": h.config.Limit.Strict.Window},
-			"auth_failures": map[string]any{"requests": h.config.Limit.AuthFailures.Requests, "window": h.config.Limit.AuthFailures.Window,
-				"prefix_requests": h.config.Limit.AuthFailures.PrefixRequests, "global_requests": h.config.Limit.AuthFailures.GlobalRequests},
-			"file_upload":  map[string]any{"requests": h.config.Limit.FileUpload.Requests, "window": h.config.Limit.FileUpload.Window},
-			"global_burst": r.GlobalBurst,
+			"rate": map[string]any{
+				"read": map[string]any{"requests": limit.Rate.Read.Requests}, "write": map[string]any{"requests": limit.Rate.Write.Requests},
+				"health": map[string]any{"requests": limit.Rate.Health.Requests}, "token_ops": map[string]any{"requests": limit.Rate.TokenOps.Requests},
+				"auth_failures": map[string]any{"per_ip": limit.Rate.AuthFailures.PerIP},
+				"upload":        map[string]any{"requests": limit.Rate.Upload.Requests}, "per_client_max": limit.Rate.PerClientMax,
+			},
 		},
-		Web: map[string]any{"cors": h.config.Web.CORS, "csp": map[string]any{"enabled": h.config.Web.CSP.Enabled}, "hsts": map[string]any{"enabled": h.config.Web.HSTS.Enabled, "max_age_seconds": h.config.Web.HSTS.MaxAge}},
+		Web: map[string]any{"cors": h.config.Web.CORS, "csp": map[string]any{"mode": h.config.Web.CSP.Mode}, "hsts": map[string]any{"max_age": formatHSTSMaxAge(h.config.Web.HSTS.MaxAge)}},
 		Security: map[string]any{
 			"account_lockout": map[string]any{
-				"soft_lock_attempts": lock.SoftLockAttempts, "soft_lock_window": int(time.Duration(lock.SoftLockWindow).Seconds()), "soft_lock_duration": int(time.Duration(lock.SoftLockDuration).Seconds()),
-				"hard_lock_attempts": lock.HardLockAttempts, "hard_lock_window": int(time.Duration(lock.HardLockWindow).Seconds()), "hard_lock_duration": int(time.Duration(lock.HardLockDuration).Seconds()),
-				"permanent_lock_attempts": lock.PermanentLockAttempts, "permanent_lock_window": int(time.Duration(lock.PermanentLockWindow).Seconds()),
+				"soft":      map[string]any{"attempts": lock.Soft.Attempts, "duration": lock.Soft.Duration.String()},
+				"hard":      map[string]any{"attempts": lock.Hard.Attempts, "duration": lock.Hard.Duration.String()},
+				"permanent": map[string]any{"attempts": lock.Permanent.Attempts},
 			},
-			"ip_block": map[string]any{"enabled": block.Enabled, "escalation": block.Escalation, "first_duration": int(time.Duration(block.FirstDuration).Seconds()), "max_duration": int(time.Duration(block.MaxDuration).Seconds())},
+			"ip_block": map[string]any{"enabled": block.Enabled, "first_duration": int(time.Duration(block.FirstDuration).Seconds()), "max_duration": int(time.Duration(block.MaxDuration).Seconds())},
 		},
 	}
 }
@@ -198,77 +196,44 @@ func (h *Handler) applySecuritySettings(u securitySettingsUpdate) error {
 		h.config.Server.AdminPath = path
 	}
 	if u.Limit != nil {
-		for _, item := range []struct {
-			value  *securityBucketUpdate
-			target *config.RateBucket
-		}{{u.Limit.Read, &h.config.Server.RateLimit.Read}, {u.Limit.Write, &h.config.Server.RateLimit.Write}, {u.Limit.Health, &h.config.Server.RateLimit.Health}} {
-			if item.value == nil {
-				continue
-			}
-			if item.value.Requests != nil {
-				if *item.value.Requests < 1 || *item.value.Requests > 1_000_000 {
-					return errors.New("admin: rate limit requests out of range")
-				}
-				item.target.Requests = *item.value.Requests
-			}
-			if item.value.Window != nil {
-				if *item.value.Window < 1 || *item.value.Window > 86400 {
-					return errors.New("admin: rate limit window out of range")
-				}
-				item.target.Window = config.Duration(time.Duration(*item.value.Window) * time.Second)
-			}
-		}
-		for _, item := range []struct {
-			value  *securityBucketUpdate
-			target *config.LimitBucket
-		}{{u.Limit.Strict, &h.config.Limit.Strict}, {u.Limit.FileUpload, &h.config.Limit.FileUpload}} {
-			if item.value == nil {
-				continue
-			}
-			if item.value.Requests != nil {
-				if *item.value.Requests < 1 || *item.value.Requests > 1_000_000 {
-					return errors.New("admin: rate limit requests out of range")
-				}
-				item.target.Requests = *item.value.Requests
-			}
-			if item.value.Window != nil {
-				if *item.value.Window < 1 || *item.value.Window > 86400 {
-					return errors.New("admin: rate limit window out of range")
-				}
-				item.target.Window = *item.value.Window
-			}
-		}
-		if u.Limit.AuthFailures != nil {
-			a := u.Limit.AuthFailures
-			values := []struct {
-				value  *int
+		if rate := u.Limit.Rate; rate != nil {
+			for _, item := range []struct {
+				value  *securityRateRequestsUpdate
 				target *int
-				window bool
-			}{{a.Requests, &h.config.Limit.AuthFailures.Requests, false}, {a.Window, &h.config.Limit.AuthFailures.Window, true},
-				{a.PrefixRequests, &h.config.Limit.AuthFailures.PrefixRequests, false}, {a.GlobalRequests, &h.config.Limit.AuthFailures.GlobalRequests, false}}
-			for _, item := range values {
-				if item.value == nil {
+			}{
+				{rate.Read, &h.config.Limit.Rate.Read.Requests}, {rate.Write, &h.config.Limit.Rate.Write.Requests},
+				{rate.Health, &h.config.Limit.Rate.Health.Requests}, {rate.TokenOps, &h.config.Limit.Rate.TokenOps.Requests},
+				{rate.Upload, &h.config.Limit.Rate.Upload.Requests},
+			} {
+				if item.value == nil || item.value.Requests == nil {
 					continue
 				}
-				max := 1_000_000
-				if item.window {
-					max = 86400
+				if *item.value.Requests < 1 || *item.value.Requests > 1_000_000 {
+					return errors.New("admin: rate limit out of range")
 				}
-				if *item.value < 1 || *item.value > max {
-					return errors.New("admin: authentication rate limit out of range")
+				*item.target = *item.value.Requests
+			}
+			if rate.AuthFailures != nil && rate.AuthFailures.PerIP != nil {
+				if *rate.AuthFailures.PerIP < 1 || *rate.AuthFailures.PerIP > 1_000_000 {
+					return errors.New("admin: rate limit out of range")
 				}
-				*item.target = *item.value
+				h.config.Limit.Rate.AuthFailures.PerIP = *rate.AuthFailures.PerIP
 			}
-			h.config.Server.RateLimit.Auth.Login = config.RateBucket{Requests: h.config.Limit.AuthFailures.Requests,
-				Window: config.Duration(time.Duration(h.config.Limit.AuthFailures.Window) * time.Second)}
-		}
-		if u.Limit.GlobalBurst != nil {
-			if *u.Limit.GlobalBurst < 1 || *u.Limit.GlobalBurst > 1_000_000 {
-				return errors.New("admin: global burst out of range")
+			if rate.PerClientMax != nil {
+				if *rate.PerClientMax < 1 || *rate.PerClientMax > 1_000_000 {
+					return errors.New("admin: rate limit out of range")
+				}
+				h.config.Limit.Rate.PerClientMax = *rate.PerClientMax
 			}
-			h.config.Server.RateLimit.GlobalBurst = *u.Limit.GlobalBurst
 		}
-		h.config.SetRateLimit(h.config.Server.RateLimit)
+		limit := &h.config.Limit
+		h.config.Server.RateLimit.Read.Requests = limit.Rate.Read.Requests
+		h.config.Server.RateLimit.Write.Requests = limit.Rate.Write.Requests
+		h.config.Server.RateLimit.Health.Requests = limit.Rate.Health.Requests
+		h.config.Server.RateLimit.Auth.Login.Requests = limit.Rate.AuthFailures.PerIP
+		h.config.Server.RateLimit.GlobalBurst = limit.Rate.PerClientMax
+		h.config.Server.Limits.ReadTimeout = limit.Timeout.Read
+		h.config.Server.Limits.WriteTimeout = limit.Timeout.Write
 	}
 	if u.Web != nil {
 		if u.Web.CORS != nil {
@@ -279,18 +244,21 @@ func (h *Handler) applySecuritySettings(u securitySettingsUpdate) error {
 			h.config.Web.CORS = cors
 		}
 		if u.Web.HSTS != nil {
-			if u.Web.HSTS.Enabled != nil {
-				h.config.Web.HSTS.Enabled = *u.Web.HSTS.Enabled
-			}
-			if u.Web.HSTS.MaxAgeSeconds != nil {
-				if *u.Web.HSTS.MaxAgeSeconds < 0 || *u.Web.HSTS.MaxAgeSeconds > 63072000 {
+			if u.Web.HSTS.MaxAge != nil {
+				duration, err := config.ParseDuration(*u.Web.HSTS.MaxAge)
+				if err != nil || duration < 0 || duration%time.Second != 0 || duration/time.Second > 63_072_000 {
 					return errors.New("admin: HSTS max age out of range")
 				}
-				h.config.Web.HSTS.MaxAge = *u.Web.HSTS.MaxAgeSeconds
+				h.config.Web.HSTS.MaxAge = int(duration / time.Second)
+				h.config.Web.HSTS.Enabled = h.config.Web.HSTS.MaxAge > 0
 			}
 		}
-		if u.Web.CSP != nil && u.Web.CSP.Enabled != nil {
-			h.config.Web.CSP.Enabled = *u.Web.CSP.Enabled
+		if u.Web.CSP != nil && u.Web.CSP.Mode != nil {
+			mode := *u.Web.CSP.Mode
+			if mode != "enforce" && mode != "report-only" && mode != "off" {
+				return errors.New("admin: invalid CSP mode")
+			}
+			h.config.Web.CSP.Mode = mode
 		}
 	}
 	if u.Security != nil {
@@ -304,13 +272,12 @@ func (h *Handler) applySecuritySettings(u securitySettingsUpdate) error {
 			if b.Enabled != nil {
 				h.config.Server.Security.IPBlock.Enabled = *b.Enabled
 			}
-			if b.Escalation != nil {
-				h.config.Server.Security.IPBlock.Escalation = *b.Escalation
-			}
 			for _, value := range []struct {
 				input  *int
 				target *config.Duration
-			}{{b.FirstDuration, &h.config.Server.Security.IPBlock.FirstDuration}, {b.MaxDuration, &h.config.Server.Security.IPBlock.MaxDuration}} {
+			}{
+				{b.FirstDuration, &h.config.Server.Security.IPBlock.FirstDuration}, {b.MaxDuration, &h.config.Server.Security.IPBlock.MaxDuration},
+			} {
 				if value.input == nil {
 					continue
 				}
@@ -328,38 +295,34 @@ func (h *Handler) applySecuritySettings(u securitySettingsUpdate) error {
 }
 
 func applySecuritySettingsLockout(lockout *config.AccountLockout, update *securityAccountLockoutUpdate) error {
-	if update.SoftLockAttempts != nil {
-		lockout.SoftLockAttempts = *update.SoftLockAttempts
-	}
-	if update.HardLockAttempts != nil {
-		lockout.HardLockAttempts = *update.HardLockAttempts
-	}
-	if update.PermanentLockAttempts != nil {
-		lockout.PermanentLockAttempts = *update.PermanentLockAttempts
-	}
-	for _, field := range []struct {
-		value  *int
-		target *config.Duration
+	for _, item := range []struct {
+		update *securityLockoutTierUpdate
+		target *config.AccountLockoutTier
 	}{
-		{update.SoftLockWindow, &lockout.SoftLockWindow},
-		{update.SoftLockDuration, &lockout.SoftLockDuration},
-		{update.HardLockWindow, &lockout.HardLockWindow},
-		{update.HardLockDuration, &lockout.HardLockDuration},
-		{update.PermanentLockWindow, &lockout.PermanentLockWindow},
+		{update.Soft, &lockout.Soft}, {update.Hard, &lockout.Hard},
 	} {
-		if field.value == nil {
+		if item.update == nil {
 			continue
 		}
-		if *field.value < 1 || int64(*field.value) > maxDurationSeconds {
-			return errors.New("admin: account lockout duration out of range")
+		if item.update.Attempts != nil {
+			item.target.Attempts = *item.update.Attempts
 		}
-		*field.target = config.Duration(time.Duration(*field.value) * time.Second)
+		if item.update.Duration != nil {
+			duration, err := config.ParseDuration(*item.update.Duration)
+			if err != nil || duration <= 0 {
+				return errors.New("admin: account lockout duration out of range")
+			}
+			item.target.Duration = config.Duration(duration)
+		}
 	}
-	if lockout.SoftLockAttempts < 1 || lockout.HardLockAttempts <= lockout.SoftLockAttempts || lockout.PermanentLockAttempts <= lockout.HardLockAttempts {
+	if update.Permanent != nil && update.Permanent.Attempts != nil {
+		lockout.Permanent.Attempts = *update.Permanent.Attempts
+	}
+	if lockout.Soft.Attempts < 1 || lockout.Hard.Attempts <= lockout.Soft.Attempts || lockout.Permanent.Attempts <= lockout.Hard.Attempts {
 		return errors.New("admin: invalid account lockout attempt thresholds")
 	}
-	if lockout.SoftLockWindow <= 0 || lockout.SoftLockDuration <= 0 || lockout.HardLockWindow <= 0 || lockout.HardLockDuration <= 0 || lockout.PermanentLockWindow <= 0 {
-		return errors.New("admin: invalid account lockout durations")
+	if lockout.Soft.Duration <= 0 || lockout.Hard.Duration <= 0 {
+		return errors.New("admin: invalid account lockout duration")
 	}
 	return nil
 }

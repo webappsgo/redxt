@@ -25,7 +25,7 @@ func (s *Service) CreationMode() user.CreationMode {
 
 // createPersonalOrg makes the organization every account gets.
 //
-// It is not subject to server.orgs.creation.mode: that policy governs
+// It is not subject to org.creation.mode: that policy governs
 // how many shared organizations a user may start, while the personal org
 // is infrastructure. Without one, a user in a deployment with creation
 // disabled would have nowhere to attach a zone, and PART 35 attaches

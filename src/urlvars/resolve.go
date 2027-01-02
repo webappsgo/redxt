@@ -79,7 +79,7 @@ const (
 	ProtoHTTPS = "https"
 )
 
-// LearningOptions mirrors server.url_detection.* from AI.md PART 8.
+// LearningOptions contains fixed URL learning behavior from AI.md PART 8.
 //
 // The three switches are pointers because their documented defaults are
 // true: a nil pointer selects the default, a non-nil pointer selects the
@@ -546,22 +546,6 @@ func (r *Resolver) SetPublicOrigin(publicOrigin string) {
 	r.mu.Unlock()
 }
 
-// SetURLSettings refreshes config-backed URL resolution controls after reload.
-func (r *Resolver) SetURLSettings(publicOrigin string, settings config.URLDetection) {
-	r.mu.Lock()
-	r.publicOrigin = strings.TrimSpace(publicOrigin)
-	r.learning = settings.Learning
-	r.logChanges = settings.LogChanges
-	r.liveReload = settings.LiveReload
-	if settings.MinSamples > 0 {
-		r.minSamples = settings.MinSamples
-	}
-	if settings.SampleWindow.Duration() > 0 {
-		r.sampleWindow = settings.SampleWindow.Duration()
-	}
-	r.mu.Unlock()
-}
-
 // SetPublicIPs replaces the dynamically detected public addresses.
 func (r *Resolver) SetPublicIPs(ipv4, ipv6 string) {
 	r.mu.Lock()
@@ -773,7 +757,7 @@ func (r *Resolver) BuildURL(req *http.Request, path string) string {
 
 // BaseURLPrefix returns the normalized {baseurl} path prefix: the
 // forwarded base-path headers from a trusted peer, else the configured
-// server.baseurl.
+// server.base_path.
 func (r *Resolver) BaseURLPrefix(req *http.Request) string {
 	if req != nil && r.IsTrustedProxy(req.RemoteAddr) {
 		for _, name := range []string{HeaderForwardedPrefix, HeaderForwardedPath, HeaderScriptName} {

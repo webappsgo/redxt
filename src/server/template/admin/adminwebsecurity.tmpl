@@ -3,7 +3,7 @@
 <p>{{t "admin_web.description"}}</p>
 {{if .Data.Error}}<p class="error" role="alert">{{.Data.Error}}</p>{{end}}
 <form method="post" action="{{.Base}}/web/security" class="admin-form">
-<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+{{csrfField .CSRF}}
 <label for="security-report-url">{{t "admin_web.report_url"}}</label>
 <input id="security-report-url" name="report_url" type="url" value="{{.Data.ReportURL}}" autocomplete="url" required>
 <label for="security-email">{{t "admin_web.security_email"}}</label>

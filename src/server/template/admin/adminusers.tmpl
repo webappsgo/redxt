@@ -5,7 +5,7 @@
 <section aria-labelledby="create-user-heading">
   <h2 id="create-user-heading">{{t "admin_users.create_user"}}</h2>
   <form method="post" action="{{.Base}}/users" class="admin-form">
-    <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+    {{csrfField .CSRF}}
     <label>{{t "admin_users.username"}}<input name="username" autocomplete="off" required></label>
     <label>{{t "admin_users.email"}}<input type="email" name="email" autocomplete="email" required></label>
     <label>{{t "admin_users.role"}}<select name="role"><option value="user" selected>{{t "admin_users.roles.user"}}</option><option value="moderator">{{t "admin_users.roles.moderator"}}</option><option value="admin">{{t "admin_users.roles.admin"}}</option></select></label>

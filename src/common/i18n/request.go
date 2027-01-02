@@ -8,7 +8,7 @@ import (
 
 // CookieName is the default cookie LangFromRequest reads and
 // SetLanguageCookie writes, per PART 31's fallback chain. Callers that
-// configure a different name (server.i18n.cookie_name) pass it via
+// configure a different name (i18n.cookie_name) pass it via
 // CookieNamed instead.
 const CookieName = "lang"
 
@@ -26,7 +26,7 @@ func LangFromRequest(r *http.Request) string {
 }
 
 // LangFromRequestCookie is LangFromRequest with a configurable cookie
-// name, for deployments that set server.i18n.cookie_name.
+// name, for deployments that set i18n.cookie_name.
 func LangFromRequestCookie(r *http.Request, cookieName string) string {
 	if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" {
 		return resolve(q)
@@ -49,7 +49,7 @@ func SetLanguageCookie(w http.ResponseWriter, lang string) {
 }
 
 // SetLanguageCookieNamed is SetLanguageCookie with a configurable
-// cookie name and max age, for server.i18n.cookie_name /
+// cookie name and max age, for i18n.cookie_name /
 // cookie_max_age.
 func SetLanguageCookieNamed(w http.ResponseWriter, cookieName, lang string, maxAge time.Duration) {
 	http.SetCookie(w, &http.Cookie{

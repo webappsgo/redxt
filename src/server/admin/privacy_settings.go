@@ -73,7 +73,7 @@ func (h *Handler) savePrivacySettings(w http.ResponseWriter, r *http.Request) {
 	candidate.Consent.PreferencesText = strings.TrimSpace(r.PostFormValue("consent_preferences_text"))
 	candidate.Consent.Message = strings.TrimSpace(r.PostFormValue("consent_message"))
 	if candidate.Data.Sold {
-		candidate.Consent.MessageIfSold = strings.TrimSpace(r.PostFormValue("consent_message_sold"))
+		candidate.Consent.MessageIfSold = strings.TrimSpace(r.PostFormValue("privacy.consent.message_sold"))
 	}
 	candidate.Consent.PolicyText = strings.TrimSpace(r.PostFormValue("policy_text"))
 	candidate.Consent.PolicyURL = strings.TrimSpace(r.PostFormValue("policy_url"))
@@ -99,17 +99,17 @@ func (h *Handler) savePrivacySettings(w http.ResponseWriter, r *http.Request) {
 		h.renderPrivacySettingsError(w, r, http.StatusBadRequest, candidate, extension)
 		return
 	}
-	previousContent := h.config.Server.Branding.Content
+	previousContent := h.config.Branding.Content
 	nextContent := make(map[string]config.BrandingContent, len(previousContent)+1)
 	for key, value := range previousContent {
 		nextContent[key] = value
 	}
 	nextContent["privacy"] = entry
 	h.config.Server.Privacy = candidate
-	h.config.Server.Branding.Content = nextContent
+	h.config.Branding.Content = nextContent
 	if err := h.config.Save(); err != nil {
 		h.config.Server.Privacy = previous
-		h.config.Server.Branding.Content = previousContent
+		h.config.Branding.Content = previousContent
 		h.renderPrivacySettingsError(w, r, http.StatusInternalServerError, previous, extension)
 		return
 	}

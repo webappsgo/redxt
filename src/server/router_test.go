@@ -83,6 +83,28 @@ func TestRouterRootLevelEndpoints(t *testing.T) {
 	}
 }
 
+func TestEveryRootRouteUsesASupportedRequestClass(t *testing.T) {
+	o := testOptions(t)
+	registry := NewRouteRegistry(nil, nil)
+	o.Routes.RouteRegistry = registry
+	_ = NewRouter(o)
+	if routes := registry.Routes(); len(routes) == 0 {
+		t.Fatal("root router registered no routes")
+	} else {
+		for _, route := range routes {
+			class := route.Class
+			if class == "" {
+				class = "standard"
+			}
+			switch class {
+			case "standard", "upload", "download", "stream", "job":
+			default:
+				t.Errorf("route %s %s has unsupported request class %q", route.Method, route.Path, route.Class)
+			}
+		}
+	}
+}
+
 func TestRouterMountsLLMSDiscoveryAliases(t *testing.T) {
 	o := testOptions(t)
 	for _, path := range []string{"/.well-known/llms.txt", "/llms.txt"} {

@@ -119,7 +119,7 @@ func TestRequestClusterBootstrapUsesClusterKeyAndDecryptsResponse(t *testing.T) 
 		Database:      security.ClusterBootstrapDatabase{Driver: "postgres", Host: "db.example.test", Password: "database-secret"},
 		Cache:         security.ClusterBootstrapCache{Type: "valkey", Host: "cache.example.test", Password: "cache-secret"},
 		EncryptionKey: "shared-encryption-key", Secrets: map[string]string{
-			"server.token": "shared-token", "pgp_pub": "armored-public-key", "pgp_priv_enc": "installation-secret-encrypted-private-key",
+			"server.operator_token": "shared-token", "pgp_pub": "armored-public-key", "pgp_priv_enc": "installation-secret-encrypted-private-key",
 		},
 	}
 	payload, err := security.EncryptClusterBootstrap(key, hostname, input)
@@ -160,7 +160,7 @@ func TestRequestClusterBootstrapUsesClusterKeyAndDecryptsResponse(t *testing.T) 
 	if err != nil {
 		t.Fatalf("requestClusterBootstrap: %v", err)
 	}
-	if got.ClusterID != input.ClusterID || got.ClusterName != input.ClusterName || got.Database.Password != "database-secret" || got.Cache.Password != "cache-secret" || got.EncryptionKey != "shared-encryption-key" || got.Secrets["server.token"] != "shared-token" || got.Secrets["pgp_pub"] != "armored-public-key" || got.Secrets["pgp_priv_enc"] != "installation-secret-encrypted-private-key" {
+	if got.ClusterID != input.ClusterID || got.ClusterName != input.ClusterName || got.Database.Password != "database-secret" || got.Cache.Password != "cache-secret" || got.EncryptionKey != "shared-encryption-key" || got.Secrets["server.operator_token"] != "shared-token" || got.Secrets["pgp_pub"] != "armored-public-key" || got.Secrets["pgp_priv_enc"] != "installation-secret-encrypted-private-key" {
 		t.Fatalf("decrypted bootstrap input = %+v", got)
 	}
 }

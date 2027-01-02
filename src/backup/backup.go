@@ -20,7 +20,7 @@ const ManifestVersion = "1.0.0"
 const EncryptionMethod = "AES-256-GCM"
 
 var (
-	// ErrComplianceNoPassword means server.backup.compliance.enabled is true
+	// ErrComplianceNoPassword means backup.compliance.enabled is true
 	// and no password was supplied, so the backup is blocked outright.
 	ErrComplianceNoPassword = errors.New("backup: compliance mode requires an encryption password")
 	// ErrPasswordRequired means the backup file is encrypted and no password

@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	dnstapwire "github.com/dnstap/golang-dnstap"
 	mdns "github.com/miekg/dns"
 	"github.com/webappsgo/redxt/src/database"
 	"golang.org/x/net/idna"
@@ -98,6 +99,8 @@ type Authoritative struct {
 	zoneTransferPeerAuthorizer func(context.Context, string, string, string) (bool, error)
 	zoneTransferAudit          func(string, string, string, string)
 	queryAudit                 func(context.Context, QueryAuditEvent)
+	dnstapMu                   sync.RWMutex
+	dnstapObserver             func(*mdns.Msg, *mdns.Msg, net.Addr, net.Addr, dnstapwire.SocketProtocol, time.Duration)
 	dnsClientCertificateAuth   func(context.Context, string) (string, bool, error)
 	dnssecKeySource            func(context.Context, Zone) ([]SigningKey, error)
 	recursionPolicyMu          sync.RWMutex
@@ -138,6 +141,25 @@ type queryAuditStateKey struct{}
 func (a *Authoritative) SetQueryAuditHandler(handler func(context.Context, QueryAuditEvent)) {
 	if a != nil {
 		a.queryAudit = handler
+	}
+}
+
+// SetDnstapObserver installs an opt-in observer for complete raw DNS exchanges.
+func (a *Authoritative) SetDnstapObserver(observer func(*mdns.Msg, *mdns.Msg, net.Addr, net.Addr, dnstapwire.SocketProtocol, time.Duration)) {
+	if a == nil {
+		return
+	}
+	a.dnstapMu.Lock()
+	a.dnstapObserver = observer
+	a.dnstapMu.Unlock()
+}
+
+func (a *Authoritative) reportDnstap(request, response *mdns.Msg, remote, local net.Addr, protocol dnstapwire.SocketProtocol, latency time.Duration) {
+	a.dnstapMu.RLock()
+	observer := a.dnstapObserver
+	a.dnstapMu.RUnlock()
+	if observer != nil {
+		observer(request, response, remote, local, protocol, latency)
 	}
 }
 
@@ -415,6 +437,9 @@ func (a *Authoritative) ServeDNS(w mdns.ResponseWriter, request *mdns.Msg) {
 		response = a.applyDNSCookie(request, response, w.RemoteAddr())
 	}
 	writeDNSResponse(w, request, response)
+	if request != nil && request.Opcode == mdns.OpcodeQuery && !isDNSZoneTransferMessage(request) && a != nil {
+		a.reportDnstap(request, response, w.RemoteAddr(), w.LocalAddr(), queryDnstapProtocol(w), time.Since(started))
+	}
 	if request != nil && request.Opcode == mdns.OpcodeQuery && len(request.Question) == 1 && a != nil && a.queryAudit != nil {
 		question := request.Question[0]
 		rcode := mdns.RcodeToString[response.Rcode]
@@ -432,6 +457,37 @@ func (a *Authoritative) ServeDNS(w mdns.ResponseWriter, request *mdns.Msg) {
 			})
 		}
 	}
+}
+
+func isDNSZoneTransferMessage(request *mdns.Msg) bool {
+	if request == nil {
+		return false
+	}
+	for _, question := range request.Question {
+		if question.Qtype == mdns.TypeAXFR || question.Qtype == mdns.TypeIXFR {
+			return true
+		}
+	}
+	return false
+}
+
+func queryDnstapProtocol(writer mdns.ResponseWriter) dnstapwire.SocketProtocol {
+	if writer == nil {
+		return 0
+	}
+	transport := queryAuditTransport(writer)
+	switch transport {
+	case "dot":
+		return dnstapwire.SocketProtocol_DOT
+	case "doh":
+		return dnstapwire.SocketProtocol_DOH
+	case "doq":
+		return 0
+	}
+	if writer.LocalAddr() != nil && strings.EqualFold(writer.LocalAddr().Network(), "tcp") {
+		return dnstapwire.SocketProtocol_TCP
+	}
+	return dnstapwire.SocketProtocol_UDP
 }
 
 func queryAuditTransport(writer mdns.ResponseWriter) string {

@@ -51,7 +51,7 @@ func TestSAMLProviderCertificateAPIRouteRegeneratesPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.config.Server.Auth.SAML.Providers = provider
+	h.config.Auth.SAML.Providers = provider
 	oldKey, _ := provider[0]["sp_private_key_pem"].(string)
 	operatorToken, err := security.GenerateToken(security.PrefixAdmin)
 	if err != nil {
@@ -68,7 +68,7 @@ func TestSAMLProviderCertificateAPIRouteRegeneratesPair(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("certificate generation status=%d body=%s", response.Code, response.Body.String())
 	}
-	newKey, _ := h.config.Server.Auth.SAML.Providers[0]["sp_private_key_pem"].(string)
+	newKey, _ := h.config.Auth.SAML.Providers[0]["sp_private_key_pem"].(string)
 	if newKey == "" || newKey == oldKey {
 		t.Fatal("certificate route did not replace the SP keypair")
 	}
@@ -84,7 +84,7 @@ func TestLDAPProviderTestRouteRequiresCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.config.Server.Token = operatorToken
-	h.config.Server.Auth.LDAP.Providers = []map[string]any{{
+	h.config.Auth.LDAP.Providers = []map[string]any{{
 		"name": "corp", "enabled": true, "server": "ldap://localhost:389",
 		"base_dn": "dc=example,dc=test", "user_filter": "(uid={username})", "tls_mode": "none",
 	}}
@@ -113,7 +113,7 @@ func TestSAMLProviderCertificateAPIRouteUploadsMatchedPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.config.Server.Auth.SAML.Providers = providers
+	h.config.Auth.SAML.Providers = providers
 	certificatePEM, privateKeyPEM, err := externalauth.GenerateSAMLSPCertificate("corp-upload", 365)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestSAMLProviderCertificateAPIRouteUploadsMatchedPair(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("certificate upload status=%d body=%s", response.Code, response.Body.String())
 	}
-	provider := h.config.Server.Auth.SAML.Providers[0]
+	provider := h.config.Auth.SAML.Providers[0]
 	if provider["auto_generate_cert"] != false || provider["sp_cert_path"] == "" || provider["sp_key_path"] == "" {
 		t.Fatalf("uploaded SAML pair was not configured as file-backed: %#v", provider)
 	}
@@ -249,7 +249,7 @@ func TestExternalAuthProviderAPICRUDRedactsSecrets(t *testing.T) {
 	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"name": "corp"`) {
 		t.Fatalf("read OIDC provider status=%d body=%s", read.Code, read.Body.String())
 	}
-	h.config.Server.Auth.OIDC.Providers[0]["client_secret"] = "secret-value"
+	h.config.Auth.OIDC.Providers[0]["client_secret"] = "secret-value"
 	read = request(http.MethodGet, providersURL, "")
 	if read.Code != http.StatusOK || strings.Contains(read.Body.String(), "secret-value") || strings.Contains(read.Body.String(), "client_secret") {
 		t.Fatalf("OIDC provider response exposed a secret: status=%d body=%s", read.Code, read.Body.String())
@@ -272,7 +272,7 @@ func TestExternalAuthProviderAdminPagesRenderAndRemoveByTypedName(t *testing.T) 
 	}
 	h.config.Server.Security.EncryptionKey = encryptionKey
 	session := createAdmin(t, svc, setupToken)
-	h.config.Server.Auth.LDAP.Providers = []map[string]any{{"name": "directory", "display_name": "Office directory", "enabled": true, "bind_password": "hidden"}}
+	h.config.Auth.LDAP.Providers = []map[string]any{{"name": "directory", "display_name": "Office directory", "enabled": true, "bind_password": "hidden"}}
 	web := h.Web()
 	base := h.config.AdminBasePath() + "/security/auth/ldap"
 	pageRequest := httptest.NewRequest(http.MethodGet, base+"/directory", nil)

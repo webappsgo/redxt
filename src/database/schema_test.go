@@ -457,6 +457,14 @@ func TestMySQLColumnLevelTextKeysUseIndexableTypes(t *testing.T) {
 	}
 }
 
+func TestMySQLSharedServerStateKeyUsesIndexableType(t *testing.T) {
+	table := `CREATE TABLE IF NOT EXISTS server_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`
+	got := schemaStatementForDriver(DriverMySQL, table, schemaIndexedColumns([]string{table}))
+	if !strings.Contains(got, "`key` VARCHAR(255) PRIMARY KEY") {
+		t.Fatalf("converted shared table does not use an indexable key type: %s", got)
+	}
+}
+
 // TestForeignKeysEnforced confirms the foreign_keys pragma is live against the
 // real schema: an organization_members row for a user that does not exist must
 // be rejected, not silently stored.

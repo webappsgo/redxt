@@ -248,8 +248,17 @@ func schemaStatementForDriver(driver, statement string, indexed map[string]map[s
 		table = strings.ToLower(match[1])
 	}
 	isIndexed := func(column string) bool {
-		_, ok := indexed[table][strings.ToLower(column)]
-		return ok
+		column = strings.ToLower(column)
+		if _, ok := indexed[table][column]; ok {
+			return true
+		}
+		for _, prefix := range []string{"srv_", "usr_"} {
+			if strings.HasPrefix(table, prefix) {
+				_, ok := indexed[strings.TrimPrefix(table, prefix)][column]
+				return ok
+			}
+		}
+		return false
 	}
 	statement = schemaGeneratedID.ReplaceAllStringFunc(statement, func(definition string) string {
 		if strings.Contains(strings.ToUpper(definition), "CHECK") || strings.Contains(strings.ToUpper(definition), "REFERENCES") {

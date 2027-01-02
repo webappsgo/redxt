@@ -443,6 +443,20 @@ func TestSchemaStatementForDriver(t *testing.T) {
 	}
 }
 
+func TestMySQLColumnLevelTextKeysUseIndexableTypes(t *testing.T) {
+	table := `CREATE TABLE IF NOT EXISTS inline_keys (
+		key TEXT PRIMARY KEY,
+		username TEXT UNIQUE,
+		label TEXT NOT NULL
+	)`
+	got := schemaStatementForDriver(DriverMySQL, table, schemaIndexedColumns([]string{table}))
+	for _, want := range []string{"`key` VARCHAR(255) PRIMARY KEY", "username VARCHAR(255) UNIQUE", "label LONGTEXT NOT NULL"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("converted statement is missing %q: %s", want, got)
+		}
+	}
+}
+
 // TestForeignKeysEnforced confirms the foreign_keys pragma is live against the
 // real schema: an organization_members row for a user that does not exist must
 // be rejected, not silently stored.

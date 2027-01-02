@@ -16,6 +16,7 @@ var (
 	schemaIndexDDL         = regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)\s*\(([^)]*)\)`)
 	schemaUniqueDDL        = regexp.MustCompile(`(?i)\b(?:UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)`)
 	schemaTextColumn       = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\b`)
+	schemaTextColumnKey    = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s+TEXT\b[^,)]*\b(?:PRIMARY\s+KEY|UNIQUE)\b`)
 	schemaGeneratedID      = regexp.MustCompile(`(?im)^([ \t]*id[ \t]+)INTEGER[ \t]+PRIMARY[ \t]+KEY(?:[ \t]+AUTOINCREMENT)?([ \t]*(?:,|$))`)
 	schemaIntegerType      = regexp.MustCompile(`(?i)\bINTEGER\b`)
 	schemaBlobType         = regexp.MustCompile(`(?i)\bBLOB\b`)
@@ -222,6 +223,9 @@ func schemaIndexedColumns(statements []string) map[string]map[string]struct{} {
 		if match := schemaTableDDLName.FindStringSubmatch(statement); len(match) == 2 {
 			for _, unique := range schemaUniqueDDL.FindAllStringSubmatch(statement, -1) {
 				add(match[1], unique[1])
+			}
+			for _, column := range schemaTextColumnKey.FindAllStringSubmatch(statement, -1) {
+				add(match[1], column[1])
 			}
 		}
 	}

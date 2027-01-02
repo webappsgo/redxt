@@ -81,7 +81,7 @@ func TestWriteResetFilesKeepsOnlyDatabaseConnectionSettings(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.path = filepath.Join(dir, "server.yml")
 	cfg.secretsPath = filepath.Join(dir, "secrets.yml")
-	cfg.Server.Database = Database{Type: "postgres", URL: "postgres://redxt:database-password@db.example.test/redxt", SSLMode: "require"}
+	cfg.Server.Database = Database{Type: "postgres", URL: "postgres://redxt:database-password@db.example.test/redxt", SSLMode: "require"} // trufflehog:ignore
 	cfg.Server.Cache = Cache{Type: "valkey", Password: "cache-password"}
 	cfg.Server.Token = "operator-token"
 	if err := cfg.WriteResetFiles(); err != nil {
@@ -183,7 +183,7 @@ func TestWriteResetFilesPreservesDatabaseEnvironmentReferences(t *testing.T) {
 	cfg.path = path
 	cfg.secretsPath = secretsPath
 	cfg.sources = map[string]string{"db.url": path}
-	connection := Database{Type: "postgres", URL: "postgres://redxt:password@db.example.test/redxt"}
+	connection := Database{Type: "postgres", URL: "postgres://redxt:password@db.example.test/redxt"} // trufflehog:ignore
 	cfg.Server.Database = connection
 	cfg.DB.Database = connection
 	if err := cfg.WriteResetFiles(); err != nil {

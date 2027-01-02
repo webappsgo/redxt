@@ -1752,7 +1752,7 @@ func TestLoadSeedsAndPersistsSanitizedLibSQLDatabaseURL(t *testing.T) {
 
 func TestLoadNormalizesOrderedDatabaseURLList(t *testing.T) {
 	p := testPaths(t)
-	list := "postgresql://dbuser:p,with,comma@pg.example:5432/redxt,mariadb://dbuser:other@mysql.example:3306/redxt,Server=tcp:sql.example,1433;Database=redxt;UID=dbuser;PWD=sqlsecret;Encrypt=yes;"
+	list := "postgresql://dbuser:p,with,comma@pg.example:5432/redxt,mariadb://dbuser:other@mysql.example:3306/redxt,Server=tcp:sql.example,1433;Database=redxt;UID=dbuser;PWD=sqlsecret;Encrypt=yes;" // trufflehog:ignore
 	t.Setenv("DATABASE_URL", list)
 	cfg, err := Load(p)
 	if err != nil {
@@ -1794,7 +1794,7 @@ func TestLoadNormalizesOrderedDatabaseURLList(t *testing.T) {
 
 func TestLoadNormalizesDatabaseURLListFromConfig(t *testing.T) {
 	p := testPaths(t)
-	list := "postgres://dbuser:secret@pg.example/redxt,mysql://dbuser:secret@mysql.example/redxt"
+	list := "postgres://dbuser:secret@pg.example/redxt,mysql://dbuser:secret@mysql.example/redxt" // trufflehog:ignore
 	if err := os.WriteFile(p.ConfigFile, []byte("db:\n  url: "+list+"\n"), 0o600); err != nil {
 		t.Fatalf("write server.yml: %v", err)
 	}
@@ -1816,7 +1816,7 @@ func TestLoadNormalizesDatabaseURLListFromConfig(t *testing.T) {
 
 func TestLoadRejectsDatabaseURLListContainingSQLiteWithoutSaving(t *testing.T) {
 	p := testPaths(t)
-	list := "postgres://dbuser:private@pg.example/redxt,sqlite:///tmp/private.db"
+	list := "postgres://dbuser:private@pg.example/redxt,sqlite:///tmp/private.db" // trufflehog:ignore
 	t.Setenv("DATABASE_URL", list)
 	cfg, err := Load(p)
 	if err != nil {

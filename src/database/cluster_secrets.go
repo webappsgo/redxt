@@ -11,6 +11,22 @@ import (
 
 var ErrClusterSecretConflict = errors.New("database: shared secret version conflict")
 
+func clusterSecretRevisionSeedStatement(driver string) string {
+	switch driver {
+	case DriverMySQL:
+		return "INSERT IGNORE INTO srv_secret_revisions (`key`, version, updated_by, updated_at)\n" +
+			"SELECT secrets.`key`, secrets.version, secrets.updated_by, secrets.updated_at FROM srv_secrets AS secrets"
+	case DriverMSSQL:
+		return `INSERT INTO dbo.srv_secret_revisions ([key], version, updated_by, updated_at)
+			SELECT secrets.[key], secrets.version, secrets.updated_by, secrets.updated_at FROM dbo.srv_secrets AS secrets
+			WHERE NOT EXISTS (SELECT 1 FROM dbo.srv_secret_revisions AS revisions WITH (UPDLOCK, HOLDLOCK) WHERE revisions.[key] = secrets.[key])`
+	default:
+		return `INSERT INTO srv_secret_revisions (key, version, updated_by, updated_at)
+			SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM srv_secrets AS secrets
+			WHERE NOT EXISTS (SELECT 1 FROM srv_secret_revisions AS revisions WHERE revisions.key = secrets.key)`
+	}
+}
+
 // ClusterSecretEntry is one encrypted secret shared by a cluster.
 type ClusterSecretEntry struct {
 	Key       string
@@ -56,20 +72,13 @@ func ensureClusterSecretsSchema(ctx context.Context, db *DB) error {
 	}
 	return WithTransaction(ctx, db, func(tx *sql.Tx) error {
 		seedMeta := `INSERT INTO srv_secrets_meta (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING`
-		seedRevisions := `INSERT INTO srv_secret_revisions (key, version, updated_by, updated_at)
-			SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM srv_secrets AS secrets
-			WHERE NOT EXISTS (SELECT 1 FROM srv_secret_revisions AS revisions WHERE revisions.key = secrets.key)`
+		seedRevisions := clusterSecretRevisionSeedStatement(db.Driver())
 		switch db.Driver() {
 		case DriverMySQL:
 			seedMeta = `INSERT INTO srv_secrets_meta (id, version) VALUES (1, 0) ON DUPLICATE KEY UPDATE id = id`
-			seedRevisions = `INSERT IGNORE INTO srv_secret_revisions (key, version, updated_by, updated_at)
-				SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM srv_secrets AS secrets`
 		case DriverMSSQL:
 			seedMeta = `IF NOT EXISTS (SELECT 1 FROM dbo.srv_secrets_meta WITH (UPDLOCK, HOLDLOCK) WHERE id = 1)
 				INSERT INTO dbo.srv_secrets_meta (id, version) VALUES (1, 0)`
-			seedRevisions = `INSERT INTO dbo.srv_secret_revisions (key, version, updated_by, updated_at)
-				SELECT secrets.key, secrets.version, secrets.updated_by, secrets.updated_at FROM dbo.srv_secrets AS secrets
-				WHERE NOT EXISTS (SELECT 1 FROM dbo.srv_secret_revisions AS revisions WITH (UPDLOCK, HOLDLOCK) WHERE revisions.[key] = secrets.[key])`
 		}
 		for _, statement := range []string{seedMeta, seedRevisions} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {

@@ -4,8 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 )
+
+func TestMySQLClusterSecretRevisionSeedQuotesKey(t *testing.T) {
+	query := clusterSecretRevisionSeedStatement(DriverMySQL)
+	if !strings.Contains(query, "INSERT IGNORE INTO srv_secret_revisions (`key`, version, updated_by, updated_at)") || !strings.Contains(query, "SELECT secrets.`key`, secrets.version, secrets.updated_by, secrets.updated_at") || strings.Contains(query, "secrets.key") {
+		t.Fatalf("MySQL cluster secret revision seed = %q", query)
+	}
+}
 
 func TestClusterSecretInitializationWriteDeleteAndVersioning(t *testing.T) {
 	db := openTestDB(t)
